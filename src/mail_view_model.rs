@@ -159,7 +159,7 @@ pub(super) fn carry_selected_detail(
     summary.cc_people = std::mem::take(&mut selected_detail.cc_people);
     summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
     summary.reply_to_line = selected_detail.reply_to_line.take();
-    summary.repeated_ends = std::mem::take(&mut selected_detail.repeated_ends);
+    summary.repeated_end = std::mem::take(&mut selected_detail.repeated_end);
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
     summary.body_pending = false;
 }
@@ -2958,7 +2958,7 @@ mod tests {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
-            repeated_ends: Vec::new(),
+            repeated_end: Default::default(),
             label: String::new(),
             unread: false,
             starred: false,

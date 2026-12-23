@@ -407,17 +407,17 @@ pub(super) fn apply_email(
     // An earlier message can arrive while this one is read. What shows by then
     // stays where it is.
     let loaded = email.html.is_some() && !email.body_pending;
-    let ends = email_renderer
+    let repeated_end = email_renderer
         .borrow()
-        .repeated_ends
+        .repeated_end
         .clone()
         .filter(|_| same_message)
-        .unwrap_or_else(|| email.repeated_ends.clone());
+        .unwrap_or_else(|| email.repeated_end.clone());
     let repeated = renderer::Repeated {
+        end: kept_messages::shown_end(&email, &repeated_end),
         open: renderer::quote_is_opened(email.id),
-        ends: ends.clone(),
     };
-    email_renderer.borrow_mut().repeated_ends = loaded.then_some(ends);
+    email_renderer.borrow_mut().repeated_end = loaded.then_some(repeated_end);
     let bookmark = if same_message {
         email_renderer.borrow().selection_bookmark()
     } else {

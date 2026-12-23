@@ -11,112 +11,302 @@ fn html(html: &str) -> Body {
     }
 }
 
-/// How the text of `shown` splits into what is new and what it repeats.
-fn split(shown: &str, earlier: &str) -> (String, String) {
-    let shown = html(shown);
-    let whole = shown.compared()[0].clone().unwrap().0;
-    let end = repeated_ends(&shown, &[html(earlier)])
-        .first()
-        .map(|end| end.to_string())
-        .unwrap_or_default();
-    (whole[..whole.len() - end.len()].to_owned(), end)
+fn plain(text: &str) -> Body {
+    Body {
+        html: None,
+        text: Some(text.to_owned()),
+    }
+}
+
+fn end_of(shown: &Body, earlier: &Body) -> RepeatedEnd {
+    let mut shown = Shown::new(shown);
+    shown.compare(earlier);
+    shown.end()
 }
 
 fn words(text: &str) -> String {
-    ComparedText::of_html(text).unwrap().0
+    ComparedText::of_html(text).unwrap().text
+}
+
+/// The part of `shown` that repeats `earlier`, or nothing.
+fn repeated(shown: &str, earlier: &str) -> String {
+    end_of(&html(shown), &html(earlier))
+        .html
+        .map(|end| end.to_string())
+        .unwrap_or_default()
+}
+
+/// Whether a reply that quotes `quoted` repeats all of `earlier`.
+fn is_quote_of(quoted: &str, earlier: &str) -> bool {
+    let end = repeated(
+        &format!("<p>See my marks below</p><blockquote>{quoted}</blockquote>"),
+        earlier,
+    );
+    !end.is_empty() && end == words(earlier)
 }
 
 #[test]
 fn a_reply_repeats_the_message_it_answers() {
-    let quoted = [
+    for quoted in [
         // Each as another program writes it.
         format!("<blockquote type=\"cite\">{QUESTION}</blockquote>"),
-        format!("<div id=\"divRplyFwdMsg\"></div><div>{QUESTION}</div>"),
-        "<table><tr><td>Hello Ana,<br><br>would Tuesday or\nWednesday suit you? We meet at \
-         the station and walk from there.<br>Ben</td></tr></table>"
+        format!("<div class=\"gmail_quote\"><div>Ben wrote:</div>{QUESTION}</div>"),
+        format!("<div id=\"divRplyFwdMsg\">From: Ben</div><div>{QUESTION}</div>"),
+        format!("<div id=\"x_divRplyFwdMsg\">From: Ben</div><div>{QUESTION}</div>"),
+        format!(
+            "<div style=\"border:none;border-top:solid #E1E1E1 1.0pt\"><p>From: Ben<br>Sent: \
+             Monday<br>Subject: Meeting</p></div>{QUESTION}"
+        ),
+        "<blockquote><table><tr><td>Hello Ana,<br><br>would Tuesday or\nWednesday suit you? \
+         We meet at the station and walk from there.<br>Ben</td></tr></table></blockquote>"
             .to_owned(),
-    ];
-    for quoted in quoted {
-        let (new, repeated) = split(
-            &format!("<p>Tuesday!</p><p>Ben wrote:</p>{quoted}"),
-            QUESTION,
+    ] {
+        assert_eq!(
+            repeated(&format!("<p>Tuesday!</p>{quoted}"), QUESTION),
+            words(QUESTION),
+            "{quoted}"
         );
-        assert_eq!(new, "Tuesday!Benwrote:");
-        assert_eq!(repeated, words(QUESTION));
     }
 }
 
 #[test]
 fn the_end_of_the_message_may_be_left_out_of_its_quote() {
-    let (new, repeated) = split(
-        "<p>Yes</p><blockquote><p>Hello Ana,</p><p>would Tuesday or Wednesday suit you?</p></blockquote>",
-        QUESTION,
+    assert_eq!(
+        repeated(
+            "<p>Yes</p><blockquote><p>Hello Ana,</p><p>would Tuesday or Wednesday suit you?</p>\
+             </blockquote>",
+            QUESTION,
+        ),
+        "HelloAna,wouldTuesdayorWednesdaysuityou?"
     );
-    assert_eq!(new, "Yes");
-    assert_eq!(repeated, "HelloAna,wouldTuesdayorWednesdaysuityou?");
 }
 
 #[test]
 fn new_words_are_never_repeated_ones() {
     let start = "<p>Hello Ana,</p><p>would Tuesday or Wednesday suit you?";
     let end = "We meet at the station and walk from there.</p><p>Ben</p>";
-    // Written into the quote: a word of the quote itself, one character, a
-    // smiley, a picture.
     for answer in [
         "Wednesday",
         "+1",
         "?",
         "👍",
         ":)",
-        "<img src=\"https://example.com/map.png\">",
+        "-",
+        "*",
+        "_",
+        "|",
+        "‼",
+        "…",
     ] {
-        let shown = format!("<p>See below</p><blockquote>{start} {answer} {end}</blockquote>");
-        let (new, _) = split(&shown, QUESTION);
-        assert!(
-            new.starts_with("SeebelowHelloAna,wouldTuesday"),
-            "{answer}: {new}"
-        );
-        // Below the quote.
-        let shown = format!("<p>Hi</p><blockquote>{QUESTION}</blockquote><p>{answer}</p>");
-        let (new, _) = split(&shown, QUESTION);
-        assert!(new.contains("station"), "{answer}: {new}");
-        // Above the quote, and in front of its first word.
+        // Written into the quote, below it, and in front of its first word.
+        for shown in [
+            format!("<p>See below</p><blockquote>{start} {answer} {end}</blockquote>"),
+            format!("<p>Hi</p><blockquote>{QUESTION}</blockquote><p>{answer}</p>"),
+        ] {
+            assert_eq!(repeated(&shown, QUESTION), "", "{answer}: {shown}");
+        }
         let shown = format!("<p>Hi</p><blockquote>{answer} {QUESTION}</blockquote>");
-        let (new, _) = split(&shown, QUESTION);
-        assert_eq!(new, format!("Hi{}", words(answer)));
+        assert_eq!(repeated(&shown, QUESTION), words(QUESTION), "{answer}");
+    }
+}
+
+/// A picture's content isn't compared, so its words don't stand for it.
+#[test]
+fn an_end_with_a_picture_is_no_repeated_one() {
+    let picture = "<img src=\"cid:a\" alt=\"Plan\">";
+    let other = "<img src=\"cid:b\" alt=\"Plan\">";
+    let earlier = format!("{QUESTION}{picture}<p>The plan is above.</p>");
+    for quoted in [
+        earlier.clone(),
+        earlier.replace(picture, other),
+        earlier.replace(" alt=\"Plan\"", ""),
+        earlier.replace(picture, "<svg><path/></svg>"),
+    ] {
+        assert!(!is_quote_of(&quoted, &earlier), "{quoted}");
+    }
+    // One of the new text's own is no matter.
+    let shown = format!("<p>Look {picture}</p><blockquote>{QUESTION}</blockquote>");
+    assert_eq!(repeated(&shown, QUESTION), words(QUESTION));
+}
+
+#[test]
+fn changed_numbers_and_signs_are_new() {
+    for (before, after) in [
+        ("5", "-5"),
+        ("10-12", "1012"),
+        ("2*3", "23"),
+        ("a_b", "ab"),
+        ("5", "5‰"),
+        ("Yes", "Yes‼"),
+        ("Yes", "Yes⁉"),
+        ("Yes", "Yes…"),
+        ("Yes", "\"Yes\""),
+        ("a|b", "ab"),
+        ("1 23", "12 3"),
+        ("1 000", "1000"),
+        // Reads backwards from there on.
+        ("12", "\u{202e}12"),
+    ] {
+        let message = |value: &str| format!("<p>We agreed on this: {value} is fine.</p>");
+        assert!(is_quote_of(&message(before), &message(before)), "{before}");
+        assert!(
+            !is_quote_of(&message(after), &message(before)),
+            "{before} to {after}"
+        );
+        assert!(
+            !is_quote_of(&message(before), &message(after)),
+            "{after} to {before}"
+        );
+        let text = |value: &str| plain(&format!("We agreed on this:\n{value} is fine.\n"));
+        let quote = plain(&format!(
+            "See below\n\n> We agreed on this:\n> {after} is fine.\n"
+        ));
+        assert_eq!(
+            end_of(&quote, &text(before)).text,
+            None,
+            "{before} to {after}"
+        );
     }
 }
 
 #[test]
-fn quotes_without_their_pictures_count_and_new_pictures_do_not() {
-    let picture = "<img src=\"cid:a\" alt=\"Map\">";
-    let earlier = format!("{QUESTION}{picture}<p>The map is above.</p>");
-    let reply = |quote: &str| format!("<p>Thanks</p><blockquote>{quote}</blockquote>");
-    assert_eq!(split(&reply(&earlier), &earlier).0, "Thanks");
-    let bare = format!("{QUESTION}<p>Map The map is above.</p>");
-    assert_eq!(split(&reply(&bare), &earlier).0, "Thanks");
-    // The words that stand for a picture are words.
-    let renamed = earlier.replace("\"Map\"", "\"Call this number\"");
-    assert!(split(&reply(&renamed), &earlier).0.contains("station"));
+fn moved_and_changed_cells_are_new() {
+    let table = |cells: [&str; 3]| {
+        format!(
+            "<p>The offer</p><table><tr><td>{}</td><td>{}</td><td>{}</td></tr></table>",
+            cells[0], cells[1], cells[2]
+        )
+    };
+    let earlier = table(["1", "23", "x"]);
+    assert!(is_quote_of(&earlier, &earlier));
+    for cells in [
+        ["12", "3", "x"],
+        ["1", "24", "x"],
+        ["1", "23", "&gt; x"],
+        ["1", "", "23x"],
+    ] {
+        assert!(!is_quote_of(&table(cells), &earlier), "{cells:?}");
+    }
+    // An empty one more.
+    let two = "<p>The offer</p><table><tr><td>a</td><td>b</td></tr></table>";
+    assert!(!is_quote_of(&table(["a", "", "b"]), two));
+}
+
+#[test]
+fn what_programs_change_in_a_quote_is_the_same() {
+    for (before, after) in [
+        ("It's \"fine\" - really...", "It’s “fine” – really…"),
+        ("one two three", "one\n   two&nbsp;three"),
+        ("soft hyphens", "soft hy\u{ad}phens\u{200b}\u{feff}"),
+        ("Yes", "<span style=\"background:white\">Yes</span>"),
+        ("Yes", "<b><font color=\"navy\">Yes</font></b>"),
+        (
+            "http://example.com/a?b=1&amp;c=2",
+            "<a href=\"http://example.com/a?b=1&amp;c=2\">http://example.com/a?b=1&amp;c=2</a>",
+        ),
+        (
+            "ana@example.com",
+            "<a href=\"mailto:ana@example.com\">ana@example.com</a>",
+        ),
+    ] {
+        let message = |value: &str| format!("<p>Dear Ana,</p><p>{value}</p><p>Ben</p>");
+        assert!(is_quote_of(&message(after), &message(before)), "{after}");
+    }
+}
+
+#[test]
+fn text_that_is_struck_out_highlighted_or_linked_elsewhere_is_new() {
+    let message = |value: &str| format!("<p>Dear Ana,</p><p>We pay {value} today.</p>");
+    let earlier = message("100");
+    for value in [
+        "<s>100</s>",
+        "<strike>100</strike>",
+        "<del>100</del>",
+        "<ins>100</ins>",
+        "<mark>100</mark>",
+        "<span style=\"text-decoration: line-through\">100</span>",
+        "<span style=\"text-decoration-line:underline line-through\">100</span>",
+        "<span style=\"background: yellow\">100</span>",
+        "<span style=\"BACKGROUND-COLOR:#ff0\">100</span>",
+        "<span style=\"background:yellow\"><b style=\"background:none\">100</b></span>",
+        "<font bgcolor=\"yellow\">100</font>",
+        "<a href=\"https://pay.example\">100</a>",
+    ] {
+        assert!(!is_quote_of(&message(value), &earlier), "{value}");
+        // As the sender of the earlier message wrote it, it is no change.
+        assert!(is_quote_of(&message(value), &message(value)), "{value}");
+    }
+    let link = |address: &str| message(&format!("<a href=\"{address}\">here</a>"));
+    assert!(!is_quote_of(
+        &link("https://b.example"),
+        &link("https://a.example")
+    ));
+    // All of the quote, too.
+    assert!(!is_quote_of(&format!("<s>{earlier}</s>"), &earlier));
+    let marked = format!("<div style=\"background:yellow\">{earlier}</div>");
+    assert!(!is_quote_of(&marked, &earlier));
+}
+
+#[test]
+fn a_forward_by_its_own_element_or_title_is_no_quote() {
+    for forward in [
+        format!(
+            "<div class=\"flectar-quote flectar-forward\"><div>From: Ben</div>{QUESTION}</div>"
+        ),
+        format!("<div class=\"moz-forward-container\"><blockquote>{QUESTION}</blockquote></div>"),
+        format!("<blockquote class=\"x_moz-forward-container\">{QUESTION}</blockquote>"),
+        format!(
+            "<div class=\"gmail_quote\"><div>---------- Weitergeleitete Nachricht ---------<br>\
+             Von: Ben</div>{QUESTION}</div>"
+        ),
+        format!(
+            "<blockquote type=\"cite\"><div>Begin forwarded message:</div><div>From: Ben</div>\
+             <blockquote type=\"cite\">{QUESTION}</blockquote></blockquote>"
+        ),
+    ] {
+        let shown = format!("<p>Please handle this</p>{forward}");
+        assert_eq!(repeated(&shown, QUESTION), "", "{forward}");
+        // The answer to the forward repeats it with all it holds.
+        assert!(is_quote_of(&shown, &shown), "{forward}");
+    }
+}
+
+#[test]
+fn only_what_is_marked_as_a_quote_is_repeated() {
+    let earlier = "<p>Vielen Dank für Ihre Nachricht</p><p>Wir melden uns.</p>";
+    for shown in [
+        "<p>Alles gut.</p><hr><p>Vielen Dank für Ihre Nachricht</p>",
+        "<blockquote>Passt das?</blockquote><p>Ja.</p><p>Vielen Dank für Ihre Nachricht</p>",
+        "<div style=\"border-top:1px solid\">Hinweis</div><p>Vielen Dank für Ihre Nachricht</p>",
+        "<p>Ja.</p><blockquote>Vielen Dank für Ihre Nachricht</blockquote><p>Wir melden uns.</p>",
+    ] {
+        assert_eq!(repeated(shown, earlier), "", "{shown}");
+    }
+    let earlier = plain("Passt dir Dienstag?\nWir gehen zu Fuß.\n");
+    for (shown, is) in [
+        ("Ja.\n\n> Passt dir Dienstag?\n> Wir gehen zu Fuß.\n", true),
+        ("> Und?\n\nJa.\n\nPasst dir Dienstag?\n", false),
+        ("Ja.\n\n> Passt dir Dienstag?\nWir gehen zu Fuß.\n", false),
+    ] {
+        assert_eq!(
+            end_of(&plain(shown), &earlier).text.is_some(),
+            is,
+            "{shown}"
+        );
+    }
 }
 
 #[test]
 fn plain_text_repeats_through_its_quote_marks() {
-    let body = Body {
-        text: Some(
-            "Ja, gerne.\n\nAm Montag schrieb Ben:\n> Passt dir Dienstag?\n>\n> > Wann sehen \
-             wir\n> > uns?\n"
-                .to_owned(),
-        ),
-        html: None,
-    };
-    let earlier = Body {
-        text: Some("Passt dir Dienstag?\n\n> Wann sehen wir uns?\n".to_owned()),
-        html: None,
-    };
-    let ends = repeated_ends(&body, &[earlier]);
-    assert_eq!(ends.len(), 1);
-    assert_eq!(&*ends[0], "PasstdirDienstag?Wannsehenwiruns?");
+    let shown = plain(
+        "Ja, gerne.\n\nAm Montag schrieb Ben:\n> Passt dir Dienstag?\n>\n> > Wann sehen wir\n\
+         > > uns?\n",
+    );
+    let earlier = plain("Passt dir Dienstag?\n\n> Wann sehen wir uns?\n");
+    assert_eq!(
+        end_of(&shown, &earlier).text.as_deref(),
+        Some("PasstdirDienstag?Wannsehenwiruns?")
+    );
 }
 
 #[test]
@@ -130,15 +320,14 @@ fn every_script_is_compared() {
         ("بالتأكيد", "هل يناسبك الثلاثاء أم الأربعاء؟ نلتقي في المحطة."),
         ("בסדר", "יום שלישי או רביעי? ניפגש בתחנה."),
     ] {
-        let shown = format!("<p>{reply}</p><blockquote><p>{message}</p></blockquote>");
-        assert_eq!(split(&shown, &format!("<p>{message}</p>")).0, reply);
+        assert!(is_quote_of(message, message), "{message}");
         let inside = message.chars().count() / 2;
         let (head, tail): (String, String) = (
             message.chars().take(inside).collect(),
             message.chars().skip(inside).collect(),
         );
-        let shown = format!("<blockquote>{head}<b>{reply}</b>{tail}</blockquote>");
-        assert_ne!(split(&shown, message).1, words(message));
+        let changed = format!("{head}<b>{reply}</b>{tail}");
+        assert!(!is_quote_of(&changed, message), "{changed}");
     }
 }
 
@@ -148,8 +337,7 @@ fn a_message_shown_inside_another_is_no_quote() {
         "<p>Fine</p><blockquote>{QUESTION}</blockquote>\
          <div class=\"{EMBEDDED_CLASS}\"><p>Attached mail</p></div>"
     );
-    let (new, repeated) = split(&shown, QUESTION);
-    assert_eq!((new.as_str(), repeated), ("Fine", words(QUESTION)));
+    assert_eq!(repeated(&shown, QUESTION), words(QUESTION));
 }
 
 #[test]
@@ -179,16 +367,6 @@ fn the_longest_repeated_end_is_found() {
             );
         }
     }
-}
-
-#[test]
-fn a_very_long_message_takes_no_longer_than_reading_it() {
-    // Text that starts over all the time is the slowest to compare.
-    let earlier = "ab ".repeat(300_000);
-    let shown = format!("<p>New</p><blockquote>{earlier}c</blockquote>");
-    let started = std::time::Instant::now();
-    split(&shown, &earlier);
-    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
 
 /// A conversation: a message from Ben to the user, and one that quotes it.
@@ -253,10 +431,48 @@ impl Conversation {
         self.set(message, "body_state", "cached");
     }
 
-    fn repeats(&self) -> bool {
-        stored_bodies(&self.conn, self.second)
+    /// One more message in it.
+    fn add(&self, date: i64, from: &str, html: &str) -> i64 {
+        self.conn
+            .execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+                 from_addr, to_json, date, is_read, is_draft, is_outgoing)
+                 SELECT thread_id, 1, 1, 1000 + ?1, 'more' || ?1, subject, ?2, to_json, ?1, 0, 0, 0
+                 FROM messages WHERE id = ?3",
+                params![date, from, self.first],
+            )
+            .unwrap();
+        let id = self.conn.last_insert_rowid();
+        self.store(id, html);
+        id
+    }
+
+    /// The bodies compared with the second message's, the first one first.
+    fn compared(&self) -> Vec<i64> {
+        let reply = self.reply();
+        earlier_messages(&self.conn, reply.0, reply.1, &reply.2).unwrap()
+    }
+
+    fn reply(&self) -> (i64, i64, HashSet<String>) {
+        self.conn
+            .query_row(
+                "SELECT thread_id, date, to_json FROM messages WHERE id = ?1",
+                [self.second],
+                |row| {
+                    let to: String = row.get(2)?;
+                    let to: Vec<Address> = serde_json::from_str(&to).unwrap();
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?.unwrap_or(-1),
+                        row.get(1)?,
+                        to.iter().map(|to| lower(&to.email)).collect(),
+                    ))
+                },
+            )
             .unwrap()
-            .is_some_and(|(body, earlier)| !repeated_ends(&body, &earlier).is_empty())
+    }
+
+    fn repeats(&self) -> bool {
+        self.compared().contains(&self.first)
     }
 }
 
@@ -272,19 +488,54 @@ fn people(emails: &[&str]) -> String {
 }
 
 #[test]
-fn a_reply_in_the_conversation_repeats_its_message() {
+fn a_reply_in_the_conversation_is_compared_with_its_message() {
     assert!(Conversation::new().repeats());
 }
 
 #[test]
-fn a_forward_is_shown_whole_though_its_reader_has_the_message() {
-    // Its subject says so.
-    let conversation = Conversation::new();
-    conversation.set(conversation.second, "subject", "Fwd: Meeting");
-    assert!(!conversation.repeats());
+fn a_message_sent_only_to_a_group_is_no_reply() {
+    let list = "walkers@lists.example.com";
+    let group = |from: &str, reply_to: &str, unsubscribe: Option<&str>, to: &[&str]| {
+        let conversation = Conversation::new();
+        conversation.set(conversation.first, "from_addr", from);
+        conversation.set(conversation.first, "reply_to", &people(&[reply_to]));
+        conversation.set(conversation.first, "to_json", &people(&[list]));
+        if let Some(unsubscribe) = unsubscribe {
+            conversation.set(conversation.first, "list_unsubscribe", unsubscribe);
+        }
+        conversation.set(conversation.second, "to_json", &people(to));
+        conversation.repeats()
+    };
+    let ben = "ben@example.com";
+    // It may show the message to those in the group who don't have it.
+    assert!(!group(ben, ben, None, &[list]));
+    assert!(!group(ben, list, None, &[list]));
+    assert!(!group(list, ben, Some("<mailto:x@example.com>"), &[list]));
+    // It names who wrote the message, or where the writer wants answers.
+    assert!(group(ben, ben, None, &[list, "Ben@Example.com"]));
+    assert!(group(ben, "desk@example.com", None, &["desk@example.com"]));
+}
 
-    // Its subject doesn't, but it goes only to someone who has the message,
-    // and to nobody the message would be answered to.
+#[test]
+fn a_message_to_someone_who_wrote_in_the_conversation_goes_on_with_it() {
+    let conversation = Conversation::new();
+    conversation.set(
+        conversation.second,
+        "to_json",
+        &people(&["carla@example.com"]),
+    );
+    conversation.set(
+        conversation.first,
+        "to_json",
+        &people(&["ana@example.com", "carla@example.com"]),
+    );
+    assert!(!conversation.repeats());
+    conversation.add(1, "carla@example.com", QUESTION);
+    assert!(conversation.repeats());
+}
+
+#[test]
+fn a_message_only_to_oneself_is_no_reply_to_someone_else() {
     let conversation = Conversation::new();
     conversation
         .conn
@@ -295,46 +546,38 @@ fn a_forward_is_shown_whole_though_its_reader_has_the_message() {
             [],
         )
         .unwrap();
+    conversation.add(1, "me@test.dev", QUESTION);
     conversation.set(conversation.second, "to_json", &people(&["me@test.dev"]));
     assert!(!conversation.repeats());
 }
 
 #[test]
-fn a_reply_to_a_list_or_to_a_reply_address_repeats_its_message() {
+fn only_earlier_messages_that_are_here_count() {
+    for (column, value) in [
+        // Later than the one that quotes it, as when it quotes the answers
+        // written into this one.
+        ("date", "3000"),
+        ("body_state", "none"),
+        ("is_draft", "1"),
+    ] {
+        let conversation = Conversation::new();
+        conversation.set(conversation.first, column, value);
+        assert!(!conversation.repeats(), "{column}");
+    }
     let conversation = Conversation::new();
-    let list = people(&["walkers@lists.example.com"]);
-    conversation.set(conversation.first, "to_json", &list);
-    conversation.set(conversation.second, "to_json", &list);
-    assert!(conversation.repeats());
-
-    let conversation = Conversation::new();
-    let desk = people(&["Desk@example.com"]);
-    conversation.set(conversation.first, "reply_to", &desk);
-    conversation.set(
-        conversation.second,
-        "to_json",
-        &people(&["desk@example.com"]),
-    );
-    assert!(conversation.repeats());
+    conversation
+        .conn
+        .execute(
+            "UPDATE messages SET thread_id = NULL WHERE id = ?1",
+            [conversation.first],
+        )
+        .unwrap();
+    assert!(!conversation.repeats());
 }
 
+/// The reader hasn't seen what is in Spam, be it a folder or a label.
 #[test]
-fn only_earlier_messages_that_are_here_count() {
-    // The message is later than the one that quotes it, as when it quotes
-    // the answers written into this one.
-    let conversation = Conversation::new();
-    conversation.set(conversation.first, "date", "3000");
-    assert!(!conversation.repeats());
-
-    let conversation = Conversation::new();
-    conversation.set(conversation.first, "body_state", "none");
-    assert!(!conversation.repeats());
-
-    let conversation = Conversation::new();
-    conversation.set(conversation.first, "is_draft", "1");
-    assert!(!conversation.repeats());
-
-    // The reader hasn't seen what is in the spam folder.
+fn spam_does_not_count() {
     let conversation = Conversation::new();
     conversation
         .conn
@@ -345,21 +588,77 @@ fn only_earlier_messages_that_are_here_count() {
     let conversation = Conversation::new();
     conversation
         .conn
+        .execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (77, 1, 'Junk', 'spam')",
+        )
+        .unwrap();
+    assert!(conversation.repeats());
+    conversation
+        .conn
         .execute(
-            "UPDATE messages SET thread_id = NULL WHERE id = ?1",
-            [conversation.second],
+            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 77)",
+            [conversation.first],
         )
         .unwrap();
     assert!(!conversation.repeats());
 }
 
+/// However long the conversation and its messages are, few bodies are read,
+/// and none that is too long.
 #[test]
-fn mail_without_the_marks_of_a_quote_is_not_compared() {
+fn little_is_read() {
     let conversation = Conversation::new();
-    conversation.store(conversation.second, "<p>Yes, Tuesday.</p>");
-    assert!(
-        stored_bodies(&conversation.conn, conversation.second)
-            .unwrap()
-            .is_none()
-    );
+    for number in 0..100 {
+        conversation.add(1100 + number, "ben@example.com", QUESTION);
+    }
+    let compared = conversation.compared();
+    assert_eq!(compared.len(), EARLIER_BODIES);
+    // The newest first.
+    assert!(compared.is_sorted_by(|a, b| a > b));
+
+    let conversation = Conversation::new();
+    let long = "x".repeat(MOST_BYTES);
+    let longest = conversation.add(1500, "ben@example.com", &format!("{long}x"));
+    let half = conversation.add(1400, "ben@example.com", &long[..MOST_BYTES / 2 + 1]);
+    let other = conversation.add(1300, "ben@example.com", &long[..MOST_BYTES / 2]);
+    let compared = conversation.compared();
+    assert!(!compared.contains(&longest));
+    assert!(compared.contains(&half));
+    assert!(!compared.contains(&other));
+    assert!(compared.contains(&conversation.first));
+}
+
+fn reply(subject: &str, html: Option<&str>, text: Option<&str>) -> MessageDetail {
+    let conn = testutil::conn();
+    testutil::seed_account(&conn);
+    let (_, id) = testutil::seed_message(&conn, "ben@example.com", subject, false);
+    let mut message = repo::messages::detail(&conn, id).unwrap();
+    message.body_state = "cached".to_owned();
+    message.html_body = html.map(str::to_owned);
+    message.text_body = text.map(str::to_owned);
+    message
+}
+
+#[test]
+fn mail_that_cannot_repeat_another_costs_nothing() {
+    let quote = format!("<p>Yes</p><blockquote>{QUESTION}</blockquote>");
+    let is_compared = |subject, html, text| ReplyBody::of(&reply(subject, html, text)).is_some();
+    assert!(is_compared("Re: Meeting", Some(&quote), None));
+    assert!(is_compared(
+        "Re: Meeting",
+        None,
+        Some("Yes\n\n> Tuesday?\n")
+    ));
+    assert!(!is_compared("Fwd: Meeting", Some(&quote), None));
+    assert!(!is_compared("Doorst: Meeting", Some(&quote), None));
+    assert!(!is_compared(
+        "Re: Meeting",
+        Some("<p>Yes</p><hr>"),
+        Some("Yes")
+    ));
+
+    // A body too long to compare in time isn't, though the other one is.
+    let long = format!("{quote}{}", " ".repeat(MOST_BYTES));
+    let compared = ReplyBody::of(&reply("Re: Meeting", Some(&long), Some("> Yes"))).unwrap();
+    assert!(compared.body.html.is_none() && compared.body.text.is_some());
 }

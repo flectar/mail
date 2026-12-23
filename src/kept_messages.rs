@@ -6,6 +6,7 @@
 use super::*;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::PaintBackend;
+use flectar_mail_core::repeated_text::RepeatedEnd;
 use std::hash::{Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
@@ -180,6 +181,18 @@ fn shown_html(message: &MailMessage) -> String {
         .unwrap_or_else(|| preview_document(&message.preview))
 }
 
+/// Of the ends of the message that repeat an earlier one, that of the version
+/// that [`shown_html`] shows. A translation has other words.
+pub(super) fn shown_end(message: &MailMessage, end: &RepeatedEnd) -> Option<Arc<str>> {
+    if crate::translation::shown_html(i64::from(message.id)).is_some() {
+        None
+    } else if crate::plain_text_view::shows_plain(message) {
+        end.text.clone()
+    } else {
+        end.html.clone()
+    }
+}
+
 /// Bring the open messages in line with the conversation and its active
 /// message, and give each kept message a document of its message as it is
 /// now, such as a body that arrived since or remote images allowed.
@@ -248,7 +261,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
             &ScannedHtml::new(&html),
             allow_remote,
             &renderer::Repeated {
-                ends: message.repeated_ends.clone(),
+                end: shown_end(message, &message.repeated_end),
                 open: renderer::quote_is_opened(message.id),
             },
         ) {
@@ -339,7 +352,7 @@ pub(super) fn keep_bodies(
             message.html = before.html.clone();
             message.html_part = before.html_part;
             message.text = before.text.clone();
-            message.repeated_ends.clone_from(&before.repeated_ends);
+            message.repeated_end.clone_from(&before.repeated_end);
             message.body_pending = false;
         }
     }

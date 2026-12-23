@@ -1,6 +1,7 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
+use flectar_mail_core::repeated_text::{RepeatedEnd, ReplyBody};
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
@@ -25,6 +26,10 @@ use flectar_mail_core::{
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// How long an opened message may wait to know which of its end repeats an
+/// earlier one: less than two frames on the screen.
+pub(crate) const REPEATED_END_WAIT: Duration = Duration::from_millis(20);
 
 /// How long opening a reply or forward waits for the original's own images
 /// to download, so they go along with it; the thread's copy serves after.
@@ -112,7 +117,7 @@ pub struct MailMessage {
     pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
     /// How its body ends where it repeats an earlier message of the
     /// conversation, which the reader folds away. Loaded with the open message.
-    pub repeated_ends: Vec<Arc<str>>,
+    pub repeated_end: RepeatedEnd,
     pub label: String,
     pub unread: bool,
     pub starred: bool,
@@ -203,7 +208,7 @@ impl MailMessage {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
-            repeated_ends: Vec::new(),
+            repeated_end: Default::default(),
             label: email.label.to_owned(),
             unread: email.unread,
             starred: email.starred,
@@ -1705,7 +1710,7 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
-        self.conversation(row, selected_message_id, false)
+        self.conversation(row, selected_message_id, false, REPEATED_END_WAIT)
             .await?
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
@@ -1713,12 +1718,14 @@ impl CoreMailSource {
     /// The conversation of a row about to be opened, as `load_conversation`
     /// loads it, but only from what is stored on this device: `None` when the
     /// body it would show isn't stored yet. Nothing is asked of the server
-    /// (#1066).
+    /// (#1066). `wait` is how long it may take to find which end of the message
+    /// repeats an earlier one, once all else is loaded.
     pub async fn load_stored_conversation(
         &self,
         row: &MailMessage,
+        wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
-        self.conversation(row, None, true).await
+        self.conversation(row, None, true, wait).await
     }
 
     async fn conversation(
@@ -1726,19 +1733,19 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
         stored_only: bool,
+        repeated_end_wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
             let Some(message) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
+            let search = self.search_repeated_end(&message);
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
-            (message.invitation, message.repeated_ends) = tokio::join!(
-                self.invitation_card(message_id),
-                self.core.repeated_ends(message_id),
-            );
+            message.invitation = self.invitation_card(message_id).await;
+            message.repeated_end = found_end(search, repeated_end_wait).await;
             message.reply_to_line = reply_to_line;
             let summary = self
                 .core
@@ -1770,6 +1777,7 @@ impl CoreMailSource {
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
         };
+        let search = self.search_repeated_end(&selected);
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
@@ -1797,19 +1805,16 @@ impl CoreMailSource {
             message.rights = thread.thread.rights;
         }
         // The open message's card comes with its body, so the message
-        // doesn't move down when the card arrives, and so does what it
-        // repeats, which would show first and then fold.
-        let (card, repeated_ends) = tokio::join!(
-            self.invitation_card(selected_message_id),
-            self.core.repeated_ends(selected_message_id),
-        );
+        // doesn't move down when the card arrives.
+        let card = self.invitation_card(selected_message_id).await;
+        let repeated_end = found_end(search, repeated_end_wait).await;
         if let Some(message) = messages
             .iter_mut()
             .find(|message| i64::from(message.id) == selected_message_id)
         {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
-            message.repeated_ends = repeated_ends;
+            message.repeated_end = repeated_end;
         }
         Ok(Some(MailConversation { messages }))
     }
@@ -1840,6 +1845,17 @@ impl CoreMailSource {
                 .unwrap_or_default();
         }
         Ok(Some(message))
+    }
+
+    /// Starts to look for the earlier message that the end of `message`
+    /// repeats, beside what else loads with it.
+    fn search_repeated_end(
+        &self,
+        message: &MessageDetail,
+    ) -> Option<tokio::task::JoinHandle<RepeatedEnd>> {
+        let reply = ReplyBody::of(message)?;
+        let core = self.core.clone();
+        Some(tokio::spawn(async move { core.repeated_end(reply).await }))
     }
 
     /// Where Reply would send an answer to `message`, when the reader says
@@ -5292,7 +5308,7 @@ fn summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
-        repeated_ends: Vec::new(),
+        repeated_end: Default::default(),
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
@@ -5429,7 +5445,7 @@ fn message_summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
-        repeated_ends: Vec::new(),
+        repeated_end: Default::default(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if !message.is_read {
@@ -5508,6 +5524,22 @@ fn display_thread_subject(subject: &str) -> String {
     }
 }
 
+/// What the search for a message's repeated end found. The message shows
+/// whole if that takes longer than `wait`, and never folds later while it is
+/// read.
+async fn found_end(
+    search: Option<tokio::task::JoinHandle<RepeatedEnd>>,
+    wait: Duration,
+) -> RepeatedEnd {
+    let Some(search) = search else {
+        return RepeatedEnd::default();
+    };
+    match tokio::time::timeout(wait, search).await {
+        Ok(Ok(end)) => end,
+        _ => RepeatedEnd::default(),
+    }
+}
+
 fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bool) -> MailMessage {
     let sender = message
         .from
@@ -5555,7 +5587,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         cc_people: message.cc.clone(),
         reply_to_people: message.reply_to.clone(),
         reply_to_line: None,
-        repeated_ends: Vec::new(),
+        repeated_end: Default::default(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {

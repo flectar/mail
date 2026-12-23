@@ -599,59 +599,115 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     assert!(without.reply_to_people.is_empty());
 }
 
-/// A reply opens knowing how it repeats the message it answers, and the
-/// reader folds that, while a forward of the same message shows all of it.
-#[test]
-fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
-    let inbox = inbox();
-    let quoted = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+/// Stores a message from Ben and what Ana sent back about it, and tells
+/// whether the reader folds the end of Ana's. Each is its HTML and its text.
+fn folds(
+    inbox: &Inbox,
+    number: i64,
+    subject: &str,
+    [ben, ana]: [(Option<String>, Option<String>); 2],
+) -> bool {
+    let (first, second) = (100 + 2 * number, 101 + 2 * number);
     let sql = format!(
         "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
-         VALUES (3,1,'Meeting',5,3,0);
+         VALUES ({first},1,'Plan',{second},2,0);
          INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,to_json,date,is_read,body_state)
-         VALUES (3,1,3,1,3,'Meeting','ben@example.org','[{{\"name\":null,\"email\":\"ana@example.org\"}}]',3,1,'cached'),
-                (4,1,3,1,4,'Re: Meeting','ana@example.org','[{{\"name\":null,\"email\":\"ben@example.org\"}}]',4,1,'cached'),
-                (5,1,3,1,5,'Fwd: Meeting','ana@example.org','[{{\"name\":null,\"email\":\"ben@example.org\"}}]',5,1,'cached');
-         INSERT INTO message_bodies (message_id,html_body)
-         VALUES (3,'{quoted}'),
-                (4,'<p>Tuesday!</p><blockquote>{quoted}</blockquote>'),
-                (5,'<p>For you</p><blockquote>{quoted}</blockquote>');"
+         VALUES ({first},1,{first},1,{first},'Plan','ben@example.org','[]',{first},1,'cached'),
+                ({second},1,{first},1,{second},'{subject}','ana@example.org','[{{\"name\":null,\"email\":\"ben@example.org\"}}]',{second},1,'cached');"
     );
     inbox
         .runtime
         .block_on(inbox.core.file_core().db.write(move |conn| {
             conn.execute_batch(&sql)?;
+            for (id, (html, text)) in [(first, ben), (second, ana)] {
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id,html_body,text_body) VALUES (?1,?2,?3)",
+                    (id, html, text),
+                )?;
+            }
             Ok(())
         }))
         .unwrap();
-    let open = |id: i64| {
-        let mut row = inbox.state.borrow().messages[0].clone();
-        row.id = i32::try_from(id).unwrap();
-        row.thread_id = Some(3);
-        row.message_id = Some(id);
-        inbox
-            .runtime
-            .block_on(inbox.core.load_conversation(&row, Some(id)))
-            .unwrap()
-            .messages
-            .remove(0)
+    let mut row = inbox.state.borrow().messages[0].clone();
+    row.id = i32::try_from(second).unwrap();
+    row.thread_id = Some(first);
+    row.message_id = Some(second);
+    // A busy machine takes longer than an opened message waits.
+    let message = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, std::time::Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    let html = crate::plain_text_view::shown_html(&message)
+        .or_else(|| message.html.clone())
+        .unwrap();
+    let repeated = renderer::Repeated {
+        end: kept_messages::shown_end(&message, &message.repeated_end),
+        open: false,
     };
-    let shows = |message: &MailMessage| {
-        let mut renderer = GpuEmailRenderer::default();
-        let email = renderer
-            .prepare_scanned_html(
-                &ScannedHtml::new(message.html.as_deref().unwrap()),
-                false,
-                &renderer::Repeated {
-                    ends: message.repeated_ends.clone(),
-                    open: false,
-                },
-            )
-            .unwrap();
-        renderer.set_email(email);
-        renderer.quote_button().is_some()
-    };
-    assert!(!shows(&open(3)));
-    assert!(shows(&open(4)));
-    assert!(!shows(&open(5)));
+    let mut renderer = GpuEmailRenderer::default();
+    let email = renderer
+        .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated)
+        .unwrap();
+    renderer.set_email(email);
+    // What the core finds, the reader finds as well.
+    assert_eq!(repeated.end.is_some(), renderer.quote_button().is_some());
+    renderer.quote_button().is_some()
+}
+
+/// The reader folds the message that a reply repeats, while a forward of the
+/// same message shows all of it.
+#[test]
+fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
+    let inbox = inbox();
+    let ben = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let ana = format!("<p>Tuesday!</p><blockquote>{ben}</blockquote>");
+    let html = |html: &str| (Some(html.to_owned()), None);
+    assert!(folds(&inbox, 0, "Re: Plan", [html(ben), html(&ana)]));
+    assert!(!folds(&inbox, 1, "Fwd: Plan", [html(ben), html(&ana)]));
+    assert!(!folds(
+        &inbox,
+        2,
+        "Re: Plan",
+        [html("<p>No.</p>"), html(&ana)]
+    ));
+}
+
+/// The core and the reader read the same message the same way, whatever its
+/// quote holds, so that what the one finds the other folds.
+#[test]
+fn the_reader_finds_every_end_that_the_core_finds() {
+    let inbox = inbox();
+    let html = [
+        "<p>10-12 people, 1 000 euros, \"fine\" &amp; done…</p>",
+        "<p>See <a href=\"https://example.com/?a=1&amp;b=2\">the list</a> or https://example.com/</p>",
+        "<table><tr><td>1</td><td>23</td></tr><tr><td></td><td>x</td></tr></table><p>Ben</p>",
+        "<p>Not <s>Monday</s> but <span style=\"background-color: yellow\">Tuesday</span></p>",
+        "<p>One</p><blockquote><p>Two</p><blockquote>Three</blockquote></blockquote>",
+        "<ul><li>One</li><li>Two</li></ul><pre>a  b\n&gt; c</pre>",
+        "<div dir=\"rtl\">هل يناسبك يوم الثلاثاء؟</div>",
+    ]
+    .map(|ben| {
+        let ana = format!("<p>Yes!</p><blockquote>{ben}</blockquote>");
+        [(Some(ben.to_owned()), None), (Some(ana), None)]
+    });
+    let text = [
+        "Would Tuesday suit you?\n\n> 10 to 12 people & more\n\nBen\n",
+        "See www.example.com, https://example.com/?a=1&b=2 or ben@example.org\n",
+    ]
+    .map(|ben| {
+        let quote: String = ben.lines().map(|line| format!("> {line}\n")).collect();
+        let ana = format!("Yes!\n\nBen wrote:\n{quote}");
+        [(None, Some(ben.to_owned())), (None, Some(ana))]
+    });
+    for (number, bodies) in html.into_iter().chain(text).enumerate() {
+        let quoted = format!("{:?}", bodies[0]);
+        assert!(folds(&inbox, number as i64, "Re: Plan", bodies), "{quoted}");
+    }
 }

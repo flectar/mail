@@ -159,7 +159,9 @@ pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows
         };
         let core = core.clone();
         runtime.spawn(async move {
-            let result = core.load_stored_conversation(&row).await;
+            let result = core
+                .load_stored_conversation(&row, crate::mail::REPEATED_END_WAIT)
+                .await;
             let _ = slint::invoke_from_event_loop(move || finish_read(&row, token, result));
         });
     }

@@ -290,7 +290,7 @@ pub struct GpuEmailRenderer {
     appearance: EmailAppearance,
     pub loaded_key: Option<(u64, bool)>,
     /// What the message shown repeats, once its body is in.
-    pub repeated_ends: Option<Vec<Arc<str>>>,
+    pub repeated_end: Option<flectar_mail_core::repeated_text::RepeatedEnd>,
     pub zoom: f32,
     pub auto_fit: bool,
     fit_viewport: Option<(u32, u32)>,
@@ -381,7 +381,7 @@ impl GpuEmailRenderer {
             preparation_size: cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
             appearance: EmailAppearance::default(),
             loaded_key: None,
-            repeated_ends: None,
+            repeated_end: None,
             zoom: 1.0,
             auto_fit: false,
             fit_viewport: None,

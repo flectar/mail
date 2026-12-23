@@ -10,7 +10,7 @@ fn repeated(end: &str, open: bool) -> Repeated {
     let mut text = ComparedText::default();
     text.push_text(end);
     Repeated {
-        ends: vec![Arc::from(text.as_str())],
+        end: Some(Arc::from(text.as_str())),
         open,
     }
 }
@@ -148,15 +148,6 @@ fn a_quote_that_cannot_be_moved_is_shown_whole() {
 }
 
 #[test]
-fn a_short_end_folds_only_as_a_marked_quote() {
-    let short = repeated("Thanks", false);
-    let plain = renderer_of("<p>All done.</p><p>Thanks</p>", &short);
-    assert_eq!(is_open(&plain), None);
-    let quote = renderer_of("<p>Welcome!</p><blockquote>Thanks</blockquote>", &short);
-    assert_eq!(is_open(&quote), Some(false));
-}
-
-#[test]
 fn a_message_shown_inside_stays_outside_the_fold() {
     let end = repeated(EARLIER, false);
     let html = format!(
@@ -221,20 +212,6 @@ fn a_message_in_a_right_to_left_language_folds_with_the_button_at_its_side() {
     let button = renderer.quote_button().expect("a button");
     assert!(!button.open);
     assert!(button.x > renderer.layout_width / 2.0, "{}", button.x);
-}
-
-#[test]
-fn copy_print_and_find_know_the_whole_text_and_no_dots() {
-    let html = format!("<p>Tuesday!</p><blockquote>{EARLIER}</blockquote>");
-    let mut folded = reply(&html);
-    let whole = renderer_of(&html, &Repeated::default());
-    assert_eq!(folded.plain_text(), whole.plain_text());
-
-    // Find opens it, as it does the sender's own sections.
-    let (index, count, y) = folded.find("station", 0);
-    assert_eq!((index, count), (1, 1));
-    assert!(y.is_some());
-    assert_eq!(is_open(&folded), Some(true));
 }
 
 #[test]
@@ -373,9 +350,10 @@ fn pictures_in_the_fold_do_not_load_first() {
     let mut renderer = GpuEmailRenderer::default();
     let mut earlier = ComparedText::default();
     earlier.push_text(EARLIER);
-    earlier.push_picture("");
+    let (picture, _) = earlier.open("img", |_| None, String::new);
+    earlier.close(picture);
     let end = Repeated {
-        ends: vec![Arc::from(earlier.as_str())],
+        end: Some(Arc::from(earlier.as_str())),
         open: false,
     };
     let html = format!(
@@ -402,4 +380,73 @@ fn pictures_in_the_fold_do_not_load_first() {
     let section = renderer.quote_button().unwrap().section;
     renderer.toggle_section(section as usize);
     assert!(first(&mut renderer, folded));
+}
+
+#[test]
+fn the_text_of_the_message_holds_what_is_folded_and_no_dots() {
+    let html = format!("<p>Tuesday!</p><blockquote>{EARLIER}</blockquote>");
+    let mut folded = reply(&html);
+    let whole = renderer_of(&html, &Repeated::default());
+    assert_eq!(folded.plain_text(), whole.plain_text());
+
+    // Select all takes what shows, as with the sender's own sections.
+    folded.select_all();
+    assert_eq!(folded.selected_text().as_deref(), Some("Tuesday!"));
+    let section = folded.quote_button().unwrap().section;
+    folded.toggle_section(section as usize);
+    folded.select_all();
+    let all = folded.selected_text().unwrap();
+    assert!(all.contains("Tuesday!") && all.contains("station"), "{all}");
+    assert!(!all.contains('•') && !all.contains("..."), "{all}");
+}
+
+#[test]
+fn find_opens_what_is_folded() {
+    let mut folded = reply(&format!(
+        "<p>Tuesday!</p><blockquote>{EARLIER}</blockquote>"
+    ));
+    let (index, count, y) = folded.find("station", 0);
+    assert_eq!((index, count), (1, 1));
+    assert!(y.is_some());
+    assert_eq!(is_open(&folded), Some(true));
+}
+
+/// Its place would be the top corner, over text it has nothing to do with.
+#[test]
+fn a_button_in_a_part_that_does_not_show_is_none() {
+    for (before, after) in [
+        ("<details><summary>More</summary>", "</details>"),
+        ("<div style=\"display:none\">", "</div>"),
+        ("<div style=\"visibility:hidden\"><div>", "</div></div>"),
+    ] {
+        let html = format!("<p>Tuesday!</p>{before}<blockquote>{EARLIER}</blockquote>{after}");
+        assert_eq!(is_open(&reply(&html)), None, "{before}");
+    }
+    let mut renderer = reply(&format!(
+        "<p>Tuesday!</p><details><summary>More</summary><blockquote>{EARLIER}</blockquote></details>"
+    ));
+    assert!(renderer.toggle_section(0));
+    assert!(is_open(&renderer).is_some());
+}
+
+/// Its place follows the zoom.
+#[test]
+fn the_button_zooms_with_the_message() {
+    let mut renderer = reply(&format!(
+        "<p>Tuesday!</p><blockquote>{EARLIER}</blockquote>"
+    ));
+    let before = renderer.quote_button().unwrap();
+    renderer.set_zoom(2.0);
+    renderer.relayout_now();
+    let after = renderer.quote_button().unwrap();
+    assert_eq!(after.width, before.width * 2.0);
+    assert!(after.y > before.y * 1.5);
+}
+
+#[test]
+fn a_title_ruled_off_adds_nothing_either() {
+    let renderer = reply(&format!(
+        "<p>-----Original Message-----</p><p>From: Ben</p><blockquote>{EARLIER}</blockquote>"
+    ));
+    assert_eq!(is_open(&renderer), None);
 }

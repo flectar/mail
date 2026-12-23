@@ -13,16 +13,12 @@ use super::{details, semantics::visible};
 use blitz_dom::{
     Attribute, BaseDocument, LocalName, Node, NodeId, QualName, local_name, qual_name,
 };
-use flectar_mail_core::repeated_text::{ComparedText, EMBEDDED_CLASS};
+use flectar_mail_core::repeated_text::{ComparedText, is_embedded, is_hidden, is_inline};
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
 
 /// Marks the section made here. The sanitizer keeps no `data-` attribute of a
 /// sender's, so a message can't carry one.
 const ATTRIBUTE: &str = "data-repeated";
-
-/// A shorter end folds only as a quote the sender marked as one: a reply can
-/// end with a word that its message starts with.
-const SHORTEST_UNMARKED: usize = 24;
 
 thread_local! {
     /// The button's name in the UI language.
@@ -58,24 +54,20 @@ pub(super) fn name() -> Rc<str> {
 /// What a message repeats, and whether it opens with that shown.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Repeated {
-    pub(crate) ends: Vec<Arc<str>>,
+    pub(crate) end: Option<Arc<str>>,
     pub(crate) open: bool,
 }
 
 /// Fold the end of the message that repeats an earlier one.
 pub(super) fn prepare(document: &mut BaseDocument, repeated: &Repeated) {
-    if repeated.ends.is_empty() {
+    let Some(end) = repeated.end.as_deref() else {
         return;
-    }
+    };
     let Some(body) = body(document) else {
         return;
     };
     let text = MessageText::of(document, body);
-    let Some(nodes) = repeated
-        .ends
-        .iter()
-        .find_map(|end| text.nodes_of_end(document, body, end))
-    else {
+    let Some(nodes) = text.nodes_of_end(document, body, end) else {
         return;
     };
     let mut mutator = document.mutate();
@@ -119,7 +111,12 @@ impl super::GpuEmailRenderer {
             .into_iter()
             .position(|id| document.get_node(id).is_some_and(is_repeated))?;
         let summary = details::summary_of(document, section(document)?)?;
-        let node = document.get_node(summary).filter(|node| visible(node))?;
+        // It can lie in a part that the sender hid or in a closed section.
+        let hidden = document.node_chain(summary).into_iter().any(|id| {
+            document.get_node(id).is_none_or(|node| !visible(node))
+                || details::hidden_by_closed_section(document, id)
+        });
+        let node = document.get_node(summary).filter(|_| !hidden)?;
         let origin = node.absolute_position(0.0, 0.0);
         let size = node.final_layout().size;
         let (_, open) = details::summarized_section(document, summary)?;
@@ -150,36 +147,22 @@ fn tag(node: &Node) -> &str {
         .map_or("", |element| element.name.local.as_str())
 }
 
-/// Elements that stand in a line of text.
-fn is_inline(node: &Node) -> bool {
-    node.text_data().is_some()
-        || matches!(
-            tag(node),
-            "a" | "abbr"
-                | "b"
-                | "big"
-                | "cite"
-                | "code"
-                | "del"
-                | "em"
-                | "font"
-                | "i"
-                | "img"
-                | "ins"
-                | "label"
-                | "mark"
-                | "q"
-                | "s"
-                | "small"
-                | "span"
-                | "strike"
-                | "strong"
-                | "sub"
-                | "sup"
-                | "time"
-                | "tt"
-                | "u"
-        )
+/// Text, or an element that stands in a line of it.
+fn in_line(node: &Node) -> bool {
+    node.text_data().is_some() || is_inline(tag(node))
+}
+
+/// The text in an element, as it is written.
+fn content(document: &BaseDocument, id: NodeId) -> String {
+    let mut out = String::new();
+    let mut nodes = vec![id];
+    while let Some(node) = nodes.pop().and_then(|id| document.get_node(id)) {
+        if let Some(text) = node.text_data() {
+            out.push_str(&text.content);
+        }
+        nodes.extend(node.children.iter().rev());
+    }
+    out
 }
 
 /// Elements that hold blocks of any kind, among which a section can stand.
@@ -207,16 +190,22 @@ fn holds_blocks(node: &Node) -> bool {
 struct MessageText {
     text: ComparedText,
     nodes: Vec<(NodeId, usize, usize)>,
-    /// Where each line begins, and whether it has a colon.
+    /// The nodes without text so far, by their place in `nodes`.
+    empty: Vec<usize>,
+    /// Where each line's text begins, and whether it is one that programs
+    /// write above a quote: "Ana wrote:", "From: Ana", or a title ruled off.
     lines: Vec<(usize, bool)>,
+    new_line: bool,
     /// The first message shown inside this one, where its own text ends.
     embedded: Option<NodeId>,
 }
 
 impl MessageText {
     fn of(document: &BaseDocument, body: NodeId) -> Self {
-        let mut text = Self::default();
-        text.lines.push((0, false));
+        let mut text = Self {
+            new_line: true,
+            ..Self::default()
+        };
         text.collect(document, body);
         text
     }
@@ -225,11 +214,13 @@ impl MessageText {
         self.text.as_str().len()
     }
 
-    fn new_line(&mut self) {
-        let at = self.len();
-        match self.lines.last_mut() {
-            Some((start, _)) if *start == at => {}
-            _ => self.lines.push((at, false)),
+    /// The text goes on at `at`, in the nodes that are open.
+    fn begin(&mut self, at: usize, words: &str) {
+        for place in self.empty.drain(..) {
+            self.nodes[place].1 = at;
+        }
+        if std::mem::take(&mut self.new_line) {
+            self.lines.push((at, words.trim_start().starts_with("--")));
         }
     }
 
@@ -238,45 +229,56 @@ impl MessageText {
         let Some(node) = document.get_node(id) else {
             return true;
         };
-        if matches!(
-            tag(node),
-            "head" | "style" | "script" | "title" | "template"
-        ) {
+        let place = self.nodes.len();
+        if let Some(text) = node.text_data() {
+            self.nodes.push((id, usize::MAX, 0));
+            self.empty.push(place);
+            if let Some(at) = self.text.push_text(&text.content) {
+                self.begin(at, &text.content);
+                if let Some((_, header)) = self.lines.last_mut() {
+                    *header |= text.content.contains([':', '：']);
+                }
+            }
+            self.end(place);
             return true;
         }
-        if node.data.attr(local_name!("class")).is_some_and(|classes| {
-            classes
-                .split_ascii_whitespace()
-                .any(|c| c == EMBEDDED_CLASS)
-        }) {
+        if node.element_data().is_none() || is_hidden(tag(node)) {
+            return true;
+        }
+        let attribute = |name: &str| node.data.attr(LocalName::from(name));
+        if is_embedded(attribute("class")) {
             self.embedded = Some(id);
             return false;
         }
-        let place = self.nodes.len();
-        self.nodes.push((id, self.len(), usize::MAX));
-        let block = !is_inline(node);
-        if block {
-            self.new_line();
-        }
-        if let Some(text) = node.text_data() {
-            self.text.push_text(&text.content);
-            if let Some((_, colon)) = self.lines.last_mut() {
-                *colon |= text.content.contains([':', '：']);
-            }
-        }
-        if tag(node) == "img" {
-            self.text
-                .push_picture(node.data.attr(local_name!("alt")).unwrap_or_default());
+        self.nodes.push((id, usize::MAX, 0));
+        self.empty.push(place);
+        let block = !in_line(node);
+        self.new_line |= block;
+        let (opened, picture) = self
+            .text
+            .open(tag(node), attribute, || content(document, id));
+        if let Some(at) = picture {
+            self.begin(at, "");
         }
         let whole = node
             .children
             .iter()
             .all(|&child| self.collect(document, child));
-        if block {
-            self.new_line();
-        }
-        self.nodes[place].2 = self.len();
+        self.text.close(opened);
+        self.new_line |= block;
+        self.end(place);
         whole
+    }
+
+    /// The node at `place` ends here.
+    fn end(&mut self, place: usize) {
+        let len = self.len();
+        let node = &mut self.nodes[place];
+        node.2 = len;
+        if node.1 == usize::MAX {
+            node.1 = len;
+            self.empty.retain(|&open| open != place);
+        }
     }
 
     fn span(&self, id: NodeId) -> Option<(usize, usize)> {
@@ -295,18 +297,11 @@ impl MessageText {
         end: &str,
     ) -> Option<Vec<NodeId>> {
         let start = self.text.as_str().strip_suffix(end)?.len();
-        // A message that adds nothing to what it repeats shows all of it:
-        // before it is no text, or only lines such as "Ana wrote:" and
-        // "From: Ana".
+        // A message that adds nothing to what it repeats shows all of it.
         let adds_something = self
             .lines
             .iter()
-            .enumerate()
-            .take_while(|&(_, &(line, _))| line < start)
-            .any(|(index, &(line, colon))| {
-                let next = self.lines.get(index + 1).map_or(self.len(), |next| next.0);
-                next > line && !colon
-            });
+            .any(|&(line, header)| line < start && !header);
         if end.is_empty() || !adds_something {
             return None;
         }
@@ -317,15 +312,6 @@ impl MessageText {
             .find(|&&(id, from, to)| id != body && from == start && to > start)?
             .0;
         let parent = document.get_node(first)?.parent?;
-        if end.len() < SHORTEST_UNMARKED
-            && !document.node_chain(first).iter().any(|&id| {
-                document
-                    .get_node(id)
-                    .is_some_and(|node| tag(node) == "blockquote")
-            })
-        {
-            return None;
-        }
         let mut nodes = self.from(document, parent, first);
         if !holds_blocks(document.get_node(parent)?) || !self.starts_line(document, parent, first) {
             return None;
@@ -375,7 +361,7 @@ impl MessageText {
     /// Whether no text stands before `node` in its line.
     fn starts_line(&self, document: &BaseDocument, parent: NodeId, node: NodeId) -> bool {
         let is = |id: NodeId, test: &dyn Fn(&Node) -> bool| document.get_node(id).is_some_and(test);
-        if !is(node, &is_inline) {
+        if !is(node, &in_line) {
             return true;
         }
         let Some(parent) = document.get_node(parent) else {
@@ -388,8 +374,8 @@ impl MessageText {
             .skip_while(|&&id| id != node)
             .skip(1)
             .copied()
-            .find(|&id| !is(id, &is_inline) || self.span(id).is_some_and(|(from, to)| to > from))
-            .is_none_or(|id| !is(id, &is_inline))
+            .find(|&id| !is(id, &in_line) || self.span(id).is_some_and(|(from, to)| to > from))
+            .is_none_or(|id| !is(id, &in_line))
     }
 }
 

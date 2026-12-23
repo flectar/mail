@@ -5826,8 +5826,9 @@ const PREFIX_WORDS: [&str; 29] = [
 ];
 
 /// Those of [`PREFIX_WORDS`] that a forward's subject starts with. "vs" is a
-/// reply in Finnish too.
-const FORWARD_WORDS: [&str; 15] = [
+/// reply in Finnish too. The last six are no prefixes there: they only keep a
+/// message whole ([`crate::repeated_text`]), which does no harm in doubt.
+const FORWARD_WORDS: [&str; 21] = [
     "fwd",
     "fw",
     "wg",
@@ -5843,6 +5844,12 @@ const FORWARD_WORDS: [&str; 15] = [
     "ilt",
     "转发",
     "轉寄",
+    "doorst",
+    "πρθ",
+    "továbbítás",
+    "trs",
+    "הועבר",
+    "إعادة توجيه",
 ];
 
 /// Whether a subject says that its message forwards another: the first
@@ -6209,6 +6216,8 @@ mod tests {
             "I: Pranzo",
             "İLT: Öğle",
             "转发：午饭",
+            "Doorst: Lunch",
+            "ΠΡΘ: Lunch",
             "[Fwd: Lunch]",
             "Lunch (fwd)",
         ] {
