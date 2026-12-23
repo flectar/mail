@@ -5,7 +5,7 @@ import { ComposerText } from "../components/composer-fields.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { WindowChrome } from "../window-chrome.slint";
-import { Icons } from "../look.slint";
+import { Icons, PopoverSurface } from "../look.slint";
 
 // The composer inside the main window, where every message starts. On the
 // desktop it can move into a ComposerWindow of its own, fill the window, or
@@ -101,14 +101,10 @@ export component ComposeDialog inherits Rectangle {
         y: root.minimized ? root.height - self.height - 24px : root.height + 16px;
         animate y { duration: 360ms; easing: spring(0.12); enabled: MotionSettings.movement; }
 
-        bar-face := Rectangle {
-            border-radius: LayoutMetrics.container-radius;
-            border-width: 1px;
-            border-color: AppTheme.border;
-            background: bar-hit.has-hover ? AppTheme.popover-hover : AppTheme.popover-bg;
-            drop-shadow-blur: 16px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: AppTheme.popover-shadow;
+        bar-face := PopoverSurface {
+            lit: bar-hit.has-hover;
+            edge: AppTheme.border;
+            corner: LayoutMetrics.container-radius;
             opacity: root.minimized ? 1 : 0;
             animate opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
         }

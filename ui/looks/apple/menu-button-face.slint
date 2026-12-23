@@ -1,15 +1,15 @@
 import { AppTheme, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
-import { Apple, PopUpChevrons } from "apple.slint";
+import { Apple, MenuChevron, PopUpChevrons } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
-import { Glass } from "glass.slint";
-import { Icons } from "icons.slint";
+import { Glass, SidebarGlass } from "glass.slint";
+import { SidebarMaterial } from "tokens.slint";
 
 // What a MenuButton looks like in the Apple-style look
 // (docs/design-system.md, Looks). In a pane it is AppKit's pop-up button: a
 // push button's face with the choice and the two chevrons that say it opens a
 // list. On a bar it is a capsule of glass, as a toolbar's buttons are, with
-// the wash that follows the pointer and one small chevron after the choice.
+// the wash that follows the pointer and one chevron after the choice.
 export component MenuButtonFace inherits Rectangle {
     // The content: the choice's name and its dot.
     in property <string> text;
@@ -33,27 +33,28 @@ export component MenuButtonFace inherits Rectangle {
     // A capsule on a bar, and a push button's corners in a pane
     // (button-face.slint).
     private property <length> radius: root.on-bar ? root.height / 2 : Apple.grown(root.border-radius, root.height);
+    private property <color> ink: !root.enabled ? Apple.disabled-label : root.on-bar ? Apple.on-glass : AppTheme.heading;
 
-    opacity: root.enabled ? 1 : 0.4;
-
-    if root.on-bar : Glass {
+    // The bar is the sidebar's own ground where one shows.
+    if root.on-bar && SidebarMaterial.shown : SidebarGlass { }
+    if root.on-bar && !SidebarMaterial.shown : Glass {
         shadow-blur: 12px;
         shadow-y: 2px;
-
-        Rectangle {
-            x: 2px;
-            y: 2px;
-            width: parent.width - 4px;
-            height: parent.height - 4px;
-            border-radius: self.height / 2;
-            background: root.held ? Apple.fill : root.hovered ? Apple.tertiary-fill : transparent;
-            animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
-        }
+    }
+    if root.on-bar : Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: self.height / 2;
+        background: root.held ? Apple.fill : root.hovered ? Apple.tertiary-fill : transparent;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
     if !root.on-bar : Rectangle {
         border-radius: root.radius;
-        background: root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
+        background: !root.enabled ? Apple.control.transparentize(1 - Apple.off-strength)
+            : root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
         animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
 
@@ -65,8 +66,8 @@ export component MenuButtonFace inherits Rectangle {
     }
 
     row := HorizontalLayout {
-        padding-left: root.on-bar ? 12px : 9px;
-        padding-right: root.on-bar ? 10px : 6px;
+        padding-left: Apple.pop-up-text-x;
+        padding-right: root.on-bar ? 10px : Apple.pop-up-end;
         spacing: root.on-bar ? 5px : 6px;
 
         if root.dot.alpha > 0 : Rectangle {
@@ -80,7 +81,7 @@ export component MenuButtonFace inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.text;
-            color: AppTheme.heading;
+            color: root.ink;
             // On a bar the name is as large as a tab's.
             font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
             font-weight: root.on-bar ? 500 : 400;
@@ -89,21 +90,18 @@ export component MenuButtonFace inherits Rectangle {
             accessible-role: none;
         }
 
-        if root.on-bar : Image {
+        if root.on-bar : MenuChevron {
             y: (parent.height - self.height) / 2;
-            width: 10px;
-            height: 10px;
-            source: Icons.chevron-down;
-            colorize: AppTheme.secondary;
-            image-fit: contain;
-            accessible-role: none;
+            width: 12px;
+            height: 12px;
+            ink: root.ink;
         }
 
         if !root.on-bar : PopUpChevrons {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
-            ink: AppTheme.secondary;
+            ink: root.ink;
         }
     }
 }

@@ -34,13 +34,13 @@ export component MenuButtonFace inherits Rectangle {
 
     // ButtonBackground, at rest, under the pointer, pressed and disabled. On
     // a bar SubtleFillColorTransparent, Secondary and Tertiary.
-    background: root.on-bar
+    background: Win.ground(root.lit, root.on-bar
         ? (!root.enabled ? transparent : root.held ? Win.subtle-pressed : root.hovered ? Win.subtle-hover : transparent)
         : !root.enabled ? AppTheme.disabled-bg
         : root.held ? AppTheme.control-on
-        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
+        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom);
     border-width: root.on-bar ? 0px : 1px;
-    border-color: AppTheme.control-edge;
+    border-color: Win.outline(root.enabled);
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     // ControlElevationBorderBrush, until the button is pressed or disabled.
@@ -73,7 +73,8 @@ export component MenuButtonFace inherits Rectangle {
             horizontal-stretch: 1;
             text: root.text;
             // ButtonForeground, Pressed and Disabled.
-            color: !root.enabled ? Win.text-disabled : root.held ? Win.text-secondary : AppTheme.heading;
+            color: !root.enabled ? Win.text-disabled
+                : Win.ink(root.lit, root.held ? Win.text-secondary : AppTheme.heading);
             // ControlContentThemeFontSize, and a title bar's caption on a
             // bar.
             font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
@@ -92,8 +93,7 @@ export component MenuButtonFace inherits Rectangle {
             height: 12px;
             source: Icons.chevron-down;
             colorize: !root.enabled ? Win.text-disabled
-                : root.held || root.hovered ? Win.text-tertiary
-                : Win.text-secondary;
+                : Win.ink(root.lit, root.held || root.hovered ? Win.text-tertiary : Win.text-secondary);
             image-fit: contain;
             accessible-role: none;
         }

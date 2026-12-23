@@ -91,9 +91,10 @@ export component SelectFace inherits Rectangle {
 }
 
 // What one value in a Select's list looks like in the Material look:
-// Material 3's menu item, its label on the state layer, and on the secondary
-// container when it's the chosen one. The select puts the row's touch area
-// in it.
+// Material 3's menu item, its label on the state layer, and on the tertiary
+// container with rounder corners when it's the chosen one
+// (StandardMenuTokens, SegmentedMenuTokens). The select puts the row's touch
+// area in it.
 export component SelectOptionFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -105,7 +106,7 @@ export component SelectOptionFace inherits Rectangle {
     in property <length> press-x;
     in property <length> press-y;
 
-    private property <color> content: root.current ? M3.on-secondary-container : M3.on-surface;
+    private property <color> content: root.current ? M3.on-tertiary-container : M3.on-surface;
 
     border-radius: root.current ? M3.corner-medium : M3.corner-extra-small;
     background: root.current ? M3.with-layer(M3.tertiary-container, root.content, root.highlighted, false)

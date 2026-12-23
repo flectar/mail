@@ -1,10 +1,9 @@
 import { ScrollView } from "../scroll-view.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
-import { TypeScale } from "../typography.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { DateTimeFields } from "date-time-fields.slint";
-import { Icons, PopoverSurface } from "../look.slint";
+import { Icons, PopoverSurface, SelectOptionFace } from "../look.slint";
 
 // A time field: the time on the user's clock, which can be typed, and a
 // list of times `step` minutes apart, which opens under the field in the
@@ -53,13 +52,13 @@ export component TimeField inherits Rectangle {
     private property <string> text;
     private property <string> shown-text: root.minutes < 0 ? "" : DateTimeFields.format-time(root.minutes, DateTimeFields.revision);
     private property <[string]> choices: DateTimeFields.time-choices(root.step, DateTimeFields.revision);
-    private property <length> item-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    private property <length> item-height: PopupMenuSpace.touch || root.compact ? LayoutMetrics.touch-target : MenuMetrics.list-row-height;
     private property <int> highlighted-index: -1;
     private property <length> scroll-y: 0px;
     private property <bool> open: list-popup.is-open;
-    private property <length> list-height: min(root.max-list-height, root.choices.length * root.item-height + 8px);
+    private property <length> list-height: min(root.max-list-height, root.choices.length * root.item-height + 2 * MenuMetrics.list-ends);
     // The rows in view, inside the list's 4 px edges.
-    private property <length> rows-height: root.list-height - 8px;
+    private property <length> rows-height: root.list-height - 2 * MenuMetrics.list-ends;
     private property <int> page: max(1, floor(root.rows-height / root.item-height) - 1);
     private property <bool> list-below: PopupMenuSpace.window-height <= 0px
         || root.absolute-position.y + root.height + 4px + root.list-height <= PopupMenuSpace.window-height
@@ -284,18 +283,23 @@ export component TimeField inherits Rectangle {
 
                 ScrollView {
                     content-y <=> root.scroll-y;
-                    content-height: max(self.visible-height, root.choices.length * root.item-height + 8px);
+                    content-height: max(self.visible-height, root.choices.length * root.item-height + 2 * MenuMetrics.list-ends);
                     horizontal-scrollbar-policy: always-off;
 
                     VerticalLayout {
-                        padding: 4px;
+                        padding-left: MenuMetrics.list-side;
+                        padding-right: MenuMetrics.list-side;
+                        padding-top: MenuMetrics.list-ends;
+                        padding-bottom: MenuMetrics.list-ends;
                         spacing: 0px;
-                        for choice[index] in root.choices : Rectangle {
+                        for choice[index] in root.choices : SelectOptionFace {
                             height: root.item-height;
-                            border-radius: LayoutMetrics.small-radius;
-                            // The highlight and what stands on it, as a menu's row has them.
-                            background: index == root.highlighted-index
-                                ? (ControlMetrics.accent-menu-highlight ? AppTheme.accent : AppTheme.popover-hover) : transparent;
+                            text: choice;
+                            current: index * root.step == root.minutes;
+                            highlighted: index == root.highlighted-index;
+                            pressed: choice-touch.pressed;
+                            press-x: choice-touch.pressed-x;
+                            press-y: choice-touch.pressed-y;
                             accessible-role: list-item;
                             accessible-label: choice;
                             accessible-item-index: index;
@@ -306,31 +310,8 @@ export component TimeField inherits Rectangle {
                                 root.choose-highlighted();
                             }
 
-                            Text {
-                                x: 8px;
-                                width: parent.width - 40px;
-                                height: parent.height;
-                                text: choice;
-                                color: ControlMetrics.accent-menu-highlight && index == root.highlighted-index
-                                    ? ControlMetrics.menu-highlight-ink : AppTheme.heading;
-                                font-size: TypeScale.body;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-                            if index * root.step == root.minutes : Image {
-                                x: parent.width - self.width - 10px;
-                                y: (parent.height - self.height) / 2;
-                                width: 16px;
-                                height: 16px;
-                                source: Icons.check;
-                                colorize: ControlMetrics.accent-menu-highlight && index == root.highlighted-index
-                                    ? ControlMetrics.menu-highlight-ink : AppTheme.accent;
-                                image-fit: contain;
-                                accessible-role: none;
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
+                            choice-touch := TouchArea {
+                                mouse-cursor: ControlMetrics.press-cursor;
                                 changed has-hover => {
                                     if self.has-hover {
                                         root.highlighted-index = index;

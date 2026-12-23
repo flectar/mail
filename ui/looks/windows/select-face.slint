@@ -26,10 +26,10 @@ export component SelectFace inherits Rectangle {
 
     // ComboBoxBackground, at rest, under the pointer, pressed and disabled.
     border-width: 1px;
-    border-color: AppTheme.control-edge;
-    background: !root.enabled ? AppTheme.disabled-bg
+    border-color: Win.outline(root.enabled);
+    background: Win.ground(root.lit, !root.enabled ? AppTheme.disabled-bg
         : root.held ? AppTheme.control-on
-        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
+        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom);
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     // ControlElevationBorderBrush, until the select is pressed or disabled.
@@ -51,8 +51,8 @@ export component SelectFace inherits Rectangle {
             horizontal-stretch: 1;
             text: root.text;
             color: !root.enabled ? Win.text-disabled
-                : !root.has-value ? AppTheme.placeholder
-                : root.held ? AppTheme.secondary : AppTheme.heading;
+                : Win.ink(root.lit, !root.has-value ? AppTheme.placeholder
+                : root.held ? AppTheme.secondary : AppTheme.heading);
             font-size: TypeScale.body;
             vertical-alignment: center;
             overflow: elide;
@@ -63,7 +63,7 @@ export component SelectFace inherits Rectangle {
             height: 12px;
             y: (parent.height - self.height) / 2;
             source: Icons.chevron-down;
-            colorize: root.enabled ? AppTheme.secondary : Win.text-disabled;
+            colorize: root.enabled ? Win.ink(root.lit, AppTheme.secondary) : Win.text-disabled;
             image-fit: contain;
             accessible-role: none;
         }
@@ -90,20 +90,29 @@ export component SelectOptionFace inherits Rectangle {
 
     private property <bool> lit: root.pressed || root.highlighted || root.current;
 
+    // The face keeps 2 px to the next one.
     Rectangle {
-        x: 0px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: 16px;
-        border-radius: self.width / 2;
-        background: root.current ? AppTheme.accent : transparent;
+        y: 2px;
+        height: parent.height - 4px;
+        border-radius: Win.item-radius;
+        background: Win.ground(root.lit, root.pressed && !root.current ? root.pressed-fill
+            : root.highlighted || root.current ? AppTheme.popover-hover : transparent);
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: 3px;
+            height: 16px;
+            border-radius: self.width / 2;
+            background: root.current ? Win.ink(true, AppTheme.accent) : transparent;
+        }
     }
     Text {
         x: 11px;
         width: parent.width - 22px;
         height: parent.height;
         text: root.text;
-        color: root.pressed ? AppTheme.secondary : AppTheme.heading;
+        color: Win.ink(root.lit, root.pressed ? AppTheme.secondary : AppTheme.heading);
         font-size: TypeScale.body;
         vertical-alignment: center;
         overflow: elide;

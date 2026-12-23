@@ -24,7 +24,7 @@ import { TabsUi } from "tabs-ui.slint";
 import { DateTimeFields } from "date-time-fields.slint";
 import { HideOnScroll, SlidingBars } from "hide-on-scroll.slint";
 import { PullToRefresh } from "pull-to-refresh.slint";
-import { Icons, PressSurface } from "../look.slint";
+import { Icons, PopoverSurface, PressSurface } from "../look.slint";
 
 // "+N more" under a day's lanes of bars. It lists all the day's events.
 component DayMoreButton inherits Rectangle {
@@ -1341,14 +1341,13 @@ export component FunctionalCalendarView inherits Rectangle {
         height: root.day-list-height;
         close-policy: close-on-click-outside;
         forward-focus: day-list-focus;
-        Rectangle {
-            background: root.surface-color;
-            border-radius: LayoutMetrics.container-radius;
-            border-width: 1px;
-            border-color: root.ui-border-color;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: #0003;
+        day-list-card := PopoverSurface {
+            ground: root.surface-color;
+            edge: root.ui-border-color;
+            corner: LayoutMetrics.container-radius;
+            shadow-blur: 18px;
+            shadow: #0003;
+            lit-row: root.control-hover-color;
             day-list-focus := FocusScope {
                 key-pressed(event) => {
                     if event.text == Key.Escape { day-list.close(); return accept; }
@@ -1379,8 +1378,8 @@ export component FunctionalCalendarView inherits Rectangle {
                         press-y: day-list-hit.pressed-y;
                         width: day-list-view.visible-width;
                         height: max(56px, day-list-detail.y + day-list-detail.height + 8px);
-                        border-radius: LayoutMetrics.small-radius;
-                        background: day-list-hit.has-hover ? root.control-hover-color : transparent;
+                        border-radius: day-list-card.row-corner;
+                        background: day-list-hit.has-hover ? day-list-card.row-fill : transparent;
                         opacity: root.faded(event) ? 0.55 : 1;
                         Rectangle { x: 8px; y: 10px; width: 4px; height: parent.height - 20px; border-radius: self.width / 2; background: root.event-color(event); }
                         day-list-name := Text { x: 20px; y: 8px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: event.title; color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.title-color; font-size: TypeScale.secondary; font-weight: 700; overflow: elide; vertical-alignment: center; }

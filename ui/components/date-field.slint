@@ -33,7 +33,8 @@ component PickerHeading inherits Rectangle {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        background: touch.has-hover ? AppTheme.popover-hover : transparent;
+        background: ControlMetrics.contrast && touch.has-hover ? ControlMetrics.contrast-fill
+            : touch.has-hover ? AppTheme.popover-hover : transparent;
 
         label-row := HorizontalLayout {
             padding-left: 8px;
@@ -149,7 +150,7 @@ component PickerDay inherits Rectangle {
 
     touch := TouchArea {
         enabled: !root.day.disabled;
-        mouse-cursor: root.day.disabled ? default : pointer;
+        mouse-cursor: root.day.disabled ? default : ControlMetrics.press-cursor;
         clicked => { root.chosen(); }
     }
 }
@@ -716,7 +717,7 @@ export component DateField inherits Rectangle {
             y: root.modal-picker ? (parent.height - self.height) / 2 : 0px;
             width: root.picker-width;
             height: root.picker-height;
-            border-radius: root.modal-picker ? LayoutMetrics.container-radius : LayoutMetrics.corner-radius;
+            modal: root.modal-picker;
             // Clicks between the days stay in the picker.
             TouchArea { }
 

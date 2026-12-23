@@ -799,8 +799,4 @@ export global ControlMetrics {
     out property <LayoutAlignment> form-answer: Platform.os == OperatingSystemType.ios ? LayoutAlignment.stretch : LayoutAlignment.end;
     // How much room a scroll view's bar takes across.
     out property <length> scroll-bar-size: 17px;
-    // The row a menu points at is the accent's, under white text and glyphs,
-    // as a Mac's menus highlight.
-    out property <bool> accent-menu-highlight: true;
-    out property <color> menu-highlight-ink: #ffffff;
 }
