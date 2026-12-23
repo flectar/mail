@@ -149,8 +149,8 @@ pub(super) struct ComposeSession {
     /// The subject a reply or forward started with, which mentions files of
     /// the original rather than the user's.
     opened_subject: RefCell<String>,
-    /// Snapshot of a reply, forward, edited-as-new or reopened draft as it
-    /// opened, so quitting leaves untouched messages unsaved (#1450).
+    /// Snapshot of a reply or forward as it opened, so quitting leaves
+    /// untouched replies and forwards unsaved (#1450).
     opened_draft: RefCell<Option<OpenedDraft>>,
     /// Until the sending account's preference chooses how the message starts: whether it
     /// answers or forwards a plain-text message.
@@ -1363,7 +1363,9 @@ impl Composers {
         }
         *session.intent.borrow_mut() = prepared.intent;
         session.show(action, Some(prepared.sender_email));
-        session.record_opened(&ui);
+        if matches!(action, "reply" | "reply_all" | "forward") {
+            session.record_opened(&ui);
+        }
         #[cfg(desktop)]
         session.show_window();
         // A forward, and a message edited as new, carry the original's files.
@@ -1662,9 +1664,6 @@ impl Composers {
             .zip(self.core())
             .map(|(draft_id, core)| core.file_core().hold_draft(draft_id));
         session.show(mode, Some(draft_sender_email));
-        if mode == "draft" {
-            session.record_opened(&ui);
-        }
         #[cfg(desktop)]
         session.show_window();
         Some(session)
@@ -2057,7 +2056,9 @@ impl ComposeSession {
         self.host_id.set(self.host_id.get().wrapping_add(1));
         *self.host.borrow_mut() = window_host;
         self.connect();
+        let opened_draft = self.opened_draft.borrow_mut().take();
         self.clear_fields(&main);
+        *self.opened_draft.borrow_mut() = opened_draft;
         main.ui().set_open(false);
         #[cfg(desktop)]
         self.show_window();
@@ -2343,10 +2344,15 @@ impl ComposeSession {
             .iter()
             .map(|file| (file.filename.clone(), file.size))
             .collect();
+        let (cc, bcc) = automatic_copies::without_added(
+            &ui.get_cc(),
+            &ui.get_bcc(),
+            &self.added_copies.borrow(),
+        );
         OpenedDraft {
             to: ui.get_to().to_string(),
-            cc: ui.get_cc().to_string(),
-            bcc: ui.get_bcc().to_string(),
+            cc,
+            bcc,
             subject: ui.get_subject().to_string(),
             files,
             has_links: !self.links.borrow().is_empty(),
@@ -2357,8 +2363,9 @@ impl ComposeSession {
     }
 
     fn record_opened(&self, ui: &ComposerUi<'_>) {
-        let body = ui.get_body();
-        *self.opened_draft.borrow_mut() = Some(self.current_draft_snapshot(ui, &body));
+        // Keep the initial body empty so a suggested reply filled before the
+        // user types isn't treated as part of the untouched baseline.
+        *self.opened_draft.borrow_mut() = Some(self.current_draft_snapshot(ui, ""));
     }
 
     fn should_save_on_quit(&self, ui: &ComposerUi<'_>, body: &str) -> bool {
@@ -2893,14 +2900,10 @@ impl ComposeSession {
         }
         self.apply_document(&host);
         if let Some(opened) = self.opened_draft.borrow_mut().as_mut() {
-            let body = ui.get_body();
-            let rest = account_mail_preferences::remove_managed_signature(
-                &body,
-                self.signature.borrow().as_deref(),
-            )
-            .unwrap_or_else(|_| body.to_string());
+            // Only the original inserted here counts as the start, not any
+            // suggested reply already in the editor.
             opened.has_quote = false;
-            opened.body = rest.trim().to_owned();
+            opened.body = quoted.trim().to_owned();
         }
         true
     }
@@ -5074,20 +5077,10 @@ impl ComposeSession {
         let (new_cc, new_bcc, added) =
             automatic_copies::apply(&to, &cc, &bcc, &self.added_copies.borrow(), &copies);
         if new_cc != cc.as_str() {
-            ui.set_cc(new_cc.clone().into());
-            if let Some(opened) = self.opened_draft.borrow_mut().as_mut()
-                && opened.cc == cc.trim()
-            {
-                opened.cc = new_cc.trim().to_owned();
-            }
+            ui.set_cc(new_cc.into());
         }
         if new_bcc != bcc.as_str() {
-            ui.set_bcc(new_bcc.clone().into());
-            if let Some(opened) = self.opened_draft.borrow_mut().as_mut()
-                && opened.bcc == bcc.trim()
-            {
-                opened.bcc = new_bcc.trim().to_owned();
-            }
+            ui.set_bcc(new_bcc.into());
         }
         *self.added_copies.borrow_mut() = added;
     }
@@ -6968,5 +6961,165 @@ mod tests {
         let mut edited_files = reply.clone();
         edited_files.files.push(("doc.pdf".into(), 10));
         assert!(should_save_on_quit(&edited_files, Some(&reply)));
+    }
+
+    #[test]
+    fn automatic_copies_do_not_make_a_blank_message_a_draft() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        session.copies.borrow_mut().insert(
+            "me@example.test".into(),
+            flectar_mail_core::models::AutomaticCopies {
+                cc: vec![Address {
+                    name: None,
+                    email: "archive@example.test".into(),
+                }],
+                bcc: vec![Address {
+                    name: None,
+                    email: "bcc@example.test".into(),
+                }],
+            },
+        );
+        session.apply_copies("me@example.test");
+        assert!(!ui.get_cc().is_empty());
+        assert!(!ui.get_bcc().is_empty());
+        assert!(!session.should_save_on_quit(&ui, &ui.get_body()));
+
+        ui.set_to("reader@example.test".into());
+        assert!(session.should_save_on_quit(&ui, &ui.get_body()));
+    }
+
+    #[test]
+    fn reopened_draft_keeps_changes_without_a_baseline() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        composers.show_draft(
+            &app,
+            SaveDraftArgs {
+                draft_id: Some(9),
+                account_id: 1,
+                from: None,
+                to: Vec::new(),
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Draft".into(),
+                body_text: "Hello".into(),
+                body_html: None,
+                mode: "draft".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            },
+        );
+        let session = composers.holding_draft(9).unwrap();
+        assert!(session.opened_draft.borrow().is_none());
+        let ui = session.host().unwrap().ui();
+        assert!(session.should_save_on_quit(&ui, &ui.get_body()));
+    }
+
+    #[test]
+    fn start_below_quote_keeps_a_suggested_reply_and_skips_untouched() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.set_mode("reply".into());
+        ui.set_to("sender@example.test".into());
+        ui.set_subject("Re: Status".into());
+        session.set_quote(
+            &ui,
+            Some(ComposeQuote {
+                forward: false,
+                plain: "> Original text.".into(),
+                html: "<blockquote class=\"flectar-quote\">Original text.</blockquote>".into(),
+            }),
+        );
+        session.record_opened(&ui);
+        assert!(session.start_below_quote());
+        assert!(!session.should_save_on_quit(&ui, &ui.get_body()));
+
+        session.document.borrow_mut().load("Looks good!\n\n", 0, 0);
+        session.apply_document(&host);
+        assert!(session.should_save_on_quit(&ui, &ui.get_body()));
+    }
+
+    #[test]
+    fn popping_out_an_untouched_reply_keeps_its_baseline() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let ui = session.host().unwrap().ui();
+        ui.set_mode("reply".into());
+        ui.set_to("sender@example.test".into());
+        ui.set_subject("Re: Meeting".into());
+        session.record_opened(&ui);
+        assert!(!session.should_save_on_quit(&ui, &ui.get_body()));
+
+        session.pop_out();
+        assert!(session.opened_draft.borrow().is_some());
+        let window_ui = session.host().unwrap().ui();
+        assert!(!session.should_save_on_quit(&window_ui, &window_ui.get_body()));
+    }
+
+    #[test]
+    fn forward_as_attachment_skips_untouched_and_saves_after_edit() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let ui = session.host().unwrap().ui();
+        ui.set_mode("forward".into());
+        ui.set_subject("Fwd: Report".into());
+        session.record_opened(&ui);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("report.eml");
+        std::fs::write(&file_path, "From: a@example.test\r\n\r\nhi").unwrap();
+        let before = session.files.borrow().len();
+        session.attach(vec![NewAttachment {
+            path: file_path,
+            filename: Some("report.eml".into()),
+            import: None,
+        }]);
+        if let Some(opened) = session.opened_draft.borrow_mut().as_mut() {
+            opened.files.extend(
+                session.files.borrow()[before..]
+                    .iter()
+                    .map(|file| (file.filename.clone(), file.size)),
+            );
+        }
+        assert!(!session.should_save_on_quit(&ui, &ui.get_body()));
+
+        ui.set_to("friend@example.test".into());
+        assert!(session.should_save_on_quit(&ui, &ui.get_body()));
     }
 }
