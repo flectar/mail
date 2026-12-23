@@ -2513,3 +2513,51 @@ fn an_offscreen_message_holds_no_tiles_until_it_is_in_view_again() {
     assert!(!r.tiles.is_empty());
     assert_eq!(r.displayed_height(), height);
 }
+
+/// Rows below `from` that show the red content of `body_with_red`.
+fn red_rows_below(html: &str, from: usize) -> usize {
+    let mut prepared = prepare_email_html(html).unwrap();
+    let pixels = render_prepared_cpu(&mut prepared, 520, 900, 1.0)
+        .unwrap()
+        .picture();
+    let width = pixels.width() as usize;
+    pixels
+        .as_slice()
+        .chunks(width)
+        .skip(from)
+        .filter(|row| row.iter().any(|p| p.r > 200 && p.g < 50 && p.b < 50))
+        .count()
+}
+
+/// A document whose html and body are one viewport tall and whose body sets
+/// `overflow`, with red content three viewports tall in it.
+fn body_with_red(root_style: &str, body_style: &str) -> String {
+    format!(
+        r#"<html style="{root_style}"><head><style>html, body {{ height: 100% !important; margin: 0 }}</style></head><body style="{body_style}"><div style="height:2700px;background:#ff0000">x</div></body></html>"#
+    )
+}
+
+#[test]
+fn issue_1490_body_overflow_goes_to_the_viewport() {
+    // As in the newsletter: the body's `overflow` applies to the viewport,
+    // so the body clips nothing and the whole message is painted.
+    let painted = red_rows_below(&body_with_red("", "overflow-x:hidden"), 1000);
+    assert!(painted >= 1600, "only {painted} red rows below the first screen");
+    let painted = red_rows_below(&body_with_red("", "overflow:hidden"), 1000);
+    assert!(painted >= 1600, "only {painted} red rows below the first screen");
+}
+
+#[test]
+fn issue_1490_body_keeps_its_overflow_when_the_root_has_one() {
+    // The root's own `overflow` goes to the viewport, and the body clips to
+    // its one viewport of height.
+    assert_eq!(
+        red_rows_below(&body_with_red("overflow:hidden", "overflow:hidden"), 1000),
+        0
+    );
+    // So does a body with paint containment, whose overflow stays its own.
+    assert_eq!(
+        red_rows_below(&body_with_red("", "overflow:hidden;contain:paint"), 1000),
+        0
+    );
+}

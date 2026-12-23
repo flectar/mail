@@ -331,15 +331,15 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .and_then(|el| el.text_input_data())
             .is_some();
         // The root element's overflow is propagated to the viewport (which is clipped by the
-        // window/surface bounds), so the root element must not clip its own overflow.
+        // window/surface bounds), so the root element must not clip its own overflow. An HTML
+        // document's body passes its overflow on the same way when the root's is `visible`,
+        // and then keeps only the clips that aren't overflow's.
         let is_root_element = self.root_element_id == Some(node_id);
-        let should_clip = !is_root_element
-            && (is_image
-                || is_sub_doc
-                || is_text_input
-                || contain_paint
-                || !matches!(overflow_x, Overflow::Visible)
+        let overflow_clips = !node.overflow_applies_to_viewport()
+            && (!matches!(overflow_x, Overflow::Visible)
                 || !matches!(overflow_y, Overflow::Visible));
+        let should_clip = !is_root_element
+            && (is_image || is_sub_doc || is_text_input || contain_paint || overflow_clips);
 
         // Apply padding/border offset to inline root
         let taffy::Layout {
