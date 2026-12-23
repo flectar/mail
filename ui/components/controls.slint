@@ -9,6 +9,8 @@ import { CheckBoxFace, FieldFace, FocusRing, IconButtonFace, Icons, RadioButtonF
 export component TextEdit inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder-text;
+    // What screen readers call the field, or else its placeholder.
+    in property <string> input-label;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
     // A document reader rather than a form field: no field border or shadow,

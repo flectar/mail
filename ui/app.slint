@@ -157,7 +157,7 @@ export { FileDay, FileWords } from "file-words.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
 import { OnboardingView } from "views/onboarding-view.slint";
-import { Icons } from "look.slint";
+import { DialogSurface, FormTitle, Icons } from "look.slint";
 
 // Rust view-models call this global for the date vocabulary and status text
 // that must be materialized before it enters a Slint model. Keeping the
@@ -3415,7 +3415,6 @@ export component AppWindow inherits Window {
             border-subtle: root.border-subtle;
             control-bg: root.control-bg;
             muted-text: root.muted-text;
-            surface: root.surface;
             title-color: root.title-color;
             calendar_editor_open <=> root.calendar_editor_open;
             calendar_event_editing: root.calendar_event_editing;
@@ -3888,12 +3887,9 @@ export component AppWindow inherits Window {
         item-kind: root.folder-dialog-item-kind;
         name <=> root.folder-dialog-name;
         parent-name: root.folder-dialog-parent-name;
-        has-descendants: root.folder-dialog-has-descendants;
         account-name: root.folder-dialog-account-name;
         offers-device: root.folder-dialog-offers-device;
         on-device <=> root.folder-dialog-on-device;
-        device-only: root.folder-dialog-device-only;
-        surface-color: root.surface;
         ui-border-color: root.border;
         title-color: root.title-color;
         muted-color: root.muted-text;
@@ -3921,14 +3917,6 @@ export component AppWindow inherits Window {
                 root.create-folder(root.folder-dialog-account-id, root.folder-dialog-parent-id, name);
             } else {
                 root.rename-folder(root.folder-dialog-folder-id, name);
-            }
-        }
-        confirm-delete => {
-            root.folder-dialog-open = false;
-            if (root.folder-dialog-item-kind == "label") {
-                root.delete_mail_label(root.folder-dialog-folder-id);
-            } else {
-                root.delete-folder(root.folder-dialog-folder-id);
             }
         }
     }
@@ -4017,7 +4005,6 @@ export component AppWindow inherits Window {
         width: root.content-width;
         height: root.content-height;
         compact: root.compact-layout;
-        surface: root.surface;
         panel-border-color: root.border-subtle;
         title-color: root.title-color;
         body-text: root.body-text;
@@ -4054,7 +4041,7 @@ export component AppWindow inherits Window {
         background: root.page-bg;
         z: 30000;
 
-        startup-card := Rectangle {
+        startup-card := DialogSurface {
             width: 460px.min(parent.width - 32px);
             height: 330px.max(startup-content.preferred-height).min(parent.height - 32px);
             private property <bool> cramped: parent.height < 420px;
@@ -4078,23 +4065,19 @@ export component AppWindow inherits Window {
                 || (root.startup_damaged && root.startup_start_over == "" && root.startup_repair == "unreadable"));
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: LayoutMetrics.corner-base * 1.2;
-            border-width: 1px;
-            border-color: root.border;
-            background: root.surface;
+            edge: root.border;
+            flat: true;
             accessible-role: groupbox;
             accessible-label: @tr("Mailbox startup failed");
 
             startup-content := VerticalLayout {
                 padding: parent.cramped ? 12px : 24px;
                 spacing: parent.cramped ? 8px : 12px;
-                Text {
+                FormTitle {
                     text: startup-card.starting-over ? @tr("Starting over")
                         : startup-card.repairing ? @tr("Repairing the mail database")
                         : @tr("Flectar Mail could not open local storage");
                     color: root.title-color;
-                    font-size: TypeScale.heading;
-                    font-weight: 700;
                     wrap: word-wrap;
                 }
                 Text {

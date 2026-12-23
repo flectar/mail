@@ -6,7 +6,7 @@ import { Badge } from "components/badge.slint";
 import { Button } from "components/button.slint";
 import { IconButton, Switch } from "components/controls.slint";
 import { PopupMenu } from "components/popup-menu.slint";
-import { Icons } from "look.slint";
+import { DialogSurface, FormTitle, Icons } from "look.slint";
 
 // One address book of a JMAP account's contacts (#909).
 export struct AddressBookRow {
@@ -78,8 +78,8 @@ export component AddressBooksDialog inherits Rectangle {
     // Up to the content's height; taller content scrolls.
     out property <length> content-height: content.preferred-height;
 
-    // A step names a book or confirms its deletion in a dialog of its own,
-    // and the keyboard comes back from it, for Escape.
+    // A step names a book in a dialog of its own or asks before one is
+    // deleted, and the keyboard comes back from it, for Escape.
     private property <bool> step-open: AddressBooksUi.step != "";
     changed step-open => {
         if !self.step-open {
@@ -94,17 +94,11 @@ export component AddressBooksDialog inherits Rectangle {
         AddressBooksUi.step = step;
     }
 
-    face := Rectangle {
-        // Hidden, not removed, while a step is open, as the Move dialog's
-        // list is: Cancel comes back to the list as it was.
-        visible: !root.step-open;
-        background: AppTheme.surface;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border-subtle;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+    face := DialogSurface {
+        // Hidden, not removed, while one is named, as the Move dialog's list
+        // is: Cancel comes back to the list as it was.
+        visible: !root.step-open || AddressBooksUi.step == "delete";
+        edge: AppTheme.border-subtle;
         clip: true;
 
         // Takes the keyboard when it opens, so Escape closes it.
@@ -131,11 +125,9 @@ export component AddressBooksDialog inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         spacing: 1px;
-                        Text {
+                        FormTitle {
                             text: @tr("Address books");
                             color: AppTheme.title;
-                            font-size: TypeScale.heading;
-                            font-weight: 700;
                             overflow: elide;
                         }
                         Text {

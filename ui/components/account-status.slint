@@ -49,13 +49,12 @@ export component AccountStatusPanel inherits PopoverSurface {
     private property <string> last-checked: AccountStatusText.last-checked(root.status.checked_day, root.status.checked_at);
     private property <string> checks-again: AccountStatusText.checks-again(root.status.resume_day, root.status.resume_at);
 
-    border-radius: LayoutMetrics.container-radius;
-    border-width: 1px;
-    border-color: AppTheme.border;
-    background: AppTheme.surface-raised;
-    drop-shadow-blur: 18px;
-    drop-shadow-offset-y: 5px;
-    drop-shadow-color: #0000002e;
+    ground: AppTheme.surface-raised;
+    edge: AppTheme.border;
+    corner: LayoutMetrics.container-radius;
+    shadow-blur: 18px;
+    shadow-y: 5px;
+    shadow: #0000002e;
     accessible-role: groupbox;
     accessible-label: AccountStatusText.problem(root.status.problem);
 

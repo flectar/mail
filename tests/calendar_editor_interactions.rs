@@ -80,7 +80,6 @@ slint::slint! {
             border-subtle: AppTheme.border-subtle;
             control-bg: AppTheme.control-bg;
             muted-text: AppTheme.muted;
-            surface: AppTheme.surface;
             title-color: AppTheme.heading;
             calendar_editor_open <=> root.open;
             calendar_event_editing: root.editing;

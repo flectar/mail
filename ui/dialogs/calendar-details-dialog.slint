@@ -1,7 +1,7 @@
 import { VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { Button } from "../components/button.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
@@ -9,7 +9,8 @@ import { ReminderRow } from "../components/reminder-row.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { TextLinks } from "../text-links.slint";
 import { MessageEvent } from "../message-event.slint";
-import { FocusRing, Icons } from "../look.slint";
+import { DialogSurface, FocusRing, FormTitle, Icons } from "../look.slint";
+import { ThreeAnswers } from "../look-parts.slint";
 
 component DetailField inherits Rectangle {
     in property <string> label;
@@ -37,12 +38,11 @@ component DetailField inherits Rectangle {
         x: 0px;
         y: field-label.y + field-label.height + 3px;
         width: parent.width;
-        height: max(root.multiline ? 57px : 29px, self.preferred-height);
+        height: max(root.multiline ? 57px : 29px, self.preferred-height + 10px);
         text: root.value;
         color: root.value-color;
         font-size: TypeScale.secondary;
-        overflow: root.multiline ? clip : elide;
-        wrap: root.multiline ? word-wrap : no-wrap;
+        wrap: word-wrap;
         vertical-alignment: top;
     }
 }
@@ -412,7 +412,6 @@ export component CalendarDetailsDialog inherits Rectangle {
     in property <color> border;
     in property <color> border-subtle;
     in property <color> muted-text;
-    in property <color> surface;
     in property <color> title-color;
     callback open-link(string);
     callback edit-event;
@@ -441,17 +440,18 @@ export component CalendarDetailsDialog inherits Rectangle {
         clicked => { root.open = false; }
     }
 
-    panel := Rectangle {
+    panel := DialogSurface {
         accessible-role: groupbox;
         accessible-label: root.kind == "calendar" ? @tr("Calendar details") : @tr("Event details");
         x: root.compact ? 0px : (parent.width - 520px) / 2;
         y: root.compact ? 0px : max(24px, (parent.height - 640px) / 2);
         width: root.compact ? parent.width : 520px;
         height: root.compact ? parent.height : min(640px, parent.height - 48px);
-        border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.4;
-        border-width: root.compact ? 0px : 1px;
-        border-color: root.border;
-        background: root.surface;
+        fills-window: root.compact;
+        foot: details-answers.foot;
+        edge: root.border;
+        corner: LayoutMetrics.corner-base * 1.4;
+        flat: true;
         clip: true;
 
         // Consume clicks so the backdrop never closes a dialog interaction.
@@ -477,15 +477,15 @@ export component CalendarDetailsDialog inherits Rectangle {
                 image-fit: contain;
                 accessible-role: none;
             }
-            details-title := Text {
+            details-title := FormTitle {
                 x: 74px;
                 y: 19px;
                 width: parent.width - 128px;
-                height: max(30px, self.preferred-height);
+                height: max(30px, min(self.preferred-height, panel.height / 3));
                 text: root.title;
                 color: root.title-color;
-                font-size: TypeScale.title-small;
-                font-weight: 700;
+                size: TypeScale.title-small;
+                wrap: word-wrap;
                 overflow: elide;
                 vertical-alignment: center;
             }
@@ -573,47 +573,44 @@ export component CalendarDetailsDialog inherits Rectangle {
             }
         }
 
-        Rectangle { x: 0px; y: parent.height - 64px; width: parent.width; height: 1px; background: root.border-subtle; }
-        Button {
-            visible: root.kind == "event" && root.deletable;
+        // Above the buttons. A card that draws a line there itself needs none.
+        Rectangle {
+            x: 0px;
+            y: details-answers.y - details-answers.below;
+            width: parent.width;
+            height: 1px;
+            background: DialogMetrics.form-foot > 0px ? transparent : root.border-subtle;
+        }
+        details-answers := ThreeAnswers {
             x: 24px;
-            // Centered in the 64px band under the divider.
-            y: parent.height - 32px - self.height / 2;
-            width: max(90px, self.content-width);
-            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-            text: @tr("Delete");
-            destructive: true;
-            clicked => { root.delete-event(); }
-        }
-        Button {
-            visible: root.kind == "event" && root.removable;
-            x: 24px;
-            // Centered in the 64px band under the divider.
-            y: parent.height - 32px - self.height / 2;
-            width: max(90px, self.content-width);
-            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-            text: @tr("Remove from calendar");
-            clicked => { root.remove-event(); }
-        }
-        Button {
-            visible: root.kind == "event" && root.editable;
-            x: details-close.x - self.width - 8px;
-            // Centered in the 64px band under the divider.
-            y: parent.height - 32px - self.height / 2;
-            width: max(82px, self.content-width);
-            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-            text: @tr("Edit");
-            primary: true;
-            clicked => { root.edit-event(); }
-        }
-        details-close := Button {
-            x: parent.width - self.width - 24px;
-            // Centered in the 64px band under the divider.
-            y: parent.height - 32px - self.height / 2;
-            width: max(82px, self.content-width);
-            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-            text: @tr("Close");
-            clicked => { root.open = false; }
+            y: parent.height - self.height - self.below;
+            width: parent.width - 48px;
+            height: self.preferred-height;
+            // Centered in the 64 px band under the line, which the details end
+            // 6 px above.
+            above: self.below + 6px;
+            below: (64px - self.button-height) / 2;
+            button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            other-starts: true;
+            confirm-leads: true;
+            confirm-label: root.kind == "event" && root.editable ? @tr("Edit") : "";
+            confirm-room: 82px;
+            other-label: root.kind != "event" ? "" : root.deletable ? @tr("Delete") : root.removable ? @tr("Remove from calendar") : "";
+            other-room: 90px;
+            other-destroys: root.deletable;
+            cancel-label: @tr("Close");
+            cancel-room: 82px;
+            answered(answer) => {
+                if answer == 2 {
+                    root.edit-event();
+                } else if answer == 0 {
+                    root.open = false;
+                } else if root.deletable {
+                    root.delete-event();
+                } else {
+                    root.remove-event();
+                }
+            }
         }
     }
 }

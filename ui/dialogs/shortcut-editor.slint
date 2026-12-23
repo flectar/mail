@@ -1,5 +1,5 @@
 import { ScrollView } from "../scroll-view.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { IconButton } from "../components/controls.slint";
@@ -7,7 +7,8 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { Kbd, KbdGroup, KbdShortcut, KeyboardKeys } from "../components/kbd.slint";
 import { Shortcut, ShortcutCheck, Shortcuts } from "../shortcuts.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { FocusRing, Icons } from "../look.slint";
+import { DialogSurface, FocusRing, FormTitle, Icons } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 // One of the action's keys, with a button that takes it away.
 component KeyRow inherits HorizontalLayout {
@@ -206,15 +207,12 @@ export component ShortcutEditor inherits Rectangle {
     }
 
     // The face draws the dialog, and the root stays a plain box.
-    Rectangle {
-        background: AppTheme.surface;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border-subtle;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+    DialogSurface {
+        edge: AppTheme.border-subtle;
         clip: true;
+        // It scrolls with the buttons.
+        foot: root.compact || root.mode == "taken" ? 0px
+            : max(0px, DialogMetrics.form-foot + self.height - content.preferred-height - scroll.content-y);
 
         // Escape closes the dialog, or answers No to the question.
         FocusScope {
@@ -249,11 +247,9 @@ export component ShortcutEditor inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             spacing: 1px;
-                            Text {
+                            FormTitle {
                                 text: root.title;
                                 color: AppTheme.title;
-                                font-size: TypeScale.heading;
-                                font-weight: 700;
                                 wrap: word-wrap;
                             }
                             Text {
@@ -358,7 +354,7 @@ export component ShortcutEditor inherits Rectangle {
                             around-height: recorder.height;
                         }
                         add-hit := TouchArea {
-                            mouse-cursor: root.mode == "recording" || root.full ? default : pointer;
+                            mouse-cursor: root.mode == "recording" || root.full ? default : ControlMetrics.press-cursor;
                             clicked => {
                                 recorder.pointer-activated();
                                 if root.mode != "recording" && !root.full { root.start(); }
@@ -514,21 +510,19 @@ export component ShortcutEditor inherits Rectangle {
                     }
 
                     // Phones stack the buttons at full width, Done on top.
-                    if root.mode != "taken" && !root.compact : HorizontalLayout {
-                        spacing: 8px;
+                    if root.mode != "taken" && !root.compact : FormAnswers {
+                        above: 14px;
+                        below: 20px;
+                        has-others: root.changed;
+                        confirm-label: @tr("Done");
+                        confirmed => { root.close(self.by-pointer); }
+
                         if root.changed : Button {
+                            dialog-answer: true;
                             horizontal-stretch: 0;
                             min-width: max(64px, self.content-width);
                             text: @tr("Reset to default");
                             clicked => { root.reset(!self.focus-visible); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            horizontal-stretch: 0;
-                            min-width: max(64px, self.content-width);
-                            primary: true;
-                            text: @tr("Done");
-                            clicked => { root.close(!self.focus-visible); }
                         }
                     }
                     if root.mode != "taken" && root.compact : VerticalLayout {

@@ -1,13 +1,14 @@
 import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { ThreeAnswers } from "../look-parts.slint";
 
 export struct ImportFindingRow {
     code: string,
@@ -410,6 +411,56 @@ export component ImportDialog inherits Rectangle {
     // The scrim does not dismiss: an in-progress choice ends explicitly.
     TouchArea { }
 
+    // The buttons of each step: the one that leaves the dialog, another way or
+    // the way back, and the way on. Reading can be abandoned; its result is
+    // then ignored. Writing goes on with the dialog hidden, and mail stops
+    // after the messages being stored.
+    private property <string> leave-label: root.stage == "importing" ? @tr("Continue in background")
+        : root.stage == "done" ? @tr("Close") : @tr("Cancel");
+    private property <string> other-label: root.stage == "choose" ? (AccountImport.folder-supported ? @tr("Choose folder…") : "")
+        : root.stage == "importing" ? (AccountImport.mail-progress < 0 ? "" : AccountImport.stopping ? @tr("Stopping…") : @tr("Stop"))
+        : root.goes-back ? @tr("Back") : "";
+    private property <bool> goes-back: root.stage == "review" || root.stage == "mail" || root.stage == "error";
+    private property <bool> can-other: root.stage != "importing" || !AccountImport.stopping;
+    // With no folder chosen, the accounts chosen before are imported alone.
+    private property <string> next-label: root.stage == "choose" ? @tr("Choose file…")
+        : root.stage == "review" && AccountImport.has-mail ? @tr("Next")
+        : root.stage == "review" || (root.stage == "mail" && AccountImport.mail-selected-count == 0 && AccountImport.selected-count > 0)
+            ? @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count)
+        : root.stage == "mail" ? @tr("Import")
+        : root.stage == "done" && AccountImport.imported > 0 ? @tr("Open accounts")
+        : root.stage == "done" && AccountImport.mail-results && AccountImport.mail-imported + AccountImport.mail-already-present > 0 ? @tr("Show mail")
+        : "";
+    private property <bool> can-next: root.stage == "review" ? AccountImport.has-mail || AccountImport.selected-count > 0
+        : root.stage != "mail" || AccountImport.mail-selected-count > 0 || AccountImport.selected-count > 0;
+
+    // 0 leaves, 1 is the other way and 2 goes on.
+    function answer(answer: int) {
+        if answer == 0 {
+            root.close();
+        } else if answer == 1 {
+            if root.stage == "choose" {
+                AccountImport.choose-folder();
+            } else if root.stage == "importing" {
+                AccountImport.stop();
+            } else {
+                AccountImport.back();
+            }
+        } else if root.stage == "choose" {
+            AccountImport.choose-file();
+        } else if root.stage == "review" && AccountImport.has-mail {
+            AccountImport.next();
+        } else if root.stage != "done" {
+            AccountImport.confirm();
+        } else if AccountImport.imported > 0 {
+            root.open-accounts();
+            AccountImport.close();
+        } else {
+            root.show-mail();
+            AccountImport.show-mail();
+        }
+    }
+
     // An import that is writing goes on in the background instead.
     function close() {
         if AccountImport.stage == "importing" {
@@ -453,25 +504,20 @@ export component ImportDialog inherits Rectangle {
             reject
         }
 
-        card := Rectangle {
+        card := DialogSurface {
             width: root.compact ? parent.width : min(600px, parent.width - 32px);
             height: root.compact ? parent.height : min(640px, parent.height - 48px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
-            border-width: root.compact ? 0px : 1px;
-            border-color: AppTheme.border;
-            background: AppTheme.surface;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: #00000055;
+            fills-window: root.compact;
+            foot: root.compact ? 0px : DialogMetrics.form-foot;
 
             VerticalLayout {
                 padding: 22px;
                 padding-top: root.compact ? 28px : 22px;
                 spacing: 14px;
 
-                Text {
+                FormTitle {
                     text: AccountImport.stage == "review" ? @tr("Choose accounts to import")
                         : AccountImport.stage == "mail" ? @tr("Choose mail to import")
                         : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
@@ -479,8 +525,6 @@ export component ImportDialog inherits Rectangle {
                         : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
                         : @tr("Import accounts and mail");
                     color: AppTheme.title;
-                    font-size: TypeScale.heading;
-                    font-weight: 700;
                     wrap: word-wrap;
                     accessible-role: text;
                 }
@@ -662,7 +706,7 @@ export component ImportDialog inherits Rectangle {
                                 border-radius: LayoutMetrics.corner-radius;
                                 border-width: 1px;
                                 border-color: account.selected ? AppTheme.accent : AppTheme.border-subtle;
-                                background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.surface;
+                                background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.dialog-bg;
                                 HorizontalLayout {
                                     padding: 10px;
                                     spacing: 8px;
@@ -825,30 +869,58 @@ export component ImportDialog inherits Rectangle {
                     }
                 }
 
-                // Buttons are never narrower than their labels and share the rest
-                // of the row. Phones give the primary action its own row.
-                if !root.compact : HorizontalLayout {
-                    spacing: 8px;
-                    vertical-stretch: 0;
-                    SecondaryActions {
-                        horizontal-stretch: 2;
-                        close => { root.close(); }
-                    }
-                    PrimaryAction {
-                        horizontal-stretch: 1;
-                        open-accounts => { root.open-accounts(); }
-                        show-mail => { root.show-mail(); }
-                    }
+                // Buttons are never narrower than their labels. Phones give the
+                // way on its own row.
+                if !root.compact : ThreeAnswers {
+                    above: 14px;
+                    below: 22px;
+                    fills: true;
+                    other-starts: root.stage == "importing";
+                    other-goes-back: root.goes-back;
+                    cancel-label: root.leave-label;
+                    other-label: root.other-label;
+                    can-other: root.can-other;
+                    confirm-label: root.next-label;
+                    can-confirm: root.can-next;
+                    has-icons: root.stage == "choose";
+                    confirm-icon: Icons.file;
+                    other-icon: Icons.file-directory;
+                    answered(answer) => { root.answer(answer); }
                 }
                 if root.compact : VerticalLayout {
                     spacing: 8px;
                     vertical-stretch: 0;
-                    PrimaryAction {
-                        open-accounts => { root.open-accounts(); }
-                        show-mail => { root.show-mail(); }
+                    HorizontalLayout {
+                        if root.next-label != "" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.next-label;
+                            icon: Icons.file;
+                            has-icon: root.stage == "choose";
+                            primary: true;
+                            enabled: root.can-next;
+                            clicked => { root.answer(2); }
+                        }
                     }
-                    SecondaryActions {
-                        close => { root.close(); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.stage != "importing" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.leave-label;
+                            clicked => { root.answer(0); }
+                        }
+                        if root.other-label != "" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.other-label;
+                            icon: Icons.file-directory;
+                            has-icon: root.stage == "choose";
+                            enabled: root.can-other;
+                            clicked => { root.answer(1); }
+                        }
+                        if root.stage == "importing" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.leave-label;
+                            clicked => { root.answer(0); }
+                        }
                     }
                 }
             }

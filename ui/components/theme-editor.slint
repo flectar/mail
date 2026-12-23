@@ -19,6 +19,7 @@ component ThemePresetCard inherits FocusVisibleScope {
     min-width: 112px;
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.name;
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -93,6 +94,7 @@ component ThemeModeCard inherits FocusVisibleScope {
     min-width: 92px;
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.name;
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -138,6 +140,7 @@ component ThemeColorChip inherits FocusVisibleScope {
     min-width: 104px;
     focus-on-click: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.name + " " + ThemeUtilities.color-to-hex(root.value);
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }

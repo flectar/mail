@@ -7,7 +7,8 @@ import { Button } from "button.slint";
 import { IconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { RuntimeColorPicker } from "theme-editor.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 // The colors offered for profiles and accounts.
 export global ProfilePalette {
@@ -37,6 +38,7 @@ export component ProfileColorChoice inherits FocusVisibleScope {
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.label;
     accessible-checked: root.selected;
     accessible-action-default => { root.chosen(); }
@@ -71,6 +73,7 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: radio-button;
+    accessible-checkable: true;
     accessible-label: root.detail == "" ? root.title : root.title + ", " + root.detail;
     accessible-checked: root.checked;
     accessible-action-default => { root.clicked(); }
@@ -205,6 +208,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: checkbox;
+    accessible-checkable: true;
     accessible-label: root.member.name;
     accessible-description: root.detail;
     accessible-checked: root.member.checked;
@@ -286,7 +290,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
 
 // Where an account's mail-list color comes from: one of the profiles, or
 // the account's own color when it has no profile. Choices apply at once.
-export component AccountProfilePicker inherits Rectangle {
+export component AccountProfilePicker inherits DialogSurface {
     in property <bool> compact;
     in property <[MailProfileRow]> profiles;
     in property <AccountRow> account;
@@ -314,14 +318,11 @@ export component AccountProfilePicker inherits Rectangle {
         root.custom-open = true;
     }
 
-    background: AppTheme.surface;
-    border-radius: LayoutMetrics.corner-base * 1.2;
-    border-width: 1px;
-    border-color: AppTheme.border-subtle;
-    drop-shadow-blur: 24px;
-    drop-shadow-offset-y: 8px;
-    drop-shadow-color: #00000055;
+    edge: AppTheme.border-subtle;
     clip: true;
+    // It scrolls with the button.
+    foot: max(0px, profile-answers.foot
+        + root.height - picker-content.preferred-height - picker-scroll.content-y);
 
     // Up to the content's height; taller content scrolls.
     out property <length> content-height: picker-content.preferred-height;
@@ -363,11 +364,9 @@ export component AccountProfilePicker inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         spacing: 1px;
-                        Text {
+                        FormTitle {
                             text: @tr("Choose profile");
                             color: AppTheme.title;
-                            font-size: TypeScale.heading;
-                            font-weight: 700;
                             overflow: elide;
                         }
                         Text {
@@ -499,16 +498,14 @@ export component AccountProfilePicker inherits Rectangle {
                     }
                 }
 
-                HorizontalLayout {
-                    alignment: end;
-                    padding-top: 4px;
-                    Button {
-                        width: max(96px, self.content-width);
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                        text: @tr("Done");
-                        primary: true;
-                        clicked => { root.close(); }
-                    }
+                profile-answers := FormAnswers {
+                    above: 12px;
+                    lead: 4px;
+                    below: 18px;
+                    button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                    confirm-label: @tr("Done");
+                    confirm-room: 96px;
+                    confirmed => { root.close(); }
                 }
             }
         }

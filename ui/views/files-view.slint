@@ -19,7 +19,8 @@ import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
-import { Icons, PressSurface } from "../look.slint";
+import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
 
 export struct FileRow {
@@ -850,15 +851,18 @@ export component FilesView inherits Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.scrim;
         TouchArea { }
-        Rectangle {
+        DialogSurface {
             x: (parent.width - self.width) / 2; y: max(16px, (parent.height - self.height) / 2);
             width: min(440px, parent.width - 24px); height: min(dialog-layout.preferred-height, parent.height - 32px);
-            background: AppTheme.surface; border-radius: LayoutMetrics.corner-base * 1.2; border-width: 1px; border-color: AppTheme.border;
-            ScrollView {
+            // It scrolls with the buttons.
+            foot: max(0px, file-answers.foot + self.height - dialog-layout.preferred-height - dialog-scroll.content-y);
+            flat: true;
+            dialog-scroll := ScrollView {
             content-width: self.width;
             dialog-layout := VerticalBox {
+                width: dialog-scroll.width;
                 padding: 24px; spacing: 12px;
-                Text { text: FilesUi.dialog == "delete" ? @tr("Delete permanently?") : FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file"); color: AppTheme.heading; font-size: TypeScale.title; font-weight: 700; }
+                FormTitle { text: FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file"); color: AppTheme.heading; size: TypeScale.title; }
                 if FilesUi.dialog == "filter" : VerticalBox {
                     padding:0px;spacing:8px;
                     Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Kind");model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
@@ -936,22 +940,31 @@ export component FilesView inherits Rectangle {
                         Text {text:@tr("Subscription changes are unavailable on this server version.");wrap:word-wrap;color:AppTheme.secondary;}
                     }
                 }
-                HorizontalBox {
-                    padding: 0px;
-                    Button { text: @tr("Cancel"); clicked => { FilesUi.dialog = ""; } }
-                    if FilesUi.dialog != "manage" : Button { text: FilesUi.dialog == "delete" ? @tr("Delete permanently") : @tr("Save"); primary: FilesUi.dialog != "delete"; destructive: FilesUi.dialog == "delete"; enabled: !FilesUi.busy && (FilesUi.dialog == "delete" || FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || root.value != ""); clicked => { if FilesUi.dialog == "metadata" && !FilesUi.webdav {
-                        FilesUi.command("metadata", root.created + "|" + root.modified + "|" + root.accessed, (root.executable ? "x" : "") + (root.subscribed ? "s" : ""));
-                    } else if FilesUi.dialog=="filter" {
-                        FilesUi.command("filter","","");
-                    } else if FilesUi.dialog=="lock" {
-                        FilesUi.command("lock","300",(root.shared-lock?"s":"")+(root.recursive-lock?"r":""));
-                    } else if FilesUi.dialog=="metadata" && FilesUi.webdav {
-                        FilesUi.command("metadata",root.value,root.property-namespace+"|"+root.property-name);
-                    } else if FilesUi.dialog == "copy" && !FilesUi.webdav {
-                        FilesUi.command("copy-space", root.value, "" + root.copy-space + "|" + root.destination);
-                    } else {
-                        FilesUi.command(FilesUi.dialog, root.value, FilesUi.dialog == "share" ? (root.allow-write ? "w" : "") + (root.allow-add ? "a" : "") + (root.allow-rename ? "r" : "") + (root.allow-delete ? "d" : "") + (root.allow-share ? "s" : "") + (root.allow-properties ? "p" : "") : root.destination);
-                    } FilesUi.dialog = ""; } }
+                file-answers := FormAnswers {
+                    above: 12px;
+                    below: 24px;
+                    fills: true;
+                    even: true;
+                    cancel-label: @tr("Cancel");
+                    confirm-label: FilesUi.dialog == "manage" ? "" : @tr("Save");
+                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || root.value != "");
+                    cancelled => { FilesUi.dialog = ""; }
+                    confirmed => {
+                        if FilesUi.dialog == "metadata" && !FilesUi.webdav {
+                            FilesUi.command("metadata", root.created + "|" + root.modified + "|" + root.accessed, (root.executable ? "x" : "") + (root.subscribed ? "s" : ""));
+                        } else if FilesUi.dialog=="filter" {
+                            FilesUi.command("filter","","");
+                        } else if FilesUi.dialog=="lock" {
+                            FilesUi.command("lock","300",(root.shared-lock?"s":"")+(root.recursive-lock?"r":""));
+                        } else if FilesUi.dialog=="metadata" && FilesUi.webdav {
+                            FilesUi.command("metadata",root.value,root.property-namespace+"|"+root.property-name);
+                        } else if FilesUi.dialog == "copy" && !FilesUi.webdav {
+                            FilesUi.command("copy-space", root.value, "" + root.copy-space + "|" + root.destination);
+                        } else {
+                            FilesUi.command(FilesUi.dialog, root.value, FilesUi.dialog == "share" ? (root.allow-write ? "w" : "") + (root.allow-add ? "a" : "") + (root.allow-rename ? "r" : "") + (root.allow-delete ? "d" : "") + (root.allow-share ? "s" : "") + (root.allow-properties ? "p" : "") : root.destination);
+                        }
+                        FilesUi.dialog = "";
+                    }
                 }
             }
             }
@@ -961,20 +974,21 @@ export component FilesView inherits Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.scrim; z: 100;
         TouchArea {}
-        Rectangle {
+        DialogSurface {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: min(480px, parent.width - 24px); height: min(300px + root.account-model.length * 42px + (root.connection-attempted ? 48px : 0px), parent.height - 24px);
-            background: AppTheme.surface; border-radius: LayoutMetrics.corner-base * 1.2; border-width: 1px; border-color: AppTheme.border;
+            width: min(480px, parent.width - 24px); height: min(storage-column.preferred-height, parent.height - 24px);
+            foot: storage-answers.foot;
+            flat: true;
             FocusScope {
                 init => { self.focus(); }
                 key-pressed(event) => {
                     if event.text == Key.Escape { root.setup = false; files-focus.focus(); return accept; }
                     reject
                 }
-            VerticalBox {
+            storage-column := VerticalBox {
                 padding: 16px; spacing: 12px;
-                HorizontalBox { height: 40px; vertical-stretch: 0;
-                    Text { text: @tr("Connect storage"); color: AppTheme.heading; font-size: TypeScale.title; horizontal-stretch: 1; }
+                HorizontalBox { height: 40px; vertical-stretch: 0; padding: 0px;
+                    FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
                 }
                 ScrollView { vertical-stretch: 1; min-height: 0px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
@@ -994,7 +1008,15 @@ export component FilesView inherits Rectangle {
                 }
             }
                 }
-                Text { visible: root.connection-attempted; height: root.connection-attempted ? self.preferred-height : 0px; text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; }
+                if root.connection-attempted && FilesUi.status != "" : Text { text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; }
+                storage-answers := FormAnswers {
+                    above: 12px;
+                    below: 16px;
+                    fills: true;
+                    confirm-label: @tr("Connect");
+                    can-confirm: FilesUi.account > 0 && !FilesUi.busy;
+                    confirmed => { root.connection-attempted = true; FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap"); }
+                }
             }
         }
     }

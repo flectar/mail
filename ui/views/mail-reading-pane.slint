@@ -40,7 +40,8 @@ import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
 import { MessageSource } from "../message-source.slint";
-import { Icons, PopoverSurface } from "../look.slint";
+import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 component ReaderControl inherits ToolbarIconButton {
     tooltip-above: true;
@@ -3614,7 +3615,9 @@ export component MailReadingPane inherits FocusScope {
                         clicked => { root.label-editor-open = false; }
                     }
 
-                    Rectangle {
+                    label-card := DialogSurface {
+                        property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
+
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                         width: min(360px, parent.width - 32px);
@@ -3627,7 +3630,7 @@ export component MailReadingPane inherits FocusScope {
                         VerticalBox {
                             padding: 20px;
                             spacing: 12px;
-                            Text {
+                            FormTitle {
                                 text: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
                                 color: root.title-color;
                             }
@@ -3655,14 +3658,27 @@ export component MailReadingPane inherits FocusScope {
                                 }
                                 HorizontalLayout {
                                     alignment: start;
-                                    LabelColorSwatch { swatch-color: #4a86e8; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Blue"); chosen => { root.new-label-color = self.swatch-color; } }
-                                    LabelColorSwatch { swatch-color: #a479e2; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Purple"); chosen => { root.new-label-color = self.swatch-color; } }
-                                    LabelColorSwatch { swatch-color: #f691b3; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Pink"); chosen => { root.new-label-color = self.swatch-color; } }
-                                    LabelColorSwatch { swatch-color: #fb4c2f; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Red"); chosen => { root.new-label-color = self.swatch-color; } }
-                                    LabelColorSwatch { swatch-color: #ffad46; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Amber"); chosen => { root.new-label-color = self.swatch-color; } }
-                                    LabelColorSwatch { swatch-color: #16a765; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Green"); chosen => { root.new-label-color = self.swatch-color; } }
-                                    LabelColorSwatch { swatch-color: #43d692; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Teal"); chosen => { root.new-label-color = self.swatch-color; } }
-                                    LabelColorSwatch { swatch-color: #666666; selected: root.new-label-color == self.swatch-color; accessible-name: @tr("Slate"); chosen => { root.new-label-color = self.swatch-color; } }
+                                    // Two rows of four where eight don't fit beside each other.
+                                    GridLayout {
+                                        spacing: 6px;
+                                        for swatch[index] in [
+                                            { color: #4a86e8, name: @tr("Blue") },
+                                            { color: #a479e2, name: @tr("Purple") },
+                                            { color: #f691b3, name: @tr("Pink") },
+                                            { color: #fb4c2f, name: @tr("Red") },
+                                            { color: #ffad46, name: @tr("Amber") },
+                                            { color: #16a765, name: @tr("Green") },
+                                            { color: #43d692, name: @tr("Teal") },
+                                            { color: #666666, name: @tr("Slate") },
+                                        ] : LabelColorSwatch {
+                                            row: floor(index / label-card.swatches-in-a-row);
+                                            col: mod(index, label-card.swatches-in-a-row);
+                                            swatch-color: swatch.color;
+                                            selected: root.new-label-color == swatch.color;
+                                            accessible-name: swatch.name;
+                                            chosen => { root.new-label-color = swatch.color; }
+                                        }
+                                    }
                                 }
                             }
                             if root.label-editor-id < 0 : CheckBox {
@@ -3671,29 +3687,21 @@ export component MailReadingPane inherits FocusScope {
                                 enabled: !MailLimitsUi.selected.no_starring;
                                 checked <=> root.label-editor-is-global;
                             }
-                            HorizontalBox {
-                                height: LayoutMetrics.medium-control-height;
-                                spacing: 8px;
-                                alignment: end;
-                                Button {
-                                    height: parent.height;
-                                    text: @tr("Cancel");
-                                    clicked => { root.label-editor-open = false; }
-                                }
-                                Button {
-                                    height: parent.height;
-                                    text: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
-                                    primary: true;
-                                    enabled: root.new-label-name != "";
-                                    clicked => {
-                                        root.save-mail-label(
-                                            root.label-editor-id,
-                                            root.new-label-name,
-                                            root.new-label-color,
-                                            root.label-editor-is-global,
-                                        );
-                                        root.label-editor-open = false;
-                                    }
+                            label-answers := FormAnswers {
+                                above: 12px;
+                                below: 20px;
+                                cancel-label: @tr("Cancel");
+                                confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
+                                can-confirm: root.new-label-name != "";
+                                cancelled => { root.label-editor-open = false; }
+                                confirmed => {
+                                    root.save-mail-label(
+                                        root.label-editor-id,
+                                        root.new-label-name,
+                                        root.new-label-color,
+                                        root.label-editor-is-global,
+                                    );
+                                    root.label-editor-open = false;
                                 }
                             }
                         }
