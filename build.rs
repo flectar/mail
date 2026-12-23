@@ -179,42 +179,46 @@ fn main() {
         .expect("failed to compile Slint UI");
 }
 
-/// The commit this build was made from, for Settings → About
-/// (`FLECTAR_MAIL_COMMIT`), so a tester can tell which build is running.
-/// A packager without the repository can give it in the same variable. A
-/// build from a source archive has none, and About shows the version alone.
+/// The commit this build was made from, for Settings → About, so a tester can
+/// tell which build is running. `FLECTAR_MAIL_COMMIT` names it, or git does for
+/// a release build. It stays empty in a source archive and in a debug build,
+/// which would otherwise compile the app again after every commit.
 fn name_build_commit() {
     println!("cargo:rerun-if-env-changed=FLECTAR_MAIL_COMMIT");
-    let commit = match std::env::var("FLECTAR_MAIL_COMMIT") {
-        Ok(commit) => Some(commit),
-        Err(_) => git(&["rev-parse", "--short=8", "HEAD"]),
-    };
-    // Run again when HEAD moves: a checkout changes HEAD, a commit the
-    // branch it names, and a pack of the refs packed-refs.
-    let head_ref = git(&["symbolic-ref", "-q", "HEAD"]);
-    let watched = ["HEAD", "packed-refs"]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(head_ref);
-    for path in watched {
-        if let Some(path) = git(&["rev-parse", "--git-path", &path]) {
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    let commit = std::env::var("FLECTAR_MAIL_COMMIT")
+        .ok()
+        .or_else(|| release.then(checked_out_commit).flatten())
+        .unwrap_or_default();
+    // Cut here, as the length git shortens to depends on what else a clone holds.
+    let commit: String = commit.trim().chars().take(8).collect();
+    println!("cargo:rustc-env=FLECTAR_MAIL_COMMIT={commit}");
+}
+
+/// The commit checked out here, or None without git or its repository.
+fn checked_out_commit() -> Option<String> {
+    // A source archive can lie in a repository of something else, such as a
+    // package's, whose commit isn't this one's. In a worktree this is a file.
+    if !std::path::Path::new(".git").exists() {
+        return None;
+    }
+    // A checkout changes HEAD, and its log gets a line for each commit too.
+    // Cargo runs this again at every build for a path that doesn't exist.
+    for path in ["HEAD", "logs/HEAD"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", path])
+            && std::path::Path::new(&path).exists()
+        {
             println!("cargo:rerun-if-changed={path}");
         }
     }
-    if let Some(commit) = commit.filter(|commit| !commit.trim().is_empty()) {
-        println!("cargo:rustc-env=FLECTAR_MAIL_COMMIT={}", commit.trim());
-    }
+    git(&["rev-parse", "HEAD"])
 }
 
-/// What git prints for `args` in this repository, or None without one.
+/// What git prints for `args` in this repository, or None if it fails.
 fn git(args: &[&str]) -> Option<String> {
     let output = std::process::Command::new("git").args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
     let text = String::from_utf8(output.stdout).ok()?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
+    output.status.success().then(|| text.trim().to_owned())
 }
 
 /// The look this build is drawn with, when it isn't Flectar Mail's own. A

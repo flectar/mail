@@ -2137,13 +2137,14 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
 /// build came from when build.rs found one, so two builds of one version
 /// can be told apart.
 fn app_version() -> String {
-    version_with_commit(env!("CARGO_PKG_VERSION"), option_env!("FLECTAR_MAIL_COMMIT"))
+    version_with_commit(env!("CARGO_PKG_VERSION"), env!("FLECTAR_MAIL_COMMIT"))
 }
 
-fn version_with_commit(version: &str, commit: Option<&str>) -> String {
-    match commit {
-        Some(commit) => format!("{version} ({commit})"),
-        None => version.to_owned(),
+fn version_with_commit(version: &str, commit: &str) -> String {
+    if commit.is_empty() {
+        version.to_owned()
+    } else {
+        format!("{version} ({commit})")
     }
 }
 
@@ -2151,10 +2152,10 @@ fn version_with_commit(version: &str, commit: Option<&str>) -> String {
 #[test]
 fn about_names_the_commit_of_the_build() {
     assert_eq!(
-        version_with_commit("0.1.0-beta.1", Some("aaca1e02")),
+        version_with_commit("0.1.0-beta.1", "aaca1e02"),
         "0.1.0-beta.1 (aaca1e02)"
     );
-    assert_eq!(version_with_commit("0.1.0-beta.1", None), "0.1.0-beta.1");
+    assert_eq!(version_with_commit("0.1.0-beta.1", ""), "0.1.0-beta.1");
 }
 
 pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
