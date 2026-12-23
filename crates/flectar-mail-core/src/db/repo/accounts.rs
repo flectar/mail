@@ -563,7 +563,10 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
         )?;
         if old_protocol == MailProtocol::Jmap && a.mail_protocol == MailProtocol::Jmap {
             conn.execute(
-                "UPDATE folders SET jmap_id=NULL WHERE account_id=?1",
+                &format!(
+                    "UPDATE folders SET {} WHERE account_id=?1",
+                    super::folders::OFF_SERVER
+                ),
                 params![id],
             )?;
         }

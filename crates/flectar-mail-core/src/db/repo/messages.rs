@@ -604,6 +604,15 @@ pub fn set_jmap_remote(
     Ok(())
 }
 
+/// Forget the Email of a message the server no longer has.
+pub fn forget_jmap_remote(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET jmap_id = NULL, jmap_blob_id = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
 pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> {
     // The body may arrive later; until then the subject and preview are
     // all there is to read, and storing the body reads it again.
@@ -2083,6 +2092,8 @@ fn receipt_request_from_row(row: &rusqlite::Row) -> rusqlite::Result<Option<Rece
 /// Leave out read receipt requests no receipt can answer. Those to the
 /// account's own addresses have no one to tell, and an account that sends no
 /// mail, such as local mail or one that only receives (#252), can't send one.
+/// Nor does a receipt go out where the server can't keep that it did (RFC
+/// 3503 section 3).
 fn drop_unanswerable_receipt_requests(
     conn: &Connection,
     details: &mut [MessageDetail],
@@ -2114,7 +2125,8 @@ fn drop_unanswerable_receipt_requests(
                 .to
                 .iter()
                 .any(|address| addresses.contains(&address.email))
-        }) {
+        }) || !super::rights::can_set_keywords(conn, detail.id)?
+        {
             detail.receipt_request = None;
             continue;
         }

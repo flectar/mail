@@ -137,6 +137,14 @@ struct MockJmap {
     /// Email/set refuses every update, naming a property of Email (RFC 8620
     /// section 5.3), which no other type has to know.
     refuse_updates: bool,
+    /// Email/set changes nothing, as the account is read-only (RFC 8620
+    /// section 5.3).
+    read_only: bool,
+    /// The next change by Email/set meets another one, which Stalwart turns
+    /// down as `forbidden`.
+    conflict: AtomicBool,
+    /// Email/import takes no mail.
+    refuse_imports: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
     ignore_holds: bool,
     /// Emails Email/set no longer finds to destroy, as another app destroyed
@@ -200,6 +208,9 @@ impl Default for MockJmap {
             blobs: Vec::new(),
             no_header_search: false,
             refuse_updates: false,
+            read_only: false,
+            conflict: AtomicBool::new(false),
+            refuse_imports: false,
             ignore_holds: false,
             gone: Vec::new(),
             places: Arc::default(),
@@ -612,6 +623,7 @@ impl MockJmap {
                     "total": matching.len(), "ids": ids
                 })
             }
+            "Email/set" if self.read_only => return Err(json!({"type": "accountReadOnly"})),
             "Email/set" => {
                 if let Some((id, mailbox)) = self.filed_meanwhile
                     && args["destroy"]
@@ -641,7 +653,12 @@ impl MockJmap {
             // Each import is a new Email, named after its blob.
             "Email/import" => {
                 let mut created = serde_json::Map::new();
+                let mut not_created = serde_json::Map::new();
                 for (create_id, import) in args["emails"].as_object().into_iter().flatten() {
+                    if self.refuse_imports {
+                        not_created.insert(create_id.clone(), json!({"type": "forbidden"}));
+                        continue;
+                    }
                     let blob = import["blobId"].as_str().unwrap();
                     created.insert(
                         create_id.clone(),
@@ -653,7 +670,7 @@ impl MockJmap {
                 }
                 json!({
                     "accountId": "mail-account", "oldState": "state-0", "newState": "state-1",
-                    "created": created, "notCreated": {}
+                    "created": created, "notCreated": not_created
                 })
             }
             "Email/get" => {
@@ -853,6 +870,10 @@ impl MockJmap {
                 );
                 continue;
             }
+            if self.conflict.swap(false, Ordering::SeqCst) {
+                not_updated.insert(id.clone(), json!({"type": "forbidden"}));
+                continue;
+            }
             // Like Cyrus: a keyword or mailbox is only ever true (RFC 8621),
             // and a patch takes one away with null (RFC 8620 section 5.3).
             let invalid = patch
@@ -884,11 +905,15 @@ impl MockJmap {
                         || (patch.get("mailboxIds").is_some()
                             && place["mailboxIds"].get(scheduled).is_some())
                 });
-                if self.guard_scheduled && !by_submission && moves_scheduled {
+                let mut patched = place.clone();
+                apply_patch(&mut patched, patch);
+                if (self.guard_scheduled && !by_submission && moves_scheduled)
+                    || self.forbids(place, &patched)
+                {
                     not_updated.insert(id.clone(), json!({"type": "forbidden"}));
                     continue;
                 }
-                apply_patch(place, patch);
+                *place = patched;
                 self.log_mail(id, Change::Updated);
             }
             if patch["keywords/$seen"] == true && !self.forget_seen {
@@ -906,9 +931,12 @@ impl MockJmap {
                     .get(id)
                     .is_some_and(|place| place["mailboxIds"].get(scheduled).is_some())
             });
+            let kept = places
+                .get(id)
+                .is_some_and(|place| self.forbids(place, &Value::Null));
             if self.gone.contains(&id) {
                 not_destroyed.insert(id.to_owned(), json!({"type": "notFound"}));
-            } else if refused || (self.guard_scheduled && held) {
+            } else if refused || (self.guard_scheduled && held) || kept {
                 not_destroyed.insert(id.to_owned(), json!({"type": "forbidden"}));
             } else {
                 if let Some(place) = places.get_mut(id) {
@@ -923,6 +951,37 @@ impl MockJmap {
             "created": {}, "updated": updated, "destroyed": destroyed,
             "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
         })
+    }
+
+    /// Whether the rights of the mailboxes an Email is in, or is to be in,
+    /// don't allow changing it from `place` to `patched`, or destroying it
+    /// when that is null (RFC 8621 section 2).
+    fn forbids(&self, place: &Value, patched: &Value) -> bool {
+        let refuses = |mailbox: &String, right: &str| {
+            self.mailboxes
+                .iter()
+                .any(|known| known["id"] == mailbox.as_str() && known["myRights"][right] == false)
+        };
+        let set = |place: &Value, property: &str| -> HashSet<String> {
+            let set = place[property].as_object().into_iter().flatten();
+            set.map(|(name, _)| name.clone()).collect()
+        };
+        let (before, after) = (set(place, "mailboxIds"), set(patched, "mailboxIds"));
+        let (had, has) = (set(place, "keywords"), set(patched, "keywords"));
+        before
+            .difference(&after)
+            .any(|id| refuses(id, "mayRemoveItems"))
+            || after
+                .difference(&before)
+                .any(|id| refuses(id, "mayAddItems"))
+            || (!patched.is_null()
+                && had.symmetric_difference(&has).any(|keyword| {
+                    let right = match keyword.as_str() {
+                        "$seen" => "maySetSeen",
+                        _ => "maySetKeywords",
+                    };
+                    before.iter().any(|id| refuses(id, right))
+                }))
     }
 }
 
@@ -11158,6 +11217,8 @@ mod calendar_live_tests;
 mod filing_tests;
 #[path = "mail_live_tests.rs"]
 mod mail_live_tests;
+#[path = "rights_tests.rs"]
+mod rights_tests;
 
 /// A move out of Trash that waits for its next try doesn't hold Empty Trash
 /// back, which leaves that message alone and deletes the others (#1336).

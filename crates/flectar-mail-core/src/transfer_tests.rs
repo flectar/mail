@@ -249,6 +249,52 @@ async fn a_move_to_another_account_keeps_the_message_and_its_state() {
 }
 
 #[tokio::test]
+async fn mail_goes_to_another_account_only_as_both_folders_allow() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let inbox = accounts.folder(accounts.pop3, "Inbox").await;
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    let transfer = |is_move| {
+        let mail = ActionTarget::Messages(vec![receipt]);
+        accounts.core.transfer_mail(mail, trips, is_move)
+    };
+    let allow = |folder: i64, right: &'static str, allowed: bool| {
+        accounts.core.db.write(move |conn| {
+            conn.execute(
+                &format!("UPDATE folders SET {right} = ?2 WHERE id = ?1"),
+                params![folder, allowed],
+            )?;
+            Ok(())
+        })
+    };
+
+    allow(trips, "can_add_mail", false).await.unwrap();
+    for is_move in [false, true] {
+        let refused = transfer(is_move).await;
+        assert!(
+            matches!(refused, Err(CoreError::NotAllowed(ActionKind::Copy))),
+            "{refused:?}"
+        );
+    }
+    allow(trips, "can_add_mail", true).await.unwrap();
+    // Mail that has to stay where it is can still be copied.
+    allow(inbox, "can_remove_mail", false).await.unwrap();
+    let refused = transfer(true).await;
+    assert!(
+        matches!(refused, Err(CoreError::NotAllowed(ActionKind::Move))),
+        "{refused:?}"
+    );
+    assert_eq!(transfer(false).await.unwrap(), 1);
+    assert_eq!(
+        accounts.report().await,
+        TransferReport {
+            copied: 1,
+            ..TransferReport::default()
+        }
+    );
+}
+
+#[tokio::test]
 async fn mail_moves_to_a_folder_made_on_this_device_before_it_held_any() {
     let directory = tempfile::tempdir().unwrap();
     let (core, pop3) = pop3_mail(&directory).await;

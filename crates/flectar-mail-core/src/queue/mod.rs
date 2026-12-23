@@ -17,7 +17,7 @@ pub(crate) mod batch;
 mod exchange_changes;
 mod imap_changes;
 
-const MAX_ATTEMPTS: i64 = 8;
+pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
 const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
 const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);

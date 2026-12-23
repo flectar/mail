@@ -6,13 +6,14 @@ use jmap_client::URI;
 use jmap_client::blob::upload::UploadResponse;
 use jmap_client::client::{Client, Credentials};
 use jmap_client::core::changes::ChangesResponse;
+use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::query::{Filter, QueryResponse};
 use jmap_client::core::request::Request;
 use jmap_client::core::response::{
     EmailSetResponse, MailboxSetResponse, Response, SingleMethodResponse,
 };
 use jmap_client::core::session::{Capabilities, Session, URLPart};
-use jmap_client::core::set::SetObject;
+use jmap_client::core::set::{SetErrorType, SetObject};
 use jmap_client::email::Email;
 use jmap_client::mailbox::{Mailbox, Role};
 use serde::de::DeserializeOwned;
@@ -1220,7 +1221,21 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
             ))
         }
         jmap_client::Error::Transport(source) => CoreError::Jmap(transport_failure(source)),
+        _ if is_refusal(&error) => CoreError::JmapRefused(error.to_string()),
         _ => CoreError::Jmap(error.to_string()),
+    }
+}
+
+/// Whether the server doesn't let this account make the change, for the
+/// object (RFC 8620 section 5.3) or the whole account (section 3.6.2).
+pub(crate) fn is_refusal(error: &jmap_client::Error) -> bool {
+    match error {
+        jmap_client::Error::Set(error) => error.type_ == SetErrorType::Forbidden,
+        jmap_client::Error::Method(error) => matches!(
+            error.p_type,
+            MethodErrorType::Forbidden | MethodErrorType::AccountReadOnly
+        ),
+        _ => false,
     }
 }
 

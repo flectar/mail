@@ -2815,6 +2815,7 @@ pub(crate) async fn discover_folders(
                                 .is_some_and(|delimiter| !delimiter.is_empty()),
                             can_rename: false,
                             can_delete: false,
+                            mail: MailRights::ALL,
                         },
                     )?;
                     discovered.push((id, synthetic.name, synthetic.delimiter));

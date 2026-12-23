@@ -406,6 +406,14 @@ pub fn for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
     Ok(rows)
 }
 
+pub fn is_on_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM message_labels WHERE message_id = ?1 AND label_id = ?2)",
+        params![message_id, label_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn add_to_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<()> {
     conn.prepare_cached(
         "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",

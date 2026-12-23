@@ -3044,6 +3044,29 @@ impl ActionKind {
     pub fn keeps_waiting_mail_out(&self) -> bool {
         self.moves_mail() || *self == ActionKind::DeletePermanently
     }
+    /// What to say when folders don't allow it on their mail.
+    pub fn not_allowed(&self) -> &'static str {
+        match self {
+            ActionKind::MarkRead | ActionKind::MarkUnread => {
+                "the folder does not allow marking its mail as read or unread"
+            }
+            ActionKind::Star | ActionKind::Unstar => "the folder does not allow starring its mail",
+            ActionKind::AddLabel | ActionKind::RemoveLabel => {
+                "the folder does not allow labeling its mail"
+            }
+            ActionKind::Copy => "the folder does not allow adding mail to it",
+            ActionKind::DeletePermanently => "the folder does not allow deleting its mail",
+            ActionKind::Archive
+            | ActionKind::Unarchive
+            | ActionKind::Trash
+            | ActionKind::Spam
+            | ActionKind::NotSpam
+            | ActionKind::Move => "the folders do not allow this move",
+            ActionKind::Snooze | ActionKind::Unsnooze | ActionKind::Send => {
+                "the folder does not allow this"
+            }
+        }
+    }
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "mark_read" => ActionKind::MarkRead,
@@ -3111,6 +3134,9 @@ pub struct PerformActionArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action_ids: Vec<i64>,
+    /// The messages it left as they were, because a folder they are in, or
+    /// were to go to, doesn't allow it.
+    pub refused: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3319,6 +3345,30 @@ pub struct AccountFolder {
     /// A folder Flectar Mail syncs at all: one that holds mail, but not the
     /// All Mail folder that repeats every other one.
     pub syncable: bool,
+}
+
+/// What a folder lets the user do with its mail. One that someone shares over
+/// JMAP may allow less than all of it (RFC 8621 section 2, `myRights`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRights {
+    /// Put mail in the folder.
+    pub add: bool,
+    /// Take mail out of it, or delete it there.
+    pub remove: bool,
+    /// Mark its mail read or unread.
+    pub mark_read: bool,
+    /// Star its mail and change its labels.
+    pub set_keywords: bool,
+}
+
+impl MailRights {
+    pub const ALL: Self = Self {
+        add: true,
+        remove: true,
+        mark_read: true,
+        set_keywords: true,
+    };
 }
 
 #[derive(Debug, Clone, Serialize)]
