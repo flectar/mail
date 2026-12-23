@@ -347,21 +347,71 @@ pub fn stored_jmap_ids(
     Ok(rows)
 }
 
+/// SQL for `$column` of the JMAP mail here in the folder `?1`, received from
+/// `?2` on and before `?3`, where those are set.
+macro_rules! jmap_mail_in_folder {
+    ($column:literal) => {
+        concat!(
+            "SELECT ",
+            $column,
+            " FROM messages m
+             WHERE m.id IN (SELECT id FROM messages WHERE folder_id = ?1
+                            UNION ALL
+                            SELECT message_id FROM message_folders WHERE folder_id = ?1)
+               AND m.jmap_id IS NOT NULL
+               AND (?2 IS NULL OR m.date >= ?2) AND (?3 IS NULL OR m.date < ?3)"
+        )
+    };
+}
+
 /// The Email ids of the JMAP mail here in a folder, received from `since`
-/// on (#253).
+/// on and before `until` (#253).
 pub fn jmap_ids_in_folder(
     conn: &Connection,
     folder_id: i64,
     since: Option<i64>,
+    until: Option<i64>,
 ) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(jmap_mail_in_folder!("m.jmap_id"))?;
+    let rows = stmt
+        .query_map(params![folder_id, since, until], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// When the JMAP mail here in a folder came in, of that received from
+/// `since` on.
+pub fn jmap_dates_in_folder(
+    conn: &Connection,
+    folder_id: i64,
+    since: Option<i64>,
+) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(jmap_mail_in_folder!("m.date"))?;
+    let rows = stmt
+        .query_map(params![folder_id, since, None::<i64>], |row| {
+            row.get::<_, i64>(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// The Email ids of the JMAP mail here that is in a folder the server no
+/// longer lists, or doesn't let the user read.
+pub fn jmap_ids_without_mailbox(conn: &Connection, account_id: i64) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT m.jmap_id FROM messages m
-         WHERE m.jmap_id IS NOT NULL AND (?2 IS NULL OR m.date >= ?2)
-           AND (m.folder_id = ?1 OR EXISTS (SELECT 1 FROM message_folders mf
-                                             WHERE mf.message_id = m.id AND mf.folder_id = ?1))",
+        "WITH gone AS (SELECT id FROM folders
+                       WHERE account_id = ?1 AND (jmap_id IS NULL OR selectable = 0))
+         SELECT m.jmap_id FROM messages m
+         WHERE m.id IN (SELECT id FROM messages WHERE folder_id IN (SELECT id FROM gone)
+                        UNION ALL
+                        SELECT message_id FROM message_folders
+                        WHERE folder_id IN (SELECT id FROM gone))
+           AND m.jmap_id IS NOT NULL",
     )?;
     let rows = stmt
-        .query_map(params![folder_id, since], |row| row.get::<_, String>(0))?
+        .query_map(params![account_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
@@ -601,6 +651,15 @@ pub fn set_jmap_remote(
 ) -> Result<()> {
     conn.prepare_cached("UPDATE messages SET jmap_id = ?2, jmap_blob_id = ?3 WHERE id = ?1")?
         .execute(params![id, jmap_id, blob_id])?;
+    Ok(())
+}
+
+/// Forget the Email of a message the server no longer has.
+pub fn forget_jmap_remote(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET jmap_id = NULL, jmap_blob_id = NULL WHERE id = ?1",
+        params![id],
+    )?;
     Ok(())
 }
 
@@ -1548,9 +1607,10 @@ pub fn thread_unsubscribe_candidates(
 }
 
 /// The inbox messages of `message_id`'s account from the same list, itself
-/// included, newest first. A list is its List-Id; without one, its sender's
-/// address among mail with list fields. Mail stored before List-Id was kept
-/// has none, so it goes with each list of its sender.
+/// included, newest first, to archive or throw away: none where either isn't
+/// allowed. A list is its List-Id; without one, its sender's address among
+/// mail with list fields. Mail stored before List-Id was kept has none, so it
+/// goes with each list of its sender.
 pub fn list_inbox_messages(conn: &Connection, message_id: i64) -> Result<Vec<i64>> {
     let Some((account_id, list_id, from_addr)) = conn
         .query_row(
@@ -1569,6 +1629,10 @@ pub fn list_inbox_messages(conn: &Connection, message_id: i64) -> Result<Vec<i64
     else {
         return Ok(Vec::new());
     };
+    let account = super::rights::of_account(conn, account_id)?;
+    if !(account.archive && account.trash) {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare(
         "SELECT m.id FROM messages m
          WHERE m.account_id = ?1 AND m.is_draft = 0 AND m.is_outgoing = 0
@@ -1576,10 +1640,12 @@ pub fn list_inbox_messages(conn: &Connection, message_id: i64) -> Result<Vec<i64
                 OR (?3 IS NOT NULL AND m.list_id IS NULL AND m.list_unsubscribe IS NOT NULL
                     AND LOWER(m.from_addr) = ?3))
            AND (EXISTS (SELECT 1 FROM folders f
-                        WHERE f.id = m.folder_id AND f.role = 'inbox')
+                        WHERE f.id = m.folder_id AND f.role = 'inbox'
+                          AND f.can_remove_mail = 1)
                 OR EXISTS (SELECT 1 FROM message_folders mf
                            JOIN folders f ON f.id = mf.folder_id
-                           WHERE mf.message_id = m.id AND f.role = 'inbox'))
+                           WHERE mf.message_id = m.id AND f.role = 'inbox'
+                             AND f.can_remove_mail = 1))
          ORDER BY m.date DESC, m.id DESC
          LIMIT 10000",
     )?;
@@ -2083,6 +2149,8 @@ fn receipt_request_from_row(row: &rusqlite::Row) -> rusqlite::Result<Option<Rece
 /// Leave out read receipt requests no receipt can answer. Those to the
 /// account's own addresses have no one to tell, and an account that sends no
 /// mail, such as local mail or one that only receives (#252), can't send one.
+/// Nor does a receipt go out where the server can't keep that it did (RFC
+/// 3503 section 3).
 fn drop_unanswerable_receipt_requests(
     conn: &Connection,
     details: &mut [MessageDetail],
@@ -2114,7 +2182,8 @@ fn drop_unanswerable_receipt_requests(
                 .to
                 .iter()
                 .any(|address| addresses.contains(&address.email))
-        }) {
+        }) || !super::rights::can_set_keywords(conn, detail.id)?
+        {
             detail.receipt_request = None;
             continue;
         }
@@ -2907,7 +2976,7 @@ mod tests {
         );
         assert!(only_in_folders(&conn, 1, &[]).unwrap().is_empty());
         assert_eq!(
-            jmap_ids_in_folder(&conn, 10, None).unwrap().len(),
+            jmap_ids_in_folder(&conn, 10, None, None).unwrap().len(),
             2,
             "Lists holds its own mail and the mail it shares"
         );
@@ -3708,6 +3777,25 @@ mod tests {
             vec![other_list, legacy]
         );
         assert!(list_inbox_messages(&conn, personal).unwrap().is_empty());
+
+        // Mail that can't leave the inbox, or has nowhere to go, isn't there
+        // to be cleared from it.
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap';
+             INSERT INTO folders (id, account_id, path, role) VALUES (4, 1, 'Trash', 'trash');
+             UPDATE folders SET jmap_id = 'folder-' || id;",
+        )
+        .unwrap();
+        for (limit, allowed) in [
+            ("can_remove_mail = 0 WHERE id = 1", false),
+            ("can_remove_mail = 1 WHERE id = 1", true),
+            ("can_add_mail = 0 WHERE id = 4", false),
+        ] {
+            conn.execute_batch(&format!("UPDATE folders SET {limit}"))
+                .unwrap();
+            let found = list_inbox_messages(&conn, legacy).unwrap();
+            assert_eq!(!found.is_empty(), allowed, "{limit}");
+        }
     }
 
     #[test]

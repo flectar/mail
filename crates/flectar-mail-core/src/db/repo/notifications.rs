@@ -453,6 +453,10 @@ pub struct NewMailNotification {
     /// The account has an Archive or All Mail folder to archive into;
     /// otherwise the message can only go to the Trash.
     pub can_archive: bool,
+    /// The folders the message is in, and Trash, let it be thrown away.
+    pub can_delete: bool,
+    /// The folders the message is in let it be marked read.
+    pub can_mark_read: bool,
 }
 
 /// One dispatch step's notifications for the host to raise, with what the
@@ -580,6 +584,7 @@ fn notification(
             ))
         },
     )?;
+    let rights = super::rights::of_message(conn, item.account_id, item.notified_message_id)?;
     Ok(NewMailNotification {
         account_id: item.account_id,
         message_id: item.notified_message_id,
@@ -590,7 +595,9 @@ fn notification(
         received_at,
         account: account.filter(|_| several_accounts),
         sound: settings.sound_enabled && item.audible,
-        can_archive,
+        can_archive: can_archive && rights.archive,
+        can_delete: rights.trash,
+        can_mark_read: rights.mark_read,
     })
 }
 
@@ -1262,6 +1269,8 @@ mod tests {
                     account: None,
                     sound: true,
                     can_archive: false,
+                    can_delete: true,
+                    can_mark_read: true,
                 }
             )]
         );
@@ -1335,6 +1344,47 @@ mod tests {
         let claimed = settle_due(&c, &settings, 3_000, 10).unwrap().claimed;
         assert_eq!(claimed[0].1.account.as_deref(), Some("me@test.dev"));
         assert!(claimed[0].1.can_archive);
+    }
+
+    #[test]
+    fn settled_mail_offers_only_what_its_folders_allow() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+                 (2, 1, 'Archive', 'archive'), (3, 1, 'Trash', 'trash');
+             UPDATE folders SET jmap_id = 'folder-' || id;",
+        )
+        .unwrap();
+        let (_, message_id) = testutil::seed_message(&c, "a@test.dev", "Hello", false);
+        let settings = Settings::default();
+        let id = enqueue_at(&c, message_id, true, 1_000).unwrap();
+        let mut now = 2_000;
+        let mut offers = |limits: &str| {
+            c.execute_batch(limits).unwrap();
+            let mail = settle_due(&c, &settings, now, 10)
+                .unwrap()
+                .claimed
+                .remove(0)
+                .1;
+            assert!(retry(&c, id, now, "later").unwrap());
+            now += 1_000;
+            (mail.can_mark_read, mail.can_archive, mail.can_delete)
+        };
+        assert_eq!(offers(""), (true, true, true));
+        assert_eq!(
+            offers("UPDATE folders SET can_mark_read = 0 WHERE id = 1"),
+            (false, true, true)
+        );
+        assert_eq!(
+            offers("UPDATE folders SET can_add_mail = 0 WHERE id = 2"),
+            (false, false, true)
+        );
+        assert_eq!(
+            offers("UPDATE folders SET can_remove_mail = 0 WHERE id = 1"),
+            (false, false, false)
+        );
     }
 
     #[test]

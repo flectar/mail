@@ -3242,6 +3242,7 @@ mod tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }
     }
 
@@ -3282,6 +3283,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 

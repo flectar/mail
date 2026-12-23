@@ -1,0 +1,33 @@
+// What the folders of some mail don't let the user do with it, as in a
+// mailbox someone shares to be read (src/mail_limits.rs). Nothing is off
+// limits unless Rust says so.
+export struct MailLimits {
+    no_archive: bool,
+    no_spam: bool,
+    // Not to Trash.
+    no_trash: bool,
+    // It stays in its folder: it neither goes to another nor is deleted there.
+    no_moving: bool,
+    // Not as read or unread.
+    no_marking: bool,
+    no_starring: bool,
+}
+
+export global MailLimitsUi {
+    // Of the conversation the reader shows.
+    in property <MailLimits> selected;
+    // Of the messages checked in the list: what none of them allows.
+    in property <MailLimits> checked;
+    // The Trash the list shows keeps its mail, so it can't be emptied.
+    in property <bool> trash-kept;
+    // A key asked for something the mail doesn't allow, which a notice says.
+    callback refused();
+
+    // Whether mail with these limits leaves its folder by the action.
+    public pure function leaves(limits: MailLimits, action: string) -> bool {
+        action == "archive" ? !limits.no_archive
+            : action == "spam" ? !limits.no_spam
+            : action == "trash" ? !limits.no_trash
+            : !limits.no_moving
+    }
+}

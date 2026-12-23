@@ -19,6 +19,7 @@ slint::slint! {
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings, UiDirection } from "../ui/design-system.slint";
+    export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
     export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
@@ -1163,6 +1164,63 @@ fn mail_shortcuts_act_on_what_has_focus() {
     assert_eq!(searched.borrow().as_str(), "d");
 }
 
+/// Mail that a shared mailbox's folder keeps stays under the cursor, and the
+/// app says why nothing happened.
+#[test]
+fn keys_leave_mail_where_its_folder_keeps_it() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let mut entries = (1..=2).map(message).collect::<Vec<_>>();
+    entries[0].email.limits = MailLimits {
+        no_archive: true,
+        no_trash: true,
+        ..Default::default()
+    };
+    ui.set_emails(ModelRc::new(VecModel::from(
+        entries
+            .iter()
+            .map(|entry| entry.email.clone())
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(entries)));
+    let selected = Rc::new(Cell::new(-1));
+    let opened = selected.clone();
+    ui.on_selected(move |id| opened.set(id));
+    let acted = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let log = acted.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push((id, action.into())));
+    let refused = Rc::new(Cell::new(0));
+    let count = refused.clone();
+    ui.global::<MailLimitsUi>()
+        .on_refused(move || count.set(count.get() + 1));
+    let take = || std::mem::take(&mut *acted.borrow_mut());
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+
+    key(ui.window(), "a");
+    key(ui.window(), Key::Delete);
+    assert!(take().is_empty());
+    assert_eq!(refused.get(), 2);
+    assert_eq!(selected.get(), -1, "the cursor stays on its row");
+    // It may go to Spam, and from Trash it's for good, which this one allows.
+    ui.set_trash(true);
+    key(ui.window(), Key::Delete);
+    assert_eq!(take(), [(1, "delete_permanently".to_owned())]);
+    ui.set_trash(false);
+    key(ui.window(), "j");
+    assert_eq!(take(), [(1, "spam".to_owned())]);
+    assert_eq!(selected.get(), 2);
+    key(ui.window(), "a");
+    assert_eq!(take(), [(2, "archive".to_owned())]);
+    assert_eq!(refused.get(), 2);
+}
+
 /// A message opened from the keyboard gets the focus, also when it shows a
 /// little later in a reader that was empty. While another list is about to
 /// show, the rows of the last one can't be opened.
@@ -1217,18 +1275,29 @@ fn an_opened_message_takes_the_focus_once_it_shows() {
     assert_eq!(acted.replace(-1), 2, "the list has the focus");
     selected.take();
 
-    // So does going to the search.
-    becomes(true);
-    ui.invoke_focus_list();
-    key(ui.window(), Key::Return);
-    chord(ui.window(), Key::Control, "k");
-    becomes(false);
-    key(ui.window(), "a");
-    assert_eq!(ui.get_query(), "a", "the search has the focus");
-    assert_eq!(acted.get(), -1);
-    ui.set_query("".into());
-    ui.invoke_focus_list();
-    selected.take();
+    // So does going to the search, with the keyboard or the pointer.
+    for clicks in [false, true] {
+        becomes(true);
+        ui.invoke_focus_list();
+        key(ui.window(), Key::Return);
+        if clicks {
+            let search = shown(ui.window(), AccessibleStringProperty::Label, "Search mail");
+            press(
+                ui.window(),
+                point_in(&search, 0.5),
+                PointerEventButton::Left,
+            );
+        } else {
+            chord(ui.window(), Key::Control, "k");
+        }
+        becomes(false);
+        key(ui.window(), "a");
+        assert_eq!(ui.get_query(), "a", "the search has the focus");
+        assert_eq!(acted.get(), -1);
+        ui.set_query("".into());
+        ui.invoke_focus_list();
+        selected.take();
+    }
 
     // The rows of the last list can't be opened, in either layout.
     ui.set_replacing(true);
@@ -1760,6 +1829,42 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
     assert_eq!(opened.get(), 2);
     press(window, row_text(window, 4), PointerEventButton::Left);
     assert_eq!(opened.get(), 4);
+}
+
+#[test]
+fn allowed_bulk_actions_stay_next_to_more_in_both_directions() {
+    use AccessibleStringProperty::Id;
+    let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(software.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 600));
+    six_messages(&ui);
+    ui.set_checked_count(2);
+    ui.show().unwrap();
+    let window = ui.window();
+    let center = |id| point_in(&shown(window, Id, id), 0.5).x;
+    for rtl in [false, true] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        ui.global::<MailLimitsUi>()
+            .set_checked(MailLimits::default());
+        render(&software, 500, 600, "all bulk actions");
+        let more = center("bulk-more-button");
+        let adjacent = center("bulk-trash-button");
+        assert_eq!(more < adjacent, rtl);
+        assert_eq!(adjacent < center("bulk-spam-button"), rtl);
+
+        ui.global::<MailLimitsUi>().set_checked(MailLimits {
+            no_spam: true,
+            no_trash: true,
+            ..Default::default()
+        });
+        render(&software, 500, 600, "limited bulk actions");
+        assert!(find(window, Id, "bulk-trash-button").is_none());
+        assert!(find(window, Id, "bulk-spam-button").is_none());
+        assert_eq!(center("bulk-more-button"), more);
+        assert_eq!(center("bulk-archive-button"), adjacent);
+    }
 }
 
 /// The toolbar counts the selection, messages the list hasn't loaded yet

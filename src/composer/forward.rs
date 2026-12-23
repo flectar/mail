@@ -131,6 +131,7 @@ impl Composers {
             draft_id: None,
         };
         session.show("forward", Some(sender_email));
+        session.record_opened(&ui);
         let fallback = translated(app, &UiMessage::plain("Forwarded message")).to_string();
         session.attach_forwarded(&core, messages, &fallback);
     }
@@ -219,7 +220,15 @@ impl ComposeSession {
                     }
                 }
             }
+            let before = session.files.borrow().len();
             session.attach(attachments);
+            if let Some(opened) = session.opened_draft.borrow_mut().as_mut() {
+                opened.files.extend(
+                    session.files.borrow()[before..]
+                        .iter()
+                        .map(|file| (file.filename.clone(), file.size)),
+                );
+            }
             if let Some(error) = failure
                 && let Some(host) = session.host()
             {

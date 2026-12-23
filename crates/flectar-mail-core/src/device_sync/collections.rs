@@ -69,11 +69,17 @@ const SHARED_MAILBOX_SCHEMA: u32 = 2;
 const JMAP_SHARED_MAILBOX_SCHEMA: u32 = 3;
 const _: () = assert!(JMAP_SHARED_MAILBOX_SCHEMA > SHARED_MAILBOX_SCHEMA);
 
+/// The schema of the account record of a JMAP shared mailbox the user can't
+/// send from. Versions that open only those they can send from would add it
+/// and never sync it, so they leave its record alone until they update.
+const RECEIVING_SHARED_MAILBOX_SCHEMA: u32 = 4;
+const _: () = assert!(RECEIVING_SHARED_MAILBOX_SCHEMA > JMAP_SHARED_MAILBOX_SCHEMA);
+
 /// The newest schema of `collection` this version reads, which for accounts
-/// is that of JMAP shared mailboxes.
+/// is that of JMAP shared mailboxes the user can't send from.
 fn newest_schema(collection: &str) -> Option<u32> {
     match collection {
-        ACCOUNT => Some(JMAP_SHARED_MAILBOX_SCHEMA),
+        ACCOUNT => Some(RECEIVING_SHARED_MAILBOX_SCHEMA),
         _ => schema(collection),
     }
 }
@@ -82,7 +88,9 @@ fn newest_schema(collection: &str) -> Option<u32> {
 fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
     Entry {
         collection: ACCOUNT.to_owned(),
-        schema: if config.jmap_shared_mailbox() {
+        schema: if config.jmap_shared_mailbox() && !config.sends_mail() {
+            RECEIVING_SHARED_MAILBOX_SCHEMA
+        } else if config.jmap_shared_mailbox() {
             JMAP_SHARED_MAILBOX_SCHEMA
         } else if config.is_shared_mailbox() {
             SHARED_MAILBOX_SCHEMA
@@ -126,6 +134,8 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "readReceipts",
     "listDensity",
     "previewLines",
+    "swipeLeftAction",
+    "swipeRightAction",
     "composeFont",
     "composeTextSize",
     "composeInWindow",
@@ -335,9 +345,7 @@ fn account_body(
 /// missing from it is one this version doesn't know. Each device writes
 /// all of its own record.
 fn keep_unknown_fields(entry: &mut Entry, mirrored: &Entry) {
-    if entry.collection == DEVICE
-        || entry.collection != mirrored.collection
-        || entry.schema != mirrored.schema
+    if entry.collection == DEVICE || entry.collection != mirrored.collection || !readable(mirrored)
     {
         return;
     }
@@ -696,7 +704,8 @@ pub(crate) struct Applied {
     pub settled: Vec<RecordId>,
 }
 
-fn readable(entry: &Entry) -> bool {
+/// Whether this version reads the record, rather than leaving it alone.
+pub(super) fn readable(entry: &Entry) -> bool {
     newest_schema(&entry.collection).is_some_and(|known| entry.schema <= known)
 }
 
@@ -1600,7 +1609,8 @@ fn set_or_remove(
 }
 
 /// The synced account settings over this device's own mail history, POP3
-/// retention and OpenPGP settings.
+/// retention and OpenPGP settings, and over whether the user can send from
+/// it, which this device asks the server itself.
 fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) -> AccountSettings {
     let mut merged = AccountSettings {
         mail_history: current.mail_history,
@@ -1612,6 +1622,7 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         check_interval: current.check_interval,
         push: current.push,
         security: current.security.clone(),
+        receives_only: current.receives_only,
         ..synced.clone()
     };
     merged.connection.proxy = current.connection.proxy.clone();
@@ -1945,10 +1956,66 @@ mod tests {
             JMAP_SHARED_MAILBOX_SCHEMA
         );
         assert!(readable(&account_entry(&config, json!({}))));
+        // So has one the user can't send from, which versions that know only
+        // those they can send from leave alone.
+        config.settings.receives_only = true;
+        assert_eq!(
+            account_entry(&config, json!({})).schema,
+            RECEIVING_SHARED_MAILBOX_SCHEMA
+        );
+        assert!(readable(&account_entry(&config, json!({}))));
         assert!(!readable(&Entry {
-            schema: JMAP_SHARED_MAILBOX_SCHEMA + 1,
+            schema: RECEIVING_SHARED_MAILBOX_SCHEMA + 1,
             ..record
         }));
+    }
+
+    /// The schema of a shared mailbox's record goes up and down with
+    /// whether the user can send from it.
+    #[test]
+    fn a_shared_mailbox_syncs_on_when_it_starts_or_stops_sending() {
+        use super::super::store::track;
+        let conn = testutil::conn();
+        let sync_id = "ce".repeat(16);
+        let local = account(&conn, "team@example.com", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        conn.execute(
+            "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1'",
+            [],
+        )
+        .unwrap();
+        let mut config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        config.settings.connection.oauth_login_email = Some("me@example.com".into());
+        for receives_only in [true, false] {
+            // As every device had it, with a newer version's field.
+            config.settings.receives_only = receives_only;
+            let mut body = account_body(&config, &Settings::default(), 0).unwrap();
+            body["vacationReply"] = json!("Away until Monday");
+            let before = account_entry(&config, body);
+            mirror_row(&conn, &id, &before);
+            set_local_hash(&conn, &id, Some(body_hash(&before))).unwrap();
+
+            config.settings.receives_only = !receives_only;
+            repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+            let ours = own_record(&conn, id, Some(&before));
+            assert_ne!(ours.schema, before.schema);
+            assert_eq!(ours.body["vacationReply"], "Away until Monday");
+            let records = BTreeMap::from([(id, ours)]);
+            let clock = Clock::new([1; 16], None);
+            assert_eq!(track(&conn, &records, &clock).unwrap(), 1);
+
+            // Another device that hasn't noticed yet doesn't change it back.
+            apply_incoming(
+                &conn,
+                id,
+                Incoming {
+                    previous: None,
+                    next: Some(before),
+                },
+            );
+            let kept = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+            assert_eq!(kept.settings.receives_only, !receives_only);
+        }
     }
 
     #[test]

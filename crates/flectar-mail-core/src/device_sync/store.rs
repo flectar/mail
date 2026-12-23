@@ -5,6 +5,7 @@
 //! pull, merge and push, then saves the result and hands the app the
 //! changes it must take on, in one transaction.
 
+use super::collections::readable;
 use super::merge;
 use crate::error::{CoreError, Result};
 use flectar_mail_sync_client::{
@@ -442,13 +443,13 @@ pub(crate) fn track(
             continue;
         }
         // A newer version wrote this record with fields this one would drop:
-        // leave it alone until this device updates.
+        // leave it alone until this device updates. A higher schema this
+        // version reads may go down again, as an account's does when it
+        // sends from now on.
         if mirror
             .get(id)
             .and_then(|mirrored| mirrored.content.entry())
-            .is_some_and(|mirrored| {
-                mirrored.collection == entry.collection && mirrored.schema > entry.schema
-            })
+            .is_some_and(|mirrored| mirrored.collection == entry.collection && !readable(mirrored))
         {
             continue;
         }

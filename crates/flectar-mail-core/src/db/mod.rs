@@ -247,6 +247,8 @@ struct StatisticsKeeper {
     reader: Option<mpsc::Sender<Command>>,
     look_every: std::time::Duration,
     looked: std::time::Instant,
+    /// How many rows the connection had changed by the last look.
+    changes: u64,
     /// A look reads each table, for no caller. Damage it runs into is the
     /// store's all the same.
     damage: std::sync::Arc<Damage>,
@@ -262,17 +264,21 @@ impl StatisticsKeeper {
             reader,
             look_every,
             looked: std::time::Instant::now(),
+            changes: 0,
             damage,
         }
     }
 
     /// Called between the writer's jobs, where no statement is under way.
     fn after_job(&mut self, conn: &Connection) {
-        if self.looked.elapsed() < self.look_every {
+        // Without a change they still hold: the calendar's connection reads too.
+        if conn.total_changes() == self.changes || self.looked.elapsed() < self.look_every {
             return;
         }
         self.looked = std::time::Instant::now();
-        match refresh_statistics(conn) {
+        let refreshed = refresh_statistics(conn);
+        self.changes = conn.total_changes();
+        match refreshed {
             Ok(true) => {
                 if let Some(reader) = &self.reader {
                     // The reader opens again with its next job. Nothing waits
@@ -1695,8 +1701,16 @@ mod connection_profile_tests {
         assert_eq!(rows_in_statistics(&conn), Some(100));
         assert!(matches!(told.try_recv(), Ok(Command::Release(_))));
 
-        // The statistics still hold: the reader keeps its connection.
+        // Without a change it doesn't look.
+        let looked = keeper.looked;
         keeper.after_job(&conn);
+        assert_eq!(keeper.looked, looked);
+
+        // The statistics still hold: the reader keeps its connection.
+        conn.execute("UPDATE things SET kind = 7 WHERE id = 1", [])
+            .unwrap();
+        keeper.after_job(&conn);
+        assert!(keeper.looked > looked);
         assert!(told.try_recv().is_err());
     }
 
@@ -1833,13 +1847,21 @@ mod damage_tests {
         let path = temp.path().join("mail.db");
         probe_store(&path);
         lose_pages(&path);
-        // A writer that looks at the planner's statistics after each of its
-        // jobs. The look counts the rows of a table that has no statistics.
+        // A writer that looks at the planner's statistics after each job that
+        // changes something. The look counts the rows of a table that has no
+        // statistics.
         let db =
             Db::open_mail_threads(&path, Duration::ZERO, &Damage::new(StoreKind::Mail)).unwrap();
         let reports = told(&db);
         // No job reads a damaged page.
-        db.write(|_| Ok(())).await.unwrap();
+        db.write(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TABLE notes(body TEXT);
+                 INSERT INTO notes VALUES ('new');",
+            )?)
+        })
+        .await
+        .unwrap();
         // The writer looks once the job has answered. A second job is behind
         // that look.
         db.write(|_| Ok(())).await.unwrap();

@@ -2815,6 +2815,7 @@ pub(crate) async fn discover_folders(
                                 .is_some_and(|delimiter| !delimiter.is_empty()),
                             can_rename: false,
                             can_delete: false,
+                            mail: MailRights::ALL,
                         },
                     )?;
                     discovered.push((id, synthetic.name, synthetic.delimiter));
@@ -5264,6 +5265,16 @@ async fn drain_missing_bodies(
     let mut exhausted = HashSet::new();
     let mut pass_persisted = 0u64;
     let mut pass_had_chunks = false;
+
+    // Most ticks find nothing to download, which one read tells.
+    let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
+    let text_waits = ctx
+        .db
+        .read(move |conn| repo::messages::text_waits_since(conn, account_id, cutoff_ms))
+        .await?;
+    if !text_waits {
+        return Ok(());
+    }
 
     loop {
         // Hold one shared page slot through worker completion. This bounds

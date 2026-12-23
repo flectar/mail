@@ -21,12 +21,12 @@ build and then with LLD's `--symbol-ordering-file`. Without an LLD it is linked
 once, in the usual order.
 
 A used function that the list lacks costs a piece of its own, so an older list
-still helps, though less with each release. Once a build has fewer than 85% of
-the listed functions, the summary of its CI run asks for a new list, and CI
-fails below half of them. To make one, build with symbols, use the app under
-Valgrind and pass on what that recorded: a launch, then mail, then a look at
-every other view. A launch is written down bit by bit, which tells when it
-first needs a function:
+still helps, though less with each release. Once fewer than 85% of the listed
+functions are found, CI's AppImage and RPM builds ask for a new list in their
+summary, and below half of them they fail. To make one, build with symbols, use
+the app under Valgrind and pass on what that recorded: a launch, then mail, then
+a look at every other view. A launch is written down bit by bit, which tells
+when it first needs a function:
 
     CARGO_PROFILE_RELEASE_STRIP=none cargo build --release
     callgrind="valgrind --tool=callgrind --demangle=no"

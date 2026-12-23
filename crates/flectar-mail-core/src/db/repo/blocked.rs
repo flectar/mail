@@ -6,17 +6,20 @@ use crate::error::Result;
 use crate::models::BlockedSender;
 use rusqlite::{Connection, params};
 
-/// Mail in an inbox, sent by someone else, in an account with a Spam folder
-/// to move it to. The list is one person's, so mail in a shared mailbox,
-/// which others read too, stays there. `m` is the message.
+/// Mail in an inbox that lets it out, sent by someone else, in an account
+/// with a Spam folder that takes it. The list is one person's, so mail in a
+/// shared mailbox, which others read too, stays there. `m` is the message.
 fn movable_inbox_mail() -> String {
     format!(
         "m.is_draft = 0 AND m.is_outgoing = 0
          AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
-         AND EXISTS (SELECT 1 FROM folders s WHERE s.account_id = m.account_id AND s.role = 'spam')
-         AND (EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'inbox')
+         AND EXISTS (SELECT 1 FROM folders s
+                     WHERE s.account_id = m.account_id AND s.role = 'spam' AND s.can_add_mail = 1)
+         AND (EXISTS (SELECT 1 FROM folders f
+                      WHERE f.id = m.folder_id AND f.role = 'inbox' AND f.can_remove_mail = 1)
               OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                         WHERE mf.message_id = m.id AND f.role = 'inbox'))"
+                         WHERE mf.message_id = m.id AND f.role = 'inbox'
+                           AND f.can_remove_mail = 1))"
     )
 }
 

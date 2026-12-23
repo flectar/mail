@@ -356,7 +356,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0" && entry.mailbox.scope != "Unified Drafts";
                         scope: entry.mailbox.scope;
                         account-id: entry.mailbox.account_id;
-                        can-empty-trash: entry.mailbox.scope == "Unified Trash";
+                        can-empty-trash: entry.mailbox.scope == "Unified Trash" && !entry.mailbox.no_removing;
                         folder-id: entry.mailbox.folder_id;
                         mail-drop-enabled: entry.mailbox.scope == "Unified Starred"
                             || entry.mailbox.scope == "Unified Archive"
@@ -690,7 +690,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: entry.mailbox.role == MailboxRole.none ? entry.mailbox.label : MailboxWords.name(entry.mailbox.role);
                         label-has-emoji: entry.mailbox.label_has_emoji;
                         count: entry.mailbox.count;
-                        can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0" && entry.mailbox.role != MailboxRole.drafts;
+                        can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0" && entry.mailbox.role != MailboxRole.drafts && !entry.mailbox.no_marking;
                         scope: entry.mailbox.scope;
                         account-id: entry.mailbox.account_id;
                         folder-id: entry.mailbox.folder_id;
@@ -706,9 +706,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         can-delete: entry.mailbox.role == MailboxRole.none && entry.mailbox.can_delete;
                         can-hide: entry.mailbox.can_hide;
                         can-empty-trash: entry.mailbox.role == MailboxRole.trash
-                            && entry.mailbox.folder_id >= 0;
+                            && entry.mailbox.folder_id >= 0 && !entry.mailbox.no_removing;
                         mail-drop-enabled: entry.mailbox.is_selectable
                             && ((entry.mailbox.folder_id >= 0
+                            && !entry.mailbox.no_adding
                             && entry.mailbox.role != MailboxRole.sent
                             && entry.mailbox.role != MailboxRole.drafts)
                             || entry.mailbox.role == MailboxRole.starred);

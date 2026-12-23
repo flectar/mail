@@ -55,11 +55,25 @@ the UI thread while the pointer moved over the mail list. A binding that reads a
 property several times gets a node for each time. That was a quarter of the
 13,800 nodes the app held with a message open.
 
+Slint 1.19 leaves a list's rows few of the swipes across them. The list takes a
+drag over once it has gone 8 pixels up or down, even when it went much further
+sideways. What holds a press back, such as pull to refresh around the list,
+does so for 100 ms, and a flick that is over before then reaches the row as a
+click. A quick swipe across a message opened it instead, and so did a quick
+scroll that started at the top of the list. An open issue upstream has the same
+cause ([Slint #6781](https://github.com/slint-ui/slint/issues/6781)).
+
+Slint 1.19 ends a touch that the system takes away, as Android does for its Back
+gesture, like one where the finger lifts
+([Slint #14876](https://github.com/slint-ui/slint/issues/14876)). What was under
+the finger was clicked, and a message swiped far enough was archived.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fourteen patches. The ninth,
-the eleventh and the twelfth are Slint's own changes, the others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seventeen patches. The
+ninth, the eleventh, the twelfth and the sixteenth are Slint's own changes, the
+others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -155,6 +169,36 @@ order in which a change reaches the bindings stays the same. `changed` handlers
 that wait to run at the same time can run in another order, each with the
 values of that moment.
 
+`0015-swipes-in-lists.patch` gives a `SwipeGestureHandler` the drags that go its
+way, inside a `Flickable` and around one. A `Flickable` still takes over a drag
+that goes mostly along an axis it can pan. One that goes mostly across that axis
+is offered to the swipe handlers and `Flickable`s further in first, and the
+`Flickable` scrolls when none of them takes it, so a drag that starts sideways
+scrolls a plain list as before. A swipe has to go at least as far along its own
+axis as across it, where 1.19 asks for half as far. A swipe handler or
+`Flickable` further in that would take a drag gets the press as soon as it
+would, and not only after the 100 ms a press is held back, which a quick drag
+doesn't last. That press keeps its time, from which an inner `Flickable` tells
+how fast a flick is. Everything else gets the press when it did before. A
+`Flickable` that loses its drag, to one further out or to the system, stays
+where it is instead of flinging. A second finger that lands ends a swipe as a
+cancelled touch does, and so does a click of the mouse. A mouse has no other
+part in the swipe of a finger, as Android and HarmonyOS report its button as a
+finger as well. Slint's own cases pass as with 1.19, apart from
+`input/swipegesturehandler`, which expects an inner handler to miss the moves of
+those 100 ms.
+
+`0016-cancelled-touches.patch` ends a touch that the system takes away with an
+exit alone, so nothing counts it as a click or a finished swipe, and a press
+that is still held back is dropped with it. This is
+[Slint #14881](https://github.com/slint-ui/slint/pull/14881), merged upstream
+after 1.19 was branched off, without its test case.
+
+`0017-mouse-leaving-during-a-touch.patch` lets a finger go on when the mouse
+pointer leaves the window. GNOME hides the pointer once a finger lands, and
+winit reports that as leaving. Slint takes it for the end of the touch, so with
+the patch before this one that tap would be lost.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -169,14 +213,16 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-Slint 1.20 has the changes of the eleventh and the twelfth patch. The last two
-only save memory and time, and don't have to outlive the others. When a Slint
-release keeps flings with reduced motion, scrolls a `Flickable` for a drag near
-its edge, reports a reliable layer texture limit, places the Android text menu
-of read-only text, shows an image the application draws at the size it takes,
-lets the application choose its own motion preference, stops blinking the text
-cursor after a while and doesn't repaint an input of which nothing shows, remove
-the vendored crate, this directory, the three manifest patches, the root
-workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
-its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+Slint 1.20 has the changes of the eleventh, the twelfth and the sixteenth patch.
+The thirteenth and the fourteenth only save memory and time, and don't have to
+outlive the others. When a Slint release keeps flings with reduced motion,
+scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
+limit, places the Android text menu of read-only text, shows an image the
+application draws at the size it takes, lets the application choose its own
+motion preference, stops blinking the text cursor after a while, doesn't repaint
+an input of which nothing shows, gives a list's rows the swipes across them and
+keeps a touch when the mouse pointer leaves, remove the vendored crate, this
+directory, the three manifest patches, the root workspace exclusion, the
+`.gitattributes` entry, the verifier, its CI step, and its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

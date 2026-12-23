@@ -33,6 +33,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: Default::default(),
             label: account.to_owned(),
             scope: None,
             context: account.to_owned(),
@@ -61,6 +62,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
                 can_rename: false,
                 can_delete: false,
                 can_hide: false,
+                mail_rights: Default::default(),
                 label: mailbox.label().to_owned(),
                 scope: Some(scope),
                 context: account.to_owned(),
@@ -239,16 +241,22 @@ pub(super) fn recipient_label(email: &MailMessage) -> slint::SharedString {
 /// Who a message is from and to, each with their address, and when it was
 /// sent, as the reader's details list them.
 pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
-    let line = |name: Option<&str>, address: &str| {
+    let shown_email = flectar_mail_core::link_safety::shown_email;
+    let line = |name: Option<&str>, raw: &str| {
+        let address = shown_email(raw);
         let name = flectar_mail_core::display::label(name.unwrap_or_default());
         let name = name.trim();
-        let address = address.trim();
-        let text: slint::SharedString = if name.is_empty() || name.eq_ignore_ascii_case(address) {
-            address.into()
+        let name = if name.eq_ignore_ascii_case(raw.trim()) || name.eq_ignore_ascii_case(&address) {
+            ""
+        } else {
+            name
+        };
+        let text: slint::SharedString = if name.is_empty() {
+            address.as_str().into()
         } else {
             format!("{name} <{address}>").into()
         };
-        let label = flectar_mail_core::display::mailbox(name, address);
+        let label = flectar_mail_core::display::mailbox(name, &address);
         MessageDetailValue {
             label: if label == text.as_str() {
                 Default::default()
@@ -262,7 +270,7 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
         ModelRc::new(VecModel::from(
             people
                 .iter()
-                .map(|person| line(person.name.as_deref(), person.email.trim()))
+                .map(|person| line(person.name.as_deref(), &person.email))
                 .collect::<Vec<_>>(),
         ))
     };
@@ -287,13 +295,23 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
                 reply_to
                     .addresses
                     .iter()
-                    .map(|address| address.email.trim())
+                    .map(|address| shown_email(&address.email))
                     .collect::<Vec<_>>()
                     .join(", ")
             })
             .unwrap_or_default()
             .into(),
         reply_to_warning: reply_to.is_some_and(|reply_to| reply_to.warning),
+    }
+}
+
+/// A sender name shown in the reader header: when it looks like an email
+/// address, apply the same lookalike domain ASCII check as the address line.
+pub(super) fn shown_sender(sender: &str) -> String {
+    if sender.contains('@') {
+        flectar_mail_core::link_safety::shown_email(sender)
+    } else {
+        sender.to_owned()
     }
 }
 
@@ -305,16 +323,15 @@ pub(super) fn apply_email(
     allow_remote_images: bool,
 ) -> Result<(), String> {
     let ui = host.ui();
-    ui.set_selected_sender(email.sender.clone().into());
-    ui.set_selected_address(email.address.clone().into());
+    let address = flectar_mail_core::link_safety::shown_email(&email.address);
+    ui.set_selected_sender(shown_sender(&email.sender).into());
+    ui.set_selected_address(address.into());
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
     ui.set_selected_to(recipient_label(&email));
     ui.set_selected_details(message_details(&email));
     ui.set_selected_label(email.label.clone().into());
-    ui.set_selected_is_draft(
-        email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT",
-    );
+    ui.set_selected_is_draft(email.opens_as_draft());
     project_send_later(host, &email);
     ui.set_selected_initials(email.initials.clone().into());
     ui.set_selected_avatar_tone(crate::avatar_tone::avatar_tone(&email.address));

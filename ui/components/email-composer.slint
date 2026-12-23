@@ -10,7 +10,7 @@ import { EmailTemplates } from "email-templates.slint";
 import { TypeScale } from "../typography.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
-import { LayoutMetrics, UiDirection } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings, UiDirection } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
 import { DirectionalIcons, Icons } from "../look.slint";
 
@@ -255,7 +255,9 @@ export component EmailComposer inherits Rectangle {
     private property <int> font-selection-end: 0;
     private property <bool> caret-visible: true;
     // As with Slint's text cursor, the caret shows while the user types, then
-    // blinks for ten seconds and stays.
+    // blinks for ten seconds and stays. It never blinks for people who have
+    // turned that off in their system.
+    private property <duration> caret-blink-time;
     private property <int> caret-blinks-left;
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
@@ -529,7 +531,7 @@ export component EmailComposer inherits Rectangle {
     changed editor-caret-height => { root.reveal-editor-caret(); }
 
     caret-timer := Timer {
-        interval: 520ms;
+        interval: root.caret-blink-time;
         running: root.open && body-input.has-focus && root.caret-blinks-left > 0;
         triggered => {
             root.caret-blinks-left -= 1;
@@ -539,8 +541,10 @@ export component EmailComposer inherits Rectangle {
 
     function show-caret() {
         root.caret-visible = true;
-        root.caret-blinks-left = 19;
-        if (root.open && body-input.has-focus) {
+        root.caret-blink-time = MotionSettings.cursor-blink-time();
+        root.caret-blinks-left = root.caret-blink-time > 0ms ? 2 * floor(5s / root.caret-blink-time) : 0;
+        // A restart would also start a timer that isn't to run.
+        if (caret-timer.running) {
             caret-timer.restart();
         }
     }

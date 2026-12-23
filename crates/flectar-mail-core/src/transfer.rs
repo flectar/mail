@@ -66,19 +66,29 @@ enum Next {
     },
 }
 
+/// What [`Core::transfer_mail`](crate::Core::transfer_mail) did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Transferring {
+    /// How many messages are on their way.
+    pub started: usize,
+    /// The messages a move left where they are, because a folder they are in
+    /// doesn't let them out.
+    pub refused: Vec<i64>,
+}
+
 impl crate::Core {
     /// Copies or moves mail to a folder of another account. Mail of the
-    /// folder's own account and drafts are left out. Returns how many
-    /// messages are on their way.
+    /// folder's own account, drafts, and mail a move may not take out of its
+    /// folders are left out.
     pub async fn transfer_mail(
         &self,
         target: ActionTarget,
         folder_id: i64,
         is_move: bool,
-    ) -> Result<usize> {
+    ) -> Result<Transferring> {
         self.credentials.ask_again();
         let now = now_ms();
-        let started = self
+        let transferring = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -90,6 +100,9 @@ impl crate::Core {
                         folder.path
                     )));
                 }
+                if !folder.mail_rights.add {
+                    return Err(CoreError::NotAllowed(ActionKind::Copy));
+                }
                 // Graph's create-message endpoint creates drafts. It can't
                 // preserve an imported message as received or sent mail.
                 if repo::accounts::protocol(&tx, folder.account_id)? == Some(MailProtocol::Graph) {
@@ -97,28 +110,40 @@ impl crate::Core {
                         "Copying messages from another account into a Microsoft Graph mailbox isn't supported.".into(),
                     ));
                 }
-                let mut started = 0;
+                let mut transferring = Transferring::default();
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
                     }
+                    // A move takes the original out of every folder it is in.
+                    if is_move {
+                        let id = source.source_message_id;
+                        let folders = crate::folder_ids(&tx, id)?;
+                        if !repo::rights::can_refile(&tx, id, &folders, &[])? {
+                            transferring.refused.push(id);
+                            continue;
+                        }
+                    }
                     source.target_folder_id = folder_id;
                     source.is_move = is_move;
                     if repo::transfers::insert(&tx, &source, now)?.is_some() {
-                        started += 1;
+                        transferring.started += 1;
                     }
                 }
-                if started > 0 {
+                if transferring.started == 0 && !transferring.refused.is_empty() {
+                    return Err(CoreError::NotAllowed(ActionKind::Move));
+                }
+                if transferring.started > 0 {
                     repo::folders::mark_moved_to(&tx, folder_id, now)?;
                 }
                 tx.commit()?;
-                Ok(started)
+                Ok(transferring)
             })
             .await?;
-        if started > 0 {
+        if transferring.started > 0 {
             self.transfers.notify_one();
         }
-        Ok(started)
+        Ok(transferring)
     }
 
     /// Long-lived loop: runs transfers as they come due, one at a time, and

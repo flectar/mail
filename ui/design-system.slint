@@ -121,6 +121,10 @@ export global MotionSettings {
         || (root.preference == "system" && root.system-reduced);
     // Whether things may move as they change.
     out property <bool> movement: root.enabled && !root.reduced;
+    // How long a blinking text cursor shows and then hides, as the operating
+    // system has it. Zero when it isn't to blink.
+    pure callback cursor-blink-time() -> duration;
+    cursor-blink-time => { 500ms }
     callback choose(string);
 }
 

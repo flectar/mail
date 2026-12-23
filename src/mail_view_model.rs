@@ -878,8 +878,10 @@ pub(super) fn render_current(
     show_list_title(app, &title);
     show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
-    app.set_trash_view(is_trash_scope(scope));
+    crate::mail_limits::show_trash(app, &state.borrow());
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
+    app.global::<SwipeSettings>()
+        .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).
@@ -1114,8 +1116,8 @@ fn clear_selection_modes(app: &AppWindow, state: &InboxState) {
     app.global::<ReaderUi>().set_rendering_info_open(false);
 }
 
-/// Shows the selected message's label chips, and the label tool and local
-/// mail buttons that go with its account, in the main reader.
+/// Shows the selected message's label chips, and the label tool and the
+/// buttons that go with its account and its folders, in the main reader.
 fn show_selected_labels(
     app: &AppWindow,
     state: &InboxState,
@@ -1132,7 +1134,9 @@ fn show_selected_labels(
         .set_selected(selected.is_some_and(|email| {
             state.local_mail.map(|local| local.account_id) == Some(email.account_id)
         }));
-    apply_label_rows(&ReaderRef::main(app), labels, selected, &state.label_search);
+    let reader = ReaderRef::main(app);
+    crate::mail_limits::show_selected(&reader, selected);
+    apply_label_rows(&reader, labels, selected, &state.label_search);
 }
 
 /// Shows the selected message in the main reader.
@@ -1321,8 +1325,8 @@ pub(super) fn make_thread_rows(
             let kept = kept.get(index).cloned().unwrap_or_default();
             ThreadMessageRow {
                 index: i32::try_from(index).unwrap_or(i32::MAX),
-                sender: message.sender.clone().into(),
-                address: message.address.clone().into(),
+                sender: crate::mail_render_projection::shown_sender(&message.sender).into(),
+                address: flectar_mail_core::link_safety::shown_email(&message.address).into(),
                 initials: message.initials.clone().into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&message.address),
                 favicon: favicon.clone().unwrap_or_default(),
@@ -1433,12 +1437,7 @@ pub(super) fn make_label_rows(
     let applied = selected
         .map(|message| message.labels.as_slice())
         .unwrap_or_default();
-    let mut rows = project_label_rows(
-        labels,
-        applied,
-        selected.map(|message| message.account_id),
-        query,
-    );
+    let mut rows = project_label_rows(labels, applied, selected, query);
     if let Some(message) = selected {
         for row in &mut rows {
             row.account_name = if row.is_global {
@@ -1453,20 +1452,24 @@ pub(super) fn make_label_rows(
     rows
 }
 
+/// The labels that match `query`, but for the ones `selected` can't have:
+/// those of other accounts, and those its server keeps when its folders don't
+/// let the user label it.
 fn project_label_rows(
     labels: &[flectar_mail_core::models::Label],
     applied: &[i64],
-    selected_account_id: Option<i64>,
+    selected: Option<&MailMessage>,
     query: &str,
 ) -> Vec<MailLabelRow> {
     let query = query.trim().to_lowercase();
     labels
         .iter()
         .filter(|label| {
-            selected_account_id.is_none_or(|account_id| {
+            selected.is_none_or(|message| {
                 label.is_auto
                     || label.owner_account_id.is_none()
-                    || label.owner_account_id == Some(account_id)
+                    || (label.owner_account_id == Some(message.account_id)
+                        && message.rights.set_keywords)
             })
         })
         .filter(|label| {
@@ -1727,6 +1730,7 @@ pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
         && a.verification_code == b.verification_code
         && a.attachment == b.attachment
         && a.attachment_total == b.attachment_total
+        && a.limits == b.limits
         && a.selected == b.selected
         && a.checked == b.checked
         && (!a.has_favicon || (a.favicon == b.favicon && a.favicon_small == b.favicon_small))
@@ -1806,6 +1810,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .map(crate::attachment_controller::list_attachment)
                     .unwrap_or_default(),
                 attachment_total: i32::try_from(email.attachment_total).unwrap_or(i32::MAX),
+                limits: crate::mail_limits::limits(email.rights),
                 selected: Some(email.id) == selected_id,
                 checked: checked_ids.contains(&email.id),
             }
@@ -2202,8 +2207,10 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     show_list_title(app, &title);
     show_open_folder_refusal(app, &state.borrow());
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
-    app.set_trash_view(is_trash_scope(scope));
+    crate::mail_limits::show_trash(app, &state.borrow());
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
+    app.global::<SwipeSettings>()
+        .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).
@@ -2484,6 +2491,9 @@ pub(super) fn make_mailbox_rows(
                     .filter(|_| mailbox.is_standard)
                     .map_or(MailboxRole::None, Scope::mailbox_role),
                 is_selectable: mailbox.is_selectable,
+                no_adding: !mailbox.mail_rights.add,
+                no_removing: !mailbox.mail_rights.remove,
+                no_marking: !mailbox.mail_rights.mark_read,
                 can_create_children: mailbox.can_create_children,
                 can_rename: mailbox.can_rename,
                 can_delete: mailbox.can_delete,
@@ -2977,6 +2987,7 @@ mod tests {
             first_attachment: None,
             attachment_total: 0,
             detached: false,
+            rights: Default::default(),
         }
     }
 
@@ -3087,6 +3098,52 @@ mod tests {
             "collect@elsewhere.test, desk@elsewhere.test"
         );
         assert!(details.reply_to_warning);
+    }
+
+    #[test]
+    fn the_details_show_lookalike_domains_in_ascii() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let mut email = message(1);
+        email.sender = "Support".into();
+        email.address = "help@аррӏе.com".into();
+        let reply = Address {
+            name: Some("Billing".into()),
+            email: "pay@xn--pypal-4ve.com".into(),
+        };
+        email.reply_to_people = vec![reply.clone()];
+        email.reply_to_line = Some(ReplyToLine {
+            addresses: vec![reply],
+            warning: false,
+        });
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
+        assert_eq!(
+            details.reply_to.row_data(0).unwrap().text,
+            "Billing <pay@xn--pypal-4ve.com>"
+        );
+        assert_eq!(details.reply_to_addresses, "pay@xn--pypal-4ve.com");
+
+        email.sender = "ليلى".into();
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.from.text, "ليلى <help@xn--80ak6aa92e.com>");
+        assert_eq!(
+            flectar_mail_core::mime::without_bidi_controls(&details.from.label),
+            details.from.text.as_str()
+        );
+        email.sender.clone_from(&email.address);
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.from.text, "help@xn--80ak6aa92e.com");
+    }
+
+    #[test]
+    fn thread_rows_show_lookalike_domains_in_ascii() {
+        let mut msg = message(1);
+        msg.sender = "help@аррӏе.com".into();
+        msg.address = "help@аррӏе.com".into();
+        let rows = make_thread_rows(&[msg], 0, &HashMap::new(), &[]);
+        assert_eq!(rows[0].sender, "help@xn--80ak6aa92e.com");
+        assert_eq!(rows[0].address, "help@xn--80ak6aa92e.com");
     }
 
     #[test]
@@ -3548,6 +3605,11 @@ mod tests {
         assert_eq!(results[0].account_name, "Work");
         assert_eq!(results[1].account_name, "All accounts");
         assert!(results[1].is_global);
+
+        // Mail whose server keeps its labels as they are gets this device's.
+        selected.rights.set_keywords = false;
+        let results = make_label_rows(&labels, Some(&selected), "");
+        assert_eq!(results.iter().map(|row| row.id).collect::<Vec<_>>(), [3]);
     }
 
     #[test]
@@ -3613,6 +3675,7 @@ mod tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }];
         let labels = vec![flectar_mail_core::models::Label {
             id: 7,
@@ -3656,6 +3719,7 @@ mod tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }
     }
 
@@ -3934,6 +3998,7 @@ mod tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         };
         let mailboxes = vec![
             folder(10, -1, 0, true, "Projects"),
@@ -3979,6 +4044,7 @@ mod tests {
             is_account: scope.is_none(),
             spam_trash_overlap: 0,
             count,
+            mail_rights: Default::default(),
         };
         let standard = |mailbox| {
             Some(Scope::Account {

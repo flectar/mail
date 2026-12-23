@@ -418,7 +418,8 @@ async fn mail_moved_to_an_account_kept_here_leaves_the_server() {
     assert_eq!(
         core.transfer_mail(ActionTarget::Messages(vec![plan]), kept, true)
             .await
-            .unwrap(),
+            .unwrap()
+            .started,
         1
     );
     let report = tokio::time::timeout(Duration::from_secs(20), async {

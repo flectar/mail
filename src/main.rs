@@ -85,6 +85,7 @@ mod mail;
 #[cfg(test)]
 mod mail_drop_tests;
 mod mail_groups;
+mod mail_limits;
 mod mail_navigation;
 mod mail_render_projection;
 mod mail_rules;
@@ -183,6 +184,7 @@ mod shortcuts;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;
+pub use composer::{drag_files_hovered, files_drop_failed, files_dropped};
 pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
@@ -253,8 +255,8 @@ use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage,
     CreateEventArgs, DraftAttachmentIn, JmapContacts, Label, ListOrder, LoginMethod,
-    MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet,
-    UpdateEventArgs,
+    MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings,
+    Snippet, UpdateEventArgs,
 };
 #[cfg(test)]
 use mail::fixture_messages;
@@ -930,6 +932,8 @@ struct MailDragPayload {
     /// The drag carries a selection that reaches past the loaded rows,
     /// which `items` holds.
     past_loaded: bool,
+    /// None of the mail may leave its folder, so a drop copies it.
+    copies: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -948,6 +952,31 @@ enum MailDropDestination {
     Transfer(i64),
     Label(i64),
     Route(String),
+}
+
+/// What dragging row `message_id` carries: its mail, or all the checked mail
+/// when it is checked.
+fn dragged_mail(state: &InboxState, message_id: i32, account_id: i32) -> MailDragPayload {
+    let past_loaded = whole_list::picks_past_loaded(state, ReaderKey::Main, "row", message_id);
+    let mut leaves = past_loaded && state.selected_rights().remove;
+    let items = mail_operation_ids(&state.messages, &state.checked_ids, message_id)
+        .into_iter()
+        .map(|id| {
+            let message = state.messages.iter().find(|message| message.id == id);
+            leaves |= message.is_none_or(|message| message.rights.remove);
+            MailDragItem {
+                message_id: id,
+                account_id: message.map_or(account_id, |message| {
+                    i32::try_from(message.account_id).unwrap_or(-1)
+                }),
+            }
+        })
+        .collect();
+    MailDragPayload {
+        items,
+        past_loaded,
+        copies: !leaves,
+    }
 }
 
 fn mail_drag_payload(data: &DataTransfer) -> Option<Rc<MailDragPayload>> {
@@ -973,19 +1002,24 @@ fn mail_operation_ids(
 /// What a key that toggles a state, `toggle_read` or `toggle_star`, does to
 /// the checked messages: when any of them lacks the state, being read or
 /// starred, they all get it, and when none does, they all lose it. The
-/// order of the list doesn't matter. `None` for any other action, or with
-/// nothing checked.
+/// order of the list doesn't matter, nor does mail whose folders keep its
+/// state as it is, next to mail that can change. `None` for any other action,
+/// or with nothing checked.
 fn checked_toggle(
     messages: &[MailMessage],
     checked_ids: &HashSet<i32>,
     action: &str,
 ) -> Option<&'static str> {
-    let checked: Vec<_> = messages
+    let mut checked: Vec<_> = messages
         .iter()
         .filter(|message| checked_ids.contains(&message.id))
         .collect();
     if checked.is_empty() {
         return None;
+    }
+    let changes = |message: &&MailMessage| mail_limits::allows(message.rights, action);
+    if checked.iter().any(changes) {
+        checked.retain(changes);
     }
     match action {
         "toggle_read" if checked.iter().any(|message| message.unread) => Some("mark_read"),
@@ -1013,6 +1047,15 @@ fn standard_mailbox_folder(
         .map(|entry| entry.folder_id)
 }
 
+/// Whether folder `id` lets mail in, as far as its account says.
+fn takes_mail(state: &InboxState, id: i64) -> bool {
+    state
+        .mailboxes
+        .iter()
+        .find(|entry| entry.folder_id == id)
+        .is_none_or(|entry| entry.mail_rights.add)
+}
+
 /// The folder of `message`'s account that the list `from` shows. Lists drawn
 /// from several folders, such as a label's, show none.
 fn listed_folder(state: &InboxState, message: &MailMessage, from: Scope) -> Option<i64> {
@@ -1025,13 +1068,13 @@ fn listed_folder(state: &InboxState, message: &MailMessage, from: Scope) -> Opti
     standard_mailbox_folder(state, message.account_id, mailbox)
 }
 
-fn resolve_single_mail_drop(
-    state: &InboxState,
+fn resolve_single_mail_drop<'a>(
+    state: &'a InboxState,
     item: &MailDragItem,
     target_scope: Scope,
     target_account_id: i32,
     target_folder_id: i32,
-) -> Result<(MailTarget, MailDropDestination), String> {
+) -> Result<(&'a MailMessage, MailTarget, MailDropDestination), String> {
     if !state.using_core || state.core.is_none() {
         return Err("mail account is not ready".to_owned());
     }
@@ -1043,14 +1086,15 @@ fn resolve_single_mail_drop(
     if message.account_id != i64::from(item.account_id) {
         return Err("dragged message account is stale".to_owned());
     }
-    resolve_mail_move(
+    let (target, destination) = resolve_mail_move(
         state,
         message,
         state.scope,
         target_scope,
         target_account_id,
         target_folder_id,
-    )
+    )?;
+    Ok((message, target, destination))
 }
 
 /// Where moving the mail of `message`, which `from` shows, to the target
@@ -1108,23 +1152,42 @@ fn resolve_mail_move(
         Scope::Unified(StandardMailbox::Inbox) if message.folder == "Archive" => {
             MailDropDestination::Action("unarchive")
         }
-        Scope::Unified(StandardMailbox::Inbox) if message.folder != "Inbox" => folder(
-            standard_mailbox_folder(state, message.account_id, StandardMailbox::Inbox)
-                .ok_or_else(|| "this account has no inbox destination".to_owned())?,
-        ),
-        Scope::Unified(StandardMailbox::Archive) if message.folder != "Archive" => folder(
-            standard_mailbox_folder(state, message.account_id, StandardMailbox::Archive)
-                .ok_or_else(|| "this account has no archive destination".to_owned())?,
-        ),
-        Scope::Unified(StandardMailbox::Spam) if message.folder != "Spam" => {
-            standard_mailbox_folder(state, message.account_id, StandardMailbox::Spam)
-                .ok_or_else(|| "this account has no spam destination".to_owned())?;
-            MailDropDestination::Action("spam")
+        Scope::Unified(StandardMailbox::Inbox) if message.folder != "Inbox" => {
+            match standard_mailbox_folder(state, message.account_id, StandardMailbox::Inbox) {
+                Some(id) => folder(id),
+                // Mail of a shared mailbox that shows no Inbox stays as the
+                // rest of a selection goes. The core refuses any other mail
+                // without one, such as mail kept on this device.
+                None if state.connected_accounts.iter().any(|account| {
+                    account.id == message.account_id
+                        && account.shared
+                        && account.mail_protocol == MailProtocol::Jmap
+                }) =>
+                {
+                    MailDropDestination::Action("unarchive")
+                }
+                None => return Err("this account has no inbox destination".to_owned()),
+            }
         }
-        Scope::Unified(StandardMailbox::Trash) if message.folder != "Trash" => {
-            standard_mailbox_folder(state, message.account_id, StandardMailbox::Trash)
-                .ok_or_else(|| "this account has no trash destination".to_owned())?;
-            MailDropDestination::Action("trash")
+        Scope::Unified(
+            mailbox @ (StandardMailbox::Archive | StandardMailbox::Spam | StandardMailbox::Trash),
+        ) if message.folder != mailbox.label() => {
+            let action = match mailbox {
+                StandardMailbox::Archive => "archive",
+                StandardMailbox::Spam => "spam",
+                _ => "trash",
+            };
+            match standard_mailbox_folder(state, message.account_id, mailbox) {
+                // Mail that may not go there, as in a shared mailbox without
+                // such a folder, stays as the rest of a selection goes.
+                _ if !mail_limits::allows(message.rights, action) => {
+                    MailDropDestination::Action(action)
+                }
+                // Any mail can be archived here, not only the Inbox's.
+                Some(id) if mailbox == StandardMailbox::Archive => folder(id),
+                Some(_) => MailDropDestination::Action(action),
+                None => return Err(format!("this account has no {action} destination")),
+            }
         }
         Scope::Unified(_) => {
             return Err("this unified mailbox is not a drop destination".to_owned());
@@ -1150,6 +1213,9 @@ fn resolve_mail_move(
                 .ok_or_else(|| "mailbox destination is no longer available".to_owned())?;
             if !target.is_selectable {
                 return Err("this mailbox is a hierarchy container".to_owned());
+            }
+            if !target.mail_rights.add {
+                return Err("this mailbox takes no mail".to_owned());
             }
             // Custom folders are plain moves even when named like a
             // standard mailbox.
@@ -1206,30 +1272,121 @@ fn resolve_mail_move(
     Ok((target, destination))
 }
 
+/// Whether the folders that mail of account `account_id` with these `rights`
+/// leaves and enters let `operation` go through.
+fn may_go(
+    state: &InboxState,
+    account_id: i64,
+    rights: RowRights,
+    operation: &mail_work::Operation,
+) -> bool {
+    let destination = match operation {
+        mail_work::Operation::Action(action) => return mail_limits::allows(rights, action),
+        mail_work::Operation::Copy { folder_id, .. } => return takes_mail(state, *folder_id),
+        mail_work::Operation::Drop(destination) => destination,
+        _ => return true,
+    };
+    match destination {
+        MailDropDestination::Action("not_spam" | "unarchive") => {
+            rights.remove
+                && standard_mailbox_folder(state, account_id, StandardMailbox::Inbox)
+                    .is_some_and(|inbox| takes_mail(state, inbox))
+        }
+        MailDropDestination::Action(action) => mail_limits::allows(rights, action),
+        MailDropDestination::Folder { id, .. } | MailDropDestination::Transfer(id) => {
+            rights.remove && takes_mail(state, *id)
+        }
+        // Labels of no account stay on this device.
+        MailDropDestination::Label(id) => {
+            rights.set_keywords
+                || state
+                    .labels
+                    .iter()
+                    .any(|label| label.id == *id && label.owner_account_id.is_none())
+        }
+        MailDropDestination::Route(_) => true,
+    }
+}
+
+/// What a drop does with mail of account `account_id`: it goes to
+/// `destination`. Where none of the dragged mail may leave its folder
+/// (`copies`), a copy goes where other mail would move. Only the folders of
+/// JMAP accounts keep mail so, and their mail can be in several.
+fn drop_operation(
+    state: &InboxState,
+    account_id: i64,
+    destination: MailDropDestination,
+    copies: bool,
+) -> mail_work::Operation {
+    let own = |mailbox| standard_mailbox_folder(state, account_id, mailbox).map(|id| (id, false));
+    let throws_away = |id: i64| {
+        state.mailboxes.iter().any(|entry| {
+            entry.folder_id == id
+                && matches!(
+                    entry.scope,
+                    Some(Scope::Account {
+                        mailbox: StandardMailbox::Trash | StandardMailbox::Spam,
+                        ..
+                    })
+                )
+        })
+    };
+    let copy = match &destination {
+        _ if !copies => None,
+        MailDropDestination::Transfer(id) if throws_away(*id) => None,
+        MailDropDestination::Transfer(id) => Some((*id, true)),
+        MailDropDestination::Folder { id, .. } => Some((*id, false)),
+        MailDropDestination::Action("not_spam" | "unarchive") => own(StandardMailbox::Inbox),
+        MailDropDestination::Action("archive") => own(StandardMailbox::Archive),
+        // Stars, labels and inbox tabs, or what would throw the mail away.
+        _ => None,
+    };
+    match copy {
+        Some((folder_id, other_account)) => mail_work::Operation::Copy {
+            folder_id,
+            other_account,
+        },
+        None => mail_work::Operation::Drop(destination),
+    }
+}
+
+/// What dropping the dragged mail on the target does. Of several messages,
+/// those that may not go there stay as the others go, which the core sees to,
+/// but at least one has to go.
 fn resolve_mail_drop(
     state: &InboxState,
     payload: &MailDragPayload,
     target_scope: Scope,
     target_account_id: i32,
     target_folder_id: i32,
-) -> Result<Vec<(i32, MailTarget, MailDropDestination)>, String> {
+) -> Result<Vec<(i32, MailTarget, mail_work::Operation)>, String> {
     if payload.items.is_empty() {
         return Err("no messages were dragged".to_owned());
     }
-    payload
+    // Of a selection that reaches past the loaded rows, other mail may go.
+    let mut any_goes = payload.past_loaded;
+    let operations = payload
         .items
         .iter()
         .map(|item| {
-            resolve_single_mail_drop(
+            let (message, target, destination) = resolve_single_mail_drop(
                 state,
                 item,
                 target_scope,
                 target_account_id,
                 target_folder_id,
-            )
-            .map(|(target, destination)| (item.message_id, target, destination))
+            )?;
+            let account_id = message.account_id;
+            let operation = drop_operation(state, account_id, destination, payload.copies);
+            any_goes |= may_go(state, account_id, message.rights, &operation);
+            Ok((item.message_id, target, operation))
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    if any_goes {
+        Ok(operations)
+    } else {
+        Err("this mail stays as it is".to_owned())
+    }
 }
 
 /// Move the mail of `rows`, which `from` shows, to the mailbox chosen in a
@@ -1297,14 +1454,7 @@ fn perform_mail_drop(
         )
     };
 
-    mail_work::enqueue(
-        state,
-        core,
-        operations
-            .into_iter()
-            .map(|(id, target, destination)| (id, target, mail_work::Operation::Drop(destination)))
-            .collect(),
-    )
+    mail_work::enqueue(state, core, operations)
 }
 
 /// Shows the mail list's rows as dense as `settings` keep them, with as many
@@ -2759,35 +2909,21 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state_for_mail_drag = Rc::clone(&state);
     app.global::<MailDragApi>()
         .on_make_transfer(move |message_id, account_id| {
-            let (items, past_loaded) = {
-                let state = state_for_mail_drag.borrow();
-                let past_loaded =
-                    whole_list::picks_past_loaded(&state, ReaderKey::Main, "row", message_id);
-                let items = mail_operation_ids(&state.messages, &state.checked_ids, message_id)
-                    .into_iter()
-                    .map(|id| {
-                        state
-                            .messages
-                            .iter()
-                            .find(|message| message.id == id)
-                            .map(|message| MailDragItem {
-                                message_id: message.id,
-                                account_id: i32::try_from(message.account_id).unwrap_or(-1),
-                            })
-                            .unwrap_or(MailDragItem {
-                                message_id: id,
-                                account_id,
-                            })
-                    })
-                    .collect();
-                (items, past_loaded)
-            };
+            let payload = dragged_mail(&state_for_mail_drag.borrow(), message_id, account_id);
             let mut transfer = DataTransfer::default();
-            transfer.set_user_data(Rc::new(MailDragPayload { items, past_loaded }));
+            transfer.set_user_data(Rc::new(payload));
             transfer
         });
     app.global::<MailDragApi>()
         .on_carries_mail(|data| mail_drag_payload(&data).is_some());
+    app.global::<MailDragApi>()
+        .on_copies_mail(|data| mail_drag_payload(&data).is_some_and(|payload| payload.copies));
+    let app_for_limits = app.as_weak();
+    app.global::<MailLimitsUi>().on_refused(move || {
+        if let Some(app) = app_for_limits.upgrade() {
+            undo::not_allowed(&app);
+        }
+    });
     let state_for_drag_start = Rc::clone(&state);
     app.global::<MailDragApi>().on_drag_started(move || {
         state_for_drag_start.borrow_mut().drag_opened_rows.start();
@@ -7761,14 +7897,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let app = app_weak.clone();
         runtime_for_mark_all.spawn(async move {
-            if let Err(error) = core.mark_all_read(scope).await {
-                let _ = app.upgrade_in_event_loop(move |app| {
-                    app.set_render_status(UiMessage::detail(
-                        "Could not mark all as read: {}",
-                        error,
-                    ));
-                });
-            }
+            let marked = core.mark_all_read(scope).await;
+            let _ = app.upgrade_in_event_loop(move |app| match marked {
+                Ok(acted) => undo::tell_refusals(&app, &acted),
+                Err(error) => app
+                    .set_render_status(UiMessage::detail("Could not mark all as read: {}", error)),
+            });
         });
     });
 
@@ -7787,18 +7921,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 _ => return,
             };
             // Every account's trash means every shown account's while a
-            // profile is active.
+            // profile is active. One that has none to empty, as a shared
+            // mailbox may, is left out next to others.
             let operations = match (account_id, &state.profile_accounts) {
-                (None, Some(accounts)) => accounts
-                    .iter()
-                    .map(|account| {
-                        (
-                            -1,
-                            MailTarget::Thread(0),
-                            mail_work::Operation::EmptyTrash(Some(*account)),
-                        )
-                    })
-                    .collect(),
+                (None, Some(accounts)) => {
+                    let emptied = mail_limits::emptied(&state.mailboxes);
+                    accounts
+                        .iter()
+                        .filter(|account| emptied.is_empty() || emptied.contains(account))
+                        .map(|account| {
+                            (
+                                -1,
+                                MailTarget::Thread(0),
+                                mail_work::Operation::EmptyTrash(Some(*account)),
+                            )
+                        })
+                        .collect()
+                }
                 (account_id, _) => vec![(
                     -1,
                     MailTarget::Thread(0),
@@ -9500,7 +9639,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     state
                         .messages
                         .iter()
-                        .find(|row| row.id == id && row.unread)
+                        .find(|row| row.id == id && row.unread && row.rights.mark_read)
                         .and_then(MailTarget::of),
                 )
         };
@@ -10178,6 +10317,22 @@ mod tests {
             checked_toggle(&messages, &HashSet::new(), "toggle_read"),
             None
         );
+
+        // Unread mail that has to stay so doesn't count next to mail that can
+        // change, only on its own.
+        messages[3].rights.mark_read = false;
+        let unread = HashSet::from([messages[3].id]);
+        let both = HashSet::from([messages[2].id, messages[3].id]);
+        for (checked, does) in [(&both, "mark_unread"), (&unread, "mark_read")] {
+            assert_eq!(
+                checked_toggle(&messages, checked, "toggle_read"),
+                Some(does)
+            );
+        }
+        assert_eq!(
+            checked_toggle(&messages, &both, "toggle_star"),
+            Some("star")
+        );
     }
 
     #[test]
@@ -10621,7 +10776,8 @@ fn save_mail_label(
         ))?;
         if existing_id.is_none() && owner_account_id < 0 {
             let target = target.ok_or_else(|| "no message is selected".to_owned())?;
-            runtime.block_on(core.perform_label_action(target, label.id, true))?;
+            let labeled = runtime.block_on(core.perform_label_action(target, label.id, true))?;
+            undo::tell_refusals(app, &labeled);
         }
         refresh_from_source(app, state, runtime, true, &[])?;
         Ok(existing_id.is_some())

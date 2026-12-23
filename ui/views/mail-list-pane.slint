@@ -1,6 +1,6 @@
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
-import { EmailRow, ListAttachment, MailAttachments, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
+import { EmailRow, ListAttachment, MailAttachments, MailboxRole, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { MailDragSource } from "../components/mail-drag-source.slint";
 import { Button } from "../components/button.slint";
@@ -15,19 +15,22 @@ import { Numbers } from "../numbers.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
-import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
+import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
 import { LocalMailUi } from "../local-mail.slint";
+import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { SearchTips } from "../components/search-tips.slint";
+import { SwipeRow } from "../components/swipe-row.slint";
+import { SwipeSettings } from "../swipe-settings.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
 import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
@@ -477,6 +480,7 @@ export component MailListPane inherits FocusScope {
     in property <bool> group_mail_by_date: true;
     in property <string> selected_scope: "Unified Inbox";
     in property <string> scope_title: selected_scope;
+    in property <MailboxRole> scope_role: MailboxRole.none;
     in property <bool> trash_view: false;
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -663,10 +667,16 @@ export component MailListPane inherits FocusScope {
         }
         let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
         if target.id < 0 { return; }
+        let email = root.list_entries[target.entry_index].email;
         // Local mail has no archive or spam to move it to.
-        if (action == "archive" || action == "spam") && root.list_entries[target.entry_index].email.account_id == LocalMailUi.account-id { return; }
+        if (action == "archive" || action == "spam") && email.account_id == LocalMailUi.account-id { return; }
         let at-cursor = list-keyboard.has-focus && target.id == root.keyboard-email-id;
-        if !at-cursor && !root.list_entries[target.entry_index].email.selected { return; }
+        if !at-cursor && !email.selected { return; }
+        // Mail that stays in its folder keeps the cursor.
+        if !MailLimitsUi.leaves(email.limits, action) {
+            MailLimitsUi.refused();
+            return;
+        }
         let last = MailListNavigation.target(root.list_entries, target.id, "next", 1).id == target.id;
         root.message_action_for_email(target.id, action);
         // Move on as Rust does for the open conversation, so the next press
@@ -697,6 +707,65 @@ export component MailListPane inherits FocusScope {
         } else if (action == "mark_read") == email.unread {
             root.message_action_for_email(target.id, action);
         }
+    }
+
+    // Does what a row's menu, or a swipe across the row, asks for.
+    function act-on-row(id: int, action: string) {
+        if action == "snooze" {
+            SnoozeUi.request("row", id);
+        } else if action == "unsnooze" {
+            SnoozeUi.unsnooze("row", id);
+        } else if action == "move" || action == "copy" {
+            MovePickerUi.return-to = "list";
+            MovePickerUi.request(action, "row", id);
+        } else {
+            root.message_action_for_email(id, action);
+        }
+    }
+
+    // The mailbox all mail listed here is in, or none for a folder, a label
+    // and a search, which looks through the whole account.
+    private property <MailboxRole> mailbox: root.search_query == "" ? root.scope_role : MailboxRole.none;
+    private property <bool> own-folder: root.search_query == "" && SwipeSettings.own-folder;
+
+    // Whether a message leaves this list for certain when it gets `action`.
+    // Archived mail stays under Starred, in a label and among search results.
+    // A label also lists its mail in Trash and Spam, and in Scheduled, Trash
+    // asks first.
+    pure function leaves-with(action: string) -> bool {
+        return action == "archive" ? root.mailbox != MailboxRole.starred && root.mailbox != MailboxRole.none
+            : action == "trash" || action == "spam" ? root.mailbox != MailboxRole.scheduled
+                && (root.mailbox != MailboxRole.none || root.own-folder || root.search_query != "")
+            : action == "unsnooze";
+    }
+
+    // What the swipe chosen in Settings does to a message here, by the ids of
+    // the row's menu, or nothing where it has no use. Archive takes mail out
+    // of the Inbox, so mail in a folder has none, unless folders are labels
+    // that mail in the Inbox can have too. A draft can only be deleted, and
+    // mail kept on this device has no archive or spam. Nor does it do what the
+    // message's folders don't allow.
+    pure function swipe-action(choice: string, mail: EmailRow) -> string {
+        if root.selection-mode { return ""; }
+        if choice == "trash" {
+            let deletes = root.mailbox == MailboxRole.trash;
+            if deletes ? mail.limits.no_moving : mail.limits.no_trash { return ""; }
+            return deletes ? "delete_permanently" : "trash";
+        }
+        if root.mailbox == MailboxRole.drafts || root.mailbox == MailboxRole.scheduled { return ""; }
+        if choice == "toggle_read" { return mail.limits.no_marking ? "" : mail.unread ? "mark_read" : "mark_unread"; }
+        if choice == "toggle_star" { return mail.limits.no_starring ? "" : mail.starred ? "unstar" : "star"; }
+        if choice == "move" { return mail.limits.no_moving ? "" : "move"; }
+        if mail.account_id == LocalMailUi.account-id { return ""; }
+        if choice == "snooze" { return root.mailbox == MailboxRole.snoozed ? "unsnooze" : "snooze"; }
+        if choice == "spam" { return root.mailbox == MailboxRole.spam || mail.limits.no_spam ? "" : "spam"; }
+        if choice == "archive" {
+            return mail.limits.no_archive
+                || root.mailbox == MailboxRole.archive || root.mailbox == MailboxRole.sent
+                || root.mailbox == MailboxRole.spam || root.mailbox == MailboxRole.trash
+                || (root.own-folder && !mail.account_uses_labels) ? "" : "archive";
+        }
+        return "";
     }
 
     // Replies and forwards start from the open conversation, as its toolbar
@@ -1264,12 +1333,14 @@ export component MailListPane inherits FocusScope {
                             x: UiDirection.end-x(parent.width, self.width,
                                 root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset);
                             y: 4px;
-                            width: 4 * LayoutMetrics.desktop-icon-button-size;
+                            width: self.preferred-width;
                             height: LayoutMetrics.desktop-icon-button-size;
                             opacity: root.selection-mode ? 1 : 0;
                             animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
 
-                            ToolbarIconButton {
+                            private property <bool> can-delete: root.trash_view ? !MailLimitsUi.checked.no_moving : !MailLimitsUi.checked.no_trash;
+
+                            if !MailLimitsUi.checked.no_archive : ToolbarIconButton {
                                 icon: Icons.archive;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
@@ -1277,7 +1348,7 @@ export component MailListPane inherits FocusScope {
                                 accessible-id: "bulk-archive-button";
                                 clicked => { root.bulk_message_action("archive"); }
                             }
-                            ToolbarIconButton {
+                            if !MailLimitsUi.checked.no_spam : ToolbarIconButton {
                                 layout-order: UiDirection.order(1);
                                 icon: Icons.alert;
                                 icon-color: root.secondary-text;
@@ -1286,7 +1357,7 @@ export component MailListPane inherits FocusScope {
                                 accessible-id: "bulk-spam-button";
                                 clicked => { root.bulk_message_action("spam"); }
                             }
-                            ToolbarIconButton {
+                            if bulk-actions.can-delete : ToolbarIconButton {
                                 layout-order: UiDirection.order(2);
                                 icon: Icons.trash;
                                 icon-color: root.secondary-text;
@@ -1316,14 +1387,14 @@ export component MailListPane inherits FocusScope {
                                         // Tabs, a forward and a snooze take loaded mail
                                         // only.
                                         { id: "open-tabs", title: root.selection-count > 1 ? @tr("Open in new tabs") : @tr("Open in new tab"), hidden: !TabsUi.enabled || WholeListUi.past-loaded },
-                                        { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
+                                        { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: MailLimitsUi.checked.no_moving },
                                         { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
                                         { id: "forward_attachment", title: @tr("Forward as attachment"), group: 1, hidden: WholeListUi.past-loaded },
                                         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
-                                        { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.menu-text(Shortcuts.mark-read), group: 1 },
-                                        { id: "mark_unread", title: @tr("Mark as unread"), shortcut: Shortcuts.menu-text(Shortcuts.mark-unread), group: 1 },
-                                        { id: "star", title: @tr("Star message"), group: 1 },
-                                        { id: "unstar", title: @tr("Remove star"), group: 1 },
+                                        { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.menu-text(Shortcuts.mark-read), group: 1, hidden: MailLimitsUi.checked.no_marking },
+                                        { id: "mark_unread", title: @tr("Mark as unread"), shortcut: Shortcuts.menu-text(Shortcuts.mark-unread), group: 1, hidden: MailLimitsUi.checked.no_marking },
+                                        { id: "star", title: @tr("Star message"), group: 1, hidden: MailLimitsUi.checked.no_starring },
+                                        { id: "unstar", title: @tr("Remove star"), group: 1, hidden: MailLimitsUi.checked.no_starring },
                                     ];
                                     activated(id, index) => {
                                         if id == "open-tabs" {
@@ -1469,14 +1540,6 @@ export component MailListPane inherits FocusScope {
                                 reject
                             }
 
-                        WorkspaceListTransition {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            scope-key: root.selected_scope + "|" + root.search_filter;
-                            loading: root.loading;
-
                         mail-list-scroll := ListView {
                             x: LayoutMetrics.list-row-inset;
                             y: 0px;
@@ -1503,7 +1566,7 @@ export component MailListPane inherits FocusScope {
                                 width: mail-row.width;
                                 height: (index == 0 ? root.bars-room : 0px) + mail-row.height
                                     + (index == root.list_entries.length - 1 ? root.navigation-height : 0px);
-                                parted: !entry.is_header && !entry.email.selected
+                                parted: !entry.is_header && !entry.email.selected && row-swipe.offset == 0px
                                     && index + 1 < root.list_entries.length
                                     && !root.list_entries[index + 1].is_header
                                     && !root.list_entries[index + 1].email.selected;
@@ -1511,10 +1574,28 @@ export component MailListPane inherits FocusScope {
                                     ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
                                     : MailListMetrics.text-x;
 
-                            mail-row := Rectangle {
+                            row-swipe := SwipeRow {
                                 y: index == 0 ? root.bars-room : 0px;
+                                width: mail-row.width;
+                                height: mail-row.height;
+                                // Without swipes, a drag to the side is what it is elsewhere.
+                                swipeable: root.compact && !entry.is_header
+                                    && (SwipeSettings.left != "none" || SwipeSettings.right != "none");
+                                message-id: entry.email.id;
+                                left-action: root.swipe-action(SwipeSettings.left, entry.email);
+                                right-action: root.swipe-action(SwipeSettings.right, entry.email);
+                                act(action) => {
+                                    root.act-on-row(entry.email.id, action);
+                                    return root.leaves-with(action);
+                                }
+
+                            mail-row := Rectangle {
+                                x: row-swipe.offset;
                                 private property <EmailRow> mail-data: entry.email;
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;
+                                // What its quick actions offer.
+                                private property <bool> can-archive: !self.local-mail && !mail-data.limits.no_archive;
+                                private property <bool> can-delete: root.trash_view ? !mail-data.limits.no_moving : !mail-data.limits.no_trash;
                                 private property <string> account-name: self.local-mail ? @tr("On this device") : mail-data.account;
                                 // Chips lead the detail line while it has room for them:
                                 // the code first, then the conversation's first file.
@@ -1695,7 +1776,7 @@ export component MailListPane inherits FocusScope {
                                                         root.toggle-check(mail-data.id);
                                                     } else if KeyboardKeys.apple && event.modifiers.meta {
                                                         // Control-click is a Mac's secondary click.
-                                                        root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
+                                                        root.open-row-menu(mail-data, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
                                                     } else if root.compact {
                                                         mail-row.touch-start-x = row-hit.mouse-x / 1px;
                                                         mail-row.touch-start-y = row-hit.mouse-y / 1px;
@@ -1707,8 +1788,9 @@ export component MailListPane inherits FocusScope {
                                                         root.select_email(mail-data.id);
                                                     }
                                                 }
+                                                // A quick flick can lift before the row sees it move.
                                                 if (root.compact
-                                                    && event.kind == PointerEventKind.move
+                                                    && (event.kind == PointerEventKind.move || event.kind == PointerEventKind.up)
                                                     && mail-row.touch-pending
                                                     && (abs(row-hit.mouse-x / 1px - mail-row.touch-start-x) > 8
                                                         || abs(row-hit.mouse-y / 1px - mail-row.touch-start-y) > 8)) {
@@ -1732,7 +1814,7 @@ export component MailListPane inherits FocusScope {
                                                     mail-row.long-press-triggered = false;
                                                 }
                                                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                                                    root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
+                                                    root.open-row-menu(mail-data, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
                                                 }
                                             }
                                             // A double-click opens the conversation in a window
@@ -1769,7 +1851,8 @@ export component MailListPane inherits FocusScope {
                                                 // Beside the subject, the chips take at most this much.
                                                 property <length> inline-detail-width: max(0px, self.width * 0.45);
                                                 // Quick actions take the place of the time.
-                                                property <bool> show-actions: mail-row.hovered && !root.selection-mode;
+                                                property <bool> show-actions: mail-row.hovered && !root.selection-mode
+                                                    && (mail-row.can-archive || mail-row.can-delete || !mail-data.limits.no_starring || !mail-data.limits.no_marking);
                                                 visible: !entry.is_header;
                                                 property <length> inset: root.show-avatars
                                                     ? MailListMetrics.avatar-x + (root.dense ? 38px : 12px + root.avatar-size)
@@ -2072,7 +2155,7 @@ export component MailListPane inherits FocusScope {
                                                                     root.copy-code(mail-data.id, mail-data.verification_code, mail-data.verification_code_spelled);
                                                                 }
                                                                 context-menu-requested(x, y) => {
-                                                                    root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, x, y);
+                                                                    root.open-row-menu(mail-data, x, y);
                                                                 }
                                                                 open-in-tab-requested(background) => {
                                                                     if TabsUi.enabled { TabsUi.open-conversation(mail-data.id, background); }
@@ -2114,7 +2197,7 @@ export component MailListPane inherits FocusScope {
                                                                         mail-data.attachment.id);
                                                                 }
                                                                 context-menu-requested(x, y) => {
-                                                                    root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, x, y);
+                                                                    root.open-row-menu(mail-data, x, y);
                                                                 }
                                                                 open-in-tab-requested(background) => {
                                                                     if TabsUi.enabled { TabsUi.open-conversation(mail-data.id, background); }
@@ -2207,7 +2290,7 @@ export component MailListPane inherits FocusScope {
                                                             : max(-root.row-top, (parent.height - self.height) / 2);
                                                         height: LayoutMetrics.small-control-height;
 
-                                                        IconButton {
+                                                        if !mail-data.limits.no_starring : IconButton {
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.starred
@@ -2221,7 +2304,7 @@ export component MailListPane inherits FocusScope {
                                                             tooltip-text: mail-data.starred ? @tr("Remove star") : @tr("Star message");
                                                             clicked => { root.message_action_for_email(mail-data.id, mail-data.starred ? "unstar" : "star"); }
                                                         }
-                                                        IconButton {
+                                                        if !mail-data.limits.no_marking : IconButton {
                                                             layout-order: UiDirection.order(1);
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
@@ -2236,7 +2319,7 @@ export component MailListPane inherits FocusScope {
                                                                 root.message_action_for_email(mail-data.id, mail-data.unread ? "mark_read" : "mark_unread");
                                                             }
                                                         }
-                                                        if !mail-row.local-mail : IconButton {
+                                                        if mail-row.can-archive : IconButton {
                                                             layout-order: UiDirection.order(2);
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
@@ -2247,7 +2330,7 @@ export component MailListPane inherits FocusScope {
                                                             tooltip-text: @tr("Archive");
                                                             clicked => { root.message_action_for_email(mail-data.id, "archive"); }
                                                         }
-                                                        IconButton {
+                                                        if mail-row.can-delete : IconButton {
                                                             layout-order: UiDirection.order(3);
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
@@ -2333,7 +2416,7 @@ export component MailListPane inherits FocusScope {
                                 }
                             }
                             }
-                        }
+                            }
                         }
                         }
 
@@ -2443,12 +2526,18 @@ export component MailListPane inherits FocusScope {
     private property <bool> row-menu-unread: false;
     // Local mail has no archive or spam.
     private property <bool> row-menu-local: false;
+    private property <MailLimits> row-menu-limits;
+    // The row stays in its folder.
+    private property <bool> row-menu-stays: false;
 
-    function open-row-menu(id: int, starred: bool, unread: bool, local: bool, x: length, y: length) {
-        root.row-menu-id = id;
-        root.row-menu-starred = starred;
-        root.row-menu-unread = unread;
-        root.row-menu-local = local;
+    function open-row-menu(email: EmailRow, x: length, y: length) {
+        root.row-menu-id = email.id;
+        root.row-menu-starred = email.starred;
+        root.row-menu-unread = email.unread;
+        root.row-menu-local = email.account_id == LocalMailUi.account-id;
+        // A checked row's actions go to all checked rows, but for a deletion.
+        root.row-menu-limits = email.checked ? MailLimitsUi.checked : email.limits;
+        root.row-menu-stays = email.limits.no_moving;
         row-menu.open-at(x, y, false);
     }
 
@@ -2461,25 +2550,28 @@ export component MailListPane inherits FocusScope {
                 title: root.row-menu-starred ? @tr("Remove star") : @tr("Star message"),
                 shortcut: Shortcuts.menu-text(Shortcuts.toggle-star),
                 group: 1,
+                hidden: root.row-menu-limits.no_starring,
             },
             {
                 id: root.row-menu-unread ? "mark_read" : "mark_unread",
                 title: root.row-menu-unread ? @tr("Mark as read") : @tr("Mark as unread"),
                 shortcut: Shortcuts.menu-text(Shortcuts.toggle-read),
                 group: 1,
+                hidden: root.row-menu-limits.no_marking,
             },
-            { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local },
+            { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_archive },
             // A row's snooze also takes the loaded rows checked with it.
             { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
-            { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
+            { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: root.row-menu-limits.no_moving },
             { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
-            { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local },
+            { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_spam },
             {
                 id: root.trash_view ? "delete_permanently" : "trash",
                 title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"),
                 shortcut: Shortcuts.menu-text(Shortcuts.trash),
                 group: 1,
                 destructive: true,
+                hidden: root.trash_view ? root.row-menu-stays : root.row-menu-limits.no_trash,
             },
         ];
         activated(id, index) => {
@@ -2487,15 +2579,8 @@ export component MailListPane inherits FocusScope {
                 TabsUi.open-conversation(root.row-menu-id, true);
             } else if id == "open-window" {
                 ReaderWindows.open(root.row-menu-id);
-            } else if id == "snooze" {
-                SnoozeUi.request("row", root.row-menu-id);
-            } else if id == "unsnooze" {
-                SnoozeUi.unsnooze("row", root.row-menu-id);
-            } else if id == "move" || id == "copy" {
-                MovePickerUi.return-to = "list";
-                MovePickerUi.request(id, "row", root.row-menu-id);
             } else {
-                root.message_action_for_email(root.row-menu-id, id);
+                root.act-on-row(root.row-menu-id, id);
             }
         }
     }

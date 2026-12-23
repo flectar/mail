@@ -139,6 +139,15 @@ pub(super) fn install(
     notice.on_dismiss(|| with_undo(|undo| undo.dismiss()));
 }
 
+/// Say so when the folders of the mail kept a change from some or all of it.
+pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
+    match acted {
+        crate::mail::Acted::Done { partly: false, .. } => {}
+        crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
+        crate::mail::Acted::NotAllowed => not_allowed(app),
+    }
+}
+
 /// Whether a queued message waits out an undo delay before it leaves.
 pub(super) fn holds(queued: &QueueSendResult) -> bool {
     queued.dispatch_at > chrono::Utc::now().timestamp_millis()
@@ -174,6 +183,9 @@ pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatc
             "undo",
             Some(GESTURE_NOTICE_FOR),
         );
+        if batch.partly {
+            app.global::<Notice>().set_note(partly_allowed_message());
+        }
     });
 }
 
@@ -212,6 +224,25 @@ pub(super) fn ruled(app: &AppWindow, count: i32, action_ids: Vec<i64>) {
 /// a mailing list.
 pub(super) fn tell(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", Some(ANSWER_NOTICE_FOR)));
+}
+
+/// Mail stays as it was, as the folders it is in don't let the user do what
+/// they asked for.
+pub(super) fn not_allowed(app: &AppWindow) {
+    tell(
+        app,
+        UiMessage::plain("You don't have permission to change this mail."),
+    );
+}
+
+/// [`not_allowed`] for a part of the mail, where the rest has nothing to take
+/// back.
+pub(super) fn partly_allowed(app: &AppWindow) {
+    tell(app, partly_allowed_message());
+}
+
+fn partly_allowed_message() -> UiMessage {
+    UiMessage::plain("You don't have permission to change some of this mail.")
 }
 
 /// Tell of something the user must not miss: it stays until they close it
@@ -344,6 +375,7 @@ impl Undo {
     ) {
         let notice = app.global::<Notice>();
         notice.set_text(message);
+        notice.set_note(UiMessage::EMPTY);
         notice.set_action(action.into());
         notice.set_error(action == "open-draft");
         notice.set_shown(true);

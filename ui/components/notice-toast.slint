@@ -46,6 +46,8 @@ component NoticeButton inherits Rectangle {
 // Undo (src/undo.rs).
 export component NoticeToast inherits Rectangle {
     in property <string> text;
+    // A second line under that, if any.
+    in property <string> note;
 
     private property <string> action-label: Notice.action == "undo" ? @tr("Undo")
         : Notice.action == "open-draft" ? @tr("Open draft")
@@ -90,6 +92,14 @@ export component NoticeToast inherits Rectangle {
                 wrap: word-wrap;
                 overflow: elide;
                 max-lines: 10;
+            }
+            if root.note != "" : Text {
+                text: root.note;
+                color: root.text-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+                overflow: elide;
+                max-lines: 4;
             }
         }
         if root.action-label != "" : NoticeButton {

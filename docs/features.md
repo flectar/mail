@@ -201,7 +201,8 @@ Operators narrow a search, as in Gmail:
   `filename:pdf` messages with an attachment whose name has that text.
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
   search one kind of folder. Trash and Spam are left out unless a search names
-  them, and `in:anywhere` takes them in too.
+  them, and `in:anywhere` takes them in too. A search started in Trash or Spam
+  looks in that folder, and `in:anywhere` or another `in:` looks elsewhere.
 - `after:2026/01/31` and `before:2026/02/28` keep mail received from the start
   of that day, or before it, in your time zone. `newer_than:7d` and
   `older_than:1y` count back from now in days (`d`), months (`m`) or years
@@ -616,24 +617,37 @@ devices, where they open once the Outlook account is signed in there.
 ### JMAP shared mailboxes
 
 A JMAP server can share other mail accounts with yours, such as a team's
-address that Stalwart shares with the members of a group. Flectar Mail adds
-them by itself: each time it reads the JMAP account's session from the server,
-every mailbox shared with it gets a card and a place in the sidebar like any
-other account, and one the server no longer shares, or deleted, goes with its
-mail on this device. A new share shows at one of the account's next checks of
-its mail, as Flectar Mail reads the session again whenever the server says it
-changed, and after 15 minutes otherwise. The mailbox opens with the JMAP
-account's password and keeps none of its own, and its mail, folders and sent
-mail stay apart from the account's own. Flectar Mail opens a shared mailbox the
-server lets the account change and send from, not one shared for reading only.
-It takes the address the server lets you send from there, which is usually the
-one the server names it by. Only its mail opens here, not the calendars or
-address books of its account on the server.
+address that Stalwart shares with the members of a group, or some folders of
+another person's mail. Flectar Mail adds them by itself: each time it reads the
+JMAP account's session from the server, every mailbox shared with it gets a
+card and a place in the sidebar like any other account, and one the server no
+longer shares, or deleted, goes with its mail on this device. A new share shows
+at one of the account's next checks of its mail, as Flectar Mail reads the
+session again whenever the server says it changed, and after 15 minutes
+otherwise. The mailbox opens with the JMAP account's password and keeps none of
+its own, and its mail, folders and sent mail stay apart from the account's own.
+It takes the address the server lets you send from there, or else the name the
+server gives it. Only its mail opens here, not the calendars or address books
+of its account on the server.
+
+The server decides what you can do in each folder of a shared mailbox, and
+Flectar Mail offers only that. Where a folder lets you read its mail and no
+more, you can still copy a message elsewhere, reply to it and forward it, and
+dragging it to another folder makes a copy. When you select several messages,
+an action changes the ones that allow it and a notice says that others stayed
+as they were. A shared mailbox in which you can only read shows **Read-only**
+on its card. Opening a message marks it read only where the server lets you
+mark it, and some servers keep one read state for everyone who shares the
+folder.
+
+When the server doesn't let you send from a shared mailbox, it isn't among the
+sender addresses. Replies to its mail go from the account the mail was
+addressed to, or else from the account the mailbox opens with.
 
 A shared mailbox you remove isn't added again by itself. To bring it back,
 choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or
-**Add shared mailbox…** in its menu in the sidebar, and type an address you
-send from in it. When the server shares no mailbox at that address, Flectar
+**Add shared mailbox…** in its menu in the sidebar, and type its address or
+the name the server gives it. When the server shares no such mailbox, Flectar
 Mail lists the ones it does share.
 
 **Edit** on the shared mailbox's card edits the JMAP account it opens with: a
@@ -1871,8 +1885,8 @@ Three more switches let agents mark messages read or flagged, move them to the
 archive, to Trash or to another folder, and add or take off your labels. They
 can change messages only in folders they can read, move them only between an
 account's own folders, never into or out of one other people may share, and
-never delete anything for good. Together they can change 100 messages a
-minute.
+never delete anything for good. A shared mailbox's folders keep from agents
+what they keep from you. Together agents can change 100 messages a minute.
 
 With Ask to send on, an agent can ask to send a draft. It opens in a window of
 its own, with a note naming the agent, and it's sent only if you send it. One
@@ -2080,3 +2094,16 @@ could not start. Choose GPU again to retry, for example after a driver update.
 
 The compact interface keeps the important actions within reach while giving
 messages, events, and contacts the full screen when they need it.
+
+Swipe a message in the list to the left to archive it, or to the right to mark
+it as read or unread. The row uncovers what the swipe does, in color once it
+has moved far enough. Let go then to do it, or move the row back first to leave
+the message as it is. [Undo](#undo) works as it does for the same action chosen
+from a menu.
+
+**Swipe left** and **Swipe right** in Settings → General → Reading choose what
+each does: archive, move to trash, mark as read or unread, star, move to a
+folder, snooze, move to spam, or nothing. A swipe does nothing where its action
+has no use, such as archiving in Archive or in a folder of your own, or where a
+shared folder doesn't allow it. In Trash a swipe that moves mail there deletes
+it permanently instead, after asking.

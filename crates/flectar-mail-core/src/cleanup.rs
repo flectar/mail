@@ -34,7 +34,8 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Up to `limit` messages that have sat in a folder with role `role` since
 /// before `before` (milliseconds since the epoch), unstarred and not on
-/// their way out already, for good or to another account, with their thread.
+/// their way out already, for good or to another account, with their thread. A
+/// folder that lets no mail out keeps its own, and so do shared mailboxes.
 pub(crate) fn old_mail(
     conn: &Connection,
     role: &str,
@@ -45,11 +46,13 @@ pub(crate) fn old_mail(
         "SELECT m.id, m.thread_id FROM messages m
          WHERE m.thread_id IS NOT NULL AND m.is_starred = 0
            AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
-           AND ((EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = ?1)
+           AND ((EXISTS (SELECT 1 FROM folders f
+                         WHERE f.id = m.folder_id AND f.role = ?1 AND f.can_remove_mail = 1)
                  AND m.folder_since < ?2)
                 OR EXISTS (SELECT 1 FROM message_folders mf
                            JOIN folders f ON f.id = mf.folder_id
-                           WHERE mf.message_id = m.id AND f.role = ?1 AND mf.since < ?2))
+                           WHERE mf.message_id = m.id AND f.role = ?1 AND f.can_remove_mail = 1
+                             AND mf.since < ?2))
            AND NOT EXISTS (SELECT 1 FROM pending_actions a
                            WHERE a.message_id = m.id AND a.kind = 'delete_permanently'
                              AND a.state IN ('pending', 'inflight'))
@@ -126,7 +129,8 @@ impl Core {
                             Some(&[message_id]),
                             ActionKind::DeletePermanently,
                             None,
-                        )?;
+                        )?
+                        .actions;
                         deleted += usize::from(!queued.is_empty());
                         accounts.extend(queued.into_iter().map(|(_, account_id)| account_id));
                     }

@@ -14,7 +14,9 @@ use crate::input::{
 use crate::item_rendering::CachedRenderingData;
 use crate::items::{ItemTreeVTable, MouseCursorInner};
 use crate::layout::{LayoutInfo, Orientation};
-use crate::lengths::{LogicalLength, LogicalPoint, LogicalRect, LogicalSize, PointLengths};
+use crate::lengths::{
+    LogicalLength, LogicalPoint, LogicalRect, LogicalSize, LogicalVector, PointLengths,
+};
 use crate::once_box::OnceBox;
 use crate::properties::PropertyTracker;
 #[cfg(feature = "rtti")]
@@ -822,6 +824,8 @@ pub struct SwipeGestureHandler {
 
     // true when the cursor is pressed down and we haven't cancelled yet for another reason
     pressed: Cell<bool>,
+    // the finger that pressed, or 0 for the mouse
+    pressed_finger_id: Cell<i32>,
     // capture_events: Cell<bool>,
     /// FIXME: remove this
     pub cached_rendering_data: CachedRenderingData,
@@ -856,13 +860,48 @@ impl Item for SwipeGestureHandler {
             return InputEventFilterResult::ForwardAndIgnore;
         }
 
+        if self.is_from_another_pointer(event) {
+            // A second finger ends the swipe, and so does a click, in case the end of the touch got
+            // lost. Other than that the mouse has no part in it.
+            let ends_swipe = match event {
+                MouseEvent::Pressed { .. } => event.is_from_touch() || self.swiping(),
+                MouseEvent::Released { .. } => event.is_from_touch(),
+                _ => false,
+            };
+            return if ends_swipe {
+                self.cancel();
+                InputEventFilterResult::ForwardAndIgnore
+            } else if self.swiping() {
+                InputEventFilterResult::Intercept
+            } else if matches!(event, MouseEvent::Pressed { button: PointerEventButton::Left, .. })
+            {
+                // Items further in get one press for a button that is a finger too
+                InputEventFilterResult::DelayForwarding(
+                    super::flickable::FORWARD_DELAY.as_millis() as _
+                )
+            } else {
+                InputEventFilterResult::ForwardAndInterceptGrab
+            };
+        }
+
         match event {
-            MouseEvent::Pressed { position, button: PointerEventButton::Left, .. } => {
+            MouseEvent::Pressed {
+                position,
+                button: PointerEventButton::Left,
+                touch_finger_id,
+                ..
+            } => {
+                // A finger that lands ends the mouse's swipe too
+                if self.swiping() && *touch_finger_id != self.pressed_finger_id.get() {
+                    self.cancel();
+                    return InputEventFilterResult::ForwardAndIgnore;
+                }
                 Self::FIELD_OFFSETS
                     .pressed_position()
                     .apply_pin(self)
                     .set(crate::lengths::logical_position_to_api(*position));
                 self.pressed.set(true);
+                self.pressed_finger_id.set(*touch_finger_id);
                 InputEventFilterResult::DelayForwarding(
                     super::flickable::FORWARD_DELAY.as_millis() as _
                 )
@@ -884,10 +923,8 @@ impl Item for SwipeGestureHandler {
                     InputEventFilterResult::Intercept
                 } else if !self.pressed.get() {
                     InputEventFilterResult::ForwardEvent
-                } else if self.is_over_threshold(position) {
-                    InputEventFilterResult::Intercept
                 } else {
-                    InputEventFilterResult::ForwardAndInterceptGrab
+                    self.filter_drag(self.distance_to(position))
                 }
             }
             MouseEvent::Wheel { .. } => InputEventFilterResult::ForwardAndIgnore,
@@ -911,6 +948,17 @@ impl Item for SwipeGestureHandler {
         _self_rc: &ItemRc,
         _: &mut MouseCursorInner,
     ) -> InputEventResult {
+        if self.is_from_another_pointer(event) {
+            return if self.swiping() {
+                InputEventResult::GrabMouse
+            } else if matches!(event, MouseEvent::Moved { .. }) {
+                // Anything else would end the press
+                InputEventResult::EventAccepted
+            } else {
+                InputEventResult::EventIgnored
+            };
+        }
+
         match event {
             MouseEvent::Pressed { .. } => InputEventResult::GrabMouse,
             MouseEvent::Exit => {
@@ -937,7 +985,7 @@ impl Item for SwipeGestureHandler {
                 }
                 self.current_position.set(crate::lengths::logical_position_to_api(*position));
                 let mut swiping = self.swiping();
-                if !swiping && self.is_over_threshold(position) {
+                if !swiping && self.is_over_threshold(self.distance_to(position)) {
                     Self::FIELD_OFFSETS.swiping().apply_pin(self).set(true);
                     swiping = true;
                 }
@@ -1020,15 +1068,41 @@ impl SwipeGestureHandler {
         }
     }
 
-    fn is_over_threshold(self: Pin<&Self>, position: &LogicalPoint) -> bool {
-        let pressed_pos = self.pressed_position();
-        let dx = position.x - pressed_pos.x as Coord;
-        let dy = position.y - pressed_pos.y as Coord;
+    /// Whether the event is from another pointer than the finger that pressed. After a press by the
+    /// mouse none is, as Android and HarmonyOS report the button of a mouse as a finger too.
+    fn is_from_another_pointer(self: Pin<&Self>, event: &MouseEvent) -> bool {
+        let finger = self.pressed_finger_id.get();
+        self.pressed.get()
+            && finger != 0
+            && event.touch_finger_id() != finger
+            && matches!(
+                event,
+                MouseEvent::Pressed { .. } | MouseEvent::Released { .. } | MouseEvent::Moved { .. }
+            )
+    }
+
+    fn distance_to(self: Pin<&Self>, position: &LogicalPoint) -> LogicalVector {
+        *position - crate::lengths::logical_point_from_api(self.pressed_position())
+    }
+
+    /// What this does with a drag by `delta`.
+    pub(crate) fn filter_drag(self: Pin<&Self>, delta: LogicalVector) -> InputEventFilterResult {
+        if !self.enabled() {
+            InputEventFilterResult::ForwardAndIgnore
+        } else if self.is_over_threshold(delta) {
+            InputEventFilterResult::Intercept
+        } else {
+            InputEventFilterResult::ForwardAndInterceptGrab
+        }
+    }
+
+    fn is_over_threshold(self: Pin<&Self>, delta: LogicalVector) -> bool {
+        let (dx, dy) = (delta.x, delta.y);
         let threshold = super::flickable::DISTANCE_THRESHOLD.get();
-        (self.handle_swipe_down() && dy > threshold && dy > dx.abs() / 2 as Coord)
-            || (self.handle_swipe_up() && dy < -threshold && dy < -dx.abs() / 2 as Coord)
-            || (self.handle_swipe_left() && dx < -threshold && dx < -dy.abs() / 2 as Coord)
-            || (self.handle_swipe_right() && dx > threshold && dx > dy.abs() / 2 as Coord)
+        (self.handle_swipe_down() && dy > threshold && dy >= dx.abs())
+            || (self.handle_swipe_up() && dy < -threshold && dy <= -dx.abs())
+            || (self.handle_swipe_left() && dx < -threshold && dx <= -dy.abs())
+            || (self.handle_swipe_right() && dx > threshold && dx >= dy.abs())
     }
 }
 
