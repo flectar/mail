@@ -480,13 +480,7 @@ pub(crate) fn manual_identity_fields(
             "{email} is not a valid email address"
         )));
     }
-    let display_name = clean_optional(display_name);
-    if display_name
-        .as_deref()
-        .is_some_and(|name| name.chars().count() > MAX_DISPLAY_NAME_CHARS)
-    {
-        return Err(CoreError::Other("the sender name is too long".into()));
-    }
+    let display_name = chosen_sender_name(display_name)?;
     let reply_to_email = clean_optional(reply_to_email);
     if let Some(reply_to) = reply_to_email.as_deref()
         && (!valid_email(reply_to) || reply_to.starts_with("*@"))

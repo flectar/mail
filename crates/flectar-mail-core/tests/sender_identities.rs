@@ -205,6 +205,23 @@ async fn the_sign_in_address_sends_with_the_name_the_user_chose() {
     );
 }
 
+/// An alias's name pasted with a tab or a line break keeps its words, on
+/// one line, as the sign-in address's does.
+#[tokio::test]
+async fn pasted_alias_names_stay_on_one_line() {
+    let (_tmp, core) = setup().await;
+    let saved = core
+        .save_sender_identity(
+            1,
+            "sales@example.com".into(),
+            Some("Sales\tTeam\r\n".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.display_name.as_deref(), Some("Sales Team"));
+}
+
 #[tokio::test]
 async fn manual_identities_reject_invalid_input_and_provider_addresses() {
     let (_tmp, core) = setup().await;
