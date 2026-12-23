@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
-index 8be75a2e1..c6427c617 100644
+index d09649640..06d48a818 100644
 --- a/crates/i-slint-core/input.rs
 +++ b/crates/i-slint-core/input.rs
 @@ -1378,6 +1378,7 @@ pub struct ClickState {
@@ -46,7 +46,7 @@ index 8be75a2e1..c6427c617 100644
          && !moved_outside_delaying_item
          && (!accepted || accepted_by_other_item || delaying_item_still_undecided)
      {
-@@ -2828,13 +2837,15 @@ impl TouchState {
+@@ -2829,13 +2838,15 @@ impl TouchState {
              GestureRecognitionState::Idle => {
                  if self.primary_touch_id == Some(id) {
                      self.primary_touch_id = None;
@@ -69,7 +69,7 @@ index 8be75a2e1..c6427c617 100644
                      events.push(MouseEvent::Exit);
                  }
              }
-@@ -3111,7 +3122,7 @@ mod touch_tests {
+@@ -3112,7 +3123,7 @@ mod touch_tests {
  
          let evs =
              state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());

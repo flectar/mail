@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
-index e8227b2f1..8be75a2e1 100644
+index e8227b2f1..d09649640 100644
 --- a/crates/i-slint-core/input.rs
 +++ b/crates/i-slint-core/input.rs
 @@ -377,6 +377,10 @@ pub enum InputEventFilterResult {
@@ -157,7 +157,7 @@ index e8227b2f1..8be75a2e1 100644
                  &original_event,
                  &[],
              )
-@@ -1919,12 +1944,156 @@ pub(crate) fn process_delayed_event(
+@@ -1919,12 +1944,157 @@ pub(crate) fn process_delayed_event(
      );
      if !r.has_aborted() {
          mouse_input_state.delayed =
@@ -182,7 +182,8 @@ index e8227b2f1..8be75a2e1 100644
 +    else {
 +        return mouse_input_state;
 +    };
-+    if press.touch_finger_id() != current_event.touch_finger_id() {
++    // Android and HarmonyOS report the button of a mouse as a finger too
++    if press.is_from_touch() && press.touch_finger_id() != current_event.touch_finger_id() {
 +        return mouse_input_state;
 +    }
 +
@@ -315,7 +316,7 @@ index e8227b2f1..8be75a2e1 100644
  // #13118
  pub(crate) fn resolve_delayed_event_on_release(
      window_adapter: &Rc<dyn WindowAdapter>,
-@@ -2036,6 +2205,8 @@ fn send_mouse_event_to_item(
+@@ -2036,6 +2206,8 @@ fn send_mouse_event_to_item(
          InputEventFilterResult::ForwardAndIgnore => (true, true),
          InputEventFilterResult::ForwardAndInterceptGrab => (true, false),
          InputEventFilterResult::Intercept => (false, false),
@@ -324,7 +325,7 @@ index e8227b2f1..8be75a2e1 100644
          InputEventFilterResult::DelayForwarding(_) if replaying.is_some() => {
              (true, replaying.unwrap())
          }
-@@ -2055,6 +2226,7 @@ fn send_mouse_event_to_item(
+@@ -2055,6 +2227,7 @@ fn send_mouse_event_to_item(
                  _timer: Some(timer),
                  event_for_children: event_for_children.clone(),
                  original_event: original_event.clone(),
@@ -438,7 +439,7 @@ index f49d50b28..7648735d8 100644
                          inner.move_within_limits_if_outside(flick, flick_rc);
                          InputEventResult::EventAccepted
 diff --git a/crates/i-slint-core/items/input_items.rs b/crates/i-slint-core/items/input_items.rs
-index 159e0a1a3..02a74f342 100644
+index 159e0a1a3..7cb71ffc6 100644
 --- a/crates/i-slint-core/items/input_items.rs
 +++ b/crates/i-slint-core/items/input_items.rs
 @@ -14,7 +14,9 @@ use crate::input::{
@@ -456,14 +457,39 @@ index 159e0a1a3..02a74f342 100644
  
      // true when the cursor is pressed down and we haven't cancelled yet for another reason
      pressed: Cell<bool>,
-+    // the finger that pressed, as any other one ends the swipe
++    // the finger that pressed, or 0 for the mouse
 +    pressed_finger_id: Cell<i32>,
      // capture_events: Cell<bool>,
      /// FIXME: remove this
      pub cached_rendering_data: CachedRenderingData,
-@@ -857,12 +861,22 @@ impl Item for SwipeGestureHandler {
+@@ -856,13 +860,48 @@ impl Item for SwipeGestureHandler {
+             return InputEventFilterResult::ForwardAndIgnore;
          }
  
++        if self.is_from_another_pointer(event) {
++            // A second finger ends the swipe, and so does a click, in case the end of the touch got
++            // lost. Other than that the mouse has no part in it.
++            let ends_swipe = match event {
++                MouseEvent::Pressed { .. } => event.is_from_touch() || self.swiping(),
++                MouseEvent::Released { .. } => event.is_from_touch(),
++                _ => false,
++            };
++            return if ends_swipe {
++                self.cancel();
++                InputEventFilterResult::ForwardAndIgnore
++            } else if self.swiping() {
++                InputEventFilterResult::Intercept
++            } else if matches!(event, MouseEvent::Pressed { button: PointerEventButton::Left, .. })
++            {
++                // Items further in get one press for a button that is a finger too
++                InputEventFilterResult::DelayForwarding(
++                    super::flickable::FORWARD_DELAY.as_millis() as _
++                )
++            } else {
++                InputEventFilterResult::ForwardAndInterceptGrab
++            };
++        }
++
          match event {
 -            MouseEvent::Pressed { position, button: PointerEventButton::Left, .. } => {
 +            MouseEvent::Pressed {
@@ -472,7 +498,8 @@ index 159e0a1a3..02a74f342 100644
 +                touch_finger_id,
 +                ..
 +            } => {
-+                if self.pressed.get() && *touch_finger_id != self.pressed_finger_id.get() {
++                // A finger that lands ends the mouse's swipe too
++                if self.swiping() && *touch_finger_id != self.pressed_finger_id.get() {
 +                    self.cancel();
 +                    return InputEventFilterResult::ForwardAndIgnore;
 +                }
@@ -485,21 +512,7 @@ index 159e0a1a3..02a74f342 100644
                  InputEventFilterResult::DelayForwarding(
                      super::flickable::FORWARD_DELAY.as_millis() as _
                  )
-@@ -871,8 +885,11 @@ impl Item for SwipeGestureHandler {
-                 self.cancel();
-                 InputEventFilterResult::ForwardAndIgnore
-             }
--            MouseEvent::Released { button: PointerEventButton::Left, .. } => {
--                if self.swiping() {
-+            MouseEvent::Released { button: PointerEventButton::Left, touch_finger_id, .. } => {
-+                if *touch_finger_id != self.pressed_finger_id.get() {
-+                    self.cancel();
-+                    InputEventFilterResult::ForwardEvent
-+                } else if self.swiping() {
-                     InputEventFilterResult::Intercept
-                 } else {
-                     self.pressed.set(false);
-@@ -884,10 +901,8 @@ impl Item for SwipeGestureHandler {
+@@ -884,10 +923,8 @@ impl Item for SwipeGestureHandler {
                      InputEventFilterResult::Intercept
                  } else if !self.pressed.get() {
                      InputEventFilterResult::ForwardEvent
@@ -511,7 +524,25 @@ index 159e0a1a3..02a74f342 100644
                  }
              }
              MouseEvent::Wheel { .. } => InputEventFilterResult::ForwardAndIgnore,
-@@ -937,7 +952,7 @@ impl Item for SwipeGestureHandler {
+@@ -911,6 +948,17 @@ impl Item for SwipeGestureHandler {
+         _self_rc: &ItemRc,
+         _: &mut MouseCursorInner,
+     ) -> InputEventResult {
++        if self.is_from_another_pointer(event) {
++            return if self.swiping() {
++                InputEventResult::GrabMouse
++            } else if matches!(event, MouseEvent::Moved { .. }) {
++                // Anything else would end the press
++                InputEventResult::EventAccepted
++            } else {
++                InputEventResult::EventIgnored
++            };
++        }
++
+         match event {
+             MouseEvent::Pressed { .. } => InputEventResult::GrabMouse,
+             MouseEvent::Exit => {
+@@ -937,7 +985,7 @@ impl Item for SwipeGestureHandler {
                  }
                  self.current_position.set(crate::lengths::logical_position_to_api(*position));
                  let mut swiping = self.swiping();
@@ -520,7 +551,7 @@ index 159e0a1a3..02a74f342 100644
                      Self::FIELD_OFFSETS.swiping().apply_pin(self).set(true);
                      swiping = true;
                  }
-@@ -1020,15 +1035,28 @@ impl SwipeGestureHandler {
+@@ -1020,15 +1068,41 @@ impl SwipeGestureHandler {
          }
      }
  
@@ -528,6 +559,19 @@ index 159e0a1a3..02a74f342 100644
 -        let pressed_pos = self.pressed_position();
 -        let dx = position.x - pressed_pos.x as Coord;
 -        let dy = position.y - pressed_pos.y as Coord;
++    /// Whether the event is from another pointer than the finger that pressed. After a press by the
++    /// mouse none is, as Android and HarmonyOS report the button of a mouse as a finger too.
++    fn is_from_another_pointer(self: Pin<&Self>, event: &MouseEvent) -> bool {
++        let finger = self.pressed_finger_id.get();
++        self.pressed.get()
++            && finger != 0
++            && event.touch_finger_id() != finger
++            && matches!(
++                event,
++                MouseEvent::Pressed { .. } | MouseEvent::Released { .. } | MouseEvent::Moved { .. }
++            )
++    }
++
 +    fn distance_to(self: Pin<&Self>, position: &LogicalPoint) -> LogicalVector {
 +        *position - crate::lengths::logical_point_from_api(self.pressed_position())
 +    }

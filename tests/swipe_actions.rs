@@ -216,6 +216,32 @@ impl Screen {
     }
 }
 
+/// What a pointer sends: 0 is the mouse, 1 the first finger.
+fn press(pointer: i32, (x, y): (f32, f32)) -> BackendMouseEvent {
+    BackendMouseEvent::Pressed {
+        position: LogicalPoint::new(x, y),
+        button: PointerEventButton::Left,
+        click_count: 0,
+        touch_finger_id: pointer,
+    }
+}
+
+fn release(pointer: i32, (x, y): (f32, f32)) -> BackendMouseEvent {
+    BackendMouseEvent::Released {
+        position: LogicalPoint::new(x, y),
+        button: PointerEventButton::Left,
+        click_count: 0,
+        touch_finger_id: pointer,
+    }
+}
+
+fn moved(pointer: i32, (x, y): (f32, f32)) -> BackendMouseEvent {
+    BackendMouseEvent::Moved {
+        position: LogicalPoint::new(x, y),
+        touch_finger_id: pointer,
+    }
+}
+
 /// What a harness was asked to do, in order.
 #[derive(Clone, Default)]
 struct Log(Rc<RefCell<Vec<String>>>);
@@ -299,46 +325,97 @@ fn a_second_finger_returns_the_row() {
     assert_eq!(ui.get_offset(), 0.0);
 }
 
+/// On a computer with a touch screen.
+#[test]
+fn a_mouse_leaves_the_row_to_the_finger() {
+    let (screen, ui, log) = row();
+    let far = (20.0, 40.0);
+    screen.touch((300.0, 40.0), TouchPhase::Started);
+    screen.pointer(moved(0, far));
+    assert_eq!(ui.get_offset(), 0.0, "it starts no swipe");
+    screen.touch((200.0, 40.0), TouchPhase::Moved);
+    for event in [moved(0, far), release(0, far)] {
+        screen.pointer(event);
+        assert_eq!(ui.get_offset(), -92.0, "nor does it move the row");
+    }
+    assert_eq!(log.take(), [""; 0], "or let it go");
+    screen.touch((200.0, 40.0), TouchPhase::Ended);
+    assert_eq!(log.take(), ["archive"]);
+
+    // Where the system never says that the finger lifted, a click frees the
+    // row, and the next one is one again.
+    screen.touch((300.0, 40.0), TouchPhase::Started);
+    screen.touch((200.0, 40.0), TouchPhase::Moved);
+    screen.pointer(press(0, far));
+    assert_eq!(ui.get_offset(), 0.0);
+    screen.pointer(release(0, far));
+    assert_eq!(log.take(), [""; 0]);
+    screen.pointer(press(0, far));
+    screen.pointer(release(0, far));
+    assert_eq!(log.take(), ["tap"]);
+}
+
+/// Android and HarmonyOS report the button of a mouse as a finger as well.
+#[test]
+fn a_mouse_that_is_a_finger_as_well_swipes_once() {
+    let (screen, ui, log) = row();
+    let (from, to) = ((300.0, 40.0), (200.0, 40.0));
+    for (pressed_first, released_first) in [(1, 0), (1, 1), (0, 0), (0, 1)] {
+        let order = format!("{pressed_first} presses first, {released_first} lets go first");
+        screen.pointer(press(pressed_first, from));
+        screen.pointer(press(1 - pressed_first, from));
+        for pointer in [0, 1] {
+            screen.pointer(moved(pointer, to));
+        }
+        assert_eq!(ui.get_offset(), -92.0, "{order}");
+        screen.pointer(release(released_first, to));
+        screen.pointer(release(1 - released_first, to));
+        assert_eq!(log.take(), ["archive"], "{order}");
+        assert_eq!(ui.get_offset(), 0.0, "{order}");
+
+        screen.pointer(press(pressed_first, from));
+        screen.pointer(press(1 - pressed_first, from));
+        screen.pointer(release(released_first, from));
+        screen.pointer(release(1 - released_first, from));
+        assert_eq!(log.take(), ["tap"], "{order}");
+    }
+}
+
 /// HarmonyOS sends each finger as a press of its own.
 #[test]
 fn a_second_press_returns_the_row_too() {
     let (screen, ui, log) = row();
-    let (button, click_count) = (PointerEventButton::Left, 0);
-    let press = |touch_finger_id, x| BackendMouseEvent::Pressed {
-        position: LogicalPoint::new(x, 40.0),
-        button,
-        click_count,
-        touch_finger_id,
-    };
-    let release = |touch_finger_id, x| BackendMouseEvent::Released {
-        position: LogicalPoint::new(x, 40.0),
-        button,
-        click_count,
-        touch_finger_id,
-    };
-    let moved = |touch_finger_id, x| BackendMouseEvent::Moved {
-        position: LogicalPoint::new(x, 40.0),
-        touch_finger_id,
-    };
-    screen.pointer(press(1, 300.0));
-    screen.pointer(moved(1, 200.0));
+    let (from, to, other) = ((300.0, 40.0), (200.0, 40.0), (100.0, 40.0));
+    screen.pointer(press(1, from));
+    screen.pointer(moved(1, to));
     assert_eq!(ui.get_offset(), -92.0);
-    screen.pointer(press(2, 100.0));
+    screen.pointer(press(2, other));
     assert_eq!(ui.get_offset(), 0.0);
-    screen.pointer(release(2, 100.0));
-    screen.pointer(release(1, 200.0));
+    screen.pointer(release(2, other));
+    screen.pointer(release(1, to));
     assert_eq!(log.take(), [""; 0]);
 
     // Nor is the distance between two fingers one the row has moved.
-    screen.pointer(press(1, 300.0));
+    let close = (297.0, 40.0);
+    screen.pointer(press(1, from));
     screen.advance(100);
-    screen.pointer(press(2, 100.0));
-    screen.pointer(moved(1, 297.0));
+    screen.pointer(press(2, other));
+    screen.pointer(moved(1, close));
     assert_eq!(ui.get_offset(), 0.0);
-    screen.pointer(release(2, 100.0));
-    screen.pointer(release(1, 297.0));
+    screen.pointer(release(2, other));
+    screen.pointer(release(1, close));
     let done = log.take();
     assert!(done.iter().all(|done| done == "tap"), "{done:?}");
+
+    // A finger that lands ends a swipe with the mouse as well.
+    screen.pointer(press(0, from));
+    screen.pointer(moved(0, to));
+    assert_eq!(ui.get_offset(), -92.0);
+    screen.pointer(press(1, other));
+    assert_eq!(ui.get_offset(), 0.0);
+    screen.pointer(release(1, other));
+    screen.pointer(release(0, to));
+    assert_eq!(log.take(), [""; 0]);
 }
 
 /// GNOME hides the mouse pointer once a finger lands, so it leaves the window.
@@ -500,6 +577,45 @@ fn swipes_act_on_the_message_they_cross() {
         // Longer under way than a press that checks the row.
         screen.drag((80.0, y), (120.0, 0.0), 80);
         assert_eq!(log.take(), [format!("mark_unread {id}")]);
+    }
+}
+
+/// As above, where the list holds presses back, or what pulls it down does.
+#[test]
+fn a_mouse_that_is_a_finger_as_well_works_in_the_list() {
+    let (screen, ui, log) = list(|_| {});
+    // Android reports the button's release first, HarmonyOS the finger's.
+    let drag = |from: (f32, f32), by: (f32, f32), rest: u64, released_first: i32| {
+        screen.pointer(press(1, from));
+        screen.pointer(press(0, from));
+        screen.advance(rest);
+        for part in [0.25, 0.5, 0.75, 1.0] {
+            screen.pointer(moved(1, (from.0 + by.0 * part, from.1 + by.1 * part)));
+        }
+        let to = (from.0 + by.0, from.1 + by.1);
+        screen.pointer(release(released_first, to));
+        screen.pointer(release(1 - released_first, to));
+        let done = log.take();
+        screen.advance(3000);
+        screen.advance(16);
+        done
+    };
+    for place in ["at the top", "further down"] {
+        for (released_first, rest) in [(0, 0), (0, 150), (1, 0), (1, 150)] {
+            let case = format!("{place}, {released_first} lets go first after {rest} ms");
+            let opened = drag((200.0, 400.0), (0.0, 0.0), rest, released_first);
+            assert_eq!(opened.len(), 1, "{case}: {opened:?}");
+            let id = opened[0].strip_prefix("open ").unwrap();
+            let swiped = drag((300.0, 400.0), (-120.0, 0.0), rest, released_first);
+            assert_eq!(swiped, [format!("archive {id}")], "{case}");
+        }
+        if place == "at the top" {
+            let pulled = drag((200.0, 300.0), (0.0, 200.0), 0, 0);
+            assert_eq!(pulled, ["check -1"], "a pull checks for mail");
+            assert_eq!(ui.get_scroll(), 0.0);
+            assert_eq!(drag((200.0, 400.0), (0.0, -200.0), 0, 0), [""; 0]);
+            assert!(ui.get_scroll() < -100.0, "a drag up scrolls");
+        }
     }
 }
 

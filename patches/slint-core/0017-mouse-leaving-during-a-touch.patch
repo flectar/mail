@@ -12,10 +12,10 @@ index b151c43f4..af896a375 100644
                  }
                  crate::platform::InternalEvent::Mouse(event) => {
 diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
-index c6427c617..d98909584 100644
+index 06d48a818..2c6b032bf 100644
 --- a/crates/i-slint-core/input.rs
 +++ b/crates/i-slint-core/input.rs
-@@ -2596,6 +2596,11 @@ impl TouchState {
+@@ -2597,6 +2597,11 @@ impl TouchState {
      /// Minimum angular change (in degrees) before two fingers are recognized as a rotation.
      const ROTATION_THRESHOLD: f32 = 5.0;
  

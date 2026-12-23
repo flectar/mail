@@ -1973,7 +1973,8 @@ pub(crate) fn resolve_delayed_event_on_move(
     else {
         return mouse_input_state;
     };
-    if press.touch_finger_id() != current_event.touch_finger_id() {
+    // Android and HarmonyOS report the button of a mouse as a finger too
+    if press.is_from_touch() && press.touch_finger_id() != current_event.touch_finger_id() {
         return mouse_input_state;
     }
 

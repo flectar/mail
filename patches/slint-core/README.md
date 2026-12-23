@@ -182,7 +182,9 @@ doesn't last. That press keeps its time, from which an inner `Flickable` tells
 how fast a flick is. Everything else gets the press when it did before. A
 `Flickable` that loses its drag, to one further out or to the system, stays
 where it is instead of flinging. A second finger that lands ends a swipe as a
-cancelled touch does. Slint's own cases pass as with 1.19, apart from
+cancelled touch does, and so does a click of the mouse. A mouse has no other
+part in the swipe of a finger, as Android and HarmonyOS report its button as a
+finger as well. Slint's own cases pass as with 1.19, apart from
 `input/swipegesturehandler`, which expects an inner handler to miss the moves of
 those 100 ms.
 
