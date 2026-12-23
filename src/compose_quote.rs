@@ -222,6 +222,9 @@ fn ends_the_message(rest: &str) -> bool {
     true
 }
 
+/// The quotes a plain-text original can open and close again.
+const MAX_QUOTES: usize = 10_000;
+
 fn append_original(block: &mut String, text: &str, html: Option<&str>, reply: bool) {
     if let Some(body) = html
         .map(quoted_body)
@@ -239,15 +242,20 @@ fn append_original(block: &mut String, text: &str, html: Option<&str>, reply: bo
 
     // The reply adds one level. A forward leaves existing levels alone.
     // Keep an excessive run of '>' as text instead of expanding a few
-    // bytes into enough nested markup to exceed the reader's depth limit.
+    // bytes into enough nested markup to exceed the reader's depth limit,
+    // and all of them once there are more quotes than in any conversation.
     let outer = usize::from(reply);
-    let lines = text.lines().map(|line| {
+    let (mut open, mut quotes) = (0, 0);
+    let lines = text.lines().map(move |line| {
         let (depth, content) = quote_marks(line);
-        if depth + outer + 4 > MAX_DEPTH {
-            (outer, line)
-        } else {
-            (depth + outer, content)
+        let level = depth + outer;
+        let more = level.saturating_sub(open);
+        if level + 4 > MAX_DEPTH || quotes + more > MAX_QUOTES {
+            open = outer;
+            return (outer, line);
         }
+        (open, quotes) = (level, quotes + more);
+        (level, content)
     });
     let mut directions = quote_directions(lines.clone()).into_iter();
     let mut depth = 0;
@@ -430,6 +438,12 @@ mod tests {
         let quote = ComposeQuote::reply("Maya wrote:", &deep, None);
         assert_eq!(quote.html.matches("<blockquote").count(), 1);
         assert!(quote.html.contains(&"&gt;".repeat(MAX_DEPTH)));
+        // One that never settles on a depth can't grow the reply a hundredfold.
+        let restless = format!("{}\nHi\n", ">".repeat(80)).repeat(5_000);
+        let quote = ComposeQuote::reply("Maya wrote:", &restless, None);
+        assert!(quote.html.matches("<blockquote").count() <= MAX_QUOTES);
+        assert_eq!(quote.html.matches("Hi").count(), 5_000);
+        assert!(quote.html.len() < 10 * restless.len());
     }
 
     #[test]
