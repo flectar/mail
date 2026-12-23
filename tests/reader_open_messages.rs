@@ -120,7 +120,7 @@ impl Harness {
         harness
     }
 
-    fn draw(&self, ms: u64) {
+    fn draw(&self, ms: u64) -> Vec<Rgb8Pixel> {
         let size = self.ui.window().size();
         let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
         self.clock.set(self.clock.get() + Duration::from_millis(ms));
@@ -128,6 +128,7 @@ impl Harness {
         self.window.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, size.width as usize);
         });
+        pixels
     }
 
     fn settle(&self) {
@@ -299,4 +300,16 @@ fn the_open_message_is_in_view_after_coming_back_to_mail() {
         h.settle();
         assert_eq!(h.view.get(), before);
     }
+}
+
+#[test]
+fn another_message_shows_at_once_with_its_scroll_bar() {
+    let h = Harness::new(WIDE, 1.5, 0);
+    h.ui.global::<EmailReader>().set_message_id(2);
+    h.ui.global::<ReaderUi>().set_email_content_aspect(3.0);
+    h.draw(16);
+    h.window.request_redraw();
+    let soon = h.draw(16);
+    h.window.request_redraw();
+    assert!(h.draw(500) == soon, "the reader still changed");
 }
