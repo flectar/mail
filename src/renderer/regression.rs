@@ -2579,3 +2579,44 @@ fn issue_1490_body_keeps_its_overflow_when_the_root_has_one() {
         );
     }
 }
+
+#[test]
+fn issue_1490_a_body_that_clips_nothing_reads_like_one_without_overflow() {
+    // Boxes outside the body on every side, some of them absolute and fixed,
+    // and a box that cuts its own content off.
+    let shown = |direction: &str, overflow: &str, scale: f32| {
+        let mut r = renderer(&format!(
+            r#"<html dir="{direction}"><head><style>html, body {{ height: 100%; margin: 0 }}</style></head>
+            <body style="background:#eef;{overflow}">
+            <div style="position:absolute;top:-20px;left:-30px;width:60px;height:60px;background:#080"></div>
+            <div style="position:fixed;top:40px;left:200px;width:60px;height:60px;background:#00f"></div>
+            <div style="height:300px;overflow:hidden"><div style="height:2000px;background:#f00">x</div></div>
+            <div style="height:1200px">x</div>
+            <a href="https://example.com/below">Below the first screen</a>
+            <div style="position:absolute;top:1700px;left:100px;width:900px;height:50px;background:#808">x</div>
+            <div style="position:absolute;top:1900px;left:10px;width:50px;height:50px;z-index:-1;background:#088">x</div>
+            </body></html>"#
+        ));
+        r.set_auto_fit(true);
+        r.set_visible_region(0.0, 2100.0);
+        r.render_cpu_if_needed(520, 700, scale).unwrap();
+        r
+    };
+    for direction in ["ltr", "rtl"] {
+        for scale in [1.0, 2.0] {
+            let plain = shown(direction, "", scale);
+            for overflow in ["hidden", "clip", "auto", "scroll"] {
+                let r = shown(direction, &format!("overflow:{overflow}"), scale);
+                assert!(
+                    view(&r) == view(&plain),
+                    "{direction} {overflow} at {scale} reads differently"
+                );
+                let link = &r.email.as_ref().unwrap().links[0];
+                assert_eq!(link.url, "https://example.com/below");
+                let (x, y) = (link.x + link.width / 2.0, link.y + link.height / 2.0);
+                let hit = r.link_at(x * 520.0, y * 520.0);
+                assert_eq!(hit.as_deref(), Some("https://example.com/below"));
+            }
+        }
+    }
+}
