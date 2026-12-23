@@ -17,6 +17,7 @@ use crate::sync::engine::{
     wait_out_pause,
 };
 use crate::sync::pacing;
+use crate::waiting::large_step;
 use futures::{FutureExt, StreamExt};
 use jmap_client::core::error::MethodErrorType;
 use jmap_client::core::query::QueryResponse;
@@ -299,7 +300,7 @@ async fn actor(
             )
             .await
         };
-        let outcome = async {
+        let outcome = large_step(async {
             let connected = match reused {
                 Some(connected) => connected,
                 None => {
@@ -381,7 +382,7 @@ async fn actor(
                     .await;
             }
             Ok::<_, CoreError>((connected, actions_remaining))
-        }
+        })
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
@@ -478,17 +479,13 @@ async fn actor(
                         if contacts_due {
                             contacts_due = false;
                             contacts_failed = keeps_calendars_and_contacts(&config)
-                                && !super::contacts::sync(&ctx, config.id, connected).await;
+                                && !large_step(super::contacts::sync(&ctx, config.id, connected))
+                                    .await;
                             contacts.answer();
                         } else if downloading {
-                            downloading = match download_bodies(
-                                &ctx,
-                                &config,
-                                connected,
-                                &mut body_bytes,
-                            )
-                            .await
-                            {
+                            let download =
+                                download_bodies(&ctx, &config, connected, &mut body_bytes);
+                            downloading = match large_step(download).await {
                                 Ok(downloaded) => downloaded,
                                 Err(error) => {
                                     tracing::warn!(account_id = config.id, %error, "JMAP body download failed; retrying after the next sync");
@@ -496,14 +493,9 @@ async fn actor(
                                 }
                             };
                         } else {
-                            listing = match list_attachments(
-                                &ctx,
-                                &config,
-                                connected,
-                                &mut listing_bytes,
-                            )
-                            .await
-                            {
+                            let list =
+                                list_attachments(&ctx, &config, connected, &mut listing_bytes);
+                            listing = match large_step(list).await {
                                 Ok(listed) => listed,
                                 Err(error) => {
                                     tracing::warn!(account_id = config.id, %error, "JMAP attachment listing failed; retrying after the next sync");
@@ -4972,7 +4964,8 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Body(message_id) => {
-                if let Err(error) = fetch_body(&ctx, &config, &mut session, message_id).await {
+                let fetch = fetch_body(&ctx, &config, &mut session, message_id);
+                if let Err(error) = large_step(fetch).await {
                     session = None;
                     tracing::warn!(account_id=config.id, message_id, error=%error, "JMAP body fetch failed");
                     let failure = crate::sync::body_failures::BodyFailure::of(&error);
@@ -4984,12 +4977,11 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 attachment_id,
                 complete,
             } => {
-                let result = fetch_attachment(&ctx, &config, &mut session, attachment_id)
-                    .await
-                    .map_err(|error| {
-                        session = None;
-                        error.to_string()
-                    });
+                let fetch = fetch_attachment(&ctx, &config, &mut session, attachment_id);
+                let result = large_step(fetch).await.map_err(|error| {
+                    session = None;
+                    error.to_string()
+                });
                 let _ = complete.send(result);
             }
             PriorityFetchCmd::Search {
@@ -4998,12 +4990,11 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 limit,
                 complete,
             } => {
-                let result = search_server(&ctx, &config, &mut session, &tree, &cursor, limit)
-                    .await
-                    .map_err(|error| {
-                        session = None;
-                        error.to_string()
-                    });
+                let search = search_server(&ctx, &config, &mut session, &tree, &cursor, limit);
+                let result = large_step(search).await.map_err(|error| {
+                    session = None;
+                    error.to_string()
+                });
                 let _ = complete.send(result);
             }
         }

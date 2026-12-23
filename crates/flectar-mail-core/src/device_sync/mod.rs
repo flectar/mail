@@ -22,6 +22,7 @@ use crate::Core;
 use crate::accounts::credentials::{self, Slot};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
+use crate::waiting::large_step;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use collections::{FollowUp, Names};
@@ -633,7 +634,7 @@ impl Core {
             () = self.sync_service().ui_ready.notified() => {}
             () = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
         }
-        self.try_resume_device_sync().await;
+        large_step(self.try_resume_device_sync()).await;
         let mut last_pull = tokio::time::Instant::now() - PULL_INTERVAL;
         // Runs that failed in a row, and when to try again: a change here,
         // or Sync now, tries at once.
@@ -646,7 +647,7 @@ impl Core {
             };
             if self.sync_service().client().is_none() {
                 if self.sync_service().resume_pending.load(Ordering::Relaxed) {
-                    self.try_resume_device_sync().await;
+                    large_step(self.try_resume_device_sync()).await;
                 }
                 continue;
             }
@@ -654,12 +655,12 @@ impl Core {
             if (!woken || turned_away) && tokio::time::Instant::now() < retry_at {
                 if turned_away {
                     // Its own scheduled mail goes out from here meanwhile.
-                    self.drive_scheduled_sends().await;
+                    large_step(self.drive_scheduled_sends()).await;
                 }
                 continue;
             }
             let pull = woken || turned_away || last_pull.elapsed() >= PULL_INTERVAL;
-            match self.run_device_sync(pull).await {
+            match large_step(self.run_device_sync(pull)).await {
                 Ok(true) => last_pull = tokio::time::Instant::now(),
                 Ok(false) => {}
                 Err(error) => {
@@ -681,7 +682,7 @@ impl Core {
                 } else {
                     retry_backoff(failures)
                 };
-            self.drive_scheduled_sends().await;
+            large_step(self.drive_scheduled_sends()).await;
         }
     }
 

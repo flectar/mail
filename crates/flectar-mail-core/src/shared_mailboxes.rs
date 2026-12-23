@@ -19,6 +19,7 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::imap;
 use crate::models::*;
+use crate::waiting::large_step;
 
 /// Why a shared mailbox wasn't added. The app words each one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,10 +344,8 @@ impl Core {
                         account_id,
                         accounts,
                     } = *listed;
-                    if let Err(error) = self
-                        .follow_jmap_shared_accounts(account_id, &accounts)
-                        .await
-                    {
+                    let follow = self.follow_jmap_shared_accounts(account_id, &accounts);
+                    if let Err(error) = large_step(follow).await {
                         tracing::warn!(account_id, %error, "shared mailboxes didn't follow the server");
                     }
                 }

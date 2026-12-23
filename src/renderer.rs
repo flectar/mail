@@ -2280,6 +2280,17 @@ fn build_email_font_ctx() -> parley::FontContext {
     })
 }
 
+/// The system's fonts as the UI looked them up. Without it, as in a process
+/// that has no UI, message text looks them up itself.
+static SYSTEM_FONTS: std::sync::OnceLock<parley::fontique::Collection> = std::sync::OnceLock::new();
+
+/// Let message text use the system fonts of `ui`, the UI's collection. Another
+/// lookup takes milliseconds of the first message, and the system's font
+/// configuration would stay in memory twice.
+pub(crate) fn share_system_fonts(ui: &parley::fontique::Collection) {
+    let _ = SYSTEM_FONTS.set(ui.with_same_system_fonts());
+}
+
 /// The email `FontContext` and, with system fonts, its Han fallback, which
 /// follows the UI language.
 struct EmailFontCtx {
@@ -2299,10 +2310,13 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
 
     let mut font_ctx = parley::FontContext {
         source_cache: SourceCache::new_shared(),
-        collection: Collection::new(CollectionOptions {
-            shared: false,
-            system_fonts,
-        }),
+        collection: match SYSTEM_FONTS.get().filter(|_| system_fonts) {
+            Some(fonts) => fonts.clone(),
+            None => Collection::new(CollectionOptions {
+                shared: false,
+                system_fonts,
+            }),
+        },
     };
     // Ask for each CJK language's family before anything else queries the
     // Han fallback; installed below, after the platform faces.

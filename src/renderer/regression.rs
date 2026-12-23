@@ -2055,6 +2055,45 @@ fn slant_axis_italics_lean_forward() {
     }
 }
 
+#[test]
+fn message_text_shares_only_the_system_fonts_of_the_ui() {
+    use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, GenericFamily};
+    let names = |collection: &mut Collection| {
+        let mut names: Vec<_> = collection.family_names().map(str::to_owned).collect();
+        names.sort_unstable();
+        names
+    };
+    // As Slint makes the UI's: its clones see each other's changes.
+    let mut ui = Collection::new(CollectionOptions {
+        shared: true,
+        system_fonts: true,
+    });
+    let system = names(&mut ui);
+    let info = FontInfoOverride {
+        family_name: Some("Only in the UI"),
+        ..FontInfoOverride::default()
+    };
+    let added = ui.register_fonts(
+        Blob::new(Arc::new(crate::compose_editor::UI_FONT_DATA) as _),
+        Some(info),
+    )[0]
+    .0;
+    ui.set_generic_families(GenericFamily::Emoji, [added].into_iter());
+
+    let mut message = ui.with_same_system_fonts();
+    assert_eq!(names(&mut message), system);
+    assert!(
+        !message
+            .generic_families(GenericFamily::Emoji)
+            .any(|family| family == added)
+    );
+    message.set_generic_families(GenericFamily::Emoji, std::iter::empty());
+    assert!(
+        ui.generic_families(GenericFamily::Emoji)
+            .any(|family| family == added)
+    );
+}
+
 /// The names of the elements in a prepared message.
 fn element_names(prepared: &PreparedEmail) -> Vec<String> {
     let mut names = Vec::new();

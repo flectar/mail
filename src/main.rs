@@ -2017,7 +2017,12 @@ fn spawn_startup_load(
                 "hit": warm.is_some(),
             }),
         );
-        if let Some(warm) = warm {
+        // The store opens while the window paints the saved rows. What it
+        // holds waits until they had the time of a frame on the screen.
+        let painted = async {
+            let Some(warm) = warm else {
+                return true;
+            };
             let (applied_tx, applied_rx) = tokio::sync::oneshot::channel();
             if startup_tx
                 .send(StartupUpdate::Warm {
@@ -2027,22 +2032,26 @@ fn spawn_startup_load(
                 .await
                 .is_err()
             {
-                return;
+                return false;
             }
-            // Give the saved rows one event-loop turn to paint before database
-            // initialization can replace them. The timeout preserves startup
-            // progress if a platform suspends or tears down the window.
+            // The timeout preserves startup progress if a platform suspends
+            // or tears down the window.
             let _ = tokio::time::timeout(Duration::from_millis(250), applied_rx).await;
+            true
+        };
+        let (window_open, result) = tokio::join!(
+            painted,
+            load_startup_snapshot(
+                paths,
+                credentials,
+                oauth_redirects,
+                preferred_scope,
+                &metrics,
+            ),
+        );
+        if !window_open {
+            return;
         }
-
-        let result = load_startup_snapshot(
-            paths,
-            credentials,
-            oauth_redirects,
-            preferred_scope,
-            &metrics,
-        )
-        .await;
         metrics.emit(
             "local_startup_loaded",
             serde_json::json!({
@@ -2253,7 +2262,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Register the deterministic emoji face and the Han fallback before any
     // initial text is measured.
     configure_emoji_font_fallback()?;
-    han_fallback::install_ui(&mut slint::fontique_012::shared_collection());
+    let mut fonts = slint::fontique_012::shared_collection();
+    han_fallback::install_ui(&mut fonts);
+    renderer::share_system_fonts(&fonts);
 
     // Construct the window before opening or migrating either database. Seed
     // the presentation preferences visible in the inert mailbox shell from

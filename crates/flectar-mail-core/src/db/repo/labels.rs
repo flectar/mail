@@ -427,42 +427,37 @@ pub fn remove_from_message(conn: &Connection, message_id: i64, label_id: i64) ->
 /// left alone so foreign keywords never masquerade as labels. Servers tell
 /// keywords apart without case and needn't report one as it was set: JMAP
 /// servers report them in lower case (RFC 8621 section 4.1.1), and Dovecot as
-/// the mailbox first stored them. Returns true if anything changed.
+/// the mailbox first stored them. Returns true if anything changed. IMAP sync
+/// asks for each of a folder's newest messages at every flag check, so the
+/// statement stays prepared.
 pub fn reconcile_keywords(conn: &Connection, message_id: i64, keywords: &[String]) -> Result<bool> {
-    let account_id: i64 = conn.query_row(
-        "SELECT account_id FROM messages WHERE id = ?1",
-        params![message_id],
-        |row| row.get(0),
-    )?;
-    let labels = list(conn)?;
-    if labels.is_empty() {
-        return Ok(false);
-    }
-    let mut changed = false;
     // Auto labels are local-only (classified at sync, never pushed to IMAP):
     // reconciling them against server keywords would strip their memberships
-    // on every flag pass, so they are excluded here.
-    for label in labels
-        .into_iter()
-        .filter(|label| label.owner_account_id == Some(account_id))
-    {
-        let present = keywords
-            .iter()
-            .any(|k| k.eq_ignore_ascii_case(&label.keyword));
-        let has: bool = conn.query_row(
-            "SELECT COUNT(*) FROM message_labels WHERE message_id = ?1 AND label_id = ?2",
-            params![message_id, label.id],
-            |r| r.get::<_, i64>(0),
-        )? > 0;
-        if present && !has {
-            add_to_message(conn, message_id, label.id)?;
-            changed = true;
-        } else if !present && has {
-            remove_from_message(conn, message_id, label.id)?;
-            changed = true;
+    // on every flag pass. They have no owner, so the join leaves them out.
+    let mut stmt = conn.prepare_cached(
+        "SELECT l.id, l.keyword,
+                EXISTS (SELECT 1 FROM message_labels ml
+                         WHERE ml.message_id = m.id AND ml.label_id = l.id)
+         FROM messages m JOIN labels l ON l.owner_account_id = m.account_id
+         WHERE m.id = ?1",
+    )?;
+    let changes = stmt
+        .query_map(params![message_id], |row| {
+            let keyword = row.get_ref(1)?.as_str()?;
+            let present = keywords.iter().any(|k| k.eq_ignore_ascii_case(keyword));
+            let has: bool = row.get(2)?;
+            Ok((present != has).then_some((row.get::<_, i64>(0)?, present)))
+        })?
+        .filter_map(|change| change.transpose())
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for &(label_id, present) in &changes {
+        if present {
+            add_to_message(conn, message_id, label_id)?;
+        } else {
+            remove_from_message(conn, message_id, label_id)?;
         }
     }
-    Ok(changed)
+    Ok(!changes.is_empty())
 }
 
 #[cfg(test)]
@@ -803,5 +798,37 @@ mod tests {
         // Server later reports the manual keyword: membership comes back.
         reconcile_keywords(&c, msg, &["Work".to_string()]).unwrap();
         assert!(for_thread(&c, 1).unwrap().contains(&manual.id));
+    }
+
+    #[test]
+    fn reconcile_leaves_other_accounts_labels_alone() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_t, msg) = testutil::seed_message(&c, "a@b.c", "hello", false);
+        c.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                   incoming_port, smtp_host, smtp_port, created_at,
+                                   mail_protocol, settings_json)
+             SELECT 2, 'other@test.dev', provider, auth_kind, 'other', incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+             FROM accounts WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let label =
+            |name: &str, account: i64| save(&c, None, name, "#fff", 0, Some(account)).unwrap();
+        let (added, kept, removed) = (label("Work", 1), label("Home", 1), label("Later", 1));
+        let theirs = [label("Work", 2), label("Later", 2)];
+        assert_eq!(theirs[0].keyword, added.keyword);
+        for id in [kept.id, removed.id, theirs[1].id] {
+            add_to_message(&c, msg, id).unwrap();
+        }
+
+        let reported = [added.keyword, kept.keyword, "$Forwarded".to_string()];
+        assert!(reconcile_keywords(&c, msg, &reported).unwrap());
+        let mut expected = [added.id, kept.id, theirs[1].id];
+        expected.sort_unstable();
+        assert_eq!(for_thread(&c, 1).unwrap(), expected);
+        assert!(!reconcile_keywords(&c, msg, &reported).unwrap());
     }
 }

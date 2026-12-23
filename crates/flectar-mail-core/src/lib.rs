@@ -79,6 +79,7 @@ mod transfer;
 pub mod translate;
 pub mod unsubscribe;
 pub mod verification_code;
+mod waiting;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
@@ -92,6 +93,7 @@ use crate::models::*;
 use crate::oauth::redirect::{LoopbackRedirectBroker, OAuthRedirectBrokerHandle};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{AccountHandle, SyncCmd, SyncCtx, spawn_account};
+use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1587,6 +1589,63 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
     }
 }
 
+/// Let the actions a crash stopped halfway wait again, so that a send goes out
+/// instead of sticking on "Sending…". A full disk can refuse the first try,
+/// which then gives the log's room back for the second.
+async fn recover_inflight(db: &Db) {
+    let recover = || db.write(|conn| repo::actions::recover_inflight(conn));
+    let recovered = match recover().await {
+        Err(_) => recover().await,
+        recovered => recovered,
+    };
+    match recovered {
+        Ok(0) => {}
+        Ok(count) => tracing::info!("recovered {count} orphaned in-flight action(s)"),
+        Err(error) => tracing::warn!(%error, "could not recover the orphaned in-flight actions"),
+    }
+}
+
+#[cfg(test)]
+mod recover_inflight_tests {
+    use super::*;
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn a_refused_write_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let send = db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let payload = serde_json::Value::Null;
+                let send = repo::actions::enqueue(conn, 1, "send", None, None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, send)?);
+                // The next change of an action fails, as on a full disk.
+                let failed = AtomicBool::new(false);
+                conn.create_scalar_function(
+                    "fail_once",
+                    0,
+                    FunctionFlags::SQLITE_UTF8,
+                    move |_| match failed.swap(true, Ordering::Relaxed) {
+                        false => Err(rusqlite::Error::InvalidQuery),
+                        true => Ok(0),
+                    },
+                )?;
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER disk_full BEFORE UPDATE ON pending_actions
+                     BEGIN SELECT fail_once(); END",
+                )?;
+                Ok(send)
+            })
+            .await
+            .unwrap();
+        recover_inflight(&db).await;
+        let send = db.read(move |conn| repo::actions::get(conn, send)).await;
+        assert_eq!(send.unwrap().unwrap().state, "pending");
+    }
+}
+
 impl Core {
     #[cfg(any(desktop, test))]
     pub async fn start(paths: Paths) -> Result<Core> {
@@ -1771,26 +1830,9 @@ impl Core {
         // And the proxy settings before any connection opens.
         core.load_proxy_settings().await?;
 
-        // Recover any actions orphaned mid-flight by a previous crash/kill, so a
-        // send that was executing when the app died retries instead of sticking
-        // on "Sending…" forever.
-        match core
-            .db
-            .write(|conn| repo::actions::recover_inflight(conn))
-            .await
-        {
-            Ok(n) if n > 0 => tracing::info!("recovered {n} orphaned in-flight action(s)"),
-            _ => {}
-        }
+        recover_inflight(&core.db).await;
         if core.calendar_db.is_open() {
-            match core
-                .calendar_db
-                .write(|conn| repo::actions::recover_inflight(conn))
-                .await
-            {
-                Ok(n) if n > 0 => tracing::info!("recovered {n} calendar action(s)"),
-                _ => {}
-            }
+            recover_inflight(&core.calendar_db).await;
             core.calendar_db.release_idle_connections().await?;
         }
         match core
@@ -2022,7 +2064,7 @@ impl Core {
         loop {
             match rx.recv().await {
                 Ok(CoreEvent::MailUpdated { .. }) => loop {
-                    match self.classify_pending(50).await {
+                    match large_step(self.classify_pending(50)).await {
                         Ok(0) => break,
                         Ok(_) => continue,
                         Err(e) => {
