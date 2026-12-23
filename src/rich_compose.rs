@@ -2189,9 +2189,7 @@ impl RichComposeDocument {
             match block.map(|(block, _)| block) {
                 Some(LineBlock::List { number }) => {
                     let visible = direction_text(&self.text, styles, content.clone());
-                    let item_rtl = paragraph.direction.rtl(&visible);
-                    let list_rtl = open.list_item(&mut html, indent, number, item_rtl, purpose);
-                    append_list_item_start(&mut html, list_rtl, &visible, paragraph, purpose);
+                    open.list_item(&mut html, indent, number, &visible, paragraph, purpose);
                     append_inline_html(&mut html, &self.text, styles, content, false);
                     continue;
                 }
@@ -3601,6 +3599,8 @@ struct OpenList {
     rtl: bool,
     /// Nested lists inherit the current item's direction.
     item_rtl: bool,
+    /// They inherit the side it's aligned to as well.
+    item_aligned: bool,
 }
 
 /// The lists, each nested in an item of the one before it, and the quote open in the HTML
@@ -3632,17 +3632,19 @@ impl OpenHtmlBlocks {
         }
     }
 
-    /// Opens what an item `indent` steps in needs, numbered `number` or with a bullet: the
-    /// list it's in, nested in the item above it, once the item before it at that indent is
-    /// closed. A list skipped over between them is opened with an item that shows no marker.
+    /// Opens an item `indent` steps in with the text `content`, numbered `number` or with a
+    /// bullet, and the list it's in, nested in the item above it, once the item before it at
+    /// that indent is closed. A list skipped over between them is opened with an item that
+    /// shows no marker.
     fn list_item(
         &mut self,
         html: &mut String,
         indent: usize,
         number: Option<u64>,
-        item_rtl: bool,
+        content: &str,
+        paragraph: ParagraphStyle,
         purpose: HtmlPurpose,
-    ) -> bool {
+    ) {
         if std::mem::take(&mut self.quote) {
             html.push_str("</blockquote>");
         }
@@ -3660,9 +3662,11 @@ impl OpenHtmlBlocks {
         }
         // A list follows its first item when sending. Drafts leave automatic
         // direction editable on each item.
+        let item_rtl = paragraph.direction.rtl(content);
         let rtl = purpose == HtmlPurpose::Outgoing && item_rtl;
         while self.lists.len() <= indent {
             let placeholder = self.lists.len() < indent;
+            let parent = self.lists.last();
             let number = if placeholder { None } else { number };
             html.push_str(if number.is_some() { "<ol" } else { "<ul" });
             if let Some(start) = number.filter(|&n| n != 1) {
@@ -3671,10 +3675,20 @@ impl OpenHtmlBlocks {
             }
             if rtl {
                 html.push_str(r#" dir="rtl""#);
-            } else if self.lists.last().is_some_and(|parent| parent.item_rtl) {
+            } else if parent.is_some_and(|parent| parent.item_rtl) {
                 html.push_str(match purpose {
                     HtmlPurpose::Editable => r#" dir="auto""#,
                     HtmlPurpose::Outgoing => r#" dir="ltr""#,
+                });
+            }
+            // The nested items keep to their own side, as in the composer. A draft goes without
+            // this, as it reads every nested list that way.
+            if purpose == HtmlPurpose::Outgoing && parent.is_some_and(|parent| parent.item_aligned)
+            {
+                html.push_str(if rtl {
+                    r#" style="text-align:right""#
+                } else {
+                    r#" style="text-align:left""#
                 });
             }
             html.push('>');
@@ -3685,12 +3699,13 @@ impl OpenHtmlBlocks {
                 next: None,
                 rtl,
                 item_rtl: rtl,
+                item_aligned: false,
             });
         }
         let open = self.lists.last_mut().expect("an item has a list");
         open.next = number.map(|number| number.saturating_add(1));
         open.item_rtl = item_rtl;
-        open.rtl
+        open.item_aligned = append_list_item_start(html, open.rtl, content, paragraph, purpose);
     }
 }
 
@@ -3837,13 +3852,14 @@ fn image_css(width: u32) -> String {
 const LEFT_MARKER_MARGIN: &str = ";margin-left:2.5em";
 const RIGHT_MARKER_MARGIN: &str = ";margin-right:2.5em";
 
+/// Returns whether the item names the side it's aligned to.
 fn append_list_item_start(
     output: &mut String,
     list_rtl: bool,
     content: &str,
     paragraph: ParagraphStyle,
     purpose: HtmlPurpose,
-) {
+) -> bool {
     let rtl = purpose == HtmlPurpose::Outgoing && paragraph.direction.rtl(content);
     output.push_str("<li");
     if list_rtl && !rtl {
@@ -3871,6 +3887,7 @@ fn append_list_item_start(
         output.push('"');
     }
     output.push('>');
+    align != Alignment::Auto
 }
 
 /// The CSS for a run's color, highlight, size and font, if it has any: what goes in the
@@ -4454,9 +4471,14 @@ impl HtmlImport {
                     }
                     (_, _, css) => css,
                 };
-                let paragraph = self
-                    .paragraph()
-                    .saved(dir.as_deref(), align.as_deref(), css)?;
+                let mut paragraph =
+                    self.paragraph()
+                        .saved(dir.as_deref(), align.as_deref(), css)?;
+                // The items of a nested list name what's chosen for them, and are automatic
+                // otherwise, whatever the item above them is.
+                if matches!(name.as_str(), "ul" | "ol") && self.in_item {
+                    paragraph = HtmlParagraph::default();
+                }
                 self.blocks.push((name.clone(), paragraph));
             }
             HtmlToken::End(name) if block(name) => {
@@ -6234,6 +6256,59 @@ mod tests {
         let draft = reopened(&document);
         assert_eq!(draft.text(), text);
         assert_eq!(draft.style_runs(), document.style_runs());
+    }
+
+    #[test]
+    fn nested_items_keep_to_their_own_side_below_an_aligned_one() {
+        for (text, kind, sent, draft) in [
+            (
+                "• Title\n\t• First\n\t\t• Deep\n• Next",
+                "align:center",
+                "<ul><li style=\"text-align:center\">Title<ul style=\"text-align:left\"><li>First\
+                 <ul><li>Deep</li></ul></li></ul></li><li>Next</li></ul>",
+                "<ul><li style=\"text-align:center\">Title<ul><li>First\
+                 <ul><li>Deep</li></ul></li></ul></li><li>Next</li></ul>",
+            ),
+            (
+                "• Title\n\t• موعد",
+                "align:center",
+                "<ul><li style=\"text-align:center\">Title\
+                 <ul dir=\"rtl\" style=\"text-align:right\"><li dir=\"rtl\">موعد</li></ul></li></ul>",
+                "<ul><li style=\"text-align:center\">Title<ul><li dir=\"auto\">موعد</li></ul></li></ul>",
+            ),
+            // An item turned around in its list names its side too.
+            (
+                "• Ada\n• موعد\n\t• Review",
+                "",
+                "<ul><li>Ada</li><li dir=\"rtl\" style=\"text-align:right;margin-right:2.5em\">موعد\
+                 <ul dir=\"ltr\" style=\"text-align:left\"><li>Review</li></ul></li></ul>",
+                "<ul><li>Ada</li><li dir=\"auto\">موعد<ul dir=\"auto\"><li>Review</li></ul></li></ul>",
+            ),
+            (
+                "• Ada\n\t• Review",
+                "direction:ltr",
+                "<ul><li dir=\"ltr\">Ada<ul><li>Review</li></ul></li></ul>",
+                "<ul><li dir=\"ltr\">Ada<ul><li>Review</li></ul></li></ul>",
+            ),
+        ] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            if !kind.is_empty() {
+                document.format(kind, text, 4, 4);
+            }
+            let outgoing = |document: &RichComposeDocument| {
+                document.body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
+            };
+            assert_eq!(outgoing(&document).as_deref(), Some(sent));
+            assert_eq!(document.body_html().as_deref(), Some(draft));
+            let draft = reopened(&document);
+            assert_eq!(draft.text(), text);
+            assert_eq!(draft.style_runs(), document.style_runs());
+            // A message taken back with Undo reopens as it was sent.
+            let mut unsent = RichComposeDocument::default();
+            unsent.load_html(sent, text).unwrap();
+            assert_eq!(outgoing(&unsent).as_deref(), Some(sent));
+        }
     }
 
     #[test]
