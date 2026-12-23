@@ -3,6 +3,7 @@
 
 use super::super::*;
 use super::*;
+use flectar_mail_core::repeated_text::EMBEDDED_CLASS;
 
 const EARLIER: &str = "Hello Ana, would Tuesday or Wednesday suit you? We meet at the station.";
 
