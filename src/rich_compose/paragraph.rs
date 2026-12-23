@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 use unicode_bidi::{BidiClass, bidi_class};
+use unicode_properties::UnicodeEmoji as _;
 use unicode_segmentation::GraphemeCursor;
 
 /// Auto follows the paragraph's base direction. The other choices are physical.
@@ -303,20 +304,47 @@ pub(crate) fn snap_grapheme(text: &str, at: usize, forward: bool) -> usize {
 }
 
 /// Backspace and Delete are logical even when the visual order changes.
-/// A cursor reported inside a cluster deletes the whole cluster in either
-/// direction. GraphemeCursor gets the complete string for context.
+/// Delete removes a whole cluster. Backspace takes back what was typed last,
+/// a vowel mark or an accent before the letter it's on, as browsers, Android
+/// and Qt do. Parts of an emoji mean nothing alone, so one goes whole.
 pub(super) fn deletion(text: &str, selection: Range<usize>, backward: bool) -> Range<usize> {
     let start = snap_grapheme(text, selection.start, false);
     let end = snap_grapheme(text, selection.end, true);
-    if start != end {
+    if !selection.is_empty() {
         return start..end;
     }
+    // The cluster around the caret, or else the one beside it.
     let mut cursor = GraphemeCursor::new(start, text.len(), true);
-    if backward {
+    let cluster = if start != end {
+        start..end
+    } else if backward {
         cursor.prev_boundary(text, 0).unwrap().unwrap_or(0)..end
     } else {
         start..cursor.next_boundary(text, 0).unwrap().unwrap_or(text.len())
+    };
+    if !backward || is_whole(&text[cluster.clone()]) {
+        return cluster;
     }
+    let caret = selection.start;
+    let mut typed = text[cluster.start..caret].char_indices().rev();
+    let mut last = typed.next();
+    // A variation selector shows nothing itself, so it goes with its letter.
+    if last.is_some_and(|(_, character)| is_variation_selector(character)) {
+        last = typed.next().or(last);
+    }
+    cluster.start + last.map_or(0, |(at, _)| at)..caret
+}
+
+/// A line end, an emoji sequence, a flag or a keycap.
+fn is_whole(cluster: &str) -> bool {
+    cluster == "\r\n"
+        || cluster.chars().all(|character| {
+            character.is_emoji_char_or_emoji_component() || is_variation_selector(character)
+        })
+}
+
+fn is_variation_selector(character: char) -> bool {
+    matches!(character, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// Consecutive breaks can carry different styles. Prefer the edit that ends
@@ -486,20 +514,49 @@ mod tests {
     }
 
     #[test]
-    fn deletion_takes_context_from_both_sides_of_the_caret() {
-        let text = "aبِّ👩🏽‍💻\r\n";
-        let mut start = 1;
-        for unit in ["بِّ", "👩🏽‍💻", "\r\n"] {
+    fn delete_removes_a_cluster_and_backspace_what_was_typed_last() {
+        // Each cluster with what the first Backspace after it leaves.
+        for (unit, left) in [
+            ("a", ""),
+            ("e\u{301}", "e"),
+            ("\u{628}\u{651}\u{650}", "\u{628}\u{651}"),
+            ("\u{5e9}\u{5c1}\u{5b8}", "\u{5e9}\u{5c1}"),
+            ("ค\u{e48}", "ค"),
+            ("नि", "न"),
+            ("葛\u{e0100}", ""),
+            ("👩🏽‍💻", ""),
+            ("🇪🇬", ""),
+            ("1\u{fe0f}\u{20e3}", ""),
+            ("☎\u{fe0e}", ""),
+            ("🏴\u{e0067}\u{e0062}\u{e007f}", ""),
+            ("\r\n", ""),
+            ("\n", ""),
+        ] {
+            assert!(unit.starts_with(left));
+            let text = format!("א{unit}x");
+            let start = "א".len();
             let end = start + unit.len();
-            assert_eq!(deletion(text, start..start, false), start..end);
-            assert_eq!(deletion(text, end..end, true), start..end);
+            assert_eq!(deletion(&text, start..start, false), start..end, "{unit:?}");
+            assert_eq!(
+                deletion(&text, end..end, true),
+                start + left.len()..end,
+                "{unit:?}"
+            );
+            assert_eq!(deletion(&text, start..end, true), start..end, "{unit:?}");
+            // From inside the cluster, Delete still removes all of it and
+            // Backspace only a character before the caret.
             for (at, _) in unit.char_indices().skip(1) {
                 let at = start + at;
-                assert_eq!(deletion(text, at..at, true), start..end);
-                assert_eq!(deletion(text, at..at, false), start..end);
+                assert_eq!(deletion(&text, at..at, false), start..end, "{unit:?}");
+                let removed = deletion(&text, at..at, true);
+                assert!(
+                    removed == (start..end) || removed.end == at && removed.start >= start,
+                    "{unit:?}: {removed:?}"
+                );
             }
-            start = end;
         }
+        assert_eq!(deletion("א", 0..0, true), 0..0);
+        assert_eq!(deletion("א", 2..2, false), 2..2);
     }
 
     #[test]

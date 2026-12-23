@@ -3815,10 +3815,8 @@ impl ComposeSession {
         if !host.ui().get_editor_preedit_text().is_empty() {
             return false;
         }
-        if let Some(backward) =
-            crate::compose_editor::grapheme_delete_key(key, control, shift, alt, meta)
-        {
-            self.edit(|document| document.delete_grapheme(backward));
+        if let Some(backward) = crate::compose_editor::delete_key(key, control, shift, alt, meta) {
+            self.edit(|document| document.delete_beside_caret(backward));
             return true;
         }
         self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {

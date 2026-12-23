@@ -10,7 +10,7 @@ license = "AGPL-3.0-only"
 [package.metadata.cargo-machete]
 ignored = [
     "base64", "css-inline", "cssparser", "flectar-mail-core", "html5ever",
-    "sha2", "unicode-bidi", "unicode-segmentation", "url",
+    "sha2", "unicode-bidi", "unicode-properties", "unicode-segmentation", "url",
 ]
 
 [features]
@@ -41,6 +41,7 @@ keyboard-types = "0.8"
 parley = "=0.12.0"
 sha2 = "0.10"
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
 unicode-segmentation = "1.13"
 
 [[test]]

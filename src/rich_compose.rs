@@ -1205,8 +1205,9 @@ impl RichComposeDocument {
             )
     }
 
-    /// Keep the original caret and the removed styles in the same undo step.
-    pub(crate) fn delete_grapheme(&mut self, backward: bool) -> ComposeSelection {
+    /// Backspace, or Delete unless `backward`. Keep the original caret and the
+    /// removed styles in the same undo step.
+    pub(crate) fn delete_beside_caret(&mut self, backward: bool) -> ComposeSelection {
         let (start, end) = ordered(
             valid_offset(&self.text, self.selection.0),
             valid_offset(&self.text, self.selection.1),
@@ -7047,9 +7048,18 @@ mod tests {
     }
 
     #[test]
-    fn deletion_is_logical_and_undo_restores_the_original_grapheme_and_caret() {
-        for unit in ["بِّ", "שָׁ", "e\u{301}", "👩🏽‍💻", "🇪🇬", "\r\n", "ل", "ا"]
-        {
+    fn deletion_is_logical_and_undo_restores_the_original_text_and_caret() {
+        // Each cluster with what Backspace leaves of it.
+        for (unit, left) in [
+            ("\u{628}\u{650}\u{651}", "\u{628}\u{650}"),
+            ("\u{5e9}\u{5b8}\u{5c1}", "\u{5e9}\u{5b8}"),
+            ("e\u{301}", "e"),
+            ("👩🏽‍💻", ""),
+            ("🇪🇬", ""),
+            ("\r\n", ""),
+            ("ل", ""),
+            ("ا", ""),
+        ] {
             let source = format!("א{unit}Z");
             let normalized = if unit == "\r\n" { "\n" } else { unit };
             let text = format!("א{normalized}Z");
@@ -7061,6 +7071,13 @@ mod tests {
                 (true, start, end),
                 (false, end, start),
             ] {
+                let left = if backward && anchor == cursor {
+                    left
+                } else {
+                    ""
+                };
+                let after = format!("א{left}Z");
+                let caret = start + left.len() as i32;
                 let mut document = RichComposeDocument::default();
                 document.load(&source, 0, 0);
                 assert_eq!(document.text(), text);
@@ -7068,9 +7085,15 @@ mod tests {
                 document.format("bold", &text, start, end);
                 document.update_selection(anchor, cursor);
                 let original = document.style_runs().to_vec();
-                let selection = document.delete_grapheme(backward);
-                assert_eq!(document.text(), "אZ", "{unit:?}");
-                assert_eq!(selection, ComposeSelection { start, end: start });
+                let selection = document.delete_beside_caret(backward);
+                assert_eq!(document.text(), after, "{unit:?}");
+                assert_eq!(
+                    selection,
+                    ComposeSelection {
+                        start: caret,
+                        end: caret
+                    }
+                );
                 assert_eq!(document.active_marks().direction, ParagraphDirection::Rtl);
                 assert_style_coverage(&document);
                 assert_eq!(
@@ -7083,7 +7106,7 @@ mod tests {
                 assert_eq!(document.text(), text);
                 assert_eq!(document.style_runs(), original);
                 document.history("redo").unwrap();
-                assert_eq!(document.text(), "אZ");
+                assert_eq!(document.text(), after);
             }
         }
     }
@@ -7092,21 +7115,22 @@ mod tests {
     fn deletion_respects_lam_alef_diacritics_and_partial_native_selections() {
         let mut document = RichComposeDocument::default();
         document.load("لا", 2, 2);
-        document.delete_grapheme(true);
+        document.delete_beside_caret(true);
         assert_eq!(document.text(), "ا");
         document.history("undo").unwrap();
-        document.delete_grapheme(false);
+        document.delete_beside_caret(false);
         assert_eq!(document.text(), "ل");
 
-        for (start, end) in [(2, 2), (2, 4), (4, 2)] {
+        // Part of a letter with its marks selected stands for all of it.
+        for (start, end) in [(2, 4), (4, 2)] {
             let mut document = RichComposeDocument::default();
-            document.load("بِّx", start, end);
-            document.delete_grapheme(true);
+            document.load("\u{628}\u{650}\u{651}x", start, end);
+            document.delete_beside_caret(true);
             assert_eq!(document.text(), "x");
         }
         for backward in [false, true] {
             let mut empty = RichComposeDocument::default();
-            empty.delete_grapheme(backward);
+            empty.delete_beside_caret(backward);
             assert_eq!(empty.history("undo"), None);
         }
     }

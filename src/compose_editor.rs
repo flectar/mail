@@ -1393,9 +1393,9 @@ fn shown_color(color: Rgb, dark: bool) -> Rgb {
     lighten(16) | lighten(8) | lighten(0)
 }
 
-/// Backspace removes the preceding cluster, Delete the following one. Leave
-/// word and line shortcuts and Shift+Delete (cut) to the platform input.
-pub(crate) fn grapheme_delete_key(
+/// Whether a key is Backspace or Delete, true for Backspace. Leave word and
+/// line shortcuts and Shift+Delete (cut) to the platform input.
+pub(crate) fn delete_key(
     key: &str,
     control: bool,
     shift: bool,

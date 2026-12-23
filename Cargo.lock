@@ -2739,6 +2739,7 @@ dependencies = [
  "parley",
  "sha2 0.10.9",
  "unicode-bidi",
+ "unicode-properties",
  "unicode-segmentation",
  "url",
 ]

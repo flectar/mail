@@ -1048,9 +1048,9 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 return false;
             }
             if let Some(backward) =
-                crate::compose_editor::grapheme_delete_key(&key, control, shift, alt, meta)
+                crate::compose_editor::delete_key(&key, control, shift, alt, meta)
             {
-                state.document.delete_grapheme(backward);
+                state.document.delete_beside_caret(backward);
                 state.apply(&app);
                 return true;
             }
