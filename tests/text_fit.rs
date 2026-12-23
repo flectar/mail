@@ -972,11 +972,15 @@ fn shown_control(app: &AppWindow, label: &str) -> ItemRc {
             {
                 return ControlFlow::Continue(());
             }
-            let text = item.accessible_string_property(AccessibleStringProperty::Label);
+            // From right to left, marks keep a name or a quoted text apart
+            // from the words around it.
+            let text = item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .map(|text| text.replace(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'], ""));
             if text.as_deref() == Some(label) {
                 return ControlFlow::Break(item.clone());
             }
-            shown.extend(text.map(|text| text.to_string()));
+            shown.extend(text);
             ControlFlow::Continue(())
         })
     });
