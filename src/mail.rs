@@ -2820,6 +2820,19 @@ impl CoreMailSource {
         .await
     }
 
+    /// What swipes across a message to the left and to the right do.
+    pub async fn set_swipe_actions(
+        &self,
+        left: flectar_mail_core::models::SwipeAction,
+        right: flectar_mail_core::models::SwipeAction,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            settings.swipe_left_action = left;
+            settings.swipe_right_action = right;
+        })
+        .await
+    }
+
     pub async fn set_spelling(
         &self,
         enabled: bool,
@@ -4289,18 +4302,6 @@ impl CoreMailSource {
     pub async fn set_undo_send_seconds(&self, seconds: i64) -> Result<(), String> {
         self.update_settings(move |settings| settings.undo_send_seconds = seconds)
             .await
-    }
-
-    pub async fn set_swipe_actions(
-        &self,
-        left: flectar_mail_core::models::SwipeAction,
-        right: flectar_mail_core::models::SwipeAction,
-    ) -> Result<(), String> {
-        self.update_settings(move |settings| {
-            settings.swipe_left_action = left;
-            settings.swipe_right_action = right;
-        })
-        .await
     }
 
     pub async fn wait_for_send(&self, action_id: i64) -> Result<(), String> {

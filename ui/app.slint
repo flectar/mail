@@ -51,6 +51,7 @@ import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { MessageEvent } from "message-event.slint";
 export { InvitationSettings } from "invitation-settings.slint";
+export { SwipeSettings } from "swipe-settings.slint";
 export { LinkTracking } from "link-tracking.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
@@ -1451,7 +1452,6 @@ export component AppWindow inherits Window {
     callback save_notification_open_in_window(bool);
     callback save_sync_interval(int);
     callback save_undo_send(int);
-    callback save_swipe_actions(string, string);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
     // The index of new_mail_account_choices new mail starts from (#571).
@@ -1930,8 +1930,6 @@ export component AppWindow inherits Window {
     in-out property <bool> notification_open_in_window: false;
     in-out property <int> sync_interval_minutes: 5;
     in-out property <int> undo_send_seconds: 10;
-    in-out property <string> swipe_left_action: "archive";
-    in-out property <string> swipe_right_action: "toggle_read";
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
     // On the desktop, messages are written in a window of their own (#254).
@@ -2680,6 +2678,7 @@ export component AppWindow inherits Window {
             active_view: root.active_view;
             selected_scope: root.selected_scope;
             selected_scope_title: root.display_scope_title;
+            selected_scope_role: root.selected_scope_mailbox.role;
             trash_view: root.trash_view;
             unified_count: root.unified_count;
             search_query <=> root.search_query;
@@ -2687,8 +2686,6 @@ export component AppWindow inherits Window {
             mail_oldest_first: root.mail_oldest_first;
             mail_compact_rows: root.mail_compact_rows;
             mail_preview_lines: root.mail_preview_lines;
-            swipe_left_action: root.swipe_left_action;
-            swipe_right_action: root.swipe_right_action;
             sync_in_progress: root.sync_in_progress;
             account_problem: root.account_problem;
             can_load_more: root.can_load_more;
@@ -3148,8 +3145,6 @@ export component AppWindow inherits Window {
             notification_open_in_window <=> root.notification_open_in_window;
             sync_interval_minutes <=> root.sync_interval_minutes;
             undo_send_seconds <=> root.undo_send_seconds;
-            swipe_left_action <=> root.swipe_left_action;
-            swipe_right_action <=> root.swipe_right_action;
             compose_font <=> root.compose_font;
             compose_in_window <=> root.compose_in_window;
             new_mail_account_choices: root.new_mail_account_choices;
@@ -3278,7 +3273,6 @@ export component AppWindow inherits Window {
             save_notification_open_in_window(enabled) => { root.save_notification_open_in_window(enabled); }
             save_sync_interval(minutes) => { root.save_sync_interval(minutes); }
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
-            save_swipe_actions(left, right) => { root.save_swipe_actions(left, right); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
             save_compose_in_window(enabled) => { root.save_compose_in_window(enabled); }
             save_new_mail_account(index) => { root.save_new_mail_account(index); }

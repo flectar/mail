@@ -998,6 +998,7 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -1020,6 +1021,7 @@ msgstr[1] ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/shortcuts.slint
@@ -4496,7 +4498,6 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
-#: ui/dialogs/settings-dialog.slint
 msgid "Move to Trash"
 msgstr ""
 
@@ -4606,6 +4607,8 @@ msgstr[1] ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
@@ -4615,6 +4618,8 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -4622,6 +4627,7 @@ msgid "Move to spam"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/swipe-row.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -8314,6 +8320,7 @@ msgid "Move to folder"
 msgstr ""
 
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
@@ -8892,6 +8899,38 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "No folders found"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Remove star"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Move to…"
+msgstr ""
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Snooze…"
+msgstr ""
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Unsnooze"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Delete permanently…"
 msgstr ""
 
 #: ui/components/tab-overview.slint
@@ -11459,6 +11498,31 @@ msgid "After 5 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/when-dialog.slint
+msgid "Snooze"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgctxt "what a swipe does"
+msgid "None"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
 msgid "Original"
 msgstr ""
@@ -11506,23 +11570,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "30 seconds"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-#: ui/translation.slint
-msgid "None"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mark read or unread"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Star or unstar"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Report spam"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11827,6 +11874,10 @@ msgid "Read receipts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "mark read opened delay receipts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Swipe left"
 msgstr ""
 
@@ -11835,7 +11886,8 @@ msgid "Swipe right"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "mark read opened delay receipts swipe gesture archive trash delete star"
+msgid ""
+"swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12287,6 +12339,14 @@ msgid "Show collapsible date sections in the mail list."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the left in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the right in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Group replies with the messages they answer. Turn this off to list, open and "
 "act on each message on its own."
@@ -12308,18 +12368,6 @@ msgstr ""
 msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Action when swiping a message left in the list. Swipe actions can be undone "
-"from the notice bar."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid ""
-"Action when swiping a message right in the list. Swipe actions can be undone "
-"from the notice bar."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14622,10 +14670,6 @@ msgid "Remind me"
 msgstr ""
 
 #: ui/dialogs/when-dialog.slint
-msgid "Snooze"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint
 msgid "Pick date and time"
 msgstr ""
 
@@ -15036,12 +15080,10 @@ msgid "Archive"
 msgstr ""
 
 #: ui/mailbox-words.slint
-#: ui/views/mail-list-pane.slint
 msgid "Spam"
 msgstr ""
 
 #: ui/mailbox-words.slint
-#: ui/views/mail-list-pane.slint
 msgid "Trash"
 msgstr ""
 
@@ -15507,18 +15549,6 @@ msgid "Search mail"
 msgstr ""
 
 #: ui/shortcuts.slint
-msgid "Mark as read or unread"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Star or remove star"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Move to a folder"
-msgstr ""
-
-#: ui/shortcuts.slint
 msgid "Copy to a folder"
 msgstr ""
 
@@ -15707,6 +15737,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Messages aren't translated."
+msgstr ""
+
+#: ui/translation.slint
+msgid "None"
 msgstr ""
 
 #: ui/translation.slint
@@ -16476,22 +16510,6 @@ msgid "Show earlier mail"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
-msgid "Unstar"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Star"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Read"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Unread"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
 msgid "This week"
 msgstr ""
 
@@ -16509,6 +16527,10 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "Earlier"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Unread"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
@@ -16566,34 +16588,12 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
-msgid "Move to…"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
 msgid "Copy to…"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward as attachment"
-msgstr ""
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Unsnooze"
-msgstr ""
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Snooze…"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Remove star"
 msgstr ""
 
 #. Read out first for an unread message, as its dot comes first in the row.
@@ -16633,11 +16633,6 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "No reply"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Delete permanently…"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint

@@ -4009,6 +4009,49 @@ impl AddInvitations {
     }
 }
 
+/// What a swipe across a message in a phone's mail list does (#256).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwipeAction {
+    None,
+    Archive,
+    Trash,
+    ToggleRead,
+    ToggleStar,
+    Move,
+    Snooze,
+    Spam,
+}
+
+impl SwipeAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Archive => "archive",
+            Self::Trash => "trash",
+            Self::ToggleRead => "toggle_read",
+            Self::ToggleStar => "toggle_star",
+            Self::Move => "move",
+            Self::Snooze => "snooze",
+            Self::Spam => "spam",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "archive" => Some(Self::Archive),
+            "trash" => Some(Self::Trash),
+            "toggle_read" => Some(Self::ToggleRead),
+            "toggle_star" => Some(Self::ToggleStar),
+            "move" => Some(Self::Move),
+            "snooze" => Some(Self::Snooze),
+            "spam" => Some(Self::Spam),
+            _ => None,
+        }
+    }
+}
+
 /// How times of day are written: with the clock the user's region prefers,
 /// or always with a 12- or 24-hour clock.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4306,50 +4349,6 @@ impl BackgroundSettings {
     }
 }
 
-/// Action performed when swiping a message row horizontally in the mail list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SwipeAction {
-    None,
-    Archive,
-    Trash,
-    ToggleRead,
-    ToggleStar,
-    Spam,
-}
-
-impl SwipeAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Archive => "archive",
-            Self::Trash => "trash",
-            Self::ToggleRead => "toggle_read",
-            Self::ToggleStar => "toggle_star",
-            Self::Spam => "spam",
-        }
-    }
-
-    pub fn from_str_lossy(value: &str) -> Self {
-        match value.trim() {
-            "archive" => Self::Archive,
-            "trash" => Self::Trash,
-            "toggle_read" => Self::ToggleRead,
-            "toggle_star" => Self::ToggleStar,
-            "spam" => Self::Spam,
-            _ => Self::None,
-        }
-    }
-}
-
-fn default_swipe_left_action() -> SwipeAction {
-    SwipeAction::Archive
-}
-
-fn default_swipe_right_action() -> SwipeAction {
-    SwipeAction::ToggleRead
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -4403,6 +4402,11 @@ pub struct Settings {
     /// `MAX_PREVIEW_LINES`.
     #[serde(default = "default_preview_lines")]
     pub preview_lines: u8,
+    /// What a swipe across a message to the left and to the right does.
+    #[serde(default = "default_swipe_left")]
+    pub swipe_left_action: SwipeAction,
+    #[serde(default = "default_swipe_right")]
+    pub swipe_right_action: SwipeAction,
     /// Show browser-style tabs: the strip in the desktop top bar, and the tab
     /// switcher in compact layouts. Saved tabs are kept while they are hidden.
     #[serde(default = "default_true")]
@@ -4446,12 +4450,6 @@ pub struct Settings {
     #[serde(default)]
     pub first_weekday: FirstWeekday,
     pub undo_send_seconds: i64,
-    /// Action when swiping a message row left in the mail list.
-    #[serde(default = "default_swipe_left_action")]
-    pub swipe_left_action: SwipeAction,
-    /// Action when swiping a message row right in the mail list.
-    #[serde(default = "default_swipe_right_action")]
-    pub swipe_right_action: SwipeAction,
     /// The font and size new messages start in: "default", which names none, "serif" or
     /// "monospace", and "small", "normal", "large" or "huge".
     #[serde(default = "default_compose_font")]
@@ -4944,6 +4942,14 @@ fn default_preview_lines() -> u8 {
     1
 }
 
+fn default_swipe_left() -> SwipeAction {
+    SwipeAction::Archive
+}
+
+fn default_swipe_right() -> SwipeAction {
+    SwipeAction::ToggleRead
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -4963,6 +4969,8 @@ impl Default for Settings {
             group_mail_by_date: true,
             list_density: ListDensity::Comfortable,
             preview_lines: default_preview_lines(),
+            swipe_left_action: default_swipe_left(),
+            swipe_right_action: default_swipe_right(),
             show_tabs: true,
             conversation_view: true,
             keep_messages_open: false,
@@ -4976,8 +4984,6 @@ impl Default for Settings {
             time_format: TimeFormat::default(),
             first_weekday: FirstWeekday::default(),
             undo_send_seconds: 10,
-            swipe_left_action: default_swipe_left_action(),
-            swipe_right_action: default_swipe_right_action(),
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
@@ -5649,6 +5655,22 @@ mod tests {
             assert_eq!(ListDensity::parse(density.as_str()), Some(density));
         }
         assert_eq!(ListDensity::parse("cozy"), None);
+        assert_eq!(s.swipe_left_action, SwipeAction::Archive);
+        assert_eq!(s.swipe_right_action, SwipeAction::ToggleRead);
+        for action in [
+            SwipeAction::None,
+            SwipeAction::Archive,
+            SwipeAction::Trash,
+            SwipeAction::ToggleRead,
+            SwipeAction::ToggleStar,
+            SwipeAction::Move,
+            SwipeAction::Snooze,
+            SwipeAction::Spam,
+        ] {
+            assert_eq!(SwipeAction::parse(action.as_str()), Some(action));
+            assert_eq!(serde_json::to_value(action).unwrap(), action.as_str());
+        }
+        assert_eq!(SwipeAction::parse("reply"), None);
         assert!(s.show_tabs);
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.

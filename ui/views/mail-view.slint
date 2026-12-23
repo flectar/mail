@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { EmailLink, EmailRow, EmailTile, EmailReader, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
+import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { MailSidebar } from "../components/sidebar.slint";
 import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
@@ -46,6 +46,7 @@ export component MailView inherits FocusScope {
     in property <string> active_view: "mail";
     in property <string> selected_scope: "Unified Inbox";
     in property <string> selected_scope_title: "Unified Inbox";
+    in property <MailboxRole> selected_scope_role: MailboxRole.none;
     in property <bool> trash_view: false;
     in property <string> unified_count: "";
     in-out property <string> search_query: "";
@@ -53,8 +54,6 @@ export component MailView inherits FocusScope {
     in property <bool> mail_oldest_first: false;
     in property <bool> mail_compact_rows: false;
     in property <int> mail_preview_lines: 1;
-    in property <string> swipe_left_action: "archive";
-    in property <string> swipe_right_action: "toggle_read";
     in property <bool> sync_in_progress: false;
     // An account's checks fail, as its sidebar heading shows.
     in property <bool> account_problem: false;
@@ -423,14 +422,13 @@ export component MailView inherits FocusScope {
                 group_mail_by_date: root.group_mail_by_date;
                 selected_scope: root.selected_scope;
                 scope_title: root.selected_scope_title;
+                scope_role: root.selected_scope_role;
                 trash_view: root.trash_view;
                 search_query <=> root.search_query;
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
                 compact-rows: root.mail_compact_rows;
                 preview-lines: root.mail_preview_lines;
-                swipe-left-action: root.swipe_left_action;
-                swipe-right-action: root.swipe_right_action;
                 sync_in_progress: root.sync_in_progress;
                 account-problem: root.account_problem;
                 can_load_more: root.can_load_more;
@@ -639,14 +637,13 @@ export component MailView inherits FocusScope {
                 group_mail_by_date: root.group_mail_by_date;
                 selected_scope: root.selected_scope;
                 scope_title: root.selected_scope_title;
+                scope_role: root.selected_scope_role;
                 trash_view: root.trash_view;
                 search_query <=> root.search_query;
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
                 compact-rows: root.mail_compact_rows;
                 preview-lines: root.mail_preview_lines;
-                swipe-left-action: root.swipe_left_action;
-                swipe-right-action: root.swipe_right_action;
                 sync_in_progress: root.sync_in_progress;
                 account-problem: root.account_problem;
                 can_load_more: root.can_load_more;

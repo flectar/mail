@@ -1,6 +1,6 @@
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
-import { EmailRow, ListAttachment, MailAttachments, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
+import { EmailRow, ListAttachment, MailAttachments, MailboxRole, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { MailDragSource } from "../components/mail-drag-source.slint";
 import { Button } from "../components/button.slint";
@@ -27,6 +27,8 @@ import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { SearchTips } from "../components/search-tips.slint";
+import { SwipeRow } from "../components/swipe-row.slint";
+import { SwipeSettings } from "../swipe-settings.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
 import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
@@ -479,14 +481,13 @@ export component MailListPane inherits FocusScope {
     // none puts the chips beside the subject, more wraps the text.
     in property <bool> compact-rows: false;
     in property <int> preview-lines: 1;
-    in property <string> swipe-left-action: "archive";
-    in property <string> swipe-right-action: "toggle_read";
     in property <bool> loading: false;
     in property <[EmailRow]> emails: [];
     in property <[MailListEntry]> list_entries: [];
     in property <bool> group_mail_by_date: true;
     in property <string> selected_scope: "Unified Inbox";
     in property <string> scope_title: selected_scope;
+    in property <MailboxRole> scope_role: MailboxRole.none;
     in property <bool> trash_view: false;
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -647,45 +648,6 @@ export component MailListPane inherits FocusScope {
 
     public function focus-search() { search-toolbar.focus-search(); }
 
-    pure function swipe-action-allowed(action: string, local-mail: bool) -> bool {
-        if action == "none" || action == "" { return false; }
-        if (action == "archive" || action == "spam") && local-mail { return false; }
-        if action == "trash" && root.trash_view { return false; }
-        return true;
-    }
-
-    pure function swipe-action-color(action: string) -> color {
-        return action == "archive" ? MailIconPalette.archive
-            : action == "trash" ? MailIconPalette.trash
-            : action == "spam" ? MailIconPalette.spam
-            : action == "toggle_star" ? MailIconPalette.starred
-            : MailIconPalette.inbox;
-    }
-
-    pure function swipe-action-icon(action: string, unread: bool, starred: bool) -> image {
-        return action == "archive" ? Icons.archive
-            : action == "trash" ? Icons.trash
-            : action == "spam" ? Icons.alert
-            : action == "toggle_star" ? (starred ? Icons.star : Icons.star-filled)
-            : (unread ? Icons.mail-open : Icons.mail);
-    }
-
-    pure function swipe-action-label(action: string, unread: bool, starred: bool) -> string {
-        return action == "archive" ? @tr("Archive")
-            : action == "trash" ? @tr("Trash")
-            : action == "spam" ? @tr("Spam")
-            : action == "toggle_star" ? (starred ? @tr("Unstar") : @tr("Star"))
-            : (unread ? @tr("Read") : @tr("Unread"));
-    }
-
-    function perform-swipe-action(email-id: int, unread: bool, starred: bool, action: string) {
-        if action == "toggle_read" || action == "toggle_star"
-            || action == "archive" || action == "trash" || action == "spam"
-        {
-            root.message_action_for_email(email-id, action);
-        }
-    }
-
     // Shortcuts act on the checked rows, else the row under the focused
     // cursor, else the open conversation; never on a row nothing points at.
     function act-on-messages(action: string) {
@@ -729,6 +691,59 @@ export component MailListPane inherits FocusScope {
         } else if (action == "mark_read") == email.unread {
             root.message_action_for_email(target.id, action);
         }
+    }
+
+    // Does what a row's menu, or a swipe across the row, asks for.
+    function act-on-row(id: int, action: string) {
+        if action == "snooze" {
+            SnoozeUi.request("row", id);
+        } else if action == "unsnooze" {
+            SnoozeUi.unsnooze("row", id);
+        } else if action == "move" || action == "copy" {
+            MovePickerUi.return-to = "list";
+            MovePickerUi.request(action, "row", id);
+        } else {
+            root.message_action_for_email(id, action);
+        }
+    }
+
+    // The mailbox all mail listed here is in, or none for a folder, a label
+    // and a search, which looks through the whole account.
+    private property <MailboxRole> mailbox: root.search_query == "" ? root.scope_role : MailboxRole.none;
+    private property <bool> own-folder: root.search_query == "" && SwipeSettings.own-folder;
+
+    // Whether a message leaves this list for certain when it gets `action`.
+    // Archived mail stays under Starred, in a label and among search results.
+    // A label also lists its mail in Trash and Spam, and in Scheduled, Trash
+    // asks first.
+    pure function leaves-with(action: string) -> bool {
+        return action == "archive" ? root.mailbox != MailboxRole.starred && root.mailbox != MailboxRole.none
+            : action == "trash" || action == "spam" ? root.mailbox != MailboxRole.scheduled
+                && (root.mailbox != MailboxRole.none || root.own-folder || root.search_query != "")
+            : action == "unsnooze";
+    }
+
+    // What the swipe chosen in Settings does to a message here, by the ids of
+    // the row's menu, or nothing where it has no use. Archive takes mail out
+    // of the Inbox, so mail in a folder has none, unless folders are labels
+    // that mail in the Inbox can have too. A draft can only be deleted, and
+    // mail kept on this device has no archive or spam.
+    pure function swipe-action(choice: string, mail: EmailRow) -> string {
+        if root.selection-mode { return ""; }
+        if choice == "trash" { return root.mailbox == MailboxRole.trash ? "delete_permanently" : "trash"; }
+        if root.mailbox == MailboxRole.drafts || root.mailbox == MailboxRole.scheduled { return ""; }
+        if choice == "toggle_read" { return mail.unread ? "mark_read" : "mark_unread"; }
+        if choice == "toggle_star" { return mail.starred ? "unstar" : "star"; }
+        if choice == "move" { return "move"; }
+        if mail.account_id == LocalMailUi.account-id { return ""; }
+        if choice == "snooze" { return root.mailbox == MailboxRole.snoozed ? "unsnooze" : "snooze"; }
+        if choice == "spam" { return root.mailbox == MailboxRole.spam ? "" : "spam"; }
+        if choice == "archive" {
+            return root.mailbox == MailboxRole.archive || root.mailbox == MailboxRole.sent
+                || root.mailbox == MailboxRole.spam || root.mailbox == MailboxRole.trash
+                || (root.own-folder && !mail.account_uses_labels) ? "" : "archive";
+        }
+        return "";
     }
 
     // Replies and forwards start from the open conversation, as its toolbar
@@ -1502,7 +1517,6 @@ export component MailListPane inherits FocusScope {
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
                             height: parent.height;
                             horizontal-scrollbar-policy: always-off;
-                            content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
                             accessible-label: root.scope_title;
                             accessible-item-count: root.emails.length;
@@ -1520,10 +1534,10 @@ export component MailListPane inherits FocusScope {
                             // that parts two messages. The chosen row has none on
                             // either side.
                             for entry[index] in root.list_entries : ListRowSurface {
-                                width: row-swipe.width;
-                                height: (index == 0 ? root.bars-room : 0px) + row-swipe.height
+                                width: mail-row.width;
+                                height: (index == 0 ? root.bars-room : 0px) + mail-row.height
                                     + (index == root.list_entries.length - 1 ? root.navigation-height : 0px);
-                                parted: !entry.is_header && !entry.email.selected
+                                parted: !entry.is_header && !entry.email.selected && row-swipe.offset == 0px
                                     && index + 1 < root.list_entries.length
                                     && !root.list_entries[index + 1].is_header
                                     && !root.list_entries[index + 1].email.selected;
@@ -1531,170 +1545,23 @@ export component MailListPane inherits FocusScope {
                                     ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
                                     : MailListMetrics.text-x;
 
-                            row-swipe := SwipeGestureHandler {
-                                x: 0px;
+                            row-swipe := SwipeRow {
                                 y: index == 0 ? root.bars-room : 0px;
-                                width: max(0px, mail-list-scroll.visible-width - LayoutMetrics.list-scrollbar-gutter);
-                                height: entry.is_header
-                                    ? (entry.group_kind == "server-only" ? 100px : entry.group_kind == "earlier" ? 56px
-                                        : entry.group_kind == "server-search" ? (ServerSearchUi.stage == "failed" || (ServerSearchUi.stage == "more" && ServerSearchUi.found > 0) ? 100px : 64px)
-                                        : root.compact ? 44px : 40px)
-                                    : root.message-row-height;
-                                property <bool> local-mail: entry.email.account_id == LocalMailUi.account-id;
-                                property <bool> left-enabled: root.compact && !entry.is_header && !root.selection-mode
-                                    && root.swipe-action-allowed(root.swipe-left-action, self.local-mail);
-                                property <bool> right-enabled: root.compact && !entry.is_header && !root.selection-mode
-                                    && root.swipe-action-allowed(root.swipe-right-action, self.local-mail);
-                                property <int> exiting: 0;
-                                property <string> pending-action: "";
-                                property <int> pending-email-id: -1;
-                                property <bool> pending-unread: false;
-                                property <bool> pending-starred: false;
-                                property <bool> triggered-in-swipe: false;
-                                property <length> last-travel: 0px;
-                                property <length> raw-travel: self.swiping && !self.triggered-in-swipe ? self.current-position.x - self.pressed-position.x : 0px;
-                                property <length> travel: self.exiting != 0
-                                    ? (self.exiting < 0 ? -self.width : self.width)
-                                    : clamp(
-                                        self.raw-travel,
-                                        self.left-enabled ? -self.width : 0px,
-                                        self.right-enabled ? self.width : 0px,
-                                    );
-                                property <length> threshold: max(48px, self.width * 0.15);
-                                property <length> auto-threshold: self.width * 0.50;
-                                property <bool> armed: abs(self.travel) >= self.threshold;
-                                property <string> active-action: self.exiting != 0 ? self.pending-action
-                                    : (mail-row.x < 0px ? root.swipe-left-action : root.swipe-right-action);
-                                enabled: self.exiting == 0 && (self.left-enabled || self.right-enabled);
-                                handle-swipe-left: self.left-enabled;
-                                handle-swipe-right: self.right-enabled;
-                                moved => {
-                                    if !self.swiping || self.triggered-in-swipe || self.exiting != 0 {
-                                        return;
-                                    }
-                                    let clamped = clamp(
-                                        self.current-position.x - self.pressed-position.x,
-                                        self.left-enabled ? -self.width : 0px,
-                                        self.right-enabled ? self.width : 0px,
-                                    );
-                                    self.last-travel = clamped;
-                                    if self.width > 0px && abs(clamped) >= self.auto-threshold {
-                                        self.triggered-in-swipe = true;
-                                        self.last-travel = 0px;
-                                        let action = clamped < 0px ? root.swipe-left-action : root.swipe-right-action;
-                                        if action == "archive" || action == "trash" || action == "spam" {
-                                            self.pending-action = action;
-                                            self.pending-email-id = entry.email.id;
-                                            self.pending-unread = entry.email.unread;
-                                            self.pending-starred = entry.email.starred;
-                                            self.exiting = clamped < 0px ? -1 : 1;
-                                        } else {
-                                            root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
-                                        }
-                                    }
-                                }
-                                swiped => {
-                                    let already = self.triggered-in-swipe;
-                                    self.triggered-in-swipe = false;
-                                    self.last-travel = 0px;
-                                    if already || self.exiting != 0 {
-                                        return;
-                                    }
-                                    let delta = self.current-position.x - self.pressed-position.x;
-                                    let clamped = clamp(
-                                        delta,
-                                        self.left-enabled ? -self.width : 0px,
-                                        self.right-enabled ? self.width : 0px,
-                                    );
-                                    if abs(clamped) >= self.threshold {
-                                        let action = clamped < 0px ? root.swipe-left-action : root.swipe-right-action;
-                                        if action == "archive" || action == "trash" || action == "spam" {
-                                            self.pending-action = action;
-                                            self.pending-email-id = entry.email.id;
-                                            self.pending-unread = entry.email.unread;
-                                            self.pending-starred = entry.email.starred;
-                                            self.exiting = clamped < 0px ? -1 : 1;
-                                        } else {
-                                            root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
-                                        }
-                                    }
-                                }
-                                cancelled => {
-                                    let already = self.triggered-in-swipe;
-                                    let prior = self.last-travel;
-                                    self.triggered-in-swipe = false;
-                                    self.last-travel = 0px;
-                                    if !already && self.exiting == 0 && self.width > 0px && abs(prior) >= self.auto-threshold {
-                                        let action = prior < 0px ? root.swipe-left-action : root.swipe-right-action;
-                                        if action == "archive" || action == "trash" || action == "spam" {
-                                            self.pending-action = action;
-                                            self.pending-email-id = entry.email.id;
-                                            self.pending-unread = entry.email.unread;
-                                            self.pending-starred = entry.email.starred;
-                                            self.exiting = prior < 0px ? -1 : 1;
-                                        } else {
-                                            root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
-                                        }
-                                    }
-                                }
-
-                                Timer {
-                                    interval: 160ms;
-                                    running: row-swipe.exiting != 0;
-                                    triggered => {
-                                        let action = row-swipe.pending-action;
-                                        let id = row-swipe.pending-email-id;
-                                        let unread = row-swipe.pending-unread;
-                                        let starred = row-swipe.pending-starred;
-                                        row-swipe.exiting = 0;
-                                        row-swipe.pending-action = "";
-                                        row-swipe.pending-email-id = -1;
-                                        row-swipe.triggered-in-swipe = false;
-                                        if id >= 0 && action != "" {
-                                            root.perform-swipe-action(id, unread, starred, action);
-                                        }
-                                    }
-                                }
-
-                                if !entry.is_header && (row-swipe.travel != 0px || mail-row.x != 0px) : swipe-backdrop := Rectangle {
-                                    property <bool> engaged: row-swipe.armed || row-swipe.exiting != 0;
-                                    width: parent.width;
-                                    height: parent.height;
-                                    border-radius: mail-row.border-radius;
-                                    clip: true;
-                                    background: self.engaged ? root.swipe-action-color(row-swipe.active-action) : root.muted-control-bg;
-                                    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
-
-                                    HorizontalLayout {
-                                        x: mail-row.x < 0px ? parent.width - self.preferred-width - 20px : 20px;
-                                        y: (parent.height - self.height) / 2;
-                                        width: self.preferred-width;
-                                        height: 24px;
-                                        padding: 0px;
-                                        spacing: 8px;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Image {
-                                                width: 20px;
-                                                height: 20px;
-                                                source: root.swipe-action-icon(row-swipe.active-action, entry.email.unread, entry.email.starred);
-                                                colorize: swipe-backdrop.engaged ? #ffffff : root.secondary-text;
-                                            }
-                                        }
-                                        Text {
-                                            text: root.swipe-action-label(row-swipe.active-action, entry.email.unread, entry.email.starred);
-                                            color: swipe-backdrop.engaged ? #ffffff : root.secondary-text;
-                                            font-size: TypeScale.body;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
+                                width: mail-row.width;
+                                height: mail-row.height;
+                                // Without swipes, a drag to the side is what it is elsewhere.
+                                swipeable: root.compact && !entry.is_header
+                                    && (SwipeSettings.left != "none" || SwipeSettings.right != "none");
+                                message-id: entry.email.id;
+                                left-action: root.swipe-action(SwipeSettings.left, entry.email);
+                                right-action: root.swipe-action(SwipeSettings.right, entry.email);
+                                act(action) => {
+                                    root.act-on-row(entry.email.id, action);
+                                    return root.leaves-with(action);
                                 }
 
                             mail-row := Rectangle {
-                                x: row-swipe.travel;
-                                y: 0px;
-                                animate x { duration: 160ms; easing: ease-out; enabled: MotionSettings.movement && !row-swipe.swiping; }
+                                x: row-swipe.offset;
                                 private property <EmailRow> mail-data: entry.email;
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;
                                 private property <string> account-name: self.local-mail ? @tr("On this device") : mail-data.account;
@@ -1732,14 +1599,16 @@ export component MailListPane inherits FocusScope {
                                 private property <bool> modified-press: false;
                                 private property <float> touch-start-x: 0;
                                 private property <float> touch-start-y: 0;
-                                width: parent.width;
-                                height: parent.height;
+                                width: max(0px, mail-list-scroll.visible-width - LayoutMetrics.list-scrollbar-gutter);
+                                height: entry.is_header
+                                    ? (entry.group_kind == "server-only" ? 100px : entry.group_kind == "earlier" ? 56px
+                                        : entry.group_kind == "server-search" ? (ServerSearchUi.stage == "failed" || (ServerSearchUi.stage == "more" && ServerSearchUi.found > 0) ? 100px : 64px)
+                                        : root.compact ? 44px : 40px)
+                                    : root.message-row-height;
                                 border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
-                                background: entry.is_header ? (TabStripMetrics.layered ? transparent : root.surface)
-                                    : ((row-swipe.travel != 0px || mail-row.x != 0px) && mail-row.fill == transparent) ? (TabStripMetrics.layered ? TabStripMetrics.content : root.surface)
-                                    : mail-row.fill;
+                                background: entry.is_header ? (TabStripMetrics.layered ? transparent : root.surface) : mail-row.fill;
                                 border-width: !entry.is_header && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
                                 border-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                     ? MailListMetrics.selected-soft-ink : root.accent;
@@ -1887,8 +1756,9 @@ export component MailListPane inherits FocusScope {
                                                         root.select_email(mail-data.id);
                                                     }
                                                 }
+                                                // A quick flick can lift before the row sees it move.
                                                 if (root.compact
-                                                    && event.kind == PointerEventKind.move
+                                                    && (event.kind == PointerEventKind.move || event.kind == PointerEventKind.up)
                                                     && mail-row.touch-pending
                                                     && (abs(row-hit.mouse-x / 1px - mail-row.touch-start-x) > 8
                                                         || abs(row-hit.mouse-y / 1px - mail-row.touch-start-y) > 8)) {
@@ -2643,15 +2513,8 @@ export component MailListPane inherits FocusScope {
                 TabsUi.open-conversation(root.row-menu-id, true);
             } else if id == "open-window" {
                 ReaderWindows.open(root.row-menu-id);
-            } else if id == "snooze" {
-                SnoozeUi.request("row", root.row-menu-id);
-            } else if id == "unsnooze" {
-                SnoozeUi.unsnooze("row", root.row-menu-id);
-            } else if id == "move" || id == "copy" {
-                MovePickerUi.return-to = "list";
-                MovePickerUi.request(id, "row", root.row-menu-id);
             } else {
-                root.message_action_for_email(root.row-menu-id, id);
+                root.act-on-row(root.row-menu-id, id);
             }
         }
     }

@@ -1,0 +1,162 @@
+import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
+
+// A message's row on a phone, which a finger moves aside to act on the
+// message. What the row uncovers says what letting go does: it is gray until
+// the row has come far enough, and then has the action's color. A row that is
+// let go sooner, or moved back, returns to its place and nothing happens.
+//
+// Every drag that goes more up or down than sideways still scrolls the list
+// (0009 in patches/slint-core).
+//
+// Whoever uses it puts the row in, at `offset`.
+export component SwipeRow inherits SwipeGestureHandler {
+    in property <bool> swipeable: true;
+    // The message in the row.
+    in property <int> message-id: -1;
+    // What a swipe to the left and to the right does, by the ids of the row's
+    // menu, or nothing. The row then stays where it is, and a quick swipe
+    // still isn't a tap on it.
+    in property <string> left-action;
+    in property <string> right-action;
+    // How far the row is from its place. One that leaves goes past the edge
+    // of the list as well, which can be a little further out.
+    out property <length> offset: root.away ? (root.to-left ? -1.1 : 1.1) * root.width : root.travel;
+    // Acts on the message, and says whether it leaves the list for it.
+    callback act(/* action */ string) -> bool;
+
+    // Letting go once the row has moved this far acts.
+    private property <length> trigger: 56px;
+    // How far the finger has moved the row. It stays put for the 8px that
+    // tell a swipe from a scroll, so it doesn't jump by them.
+    private property <length> travel: 0px;
+    // What the uncovered side shows, also while the row returns.
+    private property <string> action;
+    private property <bool> to-left: false;
+    private property <bool> armed: false;
+    // The message that left the list with a swipe. Its row stays out until
+    // the list drops it.
+    private property <int> away-id: -1;
+    private property <bool> away: root.away-id >= 0 && root.away-id == root.message-id;
+
+    enabled: root.swipeable && !root.away;
+    handle-swipe-left: true;
+    handle-swipe-right: true;
+
+    animate offset {
+        duration: root.swiping || !MotionSettings.movement ? 0ms : 160ms;
+        easing: ease-out;
+    }
+
+    moved => {
+        if !self.swiping {
+            return;
+        }
+        let finger = self.current-position.x - self.pressed-position.x;
+        root.travel = finger < 0px && root.left-action != "" ? min(0px, finger + 8px)
+            : finger > 0px && root.right-action != "" ? max(0px, finger - 8px)
+            : 0px;
+        if root.travel != 0px {
+            root.to-left = root.travel < 0px;
+            root.action = root.to-left ? root.left-action : root.right-action;
+        }
+        root.armed = abs(root.travel) >= root.trigger;
+    }
+    swiped => {
+        if root.armed {
+            let id = root.message-id;
+            if root.act(root.action) {
+                root.away-id = id;
+            }
+        }
+        root.travel = 0px;
+    }
+    cancelled => {
+        root.armed = false;
+        root.travel = 0px;
+    }
+
+    pure function icon(action: string) -> image {
+        return action == "archive" ? Icons.archive
+            : action == "spam" ? Icons.alert
+            : action == "mark_read" ? Icons.mail-open
+            : action == "mark_unread" ? Icons.mail
+            : action == "star" ? Icons.star-filled
+            : action == "unstar" ? Icons.star
+            : action == "move" ? Icons.folder-move
+            : action == "snooze" || action == "unsnooze" ? Icons.alarm-clock
+            : Icons.trash;
+    }
+
+    pure function title(action: string) -> string {
+        return action == "archive" ? @tr("Archive")
+            : action == "spam" ? @tr("Move to spam")
+            : action == "mark_read" ? @tr("Mark as read")
+            : action == "mark_unread" ? @tr("Mark as unread")
+            : action == "star" ? @tr("Star message")
+            : action == "unstar" ? @tr("Remove star")
+            : action == "move" ? @tr("Move to…")
+            : action == "snooze" ? @tr("Snooze…")
+            : action == "unsnooze" ? @tr("Unsnooze")
+            : action == "trash" ? @tr("Move to trash")
+            : @tr("Delete permanently…");
+    }
+
+    // The colors of the actions' icons, darker where white then reads well on
+    // them. On the yellow ones black does.
+    pure function tint(action: string) -> color {
+        return action == "archive" ? MailIconPalette.archive.mix(black, 0.92)
+            : action == "spam" ? MailIconPalette.spam
+            : action == "mark_read" || action == "mark_unread" ? MailIconPalette.inbox.mix(black, 0.76)
+            : action == "star" || action == "unstar" ? MailIconPalette.starred
+            : action == "move" ? MailIconPalette.folders.mix(black, 0.82)
+            : action == "snooze" || action == "unsnooze" ? MailIconPalette.snoozed.mix(black, 0.7)
+            : MailIconPalette.trash.mix(black, 0.78);
+    }
+
+    // Only as wide as what the row uncovers, since a look can leave the row
+    // without a fill of its own.
+    if root.offset != 0px : Rectangle {
+        private property <color> fill: root.armed ? root.tint(root.action) : AppTheme.fill-pressed;
+        private property <color> ink: root.armed ? ThemeUtilities.contrasting-foreground(self.fill) : AppTheme.body;
+        x: root.to-left ? parent.width - self.width : 0px;
+        width: min(parent.width, abs(root.offset));
+        height: parent.height;
+        border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
+        clip: true;
+        background: self.fill;
+        animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+        // The message is still here, as when the action failed or asks
+        // first: its row returns.
+        Timer {
+            interval: 1s;
+            running: root.away;
+            triggered => { root.away-id = -1; }
+        }
+
+        glyph := Image {
+            x: root.to-left ? parent.width - self.width - 20px : 20px;
+            y: (parent.height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            source: root.icon(root.action);
+            colorize: parent.ink;
+            accessible-role: none;
+        }
+
+        Text {
+            x: root.to-left ? glyph.x - self.width - 10px : glyph.x + glyph.width + 10px;
+            height: parent.height;
+            text: root.title(root.action);
+            color: parent.ink;
+            font-size: TypeScale.body;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    @children
+}
