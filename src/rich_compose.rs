@@ -4270,10 +4270,14 @@ impl SpanStyle {
 /// Remove only the final indent declaration emitted by `append_line_html`.
 /// All other declarations go through the paragraph CSS validator.
 fn saved_indent(css: &str) -> Option<(&str, usize)> {
+    // A server can write the declarations its own way, with spaces between
+    // them or a semicolon after the last.
+    let css = css.trim_end_matches(|c: char| c == ';' || c.is_ascii_whitespace());
     let (rest, last) = css.rsplit_once(';').unwrap_or(("", css));
     let Some(value) = last
-        .strip_prefix("margin-left:")
-        .or_else(|| last.strip_prefix("margin-right:"))
+        .split_once(':')
+        .filter(|(name, _)| matches!(name.trim(), "margin-left" | "margin-right"))
+        .map(|(_, value)| value.trim())
     else {
         return Some((css, 0));
     };
@@ -9167,6 +9171,30 @@ mod tests {
         document.format("outdent", "one\ntwo\nthree", 0, 7);
         assert_eq!(document.text(), "one\ntwo\nthree");
         assert_style_coverage(&document);
+    }
+
+    #[test]
+    fn an_indent_reopens_from_css_a_server_wrote_its_own_way() {
+        for css in [
+            "text-align:center;margin-left:40px",
+            "text-align: center; margin-left: 40px;",
+            " text-align : center ; margin-left : 40px ; ",
+        ] {
+            let mut document = RichComposeDocument::default();
+            let html = format!("<div align=\"center\" style=\"{css}\">Note</div>");
+            assert!(document.load_html(&html, "\tNote").is_some(), "{css}");
+            assert_eq!(document.text(), "\tNote");
+            assert_eq!(document.active_marks().align, Alignment::Center);
+        }
+        for css in [
+            "margin-left:41px",
+            "margin-left:-40px",
+            "margin-left:40px 0",
+        ] {
+            let html = format!("<div style=\"{css}\">Note</div>");
+            let mut document = RichComposeDocument::default();
+            assert!(document.load_html(&html, "\tNote").is_none(), "{css}");
+        }
     }
 
     #[test]
