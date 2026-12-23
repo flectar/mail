@@ -1,68 +1,163 @@
-//! OneDrive file storage via Microsoft Graph (`/me/drive`).
+//! OneDrive in Files, through Microsoft Graph (`/me/drive`).
 //!
-//! Uses the account's incremental-consent Graph token (`Files.ReadWrite`),
-//! never leaks Bearer credentials across download redirects, and maps Graph
-//! DriveItems into the core's protocol-independent [`FileNode`] model.
+//! An item's id is Graph's own in the account's drive, and `drive:<drive>:<item>`
+//! in someone else's, which a shortcut in the account's drive leads to. The
+//! account's token goes to Graph alone: where a file comes from or goes to is an
+//! address of its own that needs none.
 
 use super::{CollisionPolicy, FileNode, MAX_TRANSFER, Rights, err, validate_name};
-use crate::error::Result;
-use crate::net::proxy::Owner;
+use crate::error::{CoreError, Result};
+use crate::links::onedrive::file_name;
+use crate::net::{proxy::Owner, retry_after};
+use crate::oauth::tokens::TokenProvider;
+use reqwest::header::{IF_MATCH, LOCATION};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use url::Url;
 
-pub const API: &str = "https://graph.microsoft.com/v1.0/";
+const API: &str = "https://graph.microsoft.com/v1.0/";
 
 /// Chunk size for Graph upload sessions: multiples of 320 KiB, under 60 MiB.
 const CHUNK_BYTES: u64 = 32 * 320 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-const ITEM_SELECT: &str = "id,name,size,folder,file,remoteItem,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared";
-const DELTA_SELECT: &str = "id,name,size,folder,file,remoteItem,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared,deleted,root";
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// The first wait before asking again, which doubles each time.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
+/// How often a request that Graph puts off is sent.
+const ATTEMPTS: u32 = 4;
+/// The longest a request waits for Graph to take it. A longer one fails, and
+/// nothing is asked until the time Graph gave has passed.
+const LONGEST_WAIT: Duration = Duration::from_secs(20);
+/// How often in a row an upload may get no further before it's given up.
+const UPLOAD_STALLS: u32 = 6;
+const LONGEST_UPLOAD_WAIT: Duration = Duration::from_secs(5 * 60);
+/// How long a copy, which OneDrive makes on its own, is waited for.
+const LONGEST_COPY: Duration = Duration::from_secs(10 * 60);
+/// How many numbered names are tried to keep both files.
+const NUMBERED_NAMES: u32 = 20;
+
+const ITEM_SELECT: &str = "id,name,size,folder,file,package,remoteItem,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared";
+const DELTA_SELECT: &str = "id,name,size,folder,file,package,remoteItem,createdDateTime,lastModifiedDateTime,eTag,cTag,parentReference,shared,deleted,root";
+
+/// The user has to allow OneDrive again, in the browser.
+pub(super) const RECONNECT: &str =
+    "Microsoft no longer lets this app reach your OneDrive. Connect OneDrive again.";
+const UNREACHABLE: &str = "Could not reach OneDrive.";
+const BUSY: &str = "OneDrive is busy. Try again in a few minutes.";
+
+/// What Graph answered: the JSON, or its status with the error.
+type Answer = std::result::Result<Value, (u16, Value)>;
+
+/// Until when Graph asked an account to leave it alone. The view and the sync
+/// worker have a client each, and both keep to it.
+static QUIET: LazyLock<Mutex<HashMap<(Owner, String), Instant>>> = LazyLock::new(Mutex::default);
+
+/// Where the client's tokens come from.
+pub enum Access {
+    /// The account's sign-in, which renews them.
+    Account(TokenProvider, i64),
+    /// This one.
+    Token(String),
+}
+
+impl Access {
+    async fn token(&self) -> Result<String> {
+        match self {
+            Self::Token(token) => Ok(token.clone()),
+            Self::Account(tokens, account) => {
+                tokens
+                    .graph_files_token(*account)
+                    .await
+                    .map_err(|error| match error {
+                        CoreError::NeedsReauth => err(RECONNECT),
+                        CoreError::Offline | CoreError::Network(_) => err(UNREACHABLE),
+                        error => error,
+                    })
+            }
+        }
+    }
+
+    /// Whether there may be another token after Graph refused `rejected`.
+    async fn renew(&self, rejected: &str) -> bool {
+        match self {
+            Self::Token(_) => false,
+            Self::Account(tokens, account) => {
+                tokens.invalidate_rejected(*account, rejected).await;
+                true
+            }
+        }
+    }
+}
 
 pub struct Page {
     pub nodes: Vec<FileNode>,
     pub next_link: Option<String>,
 }
 
+/// One change of a drive, in the order Graph tells them.
+pub enum Change {
+    Here(Box<FileNode>),
+    Gone(String),
+}
+
 pub struct DeltaPage {
-    pub upserted: Vec<FileNode>,
-    pub deleted: Vec<String>,
+    pub changes: Vec<Change>,
+    /// The next page of these changes.
     pub next_link: Option<String>,
+    /// After the last page, where the changes after these start.
     pub delta_link: Option<String>,
 }
 
 pub struct OneDriveClient {
     http: reqwest::Client,
+    owner: Owner,
     api: Url,
-    token: String,
+    access: Access,
     pub drive_id: String,
     pub drive_name: String,
     pub root_id: String,
     pub quota_used: Option<u64>,
     pub quota_total: Option<u64>,
+    quota_left: Option<u64>,
+    /// What happens when a name is taken: `Rename` keeps both, and anything
+    /// else fails. Nothing here replaces another file.
     pub collision: CollisionPolicy,
 }
 
+/// Where Graph is, which tests point at a server of their own.
+pub(super) fn api(paths: &crate::config::Paths) -> String {
+    #[cfg(test)]
+    if let Some(api) = super::onedrive_tests::routed(paths) {
+        return api;
+    }
+    let _ = paths;
+    API.to_owned()
+}
+
 impl OneDriveClient {
-    /// Connect to OneDrive using a Microsoft Graph Bearer token.
-    pub async fn connect_as(owner: Owner, api: &str, token: String) -> Result<Self> {
-        let api = Url::parse(api).map_err(|_| err("Could not reach OneDrive."))?;
+    /// Opens the drive of the account `access` signs in.
+    pub async fn connect_as(owner: Owner, api: &str, access: Access) -> Result<Self> {
+        let api = Url::parse(api).map_err(|_| err(UNREACHABLE))?;
         let http = crate::net::proxy::http_builder(owner)
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|_| err("Could not reach OneDrive."))?;
+            .map_err(|_| err(UNREACHABLE))?;
         let mut client = Self {
             http,
+            owner,
             api,
-            token,
+            access,
             drive_id: String::new(),
             drive_name: "OneDrive".to_owned(),
             root_id: String::new(),
             quota_used: None,
             quota_total: None,
+            quota_left: None,
             collision: CollisionPolicy::Reject,
         };
         client.load_drive_info().await?;
@@ -72,43 +167,40 @@ impl OneDriveClient {
 
     /// Build `me/drive/<segments>` under `self.api`.
     fn drive_url(&self, segments: &[&str]) -> Result<Url> {
-        let mut url = self
-            .api
-            .join("me/drive/")
-            .map_err(|_| err("Could not reach OneDrive."))?;
+        self.url("me/drive/", segments)
+    }
+
+    fn url(&self, base: &str, segments: &[&str]) -> Result<Url> {
+        let mut url = self.api.join(base).map_err(|_| err(UNREACHABLE))?;
         url.path_segments_mut()
-            .map_err(|_| err("Could not reach OneDrive."))?
+            .map_err(|_| err(UNREACHABLE))?
             .pop_if_empty()
             .extend(segments);
         Ok(url)
     }
 
-    /// Build an item URL, supporting both own-drive items and `remoteItem`
-    /// shared items encoded as `drive:<drive_id>:<item_id>`.
-    fn item_url(&self, item_id: &str, suffix: &[&str]) -> Result<Url> {
-        if let Some(rest) = item_id.strip_prefix("drive:")
-            && let Some((drive_id, remote_id)) = rest.split_once(':')
-        {
-            let mut url = self
-                .api
-                .join("drives/")
-                .map_err(|_| err("Could not reach OneDrive."))?;
-            let mut segs = url
-                .path_segments_mut()
-                .map_err(|_| err("Could not reach OneDrive."))?;
-            segs.pop_if_empty()
-                .push(drive_id)
-                .push("items")
-                .push(remote_id)
-                .extend(suffix);
-            drop(segs);
-            return Ok(url);
+    /// The address of the item with id `item`, followed by `suffix`.
+    fn item_url(&self, item: &str, suffix: &[&str]) -> Result<Url> {
+        let (drive, id) = split_id(item);
+        self.in_drive(drive, id, suffix)
+    }
+
+    fn in_drive(&self, drive: Option<&str>, id: &str, suffix: &[&str]) -> Result<Url> {
+        let mut segments = Vec::with_capacity(3 + suffix.len());
+        segments.extend(drive);
+        segments.extend(["items", id]);
+        segments.extend(suffix);
+        match drive {
+            Some(_) => self.url("drives/", &segments),
+            None => self.drive_url(&segments),
         }
-        let mut segs = Vec::with_capacity(2 + suffix.len());
-        segs.push("items");
-        segs.push(item_id);
-        segs.extend_from_slice(suffix);
-        self.drive_url(&segs)
+    }
+
+    /// The address of `name` in the folder with id `parent`, or at the top.
+    fn child_url(&self, parent: Option<&str>, name: &str, action: &str) -> Result<Url> {
+        let name = format!("{name}:");
+        let (drive, id) = split_id(parent.unwrap_or(&self.root_id));
+        self.in_drive(drive, &format!("{id}:"), &[&name, action])
     }
 
     /// Validate that a pagination/delta link stays on the configured Graph API origin.
@@ -120,24 +212,79 @@ impl OneDriveClient {
         Ok(url)
     }
 
-    async fn call(
+    /// An address that needs no token, such as an upload's.
+    fn open_url(&self, raw: Option<&str>) -> Option<Url> {
+        raw.and_then(|raw| Url::parse(raw).ok())
+            .filter(|url| url.scheme() == "https" || self.api.scheme() == "http")
+    }
+
+    fn location(&self, response: &reqwest::Response) -> Option<Url> {
+        self.open_url(
+            response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok()),
+        )
+    }
+
+    fn quiet_key(&self) -> (Owner, String) {
+        (self.owner, self.api.origin().ascii_serialization())
+    }
+
+    /// Sends a request to Graph with the account's token, again after the wait
+    /// Graph asks for, and once more with a new token when it refuses this one.
+    async fn send(
         &self,
         request: reqwest::RequestBuilder,
-    ) -> Result<std::result::Result<Value, (u16, Value)>> {
-        let response = request
-            .bearer_auth(&self.token)
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await
-            .map_err(|_| err("Could not reach OneDrive."))?;
-        let status = response.status();
-        let body: Value = response.json().await.unwrap_or(Value::Null);
-        if status.is_success() {
-            Ok(Ok(body))
-        } else {
-            tracing::warn!(status = status.as_u16(), error = %body["error"], "OneDrive Graph API error");
-            Ok(Err((status.as_u16(), body)))
+        timeout: Duration,
+    ) -> Result<reqwest::Response> {
+        let mut renewed = false;
+        let mut waited = Duration::ZERO;
+        let mut attempt = 1;
+        loop {
+            let quiet = QUIET.lock().unwrap().get(&self.quiet_key()).copied();
+            if let Some(left) = quiet.and_then(|until| until.checked_duration_since(Instant::now()))
+            {
+                if waited + left > LONGEST_WAIT {
+                    return Err(err(BUSY));
+                }
+                waited += left;
+                tokio::time::sleep(left).await;
+            }
+            let token = self.access.token().await?;
+            let response = request
+                .try_clone()
+                .ok_or_else(|| err(UNREACHABLE))?
+                .bearer_auth(&token)
+                .timeout(timeout)
+                .send()
+                .await
+                .map_err(|_| err(UNREACHABLE))?;
+            let status = response.status().as_u16();
+            if status == 401 && !renewed && self.access.renew(&token).await {
+                renewed = true;
+                continue;
+            }
+            // 503 without a wait may have done the work, so only a wait Graph
+            // names means that the request can go again.
+            let wait = match (status, retry_after::of(response.headers())) {
+                (429 | 503, Some(wait)) => wait,
+                (429, None) => PAUSE * 2_u32.pow(attempt),
+                _ => return Ok(response),
+            };
+            let until = Instant::now().checked_add(wait.min(Duration::from_secs(60 * 60)));
+            if let Some(until) = until {
+                QUIET.lock().unwrap().insert(self.quiet_key(), until);
+            }
+            if attempt == ATTEMPTS {
+                return Err(err(BUSY));
+            }
+            attempt += 1;
         }
+    }
+
+    async fn call(&self, request: reqwest::RequestBuilder) -> Result<Answer> {
+        answer(self.send(request, REQUEST_TIMEOUT).await?).await
     }
 
     async fn json(&self, request: reqwest::RequestBuilder) -> Result<Value> {
@@ -153,6 +300,7 @@ impl OneDriveClient {
         let drive = match self.call(self.http.get(url)).await? {
             Ok(body) => body,
             Err((404, _)) => return Err(err("This Microsoft account has no OneDrive.")),
+            Err((403, _)) => return Err(err(RECONNECT)),
             Err((status, body)) => return Err(graph_error(status, &body)),
         };
         self.drive_id = drive["id"]
@@ -167,8 +315,7 @@ impl OneDriveClient {
         {
             self.drive_name = name.to_owned();
         }
-        self.quota_used = drive["quota"]["used"].as_u64();
-        self.quota_total = drive["quota"]["total"].as_u64();
+        self.read_quota(&drive);
         Ok(())
     }
 
@@ -184,13 +331,22 @@ impl OneDriveClient {
         Ok(())
     }
 
+    fn read_quota(&mut self, drive: &Value) {
+        let quota = &drive["quota"];
+        self.quota_used = quota["used"].as_u64();
+        self.quota_total = quota["total"].as_u64();
+        // A drive without a limit has a total of 0.
+        self.quota_left = quota["remaining"]
+            .as_u64()
+            .filter(|_| self.quota_total.is_some_and(|total| total > 0));
+    }
+
     /// Refresh drive quota from Graph.
     pub async fn refresh_quota(&mut self) -> Result<()> {
         let mut url = self.drive_url(&[])?;
         url.query_pairs_mut().append_pair("$select", "quota");
         let drive = self.json(self.http.get(url)).await?;
-        self.quota_used = drive["quota"]["used"].as_u64();
-        self.quota_total = drive["quota"]["total"].as_u64();
+        self.read_quota(&drive);
         Ok(())
     }
 
@@ -204,21 +360,15 @@ impl OneDriveClient {
     ) -> Result<Page> {
         let url = if let Some(next) = next_link {
             self.same_origin_url(next)?
-        } else if !query.trim().is_empty() {
-            let escaped = query.trim().replace('\'', "''");
-            let search_seg = format!("search(q='{escaped}')");
-            let mut url = match parent_id {
-                Some(id) => self.item_url(id, &[&search_seg])?,
-                None => self.drive_url(&["root", &search_seg])?,
-            };
-            url.query_pairs_mut()
-                .append_pair("$top", &super::PAGE_SIZE.to_string())
-                .append_pair("$select", ITEM_SELECT);
-            url
         } else {
+            let what = if query.trim().is_empty() {
+                "children".to_owned()
+            } else {
+                format!("search(q='{}')", query.trim().replace('\'', "''"))
+            };
             let mut url = match parent_id {
-                Some(id) => self.item_url(id, &["children"])?,
-                None => self.drive_url(&["root", "children"])?,
+                Some(id) => self.item_url(id, &[&what])?,
+                None => self.drive_url(&["root", &what])?,
             };
             url.query_pairs_mut()
                 .append_pair("$top", &super::PAGE_SIZE.to_string())
@@ -230,19 +380,17 @@ impl OneDriveClient {
             .as_array()
             .ok_or_else(|| err("OneDrive returned an invalid folder listing."))?
             .iter()
-            .filter_map(|item| self.drive_item_to_node(item))
+            .filter_map(|item| self.node(item))
             .collect();
         let next_link = body["@odata.nextLink"].as_str().map(str::to_owned);
         Ok(Page { nodes, next_link })
     }
 
     /// Fetch one page of `/me/drive/root/delta` (or follow a `next_link` / `delta_link`).
-    /// Returns `Err` with `"delta_expired"` marker when Graph responds `410 Gone`.
-    pub async fn delta_page(
-        &self,
-        cursor_url: Option<&str>,
-    ) -> Result<std::result::Result<DeltaPage, ()>> {
-        let url = if let Some(raw) = cursor_url {
+    /// There is none when Graph can't go on from `cursor`, and everything has to be
+    /// read again.
+    pub async fn delta_page(&self, cursor: Option<&str>) -> Result<Option<DeltaPage>> {
+        let url = if let Some(raw) = cursor {
             self.same_origin_url(raw)?
         } else {
             let mut url = self.drive_url(&["root", "delta"])?;
@@ -251,12 +399,14 @@ impl OneDriveClient {
         };
         let body = match self.call(self.http.get(url)).await? {
             Ok(body) => body,
-            Err((410, _)) => return Ok(Err(())),
+            Err((400 | 404 | 410, _)) if cursor.is_some() => return Ok(None),
             Err((status, body)) => return Err(graph_error(status, &body)),
         };
-        let mut upserted = Vec::new();
-        let mut deleted = Vec::new();
-        for item in body["value"].as_array().into_iter().flatten() {
+        let mut changes = Vec::new();
+        for item in body["value"]
+            .as_array()
+            .ok_or_else(|| err("OneDrive returned invalid changes."))?
+        {
             let Some(id) = item["id"].as_str() else {
                 continue;
             };
@@ -264,40 +414,31 @@ impl OneDriveClient {
                 continue;
             }
             if item["deleted"].is_object() {
-                deleted.push(id.to_owned());
-            } else if let Some(node) = self.drive_item_to_node(item) {
-                upserted.push(node);
+                changes.push(Change::Gone(id.to_owned()));
+            } else if let Some(node) = self.node(item) {
+                changes.push(Change::Here(Box::new(node)));
             }
         }
-        Ok(Ok(DeltaPage {
-            upserted,
-            deleted,
+        Ok(Some(DeltaPage {
+            changes,
             next_link: body["@odata.nextLink"].as_str().map(str::to_owned),
             delta_link: body["@odata.deltaLink"].as_str().map(str::to_owned),
         }))
     }
 
-    /// Resolve a slash-separated folder path (e.g. `["Documents", "Reports"]`) to its item ID.
+    /// The id of the folder that `segments` lead to from the top, such as
+    /// `["Documents", "Reports"]`.
     pub async fn resolve_folder_path(&self, segments: &[&str]) -> Result<String> {
         if segments.is_empty() {
             return Ok(self.root_id.clone());
         }
+        let mut path = vec!["root:"];
         for segment in segments {
             validate_name(segment)?;
+            path.push(segment);
         }
-        let mut url = self
-            .api
-            .join("me/drive/root:")
-            .map_err(|_| err("Could not reach OneDrive."))?;
-        {
-            let mut path = url
-                .path_segments_mut()
-                .map_err(|_| err("Could not reach OneDrive."))?;
-            for segment in segments {
-                path.push(segment);
-            }
-        }
-        url.query_pairs_mut().append_pair("$select", "id,folder");
+        let mut url = self.drive_url(&path)?;
+        url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
         let item = match self.call(self.http.get(url)).await? {
             Ok(item) => item,
             Err((404, _)) => {
@@ -306,45 +447,48 @@ impl OneDriveClient {
             }
             Err((status, body)) => return Err(graph_error(status, &body)),
         };
-        if !item["folder"].is_object() {
+        let folder = self
+            .node(&item)
+            .ok_or_else(|| err("OneDrive did not return the destination folder ID."))?;
+        if !folder.is_directory() {
             return Err(err("Destination path is not a folder."));
         }
-        item["id"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| err("OneDrive did not return the destination folder ID."))
+        Ok(folder.place().to_owned())
     }
 
     /// Create a subfolder under `parent_id` (or root when `None`).
     pub async fn create_folder(&self, parent_id: Option<&str>, name: &str) -> Result<FileNode> {
-        validate_name(name)?;
+        check_name(name)?;
         let url = match parent_id {
             Some(id) => self.item_url(id, &["children"])?,
             None => self.drive_url(&["root", "children"])?,
+        };
+        let behavior = if matches!(self.collision, CollisionPolicy::Rename) {
+            "rename"
+        } else {
+            "fail"
         };
         let item = self
             .json(self.http.post(url).json(&json!({
                 "name": name,
                 "folder": {},
-                "@microsoft.graph.conflictBehavior": conflict_behavior(self.collision),
+                "@microsoft.graph.conflictBehavior": behavior,
             })))
             .await?;
-        self.drive_item_to_node(&item)
+        self.node(&item)
             .ok_or_else(|| err("OneDrive did not return the created folder."))
     }
 
-    /// Upload a local file to OneDrive, either creating a new item in `parent_id`
-    /// or replacing the existing item `replace_id`.
+    /// Uploads the file at `local` as the new file `name` in `parent_id`, which
+    /// fails when there is one, or as the content of `replace`, which fails when
+    /// that changed since it was listed.
     pub async fn upload(
-        &self,
+        &mut self,
         parent_id: Option<&str>,
         name: &str,
         local: &Path,
-        replace_id: Option<&str>,
+        replace: Option<&FileNode>,
     ) -> Result<FileNode> {
-        if replace_id.is_none() {
-            validate_name(name)?;
-        }
         let metadata = tokio::fs::metadata(local).await?;
         if !metadata.is_file() || metadata.len() > MAX_TRANSFER as u64 {
             return Err(err(
@@ -352,36 +496,41 @@ impl OneDriveClient {
             ));
         }
         let size = metadata.len();
+        let name = file_name(name);
+        let place = replace.map(|node| node.id.as_str()).or(parent_id);
+        if size > CHUNK_BYTES && place.is_none_or(|id| split_id(id).0.is_none()) {
+            // Told now rather than after all of it has gone up.
+            self.refresh_quota().await?;
+            if self.quota_left.is_some_and(|left| left < size) {
+                return Err(err(NO_ROOM));
+            }
+        }
         let item = if size == 0 {
-            // Graph upload sessions reject 0-byte files; upload empty content directly.
-            let url = match replace_id {
-                Some(id) => self.item_url(id, &["content"])?,
-                None => self.child_action_url(parent_id, name, "content")?,
-            };
-            self.json(self.http.put(url).body(Vec::new())).await?
+            // An upload session takes no empty file: it goes in one request.
+            self.upload_empty(parent_id, &name, replace).await?
         } else {
-            let (url, behavior) = match replace_id {
-                Some(id) => (self.item_url(id, &["createUploadSession"])?, "replace"),
+            let (url, behavior) = match replace {
+                Some(node) => (
+                    self.item_url(&node.id, &["createUploadSession"])?,
+                    "replace",
+                ),
                 None => (
-                    self.child_action_url(parent_id, name, "createUploadSession")?,
-                    conflict_behavior(self.collision),
+                    self.child_url(parent_id, &name, "createUploadSession")?,
+                    "fail",
                 ),
             };
-            let session = self
-                .json(
-                    self.http
-                        .post(url)
-                        .json(&json!({"item": {"@microsoft.graph.conflictBehavior": behavior}})),
-                )
-                .await?;
-            let upload_url = session["uploadUrl"]
-                .as_str()
-                .and_then(|value| Url::parse(value).ok())
-                .filter(|url| url.scheme() == "https" || self.api.scheme() == "http")
+            let request = self
+                .http
+                .post(url)
+                .json(&json!({"item": {"@microsoft.graph.conflictBehavior": behavior}}));
+            let session = self.json(unchanged(request, replace)).await?;
+            let upload_url = self
+                .open_url(session["uploadUrl"].as_str())
                 .ok_or_else(|| err("OneDrive did not start the upload session."))?;
             match self.send_chunks(local, size, &upload_url).await {
                 Ok(item) => item,
                 Err(error) => {
+                    // What went up of it goes, rather than waiting for the session to end.
                     let _ = self
                         .http
                         .delete(upload_url)
@@ -392,242 +541,315 @@ impl OneDriveClient {
                 }
             }
         };
-        self.drive_item_to_node(&item)
+        self.node(&item)
             .ok_or_else(|| err("OneDrive did not return the uploaded file."))
     }
 
-    fn child_action_url(&self, parent_id: Option<&str>, name: &str, action: &str) -> Result<Url> {
-        let name_seg = format!("{}:", sanitize_name(name));
-        match parent_id {
-            Some(id) => {
-                let parent_seg = format!("{id}:");
-                self.drive_url(&["items", &parent_seg, &name_seg, action])
+    async fn upload_empty(
+        &self,
+        parent_id: Option<&str>,
+        name: &str,
+        replace: Option<&FileNode>,
+    ) -> Result<Value> {
+        let url = if let Some(node) = replace {
+            let mut url = self.item_url(&node.id, &[])?;
+            url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
+            let now = self.json(self.http.get(url)).await?;
+            if self.node(&now).as_ref().and_then(tag) != tag(node) {
+                return Err(err(CHANGED));
             }
-            None => self.drive_url(&["root:", &name_seg, action]),
-        }
+            self.item_url(&node.id, &["content"])?
+        } else {
+            let mut url = self.child_url(parent_id, name, "content")?;
+            // Without this a PUT replaces the file that has the name.
+            url.query_pairs_mut()
+                .append_pair("@microsoft.graph.conflictBehavior", "fail");
+            url
+        };
+        let request = self
+            .http
+            .put(url)
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body(Vec::new());
+        self.json(unchanged(request, replace)).await
     }
 
+    /// Sends the `size` bytes of the file at `local` to an upload session, and
+    /// returns the item they made. When a piece doesn't arrive, the session is
+    /// asked where to go on.
     async fn send_chunks(&self, local: &Path, size: u64, upload_url: &Url) -> Result<Value> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         let mut file = tokio::fs::File::open(local).await?;
         let progress = super::progress::begin(1, size);
-        let mut start = 0u64;
+        let mut start = 0_u64;
+        let mut stalls = 0;
+        // The last piece went out, and no answer came to it.
+        let mut maybe_done = false;
         loop {
             let length = CHUNK_BYTES.min(size - start);
-            let mut chunk = vec![0u8; usize::try_from(length).unwrap_or(usize::MAX)];
+            let last = start + length == size;
+            let mut chunk = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
+            file.seek(std::io::SeekFrom::Start(start)).await?;
             file.read_exact(&mut chunk).await?;
-            // Pre-authenticated upload session URLs must NOT receive the Bearer header.
-            let response = self
+            // The address authorizes the pieces, which must not carry the token.
+            let sent = self
                 .http
                 .put(upload_url.clone())
-                .timeout(UPLOAD_TIMEOUT)
+                .timeout(CHUNK_TIMEOUT)
                 .header(
                     "Content-Range",
                     format!("bytes {start}-{}/{size}", start + length - 1),
                 )
                 .body(chunk)
                 .send()
-                .await
-                .map_err(|_| err("The OneDrive upload was interrupted. Try again."))?;
-            let status = response.status().as_u16();
-            let body: Value = response.json().await.unwrap_or(Value::Null);
-            match status {
-                202 => {
-                    let next = body["nextExpectedRanges"][0]
-                        .as_str()
-                        .and_then(|range| range.split('-').next())
-                        .and_then(|first| first.parse::<u64>().ok())
-                        .unwrap_or(start + length);
-                    if next <= start || next >= size {
-                        return Err(err("OneDrive rejected the upload range. Try again."));
+                .await;
+            let mut wait = None;
+            let mut next = None;
+            match sent {
+                Err(_) => maybe_done |= last,
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    wait = retry_after::of(response.headers());
+                    let body: Value = response.json().await.unwrap_or(Value::Null);
+                    match status {
+                        200 | 201 if body["id"].is_string() => {
+                            if let Some(progress) = &progress {
+                                progress.advance(size - start);
+                            }
+                            return Ok(body);
+                        }
+                        200 | 201 => maybe_done = true,
+                        202 => next = expected(&body),
+                        // It has this piece already, or is not ready for it.
+                        416 | 429 => {}
+                        404 | 410 => return Err(session_ended(maybe_done)),
+                        500..=599 if status != 507 => maybe_done |= last,
+                        status => return Err(graph_error(status, &body)),
                     }
-                    if let Some(p) = &progress {
-                        p.advance(next - start);
-                    }
-                    if next != start + length {
-                        file.seek(std::io::SeekFrom::Start(next)).await?;
-                    }
-                    start = next;
                 }
-                200 | 201 => {
-                    if let Some(p) = &progress {
-                        p.advance(size - start);
-                    }
-                    return Ok(body);
+            }
+            if next.is_none_or(|next| next <= start) {
+                stalls += 1;
+                let wait = wait.unwrap_or(PAUSE * 2_u32.pow(stalls - 1));
+                if stalls > UPLOAD_STALLS || wait > LONGEST_UPLOAD_WAIT {
+                    return Err(if maybe_done {
+                        err(UNCONFIRMED)
+                    } else {
+                        err("The OneDrive upload was interrupted. Try again.")
+                    });
                 }
-                status => return Err(graph_error(status, &body)),
+                tokio::time::sleep(wait).await;
+                next = match self
+                    .http
+                    .get(upload_url.clone())
+                    .timeout(REQUEST_TIMEOUT)
+                    .send()
+                    .await
+                {
+                    Ok(response) => match answer(response).await? {
+                        Ok(session) => expected(&session),
+                        Err((404 | 410, _)) => return Err(session_ended(maybe_done)),
+                        Err(_) => None,
+                    },
+                    Err(_) => None,
+                };
+            }
+            if next.is_some_and(|next| next < size) {
+                maybe_done = false;
+            }
+            if let Some(next) = next.filter(|next| *next < size) {
+                if next > start {
+                    stalls = 0;
+                    if let Some(progress) = &progress {
+                        progress.advance(next - start);
+                    }
+                }
+                start = next;
             }
         }
     }
 
     /// Download `node` to `destination` without leaking the Bearer token on redirect.
     pub async fn download_to(&self, node: &FileNode, destination: &Path) -> Result<()> {
-        let url = self.item_url(&node.id, &["content"])?;
-        let response = self
-            .http
-            .get(url)
-            .bearer_auth(&self.token)
-            .timeout(UPLOAD_TIMEOUT)
-            .send()
-            .await
-            .map_err(|_| err("Could not reach OneDrive."))?;
-        let status = response.status();
-        if status.is_redirection() {
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| Url::parse(v).ok())
-                .filter(|u| u.scheme() == "https" || self.api.scheme() == "http")
+        let url = self.item_url(node.place(), &["content"])?;
+        let mut response = self.send(self.http.get(url), DOWNLOAD_TIMEOUT).await?;
+        if response.status().is_redirection() {
+            let location = self
+                .location(&response)
                 .ok_or_else(|| err("OneDrive returned an invalid download redirect."))?;
-            let redirected = self
+            response = self
                 .http
                 .get(location)
-                .timeout(UPLOAD_TIMEOUT)
+                .timeout(DOWNLOAD_TIMEOUT)
                 .send()
                 .await
-                .map_err(|_| err("Could not download file from OneDrive."))?;
-            if !redirected.status().is_success() {
-                let code = redirected.status().as_u16();
-                let body: Value = redirected.json().await.unwrap_or(Value::Null);
-                return Err(graph_error(code, &body));
-            }
-            return super::save_response(destination, redirected).await;
+                .map_err(|_| err(UNREACHABLE))?;
         }
-        if !status.is_success() {
-            let code = status.as_u16();
-            let body: Value = response.json().await.unwrap_or(Value::Null);
-            return Err(graph_error(code, &body));
+        if !response.status().is_success() {
+            return match answer(response).await? {
+                Err((status, body)) => Err(graph_error(status, &body)),
+                Ok(_) => Err(graph_error(0, &Value::Null)),
+            };
         }
         super::save_response(destination, response).await
     }
 
     /// Rename an item in place.
-    pub async fn rename(&self, item_id: &str, new_name: &str) -> Result<FileNode> {
-        validate_name(new_name)?;
-        let url = self.item_url(item_id, &[])?;
-        let item = self
-            .json(self.http.patch(url).json(&json!({
-                "name": new_name,
-                "@microsoft.graph.conflictBehavior": conflict_behavior(self.collision),
-            })))
-            .await?;
-        self.drive_item_to_node(&item)
-            .ok_or_else(|| err("OneDrive did not return the renamed item."))
+    pub async fn rename(&self, node: &FileNode, new_name: &str) -> Result<FileNode> {
+        check_name(new_name)?;
+        self.patch(node, new_name, None).await
     }
 
     /// Move (and optionally rename) an item into `parent_id` (or root when `None`).
     pub async fn move_item(
         &self,
-        item_id: &str,
+        node: &FileNode,
         parent_id: Option<&str>,
         new_name: &str,
     ) -> Result<FileNode> {
-        validate_name(new_name)?;
-        let url = self.item_url(item_id, &[])?;
-        let target_parent = parent_id.unwrap_or(&self.root_id);
-        let item = self
-            .json(self.http.patch(url).json(&json!({
-                "name": new_name,
-                "parentReference": { "id": target_parent },
-                "@microsoft.graph.conflictBehavior": conflict_behavior(self.collision),
-            })))
-            .await?;
-        self.drive_item_to_node(&item)
-            .ok_or_else(|| err("OneDrive did not return the moved item."))
+        if new_name != node.name {
+            check_name(new_name)?;
+        }
+        let (drive, id) = split_id(parent_id.unwrap_or(&self.root_id));
+        if drive != split_id(&node.id).0 {
+            return Err(err(
+                "OneDrive can't move files between your own folders and a shared one. Copy them instead.",
+            ));
+        }
+        self.patch(node, new_name, Some(id)).await
     }
 
-    /// Copy an item into `parent_id` (or root when `None`) as `new_name`.
-    /// Polls Graph's async copy monitor briefly so small copies finish before refresh.
-    pub async fn copy(&self, item_id: &str, parent_id: Option<&str>, new_name: &str) -> Result<()> {
-        validate_name(new_name)?;
-        let mut url = self.item_url(item_id, &["copy"])?;
-        url.query_pairs_mut().append_pair(
-            "@microsoft.graph.conflictBehavior",
-            conflict_behavior(self.collision),
-        );
-        let target_parent = parent_id.unwrap_or(&self.root_id);
-        let response = self
-            .http
-            .post(url)
-            .bearer_auth(&self.token)
-            .timeout(REQUEST_TIMEOUT)
-            .json(&json!({
-                "name": new_name,
-                "parentReference": {
-                    "driveId": self.drive_id,
-                    "id": target_parent,
+    async fn patch(&self, node: &FileNode, name: &str, parent: Option<&str>) -> Result<FileNode> {
+        let url = self.item_url(&node.id, &[])?;
+        let mut taken = None;
+        for name in self.names(node, name) {
+            let mut change = json!({ "name": name });
+            if let Some(parent) = parent {
+                change["parentReference"] = json!({ "id": parent });
+            }
+            let request = self.http.patch(url.clone()).json(&change);
+            match self.call(unchanged(request, Some(node))).await? {
+                Ok(item) => {
+                    return self
+                        .node(&item)
+                        .ok_or_else(|| err("OneDrive did not return the changed item."));
                 }
-            }))
-            .send()
-            .await
-            .map_err(|_| err("Could not reach OneDrive."))?;
-        let status = response.status();
-        let monitor = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| Url::parse(v).ok())
-            .filter(|u| u.scheme() == "https" || self.api.scheme() == "http");
-        if !status.is_success() {
-            let body: Value = response.json().await.unwrap_or(Value::Null);
-            return Err(graph_error(status.as_u16(), &body));
-        }
-        // Poll the async copy monitor for up to ~5s so the copied file appears immediately.
-        if status.as_u16() == 202
-            && let Some(monitor_url) = monitor
-        {
-            for _ in 0..10 {
-                let poll = self
-                    .http
-                    .get(monitor_url.clone())
-                    .timeout(REQUEST_TIMEOUT)
-                    .send()
-                    .await;
-                let Ok(resp) = poll else { break };
-                if !resp.status().is_success() {
-                    break;
+                Err((status, body)) if name_taken(&body) => {
+                    taken = Some(graph_error(status, &body));
                 }
-                let body: Value = resp.json().await.unwrap_or(Value::Null);
-                match body["status"].as_str() {
-                    Some("completed") => return Ok(()),
-                    Some("failed") => {
-                        let msg = body["error"]["message"]
-                            .as_str()
-                            .unwrap_or("OneDrive could not complete the copy.");
-                        return Err(err(msg));
-                    }
-                    _ => tokio::time::sleep(Duration::from_millis(500)).await,
-                }
+                Err((status, body)) => return Err(graph_error(status, &body)),
             }
         }
-        Ok(())
+        Err(taken.unwrap_or_else(|| graph_error(409, &Value::Null)))
+    }
+
+    /// The names to give `node`: `name`, then numbered ones when both files are
+    /// kept. Graph can choose one itself only for some actions, and only in
+    /// OneDrive for work or school.
+    fn names(&self, node: &FileNode, name: &str) -> Vec<String> {
+        let mut names = vec![name.to_owned()];
+        if matches!(self.collision, CollisionPolicy::Rename) {
+            let (stem, extension) = match name.rfind('.') {
+                Some(at) if at > 0 && !node.is_directory() => name.split_at(at),
+                _ => (name, ""),
+            };
+            names.extend((1..=NUMBERED_NAMES).map(|n| format!("{stem} {n}{extension}")));
+        }
+        names
+    }
+
+    /// Copy an item into `parent_id` (or root when `None`) as `new_name`, and
+    /// wait until OneDrive has made the copy.
+    pub async fn copy(
+        &self,
+        node: &FileNode,
+        parent_id: Option<&str>,
+        new_name: &str,
+    ) -> Result<()> {
+        if new_name != node.name {
+            check_name(new_name)?;
+        }
+        let url = self.item_url(node.place(), &["copy"])?;
+        let (drive, id) = split_id(parent_id.unwrap_or(&self.root_id));
+        let mut taken = None;
+        for name in self.names(node, new_name) {
+            let request = self.http.post(url.clone()).json(&json!({
+                "name": name,
+                "parentReference": {
+                    "driveId": drive.unwrap_or(&self.drive_id),
+                    "id": id,
+                }
+            }));
+            let response = self.send(request, REQUEST_TIMEOUT).await?;
+            let made = if response.status().as_u16() == 202 {
+                let monitor = self
+                    .location(&response)
+                    .ok_or_else(|| err(UNCONFIRMED_COPY))?;
+                self.copied(&monitor).await?
+            } else {
+                answer(response).await?
+            };
+            match made {
+                Ok(_) => return Ok(()),
+                Err((status, body)) if name_taken(&body) => {
+                    taken = Some(graph_error(status, &body));
+                }
+                Err((status, body)) => return Err(graph_error(status, &body)),
+            }
+        }
+        Err(taken.unwrap_or_else(|| graph_error(409, &Value::Null)))
+    }
+
+    /// Asks `monitor`, which needs no token, until a copy is made or failed.
+    async fn copied(&self, monitor: &Url) -> Result<Answer> {
+        let started = Instant::now();
+        let mut pause = PAUSE / 2;
+        let mut silent = 0;
+        while started.elapsed() < LONGEST_COPY && silent < 5 {
+            let polled = self
+                .http
+                .get(monitor.clone())
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await;
+            let mut wait = None;
+            if let Ok(response) = polled {
+                if response.status().is_redirection() {
+                    return Ok(Ok(Value::Null));
+                }
+                wait = retry_after::of(response.headers());
+                let status = response.status().as_u16();
+                let (Ok(body) | Err((_, body))) = answer(response).await?;
+                match body["status"].as_str() {
+                    Some("completed") => return Ok(Ok(body)),
+                    Some("failed") => return Ok(Err((status, body))),
+                    Some(_) => silent = 0,
+                    // It can answer with the copy itself.
+                    None if body["id"].is_string() => return Ok(Ok(body)),
+                    None => silent += 1,
+                }
+            } else {
+                silent += 1;
+            }
+            tokio::time::sleep(wait.unwrap_or(pause).min(LONGEST_WAIT)).await;
+            pause = (pause * 2).min(PAUSE * 5);
+        }
+        Err(err(UNCONFIRMED_COPY))
     }
 
     /// Delete an item (moves it to the OneDrive recycle bin).
-    pub async fn delete(&self, item_id: &str) -> Result<()> {
-        let url = self.item_url(item_id, &[])?;
-        let response = self
-            .http
-            .delete(url)
-            .bearer_auth(&self.token)
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await
-            .map_err(|_| err("Could not reach OneDrive."))?;
-        match response.status().as_u16() {
-            200..=299 | 404 => Ok(()),
-            status => {
-                let body: Value = response.json().await.unwrap_or(Value::Null);
-                Err(graph_error(status, &body))
-            }
+    pub async fn delete(&self, node: &FileNode) -> Result<()> {
+        let request = self.http.delete(self.item_url(&node.id, &[])?);
+        match self.call(unchanged(request, Some(node))).await? {
+            Ok(_) | Err((404, _)) => Ok(()),
+            Err((status, body)) => Err(graph_error(status, &body)),
         }
     }
 
     /// Invite a recipient by email to view or edit an item.
     pub async fn invite(&self, item_id: &str, email: &str, allow_write: bool) -> Result<()> {
         let email = email.trim();
-        if email.is_empty() || email.len() > 256 {
+        if !email.contains('@') || email.len() > 256 {
             return Err(err("Enter a recipient email address."));
         }
         let url = self.item_url(item_id, &["invite"])?;
@@ -664,590 +886,263 @@ impl OneDriveClient {
             .ok_or_else(|| err("OneDrive did not return a sharing link."))
     }
 
-    /// Remove a recipient's permissions from an item by matching their email.
+    /// Takes away the access `email` has to an item, or, without one, the links
+    /// that anyone can open.
     pub async fn unshare(&self, item_id: &str, email: &str) -> Result<()> {
         let email = email.trim();
-        if email.is_empty() {
-            return Err(err("Enter a recipient email address."));
-        }
-        let url = self.item_url(item_id, &["permissions"])?;
-        let body = self.json(self.http.get(url)).await?;
-        let mut removed = 0usize;
-        for perm in body["value"].as_array().into_iter().flatten() {
-            let matches_email = perm["grantedToV2"]["user"]["email"]
-                .as_str()
-                .or_else(|| perm["grantedTo"]["user"]["email"].as_str())
-                .or_else(|| perm["invitation"]["email"].as_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case(email));
-            if matches_email && let Some(perm_id) = perm["id"].as_str() {
-                let del_url = self.item_url(item_id, &["permissions", perm_id])?;
-                let resp = self
-                    .http
-                    .delete(del_url)
-                    .bearer_auth(&self.token)
-                    .timeout(REQUEST_TIMEOUT)
-                    .send()
-                    .await
-                    .map_err(|_| err("Could not reach OneDrive."))?;
-                if !resp.status().is_success() && resp.status().as_u16() != 404 {
-                    let code = resp.status().as_u16();
-                    let err_body: Value = resp.json().await.unwrap_or(Value::Null);
-                    return Err(graph_error(code, &err_body));
-                }
-                removed += 1;
+        let mut next = Some(self.item_url(item_id, &["permissions"])?);
+        let mut permissions = Vec::new();
+        while let Some(url) = next.take() {
+            let mut body = self.json(self.http.get(url)).await?;
+            if let Some(link) = body["@odata.nextLink"].as_str() {
+                next = Some(self.same_origin_url(link)?);
+            }
+            if let Some(page) = body["value"].as_array_mut() {
+                permissions.append(page);
             }
         }
-        if removed == 0 {
-            return Err(err(
-                "No matching sharing permission found for that recipient.",
-            ));
+        let mut removed = false;
+        let mut inherited = false;
+        for permission in &permissions {
+            let Some(id) = permission["id"].as_str() else {
+                continue;
+            };
+            let owner = permission["roles"]
+                .as_array()
+                .is_some_and(|roles| roles.iter().any(|role| role == "owner"));
+            let whose = holders(permission);
+            let matches = if email.is_empty() {
+                permission["link"]["scope"] == "anonymous"
+            } else {
+                whose
+                    .iter()
+                    .any(|holder| holder.eq_ignore_ascii_case(email))
+            };
+            if owner || !matches {
+                continue;
+            }
+            if permission["inheritedFrom"].is_object() {
+                inherited = true;
+                continue;
+            }
+            // A link for several people stays for the others.
+            let shared = permission["link"].is_object()
+                && whose
+                    .iter()
+                    .any(|holder| !holder.eq_ignore_ascii_case(email));
+            let request = if !email.is_empty() && shared {
+                self.http
+                    .post(self.item_url(item_id, &["permissions", id, "revokeGrants"])?)
+                    .json(&json!({ "grantees": [{ "email": email }] }))
+            } else {
+                self.http
+                    .delete(self.item_url(item_id, &["permissions", id])?)
+            };
+            match self.call(request).await? {
+                Ok(_) | Err((404, _)) => removed = true,
+                Err((status, body)) => return Err(graph_error(status, &body)),
+            }
         }
-        Ok(())
+        match (removed, inherited, email.is_empty()) {
+            (_, true, _) => Err(err(
+                "This is shared by the folder it's in. Change the sharing of that folder.",
+            )),
+            (true, ..) => Ok(()),
+            (false, _, true) => Err(err("No link that anyone can open was found.")),
+            (false, _, false) => Err(err(
+                "No matching sharing permission found for that recipient.",
+            )),
+        }
     }
 
-    fn drive_item_to_node(&self, item: &Value) -> Option<FileNode> {
-        let remote = item["remoteItem"].as_object();
-        let (id, is_folder, file_obj) = if let Some(remote_obj) = remote
-            && let Some(remote_id) = remote_obj.get("id").and_then(Value::as_str)
-            && let Some(remote_drive) = remote_obj
-                .get("parentReference")
-                .and_then(|r| r.get("driveId"))
-                .and_then(Value::as_str)
-        {
-            (
-                format!("drive:{remote_drive}:{remote_id}"),
-                remote_obj.get("folder").is_some_and(Value::is_object),
-                remote_obj.get("file"),
-            )
-        } else {
-            (
-                item["id"].as_str()?.to_owned(),
-                item["folder"].is_object(),
-                item.get("file"),
-            )
-        };
-        let name = item["name"].as_str()?.to_owned();
-        let parent_id = item["parentReference"]["id"]
-            .as_str()
-            .filter(|pid| !pid.is_empty() && *pid != self.root_id)
-            .map(str::to_owned);
-        let etag = item["eTag"].as_str().map(str::to_owned);
-        let blob_id = item["cTag"]
-            .as_str()
-            .or_else(|| item["eTag"].as_str())
-            .map(str::to_owned);
-        let media_type = if is_folder {
-            None
-        } else {
-            file_obj
-                .and_then(|f| f.get("mimeType"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        let size = if is_folder {
-            None
-        } else {
-            item["size"].as_u64()
-        };
-        let share_with = if item["shared"].is_object() {
-            Some(item["shared"].clone())
-        } else {
-            None
-        };
+    /// The id for the item `id` in `drive`, the account's own when there is none.
+    fn qualified(&self, drive: Option<&str>, id: &str) -> String {
+        match drive {
+            // Graph doesn't always write a drive's id in the same case.
+            Some(drive) if !drive.eq_ignore_ascii_case(&self.drive_id) => {
+                format!("drive:{drive}:{id}")
+            }
+            _ => id.to_owned(),
+        }
+    }
+
+    fn node(&self, item: &Value) -> Option<FileNode> {
+        let parent = &item["parentReference"];
+        let drive = parent["driveId"].as_str();
+        let id = self.qualified(drive, item["id"].as_str()?);
+        let foreign = split_id(&id).0.is_some();
+        // A shortcut is an item of its own, for something in another drive.
+        // Renaming, moving and deleting are for the shortcut; what is in it is
+        // where it leads.
+        let remote = &item["remoteItem"];
+        let shortcut = remote.is_object();
+        let target = remote["id"].as_str().and_then(|id| {
+            let drive = remote["parentReference"]["driveId"].as_str()?;
+            Some(self.qualified(Some(drive), id))
+        });
+        let content = if shortcut { remote } else { item };
+        let is_folder = content["folder"].is_object();
+        // A notebook is neither a file nor a folder, and has no content to read.
+        let package = content["package"].is_object();
+        let is_file = !is_folder && !package;
+        let text = |value: &Value| value.as_str().map(str::to_owned);
         Some(FileNode {
-            id,
-            name,
-            parent_id,
-            blob_id,
-            size,
-            media_type,
+            name: item["name"].as_str()?.to_owned(),
+            parent_id: parent["id"]
+                .as_str()
+                .filter(|parent| !parent.is_empty() && *parent != self.root_id)
+                .map(|parent| self.qualified(drive, parent)),
+            blob_id: if is_folder {
+                None
+            } else {
+                text(&item["cTag"]).or_else(|| text(&item["eTag"]))
+            },
+            size: if is_folder {
+                None
+            } else {
+                content["size"].as_u64()
+            },
+            media_type: text(&content["file"]["mimeType"]).filter(|_| is_file),
             node_type: Some(if is_folder { "directory" } else { "file" }.to_owned()),
-            modified: item["lastModifiedDateTime"].as_str().map(str::to_owned),
-            created: item["createdDateTime"].as_str().map(str::to_owned),
-            accessed: None,
-            executable: false,
-            is_subscribed: None,
-            role: None,
+            modified: text(&item["lastModifiedDateTime"]),
+            created: text(&item["createdDateTime"]),
             my_rights: Rights {
-                may_read: true,
+                may_read: !package && (!shortcut || target.is_some()),
                 may_add_children: is_folder,
                 may_rename: true,
                 may_delete: true,
-                may_modify_content: true,
-                may_share: true,
-                may_write: true,
+                may_modify_content: is_file && !shortcut,
+                may_share: !shortcut && !foreign,
+                may_write: false,
             },
-            share_with,
-            etag,
-            locked: false,
+            share_with: item["shared"].is_object().then(|| item["shared"].clone()),
+            etag: text(&item["eTag"]),
+            id,
+            target,
+            ..Default::default()
         })
     }
 }
 
-fn conflict_behavior(policy: CollisionPolicy) -> &'static str {
-    match policy {
-        CollisionPolicy::Reject => "fail",
-        CollisionPolicy::Rename => "rename",
-        CollisionPolicy::Replace | CollisionPolicy::Newest => "replace",
+const NO_ROOM: &str = "There is no room left in your OneDrive for this file.";
+const CHANGED: &str = "This changed in OneDrive in the meantime. Refresh and try again.";
+const UNCONFIRMED: &str = "The whole file went up, but OneDrive didn't say whether it kept it. Refresh and look for it before trying again.";
+const UNCONFIRMED_COPY: &str = "OneDrive didn't say whether the copy is finished. Refresh and look for it before trying again.";
+
+/// The drive and the id Graph gave that make up a node's id. An item of the
+/// account's own drive has no drive in it.
+fn split_id(id: &str) -> (Option<&str>, &str) {
+    match id
+        .strip_prefix("drive:")
+        .and_then(|rest| rest.split_once(':'))
+    {
+        Some((drive, id)) => (Some(drive), id),
+        None => (None, id),
     }
 }
 
-fn sanitize_name(name: &str) -> String {
-    let name = name
-        .chars()
-        .map(|character| match character {
-            '"' | '*' | ':' | '<' | '>' | '?' | '/' | '\\' | '|' => '_',
-            character if character.is_control() => '_',
-            character => character,
-        })
-        .collect::<String>();
-    let kept = name.trim_end_matches(['.', ' ']).trim_start();
-    if kept.is_empty() {
-        "file".to_owned()
+/// What tells whether `node` is as it was listed: a file's content, or a
+/// folder's own facts, since Graph gives folders no tag for their content.
+fn tag(node: &FileNode) -> Option<&str> {
+    node.blob_id.as_deref().or(node.etag.as_deref())
+}
+
+/// Has Graph refuse `request` when `node` changed since it was listed.
+fn unchanged(request: reqwest::RequestBuilder, node: Option<&FileNode>) -> reqwest::RequestBuilder {
+    match node.and_then(tag) {
+        Some(tag) => request.header(IF_MATCH, tag),
+        None => request,
+    }
+}
+
+async fn answer(response: reqwest::Response) -> Result<Answer> {
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(Ok(body));
+    }
+    // The message can hold file names and addresses, so only the code is kept.
+    tracing::warn!(
+        status = status.as_u16(),
+        code = body["error"]["code"].as_str().unwrap_or_default(),
+        "OneDrive refused a request"
+    );
+    Ok(Err((status.as_u16(), body)))
+}
+
+/// The first byte an upload session still needs.
+fn expected(session: &Value) -> Option<u64> {
+    session["nextExpectedRanges"][0]
+        .as_str()?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn session_ended(maybe_done: bool) -> CoreError {
+    err(if maybe_done {
+        UNCONFIRMED
     } else {
-        kept.to_owned()
-    }
+        "OneDrive ended the upload. Try again."
+    })
 }
 
-fn graph_error(status: u16, body: &Value) -> crate::error::CoreError {
+/// The addresses that `permission` gives access to.
+fn holders(permission: &Value) -> Vec<&str> {
+    let direct = [&permission["grantedToV2"], &permission["grantedTo"]];
+    let mut found = direct
+        .into_iter()
+        .chain(
+            permission["grantedToIdentitiesV2"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .chain(
+            permission["grantedToIdentities"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .flat_map(|identity| [&identity["user"], &identity["siteUser"]])
+        .chain([&permission["invitation"]])
+        .filter_map(|who| who["email"].as_str())
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Refuses a name the user gave that OneDrive would.
+fn check_name(name: &str) -> Result<()> {
+    validate_name(name)?;
+    if file_name(name) != name {
+        return Err(err(
+            "OneDrive names can't have \" * : < > ? / \\ | in them, or start or end with a space or end with a dot.",
+        ));
+    }
+    Ok(())
+}
+
+fn name_taken(body: &Value) -> bool {
+    body["error"]["code"] == "nameAlreadyExists"
+}
+
+fn graph_error(status: u16, body: &Value) -> CoreError {
     let code = body["error"]["code"].as_str().unwrap_or_default();
     match (status, code) {
-        (401, _) => err("Microsoft signed this app out of OneDrive. Reconnect OneDrive in Files."),
-        (403, "accessDenied") => err(
-            "Microsoft did not allow OneDrive access. Reconnect OneDrive in Files and grant permission.",
-        ),
-        (409, "nameAlreadyExists") => err("A file or folder with that name already exists."),
-        (507, _) | (_, "quotaLimitReached") => {
-            err("There is no room left in your OneDrive for this file.")
-        }
+        (401, _) => err(RECONNECT),
+        (403, _) | (_, "accessDenied") => err("OneDrive doesn't let you do this here."),
+        (_, "nameAlreadyExists") => err("A file or folder with that name already exists."),
+        (404, _) | (_, "itemNotFound") => err("This is no longer in OneDrive. Refresh."),
+        (412, _) => err(CHANGED),
+        (423, _) => err("Someone has this file open or locked. Try again later."),
+        (507, _) | (_, "quotaLimitReached") => err(NO_ROOM),
+        (429 | 503, _) => err(BUSY),
         _ => match body["error"]["message"].as_str().map(str::trim) {
             Some(message) if !message.is_empty() => err(message),
             _ => err("OneDrive refused the request."),
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn mock_server(
-        replies: Vec<(u16, String, Vec<u8>)>,
-    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for (status, headers, body) in replies {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 4096];
-                loop {
-                    let count = stream.read(&mut chunk).await.unwrap();
-                    assert!(count > 0);
-                    bytes.extend_from_slice(&chunk[..count]);
-                    if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head = String::from_utf8_lossy(&bytes[..pos]);
-                        let length = head
-                            .lines()
-                            .find_map(|l| {
-                                l.to_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|s| s.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        if bytes.len() >= pos + 4 + length {
-                            break;
-                        }
-                    }
-                }
-                requests.push(String::from_utf8_lossy(&bytes).into_owned());
-                let head = format!(
-                    "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n",
-                    body.len()
-                );
-                stream.write_all(head.as_bytes()).await.unwrap();
-                stream.write_all(&body).await.unwrap();
-            }
-            requests
-        });
-        (url, task)
-    }
-
-    fn json_reply(status: u16, value: Value) -> (u16, String, Vec<u8>) {
-        (
-            status,
-            "Content-Type: application/json\r\n".into(),
-            value.to_string().into_bytes(),
-        )
-    }
-
-    fn connect_replies() -> Vec<(u16, String, Vec<u8>)> {
-        vec![
-            json_reply(
-                200,
-                json!({
-                    "id": "drive-123",
-                    "name": "OneDrive",
-                    "quota": { "used": 2048, "total": 10240 }
-                }),
-            ),
-            json_reply(200, json!({ "id": "root-id" })),
-        ]
-    }
-
-    #[tokio::test]
-    async fn connect_list_paginate_and_search() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}/", listener.local_addr().unwrap());
-        let next_url = format!("{base}me/drive/root/children?$skiptoken=page2");
-        let replies = vec![
-            json_reply(
-                200,
-                json!({
-                    "id": "drive-123",
-                    "name": "OneDrive",
-                    "quota": { "used": 2048, "total": 10240 }
-                }),
-            ),
-            json_reply(200, json!({ "id": "root-id" })),
-            json_reply(
-                200,
-                json!({
-                    "value": [
-                        {
-                            "id": "folder-1",
-                            "name": "Documents",
-                            "folder": { "childCount": 2 },
-                            "parentReference": { "id": "root-id" },
-                            "lastModifiedDateTime": "2026-10-01T10:00:00Z"
-                        },
-                        {
-                            "id": "file-1",
-                            "name": "Budget.pdf",
-                            "size": 4096,
-                            "file": { "mimeType": "application/pdf" },
-                            "cTag": "ctag-1",
-                            "eTag": "etag-1",
-                            "parentReference": { "id": "root-id" },
-                            "lastModifiedDateTime": "2026-10-02T12:00:00Z"
-                        }
-                    ],
-                    "@odata.nextLink": next_url
-                }),
-            ),
-            json_reply(
-                200,
-                json!({
-                    "value": [
-                        {
-                            "id": "file-2",
-                            "name": "Notes.txt",
-                            "size": 120,
-                            "file": { "mimeType": "text/plain" },
-                            "parentReference": { "id": "root-id" }
-                        }
-                    ]
-                }),
-            ),
-            json_reply(
-                200,
-                json!({
-                    "value": [
-                        {
-                            "id": "file-1",
-                            "name": "Budget.pdf",
-                            "size": 4096,
-                            "file": { "mimeType": "application/pdf" },
-                            "parentReference": { "id": "folder-1" }
-                        }
-                    ]
-                }),
-            ),
-        ];
-        let server_task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for (status, headers, body) in replies {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 4096];
-                loop {
-                    let count = stream.read(&mut chunk).await.unwrap();
-                    bytes.extend_from_slice(&chunk[..count]);
-                    if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                requests.push(String::from_utf8_lossy(&bytes).into_owned());
-                let head = format!(
-                    "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n",
-                    body.len()
-                );
-                stream.write_all(head.as_bytes()).await.unwrap();
-                stream.write_all(&body).await.unwrap();
-            }
-            requests
-        });
-
-        let client = OneDriveClient::connect_as(Owner::App, &base, "tok-1".into())
-            .await
-            .unwrap();
-        assert_eq!(client.drive_id, "drive-123");
-        assert_eq!(client.root_id, "root-id");
-        assert_eq!(client.quota_used, Some(2048));
-        assert_eq!(client.quota_total, Some(10240));
-
-        let page1 = client.list(None, "", None).await.unwrap();
-        assert_eq!(page1.nodes.len(), 2);
-        assert!(page1.nodes[0].is_directory());
-        assert_eq!(page1.nodes[0].parent_id, None);
-        assert_eq!(page1.nodes[0].size, None);
-        assert!(!page1.nodes[1].is_directory());
-        assert_eq!(page1.nodes[1].blob_id.as_deref(), Some("ctag-1"));
-        assert_eq!(
-            page1.nodes[1].media_type.as_deref(),
-            Some("application/pdf")
-        );
-        assert!(page1.next_link.is_some());
-
-        let page2 = client
-            .list(None, "", page1.next_link.as_deref())
-            .await
-            .unwrap();
-        assert_eq!(page2.nodes.len(), 1);
-        assert_eq!(page2.nodes[0].name, "Notes.txt");
-        assert!(page2.next_link.is_none());
-
-        let found = client.list(None, "o'reilly", None).await.unwrap();
-        assert_eq!(found.nodes.len(), 1);
-        assert_eq!(found.nodes[0].parent_id.as_deref(), Some("folder-1"));
-
-        let reqs = server_task.await.unwrap();
-        assert!(reqs[4].contains("search(q='o''reilly')"));
-    }
-
-    #[tokio::test]
-    async fn rejects_cross_origin_next_and_delta_links() {
-        let (base, reqs) = mock_server(connect_replies()).await;
-        let client = OneDriveClient::connect_as(Owner::App, &base, "secret-token".into())
-            .await
-            .unwrap();
-        assert!(
-            client
-                .list(None, "", Some("https://evil.example/steal"))
-                .await
-                .is_err()
-        );
-        assert!(
-            client
-                .delta_page(Some("https://evil.example/steal"))
-                .await
-                .is_err()
-        );
-        reqs.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn download_follows_redirect_without_leaking_bearer_token() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}/", listener.local_addr().unwrap());
-        let preauth = format!("{base}preauth-blob");
-        let mut replies = connect_replies();
-        replies.push((302, format!("Location: {preauth}\r\n"), Vec::new()));
-        replies.push((
-            200,
-            "Content-Type: text/plain\r\n".into(),
-            b"hello onedrive".to_vec(),
-        ));
-        let server_task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for (status, headers, body) in replies {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 4096];
-                loop {
-                    let count = stream.read(&mut chunk).await.unwrap();
-                    bytes.extend_from_slice(&chunk[..count]);
-                    if bytes.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                requests.push(String::from_utf8_lossy(&bytes).into_owned());
-                let head = format!(
-                    "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n",
-                    body.len()
-                );
-                stream.write_all(head.as_bytes()).await.unwrap();
-                stream.write_all(&body).await.unwrap();
-            }
-            requests
-        });
-
-        let client = OneDriveClient::connect_as(Owner::App, &base, "top-secret".into())
-            .await
-            .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("out.txt");
-        let node = FileNode {
-            id: "file-99".into(),
-            name: "out.txt".into(),
-            node_type: Some("file".into()),
-            ..Default::default()
-        };
-        client.download_to(&node, &dest).await.unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"hello onedrive");
-
-        let reqs = server_task.await.unwrap();
-        assert!(
-            reqs[2]
-                .to_lowercase()
-                .contains("authorization: bearer top-secret")
-        );
-        assert!(!reqs[3].to_lowercase().contains("authorization:"));
-    }
-
-    #[tokio::test]
-    async fn upload_crud_share_and_delta() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}/", listener.local_addr().unwrap());
-        let upload_url = format!("{base}upload-session");
-        let monitor_url = format!("{base}copy-monitor");
-        let mut replies = connect_replies();
-        // create_folder
-        replies.push(json_reply(
-            201,
-            json!({ "id": "dir-1", "name": "Projects", "folder": {} }),
-        ));
-        // upload non-empty: createUploadSession + chunk PUT
-        replies.push(json_reply(200, json!({ "uploadUrl": upload_url })));
-        replies.push(json_reply(
-            201,
-            json!({ "id": "f-1", "name": "hello.txt", "size": 5, "file": { "mimeType": "text/plain" } }),
-        ));
-        // rename
-        replies.push(json_reply(
-            200,
-            json!({ "id": "f-1", "name": "renamed.txt", "size": 5, "file": {} }),
-        ));
-        // copy (202 + monitor completed)
-        replies.push((202, format!("Location: {monitor_url}\r\n"), Vec::new()));
-        replies.push(json_reply(200, json!({ "status": "completed" })));
-        // create_link
-        replies.push(json_reply(
-            201,
-            json!({ "link": { "webUrl": "https://1drv.ms/u/s!abc" } }),
-        ));
-        // invite
-        replies.push(json_reply(200, json!({ "value": [] })));
-        // unshare: list permissions + delete permission
-        replies.push(json_reply(
-            200,
-            json!({
-                "value": [
-                    { "id": "perm-1", "grantedToV2": { "user": { "email": "alice@example.com" } } }
-                ]
-            }),
-        ));
-        replies.push((204, String::new(), Vec::new()));
-        // delta page + 410 expired
-        replies.push(json_reply(
-            200,
-            json!({
-                "value": [
-                    { "id": "root-id", "name": "root", "root": {} },
-                    { "id": "f-2", "name": "new.txt", "size": 10, "file": {}, "parentReference": { "id": "root-id" } },
-                    { "id": "f-old", "deleted": { "state": "deleted" } }
-                ],
-                "@odata.deltaLink": format!("{base}me/drive/root/delta?token=t1")
-            }),
-        ));
-        replies.push(json_reply(
-            410,
-            json!({ "error": { "code": "resyncRequired" } }),
-        ));
-        // delete
-        replies.push((204, String::new(), Vec::new()));
-
-        let server_task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for (status, headers, body) in replies {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 4096];
-                loop {
-                    let count = stream.read(&mut chunk).await.unwrap();
-                    bytes.extend_from_slice(&chunk[..count]);
-                    if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head = String::from_utf8_lossy(&bytes[..pos]);
-                        let length = head
-                            .lines()
-                            .find_map(|l| {
-                                l.to_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|s| s.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        if bytes.len() >= pos + 4 + length {
-                            break;
-                        }
-                    }
-                }
-                requests.push(String::from_utf8_lossy(&bytes).into_owned());
-                let head = format!(
-                    "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n",
-                    body.len()
-                );
-                stream.write_all(head.as_bytes()).await.unwrap();
-                stream.write_all(&body).await.unwrap();
-            }
-            requests
-        });
-
-        let client = OneDriveClient::connect_as(Owner::App, &base, "tok".into())
-            .await
-            .unwrap();
-        let folder = client.create_folder(None, "Projects").await.unwrap();
-        assert_eq!(folder.id, "dir-1");
-
-        let dir = tempfile::tempdir().unwrap();
-        let local = dir.path().join("hello.txt");
-        std::fs::write(&local, b"hello").unwrap();
-        let uploaded = client
-            .upload(Some("dir-1"), "hello.txt", &local, None)
-            .await
-            .unwrap();
-        assert_eq!(uploaded.id, "f-1");
-
-        let renamed = client.rename("f-1", "renamed.txt").await.unwrap();
-        assert_eq!(renamed.name, "renamed.txt");
-
-        client.copy("f-1", None, "copied.txt").await.unwrap();
-
-        let link = client.create_link("f-1", false).await.unwrap();
-        assert_eq!(link, "https://1drv.ms/u/s!abc");
-
-        client
-            .invite("f-1", "alice@example.com", true)
-            .await
-            .unwrap();
-        client.unshare("f-1", "ALICE@EXAMPLE.COM").await.unwrap();
-
-        let delta = client.delta_page(None).await.unwrap().unwrap();
-        assert_eq!(delta.upserted.len(), 1);
-        assert_eq!(delta.upserted[0].id, "f-2");
-        assert_eq!(delta.deleted, vec!["f-old".to_string()]);
-        assert!(delta.delta_link.is_some());
-
-        let expired = client
-            .delta_page(delta.delta_link.as_deref())
-            .await
-            .unwrap();
-        assert!(expired.is_err());
-
-        client.delete("f-1").await.unwrap();
-        let reqs = server_task.await.unwrap();
-        assert!(reqs[4].contains("bytes 0-4/5"));
-        assert!(!reqs[4].to_lowercase().contains("authorization:"));
     }
 }

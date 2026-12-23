@@ -202,6 +202,17 @@ pub async fn cached(
 pub async fn selected_space(db: &Db, account: i64) -> Result<Option<i64>> {
     db.read(move |c|Ok(c.query_row("SELECT s.id FROM spaces s JOIN connections c ON c.account_id=s.account_id AND c.selected_space=s.remote_id WHERE s.account_id=?1",[account],|r|r.get(0)).optional()?)).await
 }
+/// Where the changes after the last complete scan of `space` start.
+pub(crate) async fn cursor(db: &Db, space: i64) -> Result<Option<String>> {
+    db.read(move |c| {
+        Ok(
+            c.query_row("SELECT state FROM spaces WHERE id=?1", [space], |r| {
+                r.get(0)
+            })?,
+        )
+    })
+    .await
+}
 pub async fn begin(
     db: &Db,
     account: i64,

@@ -89,6 +89,7 @@ pub struct FilesService {
     pub active_operation: Option<i64>,
     pub accounts: Vec<(i64, String)>,
     pub account: usize,
+    /// The account has a OneDrive that Files can open, connected or not.
     pub account_is_microsoft: bool,
     pub settings: ConnectionSettings,
     pub attachments: bool,
@@ -101,6 +102,8 @@ pub struct FilesService {
     pub next: Option<usize>,
     pub next_link: Option<String>,
     pub before: Option<i64>,
+    /// What the list was read from: a search's or a folder's state, or where
+    /// the changes after it start in a OneDrive.
     pub query_state: Option<String>,
     pub can_create: bool,
     /// A note about the storage, such as working offline.
@@ -119,7 +122,7 @@ impl FilesService {
             .map(|a| a.0)
     }
     pub fn parent(&self) -> Option<String> {
-        self.history.last().map(|n| n.id.clone())
+        self.history.last().map(|n| n.place().to_owned())
     }
     pub fn selected(&self, index: i32) -> Result<Entry> {
         usize::try_from(index)
@@ -134,19 +137,14 @@ impl FilesService {
             .await
             .map_err(|e| e.to_string())?;
         let prior = self.account_id();
-        let selected_microsoft = prior.and_then(|id| {
-            configs.iter().find(|a| a.id == id).map(|a| {
-                a.provider == crate::models::Provider::Microsoft
-                    && a.auth_kind == crate::models::AuthKind::Oauth2
-                    && !a.is_shared_mailbox()
-            })
-        });
+        self.account_is_microsoft = configs
+            .iter()
+            .any(|a| prior == Some(a.id) && files::offers_onedrive(a));
         self.accounts = configs.into_iter().map(|a| (a.id, a.email)).collect();
         self.account = prior
             .and_then(|id| self.accounts.iter().position(|a| a.0 == id))
             .map(|i| i + 1)
             .unwrap_or(0);
-        self.account_is_microsoft = selected_microsoft.unwrap_or(false);
         let selected = self.account_id();
         self.cached_spaces = core
             .files_db
@@ -177,24 +175,23 @@ impl FilesService {
                 .list_account_configs()
                 .await
                 .map_err(|e| e.to_string())?;
-            self.account_is_microsoft = configs.iter().find(|a| a.id == id).is_some_and(|a| {
-                a.provider == crate::models::Provider::Microsoft
-                    && a.auth_kind == crate::models::AuthKind::Oauth2
-                    && !a.is_shared_mailbox()
-            });
-            let mut settings = core
+            self.account_is_microsoft = configs
+                .iter()
+                .any(|a| a.id == id && files::offers_onedrive(a));
+            self.settings = core
                 .file_connection_settings(id)
                 .await
                 .map_err(|e| e.to_string())?;
-            if self.account_is_microsoft && !settings.webdav && settings.endpoint.is_empty() {
-                settings.onedrive = true;
-            }
-            self.settings = settings;
         } else {
             self.account_is_microsoft = false;
             self.settings = ConnectionSettings::default();
         }
         Ok(())
+    }
+    /// The account's storage is a OneDrive the user hasn't connected. Nothing
+    /// is asked of it until then.
+    fn awaits_onedrive(&self) -> bool {
+        !self.attachments && self.account_is_microsoft && !self.settings.onedrive
     }
     async fn connect(&mut self, core: &Core) -> Result<()> {
         let id = self
@@ -366,8 +363,7 @@ impl FilesService {
                         c.compare_case_insensitively =
                             payload["caseInsensitive"].as_bool().unwrap_or(false);
                     } else if let Some(FileClient::OneDrive(c)) = &mut pending.client {
-                        c.collision = serde_json::from_value(payload["collision"].clone())
-                            .unwrap_or_default();
+                        c.collision = pending.collision;
                     }
                     super::store::finish(&core.files_db, id, "running", None)
                         .await
@@ -434,11 +430,7 @@ impl FilesService {
             };
             c.compare_case_insensitively = self.case_insensitive;
         } else if let Some(FileClient::OneDrive(c)) = &mut self.client {
-            c.collision = if matches!(action, "folder" | "rename" | "move" | "copy" | "upload") {
-                self.collision
-            } else {
-                super::CollisionPolicy::Reject
-            };
+            c.collision = self.collision;
         }
         let mutation = matches!(
             action,
@@ -587,6 +579,15 @@ impl FilesService {
             self.offline = false;
             return result;
         }
+        if result
+            .as_ref()
+            .is_err_and(|e| e == files::onedrive::RECONNECT)
+        {
+            // The view offers to connect it again.
+            self.client = None;
+            self.cached_space = None;
+            self.can_create = false;
+        }
         let network_failure = result.as_ref().err().is_some_and(|e| {
             e.contains("Could not reach file storage")
                 || e.contains("Could not discover file storage")
@@ -670,6 +671,13 @@ impl FilesService {
             self.entries.extend(rows.into_iter().map(Entry::Attachment));
             self.can_create = false;
         } else {
+            if self.awaits_onedrive() {
+                self.can_create = false;
+                self.quota = String::new();
+                self.quota_used = None;
+                self.quota_total = None;
+                return Ok(());
+            }
             if self.client.is_none() {
                 self.connect(core).await?;
             }
@@ -809,41 +817,40 @@ impl FilesService {
                     self.next = None;
                 }
                 FileClient::OneDrive(client) => {
-                    let mut page = client
-                        .list(
-                            parent.as_deref(),
-                            &self.query,
-                            if more {
-                                self.next_link.as_deref()
-                            } else {
-                                None
-                            },
-                        )
+                    if more && self.next_link.is_none() {
+                        self.next = None;
+                        return Ok(());
+                    }
+                    if !more {
+                        self.query_state = super::store::cursor(&core.files_db, space)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let page = client
+                        .list(parent.as_deref(), &self.query, self.next_link.as_deref())
                         .await
                         .map_err(|e| e.to_string())?;
                     self.next_link = page.next_link;
                     self.next = self.next_link.is_some().then_some(0);
                     self.can_create = self.query.is_empty();
-                    let cache_parent = parent.clone();
+                    let mut nodes = std::mem::take(&mut self.entries)
+                        .into_iter()
+                        .filter_map(|e| match e {
+                            Entry::Remote(n) => Some(n),
+                            _ => None,
+                        })
+                        .chain(page.nodes)
+                        .collect::<Vec<_>>();
                     if self.query.is_empty() && !self.browse.filtered() && self.next_link.is_none()
                     {
-                        let mut nodes = self
-                            .entries
-                            .iter()
-                            .filter_map(|e| match e {
-                                Entry::Remote(n) => Some(n.clone()),
-                                _ => None,
-                            })
-                            .chain(page.nodes.iter().cloned())
-                            .collect::<Vec<_>>();
                         for node in &mut nodes {
-                            node.parent_id = cache_parent.clone();
+                            node.parent_id = parent.clone();
                         }
                         super::store::replace_collection(
                             &core.files_db,
                             space,
-                            cache_parent,
-                            nodes,
+                            parent,
+                            nodes.clone(),
                             None,
                             None,
                             None,
@@ -851,9 +858,9 @@ impl FilesService {
                         .await
                         .map_err(|e| e.to_string())?;
                     }
-                    self.browse.apply_local(&mut page.nodes);
-                    self.entries
-                        .extend(page.nodes.into_iter().map(Entry::Remote));
+                    // Every page together, so that the order goes through all.
+                    self.browse.apply_local(&mut nodes);
+                    self.entries = nodes.into_iter().map(Entry::Remote).collect();
                     if !more {
                         let _ = client.refresh_quota().await;
                         self.quota = String::new();
@@ -1015,13 +1022,33 @@ async fn perform(
                 webdav: b == "dav",
                 onedrive: b == "onedrive",
             };
-            dir.connect(core).await?;
+            if let Err(error) = dir.connect(core).await {
+                if b == "onedrive" {
+                    dir.settings(core).await?;
+                }
+                return Err(error);
+            }
             core.save_file_connection_settings(
                 dir.account_id().ok_or("Select an account.")?,
                 dir.settings.clone(),
             )
             .await
             .map_err(|e| e.to_string())?;
+        }
+        "disconnect" => {
+            if !dir.settings.onedrive {
+                return Err("Only OneDrive can be disconnected here.".into());
+            }
+            core.disconnect_files(dir.account_id().ok_or("Select an account.")?)
+                .await
+                .map_err(|e| e.to_string())?;
+            dir.client = None;
+            dir.cached_space = None;
+            dir.offline = false;
+            dir.history.clear();
+            dir.entries.clear();
+            dir.query.clear();
+            dir.settings(core).await?;
         }
         "space" if dir.offline => {
             let index = a.parse::<usize>().map_err(|_| "Invalid storage space.")?;
@@ -1169,6 +1196,15 @@ async fn perform(
                 && ["created", "updated", "destroyed"]
                     .iter()
                     .all(|k| changes[*k].as_array().is_some_and(Vec::is_empty))
+            {
+                return Ok(Output::Status(Status::Items(dir.entries.len())));
+            }
+            // The sync worker asks a OneDrive for its changes.
+            if let (Some(FileClient::OneDrive(_)), Some(space)) = (&dir.client, dir.cached_space)
+                && dir.query_state
+                    == super::store::cursor(&core.files_db, space)
+                        .await
+                        .map_err(|e| e.to_string())?
             {
                 return Ok(Output::Status(Status::Items(dir.entries.len())));
             }
@@ -1365,14 +1401,9 @@ async fn perform(
                     .await
                     .map_err(|e| e.to_string())?,
                 FileClient::OneDrive(c) => {
-                    c.upload(
-                        parent.as_deref(),
-                        &name,
-                        &path,
-                        node.as_ref().map(|n| n.id.as_str()),
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    c.upload(parent.as_deref(), &name, &path, node.as_ref())
+                        .await
+                        .map_err(|e| e.to_string())?;
                 }
             }
             status = Some(Status::Uploaded);
@@ -1467,7 +1498,6 @@ async fn perform(
             } else {
                 dir.parent()
             };
-            let mut link = None;
             match dir.client.as_mut().ok_or("Storage is disconnected.")? {
                 FileClient::Jmap(c) => {
                     c.state = old_state;
@@ -1558,28 +1588,29 @@ async fn perform(
                 .map_err(|e| e.to_string())?,
                 FileClient::OneDrive(c) => match action {
                     "rename" => {
-                        c.rename(&node.id, a).await.map_err(|e| e.to_string())?;
+                        c.rename(&node, a).await.map_err(|e| e.to_string())?;
                     }
                     "move" => {
-                        c.move_item(&node.id, parent.as_deref(), a)
+                        c.move_item(&node, parent.as_deref(), a)
                             .await
                             .map_err(|e| e.to_string())?;
                     }
                     "copy" => {
-                        c.copy(&node.id, parent.as_deref(), a)
+                        c.copy(&node, parent.as_deref(), a)
                             .await
                             .map_err(|e| e.to_string())?;
                     }
                     "delete" => {
-                        c.delete(&node.id).await.map_err(|e| e.to_string())?;
+                        c.delete(&node).await.map_err(|e| e.to_string())?;
                     }
                     "share" => {
                         if a.trim().is_empty() {
-                            let created = c
+                            // Told at once: no later failure may lose it.
+                            return c
                                 .create_link(&node.id, b.contains('w'))
                                 .await
-                                .map_err(|e| e.to_string())?;
-                            link = Some(created);
+                                .map(|link| Output::Status(Status::LinkCreated(link)))
+                                .map_err(|e| e.to_string());
                         } else {
                             c.invite(&node.id, a, b.contains('w'))
                                 .await
@@ -1600,12 +1631,15 @@ async fn perform(
                     _ => unreachable!(),
                 },
             }
-            status = Some(link.map_or(Status::Updated, Status::LinkCreated));
+            status = Some(Status::Updated);
         }
         "refresh" | "more" => {}
         _ => return Err("Unknown file action.".into()),
     }
     dir.refresh(core, action == "more").await?;
+    if dir.awaits_onedrive() {
+        return Ok(Output::Status(Status::Quiet));
+    }
     let listed = dir.entries.len();
     Ok(Output::Status(status.unwrap_or(if dir.attachments {
         Status::Attachments(listed)

@@ -5,6 +5,8 @@ pub mod dav;
 pub mod jmap;
 pub mod mail_search;
 pub mod onedrive;
+#[cfg(test)]
+mod onedrive_tests;
 pub mod progress;
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -20,7 +22,7 @@ pub(crate) mod transport;
 use crate::{
     Core,
     error::{CoreError, Result},
-    models::{AuthKind, Provider},
+    models::{AccountConfig, AuthKind, Provider},
     net::proxy::Owner,
 };
 use rusqlite::{OptionalExtension, params};
@@ -141,6 +143,9 @@ pub struct FileNode {
     pub etag: Option<String>,
     #[serde(default)]
     pub locked: bool,
+    /// The folder or file that a OneDrive shortcut leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 fn nullable_bool<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -153,6 +158,11 @@ impl FileNode {
         self.node_type
             .as_deref()
             .map_or(self.blob_id.is_none(), |kind| kind == "directory")
+    }
+
+    /// Where what is in this file or folder is.
+    pub fn place(&self) -> &str {
+        self.target.as_deref().unwrap_or(&self.id)
     }
 }
 
@@ -176,8 +186,16 @@ pub struct ConnectionSettings {
     pub endpoint: String,
     #[serde(default)]
     pub webdav: bool,
+    /// Set only when the user connects OneDrive.
     #[serde(default)]
     pub onedrive: bool,
+}
+
+/// Whether Files can open the account's OneDrive, if the user connects it.
+pub(crate) fn offers_onedrive(config: &AccountConfig) -> bool {
+    config.provider == Provider::Microsoft
+        && config.auth_kind == AuthKind::Oauth2
+        && !config.is_shared_mailbox()
 }
 
 fn attachment_match_query(query: &str) -> String {
@@ -297,7 +315,37 @@ impl Core {
         let token = self
             .graph_token_with_consent(account, crate::oauth::providers::MS_FILES_SCOPE, open_url)
             .await?;
-        onedrive::OneDriveClient::connect_as(Owner::Account(account), onedrive::API, token).await?;
+        self.tokens.forget_graph_files(account).await;
+        onedrive::OneDriveClient::connect_as(
+            Owner::Account(account),
+            &onedrive::api(&self.paths),
+            onedrive::Access::Token(token),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Forgets an account's storage and what is kept of it on this device.
+    /// Nothing changes in the storage itself.
+    pub(crate) async fn disconnect_files(&self, account: i64) -> Result<()> {
+        self.files_db
+            .write(move |conn| {
+                conn.execute("DELETE FROM connections WHERE account_id=?1", [account])?;
+                Ok(())
+            })
+            .await?;
+        self.tokens.forget_graph_files(account).await;
+        for directory in [
+            self.paths.files_cache_dir(account),
+            self.paths.files_staging_dir(account),
+        ] {
+            match tokio::fs::remove_dir_all(directory).await {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
         Ok(())
     }
 
@@ -312,41 +360,17 @@ impl Core {
             .into_iter()
             .find(|a| a.id == account)
             .ok_or_else(|| err("Account was removed."))?;
-        let use_onedrive = settings.onedrive
-            || (config.provider == Provider::Microsoft
-                && config.auth_kind == AuthKind::Oauth2
-                && !settings.webdav
-                && settings.endpoint.is_empty());
-        if use_onedrive {
-            if config.provider != Provider::Microsoft || config.auth_kind != AuthKind::Oauth2 {
+        if settings.onedrive {
+            if !offers_onedrive(&config) {
                 return Err(err("Connect OneDrive using a Microsoft OAuth account."));
             }
-            if config.is_shared_mailbox() {
-                return Err(err(format!(
-                    "{} is a shared mailbox, which opens for mail only: its OneDrive isn't available here.",
-                    config.email
-                )));
-            }
-            let token = match self
-                .tokens
-                .access_token_for_scope(
-                    account,
-                    Provider::Microsoft,
-                    crate::oauth::providers::MS_FILES_SCOPE,
-                )
-                .await
-            {
-                Ok(token) => token,
-                Err(CoreError::NeedsReauth) => {
-                    return Err(err(
-                        "OneDrive access is not authorized yet. Use Connect storage to sign in to OneDrive.",
-                    ));
-                }
-                Err(error) => return Err(error),
-            };
             return Ok(FileClient::OneDrive(
-                onedrive::OneDriveClient::connect_as(Owner::Account(account), onedrive::API, token)
-                    .await?,
+                onedrive::OneDriveClient::connect_as(
+                    Owner::Account(account),
+                    &onedrive::api(&self.paths),
+                    onedrive::Access::Account(self.tokens.clone(), account),
+                )
+                .await?,
             ));
         }
         if config.auth_kind != AuthKind::Password {
