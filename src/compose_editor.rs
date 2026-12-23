@@ -5,16 +5,17 @@ use crate::rich_compose::{
     InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
-    Action, Align, Attrs, AttrsList, BidiParagraphs, Buffer, BufferLine, Color as CosmicColor,
-    Cursor, Edit, Editor, Family, FontSystem, LineEnding, Metrics, Motion, PhysicalGlyph, Renderer,
-    Scroll, Selection, Shaping, Style, SwashCache, SwashContent, UnderlineStyle, Weight, Wrap,
-    fontdb::Source,
+    Action, Align, Attrs, AttrsList, BidiParagraphs, Buffer, BufferLine, CacheKey,
+    Color as CosmicColor, Cursor, Edit, Editor, Family, FontSystem, LineEnding, Metrics, Motion,
+    PhysicalGlyph, Renderer, Scroll, Selection, Shaping, Style, SwashCache, SwashContent,
+    SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
 };
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap},
-    ops::{Deref, DerefMut, Range},
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::{Deref, DerefMut, Range, RangeInclusive},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -26,8 +27,11 @@ pub(crate) const UI_FONT_FAMILY: &str = "Google Sans Flex";
 pub(crate) const UI_FONT_DATA: &[u8] = include_bytes!(
     "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"
 );
-const TILE_HEIGHT_LOGICAL: f32 = 384.0;
-const TILE_OVERSCAN: u32 = 1;
+/// The text is painted in tiles two plain lines tall. A letter changes one or two of them, and
+/// Slint paints no more of the window again than the tiles that changed.
+const TILE_HEIGHT_LOGICAL: f32 = 2.0 * LINE_HEIGHT_LOGICAL;
+/// How many tiles are kept beyond each edge of the view, so a scroll has them ready to draw.
+const TILE_OVERSCAN: u32 = 5;
 /// How soon a second click or tap counts as a double one.
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(450);
 const MULTI_CLICK_DISTANCE: f32 = 5.0;
@@ -62,6 +66,8 @@ pub struct RenderedComposeTile {
     pub image: Image,
     pub y: f32,
     pub height: f32,
+    /// A hash of what it shows.
+    content: u64,
 }
 
 pub struct RenderedComposeEditor {
@@ -105,6 +111,8 @@ pub struct CosmicComposeEditor {
     rendered_selection: Option<(i32, i32)>,
     content_height_physical: f32,
     tiles: BTreeMap<u32, RenderedComposeTile>,
+    /// What shows may have changed since `tiles` were painted.
+    tiles_stale: bool,
     /// Misspelled words as byte ranges of the document at `misspellings_revision`, and the
     /// lines drawn under them as the cached tiles show them.
     misspellings: Vec<Range<usize>>,
@@ -132,7 +140,8 @@ pub struct CosmicComposeEditor {
 /// What an object's space in the layout shows.
 enum LaidOutObject {
     Image(Arc<InlineImage>),
-    Layout(Arc<LayoutPicture>),
+    /// The picture of the layout block with this id, lined up as its paragraph.
+    Layout(u64, Alignment, Arc<LayoutPicture>),
 }
 
 /// Construct the font database only when a composer action needs its surface.
@@ -210,6 +219,7 @@ impl CosmicComposeEditor {
             rendered_selection: None,
             content_height_physical: LINE_HEIGHT_LOGICAL,
             tiles: BTreeMap::new(),
+            tiles_stale: false,
             misspellings: Vec::new(),
             misspellings_revision: 0,
             held_misspelling: None,
@@ -408,9 +418,7 @@ impl CosmicComposeEditor {
                 .rendered_selection
                 .is_some_and(|(start, end)| start != end)
                 || selection.start != selection.end;
-            if selection_painted {
-                self.tiles.clear();
-            }
+            self.tiles_stale |= selection_painted;
             self.paint_colors = Some(paint_colors);
         }
         self.set_selection(selection);
@@ -421,56 +429,34 @@ impl CosmicComposeEditor {
             let squiggles = self.squiggle_geometry(document, preedit_text);
             if squiggles != self.squiggles {
                 self.squiggles = squiggles;
-                self.tiles.clear();
+                self.tiles_stale = true;
             }
         }
         let squiggle_color = style.misspelling.as_argb_encoded();
         if squiggle_color != self.squiggle_color {
-            if !self.squiggles.is_empty() {
-                self.tiles.clear();
-            }
+            self.tiles_stale |= !self.squiggles.is_empty();
             self.squiggle_color = squiggle_color;
         }
 
         let (caret_x, caret_y, caret_height) = self.caret_geometry(scale_factor);
-        let wanted = desired_tile_range(
-            scroll_y,
-            viewport_height,
-            self.content_height_physical / scale_factor,
+        let tile_height = (TILE_HEIGHT_LOGICAL * scale_factor).ceil().max(1.0) as u32;
+        let wanted = crate::renderer::desired_tile_range(
+            scroll_y * scale_factor,
+            viewport_height * scale_factor,
+            self.content_height_physical,
+            tile_height as f32,
+            TILE_OVERSCAN,
         );
-        self.tiles
-            .retain(|index, _| wanted.clone().any(|wanted| wanted == *index));
-
-        let physical_width = self
-            .layout_key
-            .map_or(1, |layout| layout.physical_width.max(1));
-        let tile_height_physical = (TILE_HEIGHT_LOGICAL * scale_factor).ceil().max(1.0) as u32;
-        let content_height_physical = self.content_height_physical.ceil().max(1.0) as u32;
+        self.tiles.retain(|index, _| wanted.contains(index));
         let mut new_tiles = 0;
         let mut paint_time = Duration::ZERO;
-        for index in wanted {
-            if self.tiles.contains_key(&index) {
-                continue;
-            }
-            let tile_start = index.saturating_mul(tile_height_physical);
-            if tile_start >= content_height_physical {
-                continue;
-            }
-            let tile_height = tile_height_physical.min(content_height_physical - tile_start);
+        if self.tiles_stale || wanted.clone().any(|index| !self.tiles.contains_key(&index)) {
             let paint_start = timing_start.map(|_| Instant::now());
-            let image = self.render_tile(physical_width, tile_start, tile_height, style);
+            new_tiles = self.paint_tiles(wanted, tile_height, scale_factor, style);
+            self.tiles_stale = false;
             if let Some(paint_start) = paint_start {
-                paint_time += paint_start.elapsed();
+                paint_time = paint_start.elapsed();
             }
-            new_tiles += 1;
-            self.tiles.insert(
-                index,
-                RenderedComposeTile {
-                    image,
-                    y: tile_start as f32 / scale_factor,
-                    height: tile_height as f32 / scale_factor,
-                },
-            );
         }
 
         let object_box = (document.selected_image().is_some()
@@ -720,9 +706,16 @@ impl CosmicComposeEditor {
             width: physical_width as f32,
             fixed_width: style.fixed_width,
         };
+        // The same block is another picture in other colors, or at another width or scale.
         if self.layout_picture_colors != Some(style.layout_colors) {
             self.layout_pictures.clear();
             self.layout_picture_colors = Some(style.layout_colors);
+            self.tiles.clear();
+        }
+        if self.layout_key.is_none_or(|last| {
+            (last.physical_width, last.scale_bits) != (key.physical_width, key.scale_bits)
+        }) {
+            self.tiles.clear();
         }
         let mut objects = Vec::new();
         let mut shown = Vec::new();
@@ -820,7 +813,7 @@ impl CosmicComposeEditor {
         self.layout_preedit_text.push_str(preedit_text);
         self.layout_preedit_offset = preedit_offset;
         self.rendered_selection = None;
-        self.tiles.clear();
+        self.tiles_stale = true;
         true
     }
 
@@ -828,10 +821,11 @@ impl CosmicComposeEditor {
         if self.rendered_selection == Some((selection.start, selection.end)) {
             return;
         }
-        let previous = self
-            .rendered_selection
-            .and_then(|offsets| self.selection_cursor_bounds(offsets));
-        let current = self.selection_cursor_bounds((selection.start, selection.end));
+        // Moving the caret alone changes nothing the tiles show.
+        self.tiles_stale |= selection.start != selection.end
+            || self
+                .rendered_selection
+                .is_some_and(|(start, end)| start != end);
         let (anchor_offset, cursor_offset) = if self.layout_preedit_text.is_empty() {
             (selection.start, selection.end)
         } else {
@@ -850,88 +844,6 @@ impl CosmicComposeEditor {
             Selection::Normal(anchor)
         });
         self.rendered_selection = Some((selection.start, selection.end));
-        if previous.is_some() || current.is_some() {
-            self.invalidate_selection_tiles([previous, current]);
-        }
-    }
-
-    fn selection_cursor_bounds(&self, (start, end): (i32, i32)) -> Option<(Cursor, Cursor)> {
-        if start == end || !self.layout_preedit_text.is_empty() {
-            return None;
-        }
-        let start = global_to_cursor(&self.visual_text, start);
-        let end = global_to_cursor(&self.visual_text, end);
-        (start != end).then_some((start.min(end), start.max(end)))
-    }
-
-    fn invalidate_selection_tiles(&mut self, bounds: [Option<(Cursor, Cursor)>; 2]) {
-        let Some(layout) = self.layout_key else {
-            self.tiles.clear();
-            return;
-        };
-        let tile_height = (TILE_HEIGHT_LOGICAL * f32::from_bits(layout.scale_bits)).ceil();
-        let mut extents: [Option<(f32, f32)>; 2] = [None, None];
-        let last_line = bounds
-            .into_iter()
-            .flatten()
-            .map(|(_, end)| end.line)
-            .max()
-            .unwrap_or(0);
-        self.editor.with_buffer(|buffer| {
-            for run in buffer.layout_runs() {
-                if run.line_i > last_line {
-                    break;
-                }
-                for (bound, extent) in bounds.into_iter().zip(extents.iter_mut()) {
-                    let Some((start, end)) = bound else {
-                        continue;
-                    };
-                    if run.line_i < start.line || run.line_i > end.line {
-                        continue;
-                    }
-                    // A logical paragraph can wrap over many raster tiles.
-                    // Follow Cosmic Text's selected-glyph predicate so runs
-                    // outside the selected byte range retain their pixels.
-                    let selected_glyph = run.glyphs.iter().any(|glyph| {
-                        (start.line != run.line_i || glyph.end > start.index)
-                            && (end.line != run.line_i || glyph.start < end.index)
-                    });
-                    let selected_empty_line = run.glyphs.is_empty() && end.line > run.line_i;
-                    if !selected_glyph && !selected_empty_line {
-                        continue;
-                    }
-                    let top = run.line_top;
-                    let bottom = run.line_top + run.line_height;
-                    *extent = Some(match *extent {
-                        Some((first, last)) => (first.min(top), last.max(bottom)),
-                        None => (top, bottom),
-                    });
-                }
-            }
-        });
-        if tile_height <= 0.0
-            || !tile_height.is_finite()
-            || bounds
-                .into_iter()
-                .zip(extents.iter())
-                .any(|(bound, extent)| bound.is_some() && extent.is_none())
-            || extents
-                .iter()
-                .flatten()
-                .any(|(top, bottom)| !top.is_finite() || !bottom.is_finite())
-        {
-            self.tiles.clear();
-            return;
-        }
-        let ranges = extents.map(|extent| {
-            extent.map(|(top, bottom)| {
-                let first = ((top.max(0.0) / tile_height).floor() as u32).saturating_sub(1);
-                let last = ((bottom.max(0.0) / tile_height).floor() as u32).saturating_add(1);
-                first..=last
-            })
-        });
-        self.tiles
-            .retain(|index, _| !ranges.iter().flatten().any(|range| range.contains(index)));
     }
 
     fn selection_from_editor(&self) -> ComposeSelection {
@@ -1067,119 +979,170 @@ impl CosmicComposeEditor {
         squiggles
     }
 
-    fn render_tile(
+    /// Paints those of the `wanted` tiles that are missing or show something else now, and
+    /// returns how many that were.
+    fn paint_tiles(
         &mut self,
-        width: u32,
-        tile_start: u32,
+        wanted: RangeInclusive<u32>,
         tile_height: u32,
+        scale: f32,
         style: ComposeEditorStyle,
-    ) -> Image {
-        let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, tile_height);
-        {
-            let mut canvas =
-                TileCanvas::new(width, tile_height, tile_start, pixels.make_mut_bytes());
-            let editor = &self.editor;
-            // Images and highlights go behind the text and the selection.
-            let mut images = Vec::new();
-            editor.with_buffer(|buffer| {
-                let tile_end = tile_start.saturating_add(tile_height) as f32;
-                for run in buffer.layout_runs() {
-                    if run.line_top > tile_end {
-                        break;
-                    }
-                    if run.line_top + run.line_height < tile_start as f32 {
-                        continue;
-                    }
-                    for glyph in run.glyphs.iter() {
-                        if glyph.metadata & OBJECT != 0 {
-                            images.push((
-                                glyph.metadata & 0xff_ff_ff,
-                                glyph.x,
-                                glyph.w,
-                                run.line_top + run.line_height,
-                            ));
-                            continue;
-                        }
-                        if glyph.metadata & HIGHLIGHTED == 0 {
-                            continue;
-                        }
-                        let left = glyph.x.floor();
-                        canvas.rectangle(
-                            left as i32,
-                            run.line_top.floor() as i32,
-                            (glyph.x + glyph.w - left).ceil() as u32,
-                            run.line_height.ceil() as u32,
-                            cosmic_rgb((glyph.metadata & 0xff_ff_ff) as Rgb),
-                        );
-                    }
+    ) -> usize {
+        let width = self
+            .layout_key
+            .map_or(1, |layout| layout.physical_width.max(1));
+        let content_height = self.content_height_physical.ceil().max(1.0) as u32;
+        let (contents, drawn) = self.draw(&wanted, tile_height, scale, style);
+        let mut painted = 0;
+        for (index, mut content) in wanted.zip(contents) {
+            let top = index.saturating_mul(tile_height);
+            let height = tile_height.min(content_height.saturating_sub(top));
+            // The last tile grows with the text, also by a line that is still empty.
+            height.hash(&mut content);
+            let content = content.finish();
+            let shown = self.tiles.get(&index);
+            if height == 0 || shown.is_some_and(|tile| tile.content == content) {
+                continue;
+            }
+            let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+            let mut canvas = TileCanvas::new(width, height, top, pixels.make_mut_bytes());
+            for (_, drawing) in drawn
+                .iter()
+                .filter(|(rows, _)| rows.start < (top + height) as i32 && rows.end > top as i32)
+            {
+                canvas.draw(drawing, &mut self.font_system, &mut self.swash_cache);
+            }
+            self.tiles.insert(
+                index,
+                RenderedComposeTile {
+                    image: Image::from_rgba8_premultiplied(pixels),
+                    y: top as f32 / scale,
+                    height: height as f32 / scale,
+                    content,
+                },
+            );
+            painted += 1;
+        }
+        painted
+    }
+
+    /// Everything that shows in the `wanted` tiles in the order it's drawn, each with the rows
+    /// it reaches, and for each tile a hash of what shows there.
+    fn draw(
+        &mut self,
+        wanted: &RangeInclusive<u32>,
+        tile_height: u32,
+        scale: f32,
+        style: ComposeEditorStyle,
+    ) -> (Vec<DefaultHasher>, Vec<(Range<i32>, Drawing)>) {
+        let mut tiles = TileContents {
+            font_system: &mut self.font_system,
+            swash_cache: &mut self.swash_cache,
+            first: *wanted.start(),
+            tile_height,
+            contents: vec![DefaultHasher::new(); wanted.clone().count()],
+            drawn: Vec::new(),
+        };
+        // Images and highlights go behind the text and the selection.
+        let mut images = Vec::new();
+        self.editor.with_buffer(|buffer| {
+            let rows = tiles.rows();
+            for run in buffer.layout_runs() {
+                if run.line_top > rows.end as f32 {
+                    break;
                 }
-            });
-            for (slot, x, width, bottom) in images {
-                let image = match self.layout_objects.get(slot) {
-                    Some(LaidOutObject::Image(image)) => image,
-                    // A layout block fills its line, from the line's start.
-                    Some(LaidOutObject::Layout(picture)) => {
-                        canvas.image(
-                            x.round() as i32,
-                            (bottom - picture.height as f32).round() as i32,
-                            picture.width,
-                            picture.height,
-                            &picture.pixels,
-                        );
+                if run.line_top + run.line_height < rows.start as f32 {
+                    continue;
+                }
+                for glyph in run.glyphs.iter() {
+                    if glyph.metadata & OBJECT != 0 {
+                        images.push((
+                            glyph.metadata & 0xff_ff_ff,
+                            glyph.x,
+                            glyph.w,
+                            run.line_top + run.line_height,
+                        ));
                         continue;
                     }
-                    None => continue,
-                };
-                // Bottom up on its line, as images sit on the text's line in a message.
-                let width = width.round().max(1.0) as u32;
-                let height = (width as f32 * image.height as f32 / image.width.max(1) as f32)
-                    .round()
-                    .max(1.0) as u32;
-                let key = (image.id, width, height);
-                let pixels = match self.image_pixels.get(&key) {
-                    Some(pixels) => pixels.clone(),
-                    None => {
-                        // Only the size it shows at now is kept, as the window or the image
-                        // changes size.
-                        self.image_pixels.retain(|(id, _, _), _| *id != image.id);
-                        let pixels = decode_image(image, width, height);
-                        self.image_pixels.insert(key, pixels.clone());
-                        pixels
+                    if glyph.metadata & HIGHLIGHTED == 0 {
+                        continue;
                     }
-                };
-                canvas.image(
-                    x.round() as i32,
-                    (bottom - height as f32).round() as i32,
+                    let left = glyph.x.floor();
+                    tiles.rectangle(
+                        left as i32,
+                        run.line_top.floor() as i32,
+                        (glyph.x + glyph.w - left).ceil() as u32,
+                        run.line_height.ceil() as u32,
+                        cosmic_rgb((glyph.metadata & 0xff_ff_ff) as Rgb),
+                    );
+                }
+            }
+        });
+        for (slot, x, width, bottom) in images {
+            let image = match self.layout_objects.get(slot) {
+                Some(LaidOutObject::Image(image)) => image,
+                // A layout block fills its line, from the line's start.
+                Some(LaidOutObject::Layout(id, align, picture)) => {
+                    let y = (bottom - picture.height as f32).round() as i32;
+                    tiles.add(
+                        y..y.saturating_add(picture.height as i32),
+                        Drawing::Picture {
+                            x: x.round() as i32,
+                            y,
+                            width: picture.width,
+                            height: picture.height,
+                            id: PictureId::Layout(*id, *align),
+                            pixels: Arc::clone(&picture.pixels),
+                        },
+                    );
+                    continue;
+                }
+                None => continue,
+            };
+            // Bottom up on its line, as images sit on the text's line in a message.
+            let width = width.round().max(1.0) as u32;
+            let height = (width as f32 * image.height as f32 / image.width.max(1) as f32)
+                .round()
+                .max(1.0) as u32;
+            let key = (image.id, width, height);
+            let pixels = match self.image_pixels.get(&key) {
+                Some(pixels) => pixels.clone(),
+                None => {
+                    // Only the size it shows at now is kept, as the window or the image
+                    // changes size.
+                    self.image_pixels.retain(|(id, _, _), _| *id != image.id);
+                    let pixels = decode_image(image, width, height);
+                    self.image_pixels.insert(key, pixels.clone());
+                    pixels
+                }
+            };
+            let y = (bottom - height as f32).round() as i32;
+            tiles.add(
+                y..y.saturating_add(height as i32),
+                Drawing::Picture {
+                    x: x.round() as i32,
+                    y,
                     width,
                     height,
-                    &pixels,
-                );
-            }
-            let mut renderer = TileRenderer {
-                font_system: &mut self.font_system,
-                swash_cache: &mut self.swash_cache,
-                canvas: &mut canvas,
-            };
-            editor.render(
-                &mut renderer,
-                cosmic_color(style.text),
-                CosmicColor::rgba(0, 0, 0, 0),
-                cosmic_color(style.selection),
-                cosmic_color(style.selected_text),
+                    id: PictureId::Image(image.id),
+                    pixels,
+                },
             );
-            let scale = self
-                .layout_key
-                .map_or(1.0, |key| f32::from_bits(key.scale_bits));
-            for squiggle in &self.squiggles {
-                draw_squiggle(
-                    &mut canvas,
-                    squiggle,
-                    scale,
-                    cosmic_color(style.misspelling),
-                );
-            }
         }
-        Image::from_rgba8_premultiplied(pixels)
+        self.editor.render(
+            &mut tiles,
+            cosmic_color(style.text),
+            CosmicColor::rgba(0, 0, 0, 0),
+            cosmic_color(style.selection),
+            cosmic_color(style.selected_text),
+        );
+        for squiggle in &self.squiggles {
+            tiles.add(
+                squiggle.rows(scale),
+                Drawing::Squiggle(*squiggle, scale, cosmic_color(style.misspelling)),
+            );
+        }
+        (tiles.contents, tiles.drawn)
     }
 
     /// Where the image or layout block that starts the selection shows, in logical pixels, as
@@ -1207,7 +1170,7 @@ impl CosmicComposeEditor {
                                     .max(1.0);
                                 (width, height)
                             }
-                            LaidOutObject::Layout(picture) => {
+                            LaidOutObject::Layout(_, _, picture) => {
                                 (picture.width as f32, picture.height as f32)
                             }
                         };
@@ -1328,7 +1291,7 @@ fn rich_spans<'a>(
                 Embed::Layout(block) => {
                     let picture = picture(block.as_ref(), run.style.align);
                     let attrs = layout_attrs(default_attrs, &picture, look, slot);
-                    objects.push(LaidOutObject::Layout(picture));
+                    objects.push(LaidOutObject::Layout(block.id, run.style.align, picture));
                     attrs
                 }
             };
@@ -1723,25 +1686,6 @@ fn valid_offset(text: &str, offset: i32) -> usize {
     offset
 }
 
-fn desired_tile_range(
-    scroll_y: f32,
-    viewport_height: f32,
-    content_height: f32,
-) -> std::ops::Range<u32> {
-    let tile_count = (content_height.max(1.0) / TILE_HEIGHT_LOGICAL)
-        .ceil()
-        .max(1.0) as u32;
-    let first_visible = (scroll_y.max(0.0) / TILE_HEIGHT_LOGICAL).floor() as u32;
-    let last_visible =
-        ((scroll_y.max(0.0) + viewport_height.max(1.0)) / TILE_HEIGHT_LOGICAL).floor() as u32;
-    let start = first_visible.saturating_sub(TILE_OVERSCAN);
-    let end = last_visible
-        .saturating_add(TILE_OVERSCAN)
-        .saturating_add(1)
-        .min(tile_count);
-    start..end.max(start + 1).min(tile_count)
-}
-
 fn cosmic_color(color: Color) -> CosmicColor {
     CosmicColor::rgba(color.red(), color.green(), color.blue(), color.alpha())
 }
@@ -1757,6 +1701,20 @@ struct Squiggle {
     bottom: f32,
     start: usize,
     end: usize,
+}
+
+impl Squiggle {
+    /// The middle of its wave, two pixels of `scale` below the baseline.
+    fn middle(&self, scale: f32) -> f32 {
+        self.baseline + 3.0 * scale
+    }
+
+    /// The rows it's drawn in.
+    fn rows(&self, scale: f32) -> Range<i32> {
+        let reach = scale + 0.5 * scale.max(1.0) + 1.0;
+        let middle = self.middle(scale);
+        (middle - reach).floor() as i32..(middle + reach).ceil() as i32 + 1
+    }
 }
 
 /// The caret's byte offset, unless text is selected.
@@ -1812,13 +1770,7 @@ fn draw_squiggle(canvas: &mut TileCanvas<'_>, squiggle: &Squiggle, scale: f32, c
     let amplitude = scale;
     let wavelength = 4.0 * scale;
     let half_width = 0.5 * scale.max(1.0);
-    let middle = squiggle.baseline + 2.0 * scale + amplitude;
-    let top = (middle - amplitude - half_width - 1.0).floor() as i32;
-    let bottom = (middle + amplitude + half_width + 1.0).ceil() as i32;
-    if bottom < canvas.y_offset as i32 || top > canvas.y_offset.saturating_add(canvas.height) as i32
-    {
-        return;
-    }
+    let middle = squiggle.middle(scale);
     let tau = std::f32::consts::TAU;
     for x in squiggle.left.floor() as i32..squiggle.right.ceil() as i32 {
         let phase = (x as f32 + 0.5 - squiggle.left) / wavelength * tau;
@@ -1895,51 +1847,42 @@ impl<'a> TileCanvas<'a> {
         }
     }
 
-    fn rectangle(&mut self, x: i32, y: i32, width: u32, height: u32, color: CosmicColor) {
-        if width == 0 || height == 0 || color.a() == 0 {
-            return;
-        }
-        let left = x.max(0) as u32;
-        let right = x.saturating_add(width as i32).max(0) as u32;
-        let top = y.max(self.y_offset as i32) as u32;
-        let bottom = y
-            .saturating_add(height as i32)
-            .min(self.y_offset.saturating_add(self.height) as i32)
-            .max(0) as u32;
-        for py in top..bottom {
-            for px in left..right.min(self.width) {
-                self.blend(px as i32, py as i32, color);
+    fn draw(
+        &mut self,
+        drawing: &Drawing,
+        font_system: &mut FontSystem,
+        swash_cache: &mut SwashCache,
+    ) {
+        match drawing {
+            Drawing::Rectangle {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => self.rectangle(*x, *y, *width, *height, *color),
+            Drawing::Glyph { x, y, key, color } => {
+                if let Some(image) = swash_cache.get_image(font_system, *key) {
+                    self.glyph(*x, *y, image, *color);
+                }
+            }
+            Drawing::Picture {
+                x,
+                y,
+                width,
+                height,
+                id: _,
+                pixels,
+            } => self.image(*x, *y, *width, *height, pixels),
+            Drawing::Squiggle(squiggle, scale, color) => {
+                draw_squiggle(self, squiggle, *scale, *color);
             }
         }
     }
-}
 
-struct TileRenderer<'a, 'pixels> {
-    font_system: &'a mut FontSystem,
-    swash_cache: &'a mut SwashCache,
-    canvas: &'a mut TileCanvas<'pixels>,
-}
-
-impl Renderer for TileRenderer<'_, '_> {
-    fn rectangle(&mut self, x: i32, y: i32, width: u32, height: u32, color: CosmicColor) {
-        self.canvas.rectangle(x, y, width, height, color);
-    }
-
-    fn glyph(&mut self, glyph: PhysicalGlyph, color: CosmicColor) {
-        let tile_top = self.canvas.y_offset as i32;
-        let tile_bottom = self.canvas.y_offset.saturating_add(self.canvas.height) as i32;
-        if glyph.y < tile_top.saturating_sub(256) || glyph.y > tile_bottom.saturating_add(256) {
-            return;
-        }
-        let Some(image) = self
-            .swash_cache
-            .get_image(self.font_system, glyph.cache_key)
-            .as_ref()
-        else {
-            return;
-        };
-        let left = glyph.x + image.placement.left;
-        let top = glyph.y - image.placement.top;
+    fn glyph(&mut self, x: i32, y: i32, image: &SwashImage, color: CosmicColor) {
+        let left = x + image.placement.left;
+        let top = y - image.placement.top;
         let width = image.placement.width as usize;
         let height = image.placement.height as usize;
         match image.content {
@@ -1948,7 +1891,7 @@ impl Renderer for TileRenderer<'_, '_> {
                     for column in 0..width {
                         let mask = image.data[row * width + column];
                         let alpha = multiply_alpha(mask, color.a());
-                        self.canvas.blend(
+                        self.blend(
                             left + column as i32,
                             top + row as i32,
                             CosmicColor::rgba(color.r(), color.g(), color.b(), alpha),
@@ -1960,7 +1903,7 @@ impl Renderer for TileRenderer<'_, '_> {
                 for row in 0..height {
                     for column in 0..width {
                         let index = (row * width + column) * 4;
-                        self.canvas.blend(
+                        self.blend(
                             left + column as i32,
                             top + row as i32,
                             CosmicColor::rgba(
@@ -1984,7 +1927,7 @@ impl Renderer for TileRenderer<'_, '_> {
                             .max(image.data[index + 1])
                             .max(image.data[index + 2]);
                         let alpha = multiply_alpha(mask, color.a());
-                        self.canvas.blend(
+                        self.blend(
                             left + column as i32,
                             top + row as i32,
                             CosmicColor::rgba(color.r(), color.g(), color.b(), alpha),
@@ -1993,6 +1936,169 @@ impl Renderer for TileRenderer<'_, '_> {
                 }
             }
         }
+    }
+
+    fn rectangle(&mut self, x: i32, y: i32, width: u32, height: u32, color: CosmicColor) {
+        if width == 0 || height == 0 || color.a() == 0 {
+            return;
+        }
+        let left = x.max(0) as u32;
+        let right = x.saturating_add(width as i32).max(0) as u32;
+        let top = y.max(self.y_offset as i32) as u32;
+        let bottom = y
+            .saturating_add(height as i32)
+            .min(self.y_offset.saturating_add(self.height) as i32)
+            .max(0) as u32;
+        for py in top..bottom {
+            for px in left..right.min(self.width) {
+                self.blend(px as i32, py as i32, color);
+            }
+        }
+    }
+}
+
+/// Something the text's surface shows, in physical pixels from its top left.
+enum Drawing {
+    /// A highlight, the selection, or a line under or through text.
+    Rectangle {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        color: CosmicColor,
+    },
+    Glyph {
+        x: i32,
+        y: i32,
+        key: CacheKey,
+        color: CosmicColor,
+    },
+    Picture {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        id: PictureId,
+        pixels: Arc<[u8]>,
+    },
+    /// The line under a misspelled word, at this scale.
+    Squiggle(Squiggle, f32, CosmicColor),
+}
+
+/// Tells pictures of the same size apart without looking at their pixels.
+#[derive(Clone, Copy, Hash)]
+enum PictureId {
+    Image(u64),
+    Layout(u64, Alignment),
+}
+
+impl Hash for Drawing {
+    /// Everything its pixels follow from.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Rectangle {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => (x, y, width, height, color).hash(state),
+            Self::Glyph { x, y, key, color } => (x, y, key, color).hash(state),
+            Self::Picture {
+                x,
+                y,
+                width,
+                height,
+                id,
+                pixels: _,
+            } => (x, y, width, height, id).hash(state),
+            Self::Squiggle(squiggle, scale, color) => {
+                [squiggle.left, squiggle.right, squiggle.baseline, *scale]
+                    .map(f32::to_bits)
+                    .hash(state);
+                color.hash(state);
+            }
+        }
+    }
+}
+
+/// Takes down what shows in some tiles, from the tile `first` on.
+struct TileContents<'a> {
+    font_system: &'a mut FontSystem,
+    swash_cache: &'a mut SwashCache,
+    first: u32,
+    tile_height: u32,
+    /// For each tile a hash of what shows there.
+    contents: Vec<DefaultHasher>,
+    /// Everything that shows in the tiles, in the order it's drawn, with the rows it reaches.
+    drawn: Vec<(Range<i32>, Drawing)>,
+}
+
+impl TileContents<'_> {
+    /// The rows the tiles cover.
+    fn rows(&self) -> Range<i32> {
+        let top = self.first.saturating_mul(self.tile_height);
+        let height = (self.contents.len() as u32).saturating_mul(self.tile_height);
+        top as i32..top.saturating_add(height) as i32
+    }
+
+    fn add(&mut self, rows: Range<i32>, drawing: Drawing) {
+        let all = self.rows();
+        let shown = rows.start.max(all.start)..rows.end.min(all.end);
+        if shown.is_empty() {
+            return;
+        }
+        let tile = |row: i32| (row - all.start) as usize / self.tile_height as usize;
+        for content in &mut self.contents[tile(shown.start)..=tile(shown.end - 1)] {
+            drawing.hash(content);
+        }
+        self.drawn.push((rows, drawing));
+    }
+}
+
+impl Renderer for TileContents<'_> {
+    fn rectangle(&mut self, x: i32, y: i32, width: u32, height: u32, color: CosmicColor) {
+        // cosmic-text draws a caret of its own, here in a transparent color.
+        if width == 0 || color.a() == 0 {
+            return;
+        }
+        self.add(
+            y..y.saturating_add(height as i32),
+            Drawing::Rectangle {
+                x,
+                y,
+                width,
+                height,
+                color,
+            },
+        );
+    }
+
+    fn glyph(&mut self, glyph: PhysicalGlyph, color: CosmicColor) {
+        // Far from the tiles, not even a glyph's size is looked up.
+        let rows = self.rows();
+        if glyph.y < rows.start.saturating_sub(256) || glyph.y > rows.end.saturating_add(256) {
+            return;
+        }
+        let Some(image) = self
+            .swash_cache
+            .get_image(self.font_system, glyph.cache_key)
+            .as_ref()
+        else {
+            return;
+        };
+        let top = glyph.y - image.placement.top;
+        let bottom = top + image.placement.height as i32;
+        self.add(
+            top..bottom,
+            Drawing::Glyph {
+                x: glyph.x,
+                y: glyph.y,
+                key: glyph.cache_key,
+                color,
+            },
+        );
     }
 }
 
@@ -2172,6 +2278,27 @@ mod tests {
         assert!(has_ui_font, "{UI_FONT_FAMILY} is missing from cosmic-text");
     }
 
+    /// The tiles as one picture, premultiplied RGBA.
+    fn picture(rendered: &RenderedComposeEditor) -> Vec<u8> {
+        rendered
+            .tiles
+            .iter()
+            .flat_map(|tile| {
+                let pixels = tile.image.to_rgba8_premultiplied().unwrap();
+                pixels.as_bytes().to_vec()
+            })
+            .collect()
+    }
+
+    /// How many of `after`'s tiles are new since `before`.
+    fn repainted(before: &RenderedComposeEditor, after: &RenderedComposeEditor) -> usize {
+        after
+            .tiles
+            .iter()
+            .filter(|tile| !before.tiles.iter().any(|old| old.image == tile.image))
+            .count()
+    }
+
     /// Check both the IME preedit and the committed text in a fixed-width reply.
     fn assert_visible_plain_text_reply(editor: &mut CosmicComposeEditor, text: &str) {
         let mut document = RichComposeDocument::default();
@@ -2202,8 +2329,7 @@ mod tests {
                     assert!(glyph.w.is_finite() && glyph.w > 0.0, "{ch}: {}", glyph.w);
                 }
             });
-            let pixels = rendered.tiles[0].image.to_rgba8_premultiplied().unwrap();
-            assert!(pixels.as_slice().iter().any(|pixel| pixel.a > 0));
+            assert!(picture(&rendered).iter().any(|byte| *byte > 0));
         }
     }
 
@@ -2261,10 +2387,121 @@ mod tests {
     }
 
     #[test]
-    fn visible_tile_range_includes_overscan_and_stays_bounded() {
-        assert_eq!(desired_tile_range(0.0, 300.0, 2_000.0), 0..2);
-        assert_eq!(desired_tile_range(900.0, 300.0, 2_000.0), 1..5);
-        assert_eq!(desired_tile_range(1_900.0, 300.0, 2_000.0), 3..6);
+    fn typing_repaints_the_line_written_and_what_moves() {
+        let mut text = (0..60)
+            .map(|line| format!("Line {line} of a longer draft\n"))
+            .collect::<String>();
+        let mut fresh = CosmicComposeEditor::default();
+        for scale in [1.0, 1.1, 1.25, 1.5, 2.0] {
+            let mut surface = CosmicComposeEditor::default();
+            let mut document = RichComposeDocument::default();
+            document.load(&text, 0, 0);
+            let mut render = |document: &RichComposeDocument, scroll_y: f32| {
+                let render = |surface: &mut CosmicComposeEditor| {
+                    surface.render(
+                        document,
+                        document.selection(),
+                        520.0,
+                        400.0,
+                        scroll_y,
+                        scale,
+                        spelling_style(),
+                        "",
+                    )
+                };
+                let kept = render(&mut surface);
+                fresh.reset();
+                let fresh = render(&mut fresh);
+                let tops = |rendered: &RenderedComposeEditor| {
+                    let tiles = rendered.tiles.iter();
+                    tiles.map(|tile| (tile.y, tile.height)).collect::<Vec<_>>()
+                };
+                assert_eq!(tops(&kept), tops(&fresh), "scale {scale}");
+                assert!(picture(&kept) == picture(&fresh), "scale {scale}");
+                kept
+            };
+            // The view and what is kept around it, each to a tile.
+            let mut shown = render(&document, 300.0);
+            let (first, last) = (&shown.tiles[0], shown.tiles.last().unwrap());
+            assert!(first.y > 40.0 && first.y <= 300.0 - 180.0, "{}", first.y);
+            let end = last.y + last.height;
+            assert!((880.0..960.0).contains(&end), "ends at {end}");
+
+            for letter in ["w", "o", "r", "d"] {
+                let at = text.find("Line 20").unwrap() + "Line 20".len();
+                text.insert_str(at, letter);
+                let caret = (at + letter.len()) as i32;
+                document.synchronize_key_edit(&text, caret, caret, letter);
+                let typed = render(&document, 300.0);
+                let count = repainted(&shown, &typed);
+                assert!((1..=2).contains(&count), "scale {scale}: {count} tiles");
+                shown = typed;
+            }
+            // The caret is drawn over the tiles.
+            document.update_selection(0, 0);
+            let moved = render(&document, 300.0);
+            assert_eq!(repainted(&shown, &moved), 0, "scale {scale}");
+            // Scrolling back and forth keeps what stays in reach.
+            let scrolled = render(&document, 336.0);
+            assert!(repainted(&moved, &scrolled) <= 2, "scale {scale}");
+            assert_eq!(repainted(&scrolled, &render(&document, 330.0)), 0);
+            // A new line moves the ones after it.
+            let line = text.find("Line 25").unwrap();
+            text.insert(line, '\n');
+            document.synchronize_key_edit(&text, line as i32 + 1, line as i32 + 1, "\n");
+            let split = render(&document, 330.0);
+            let below = |tile: &&RenderedComposeTile| tile.y + tile.height > 25.0 * 18.0;
+            assert_eq!(
+                repainted(&scrolled, &split),
+                split.tiles.iter().filter(below).count(),
+                "scale {scale}"
+            );
+            text.remove(line);
+        }
+    }
+
+    #[test]
+    fn a_picture_that_changes_is_painted_again() {
+        let mut document = RichComposeDocument::default();
+        document.load("", 0, 0);
+        let mut surface = CosmicComposeEditor::default();
+        let mut render = |document: &RichComposeDocument| {
+            let selection = ComposeSelection { start: 0, end: 0 };
+            surface.render(
+                document,
+                selection,
+                320.0,
+                200.0,
+                0.0,
+                1.0,
+                spelling_style(),
+                "",
+            )
+        };
+        document.insert_image(InlineImage::from_file_bytes(red_png(40, 30), "").unwrap());
+        let red = render(&document);
+        assert_eq!(repainted(&red, &render(&document)), 0);
+        // Another picture of the same size in its place.
+        let blue = image::RgbaImage::from_pixel(40, 30, image::Rgba([0, 0, 255, 255]));
+        let mut file = std::io::Cursor::new(Vec::new());
+        blue.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        document.load("", 0, 0);
+        document.insert_image(InlineImage::from_file_bytes(file.into_inner(), "").unwrap());
+        let blue = render(&document);
+        assert_eq!(red.content_height, blue.content_height);
+        assert!(picture(&red).as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+        assert!(
+            !picture(&blue)
+                .as_chunks::<4>()
+                .0
+                .contains(&[255, 0, 0, 255])
+        );
+        assert!(
+            picture(&blue)
+                .as_chunks::<4>()
+                .0
+                .contains(&[0, 0, 255, 255])
+        );
     }
 
     #[test]
@@ -2318,17 +2555,9 @@ mod tests {
             ));
             let highlighted = draw(&mut surface, &document, highlight);
             let expected = draw(&mut CosmicComposeEditor::default(), &document, highlight);
-            let pixels = |frame: &RenderedComposeEditor| {
-                frame.tiles[0]
-                    .image
-                    .to_rgba8_premultiplied()
-                    .unwrap()
-                    .as_bytes()
-                    .to_vec()
-            };
             assert_eq!(surface.layout_key, original_layout);
-            assert_ne!(pixels(&initial), pixels(&highlighted));
-            assert_eq!(pixels(&highlighted), pixels(&expected));
+            assert_ne!(picture(&initial), picture(&highlighted));
+            assert_eq!(picture(&highlighted), picture(&expected));
 
             let selected_text = ComposeEditorStyle {
                 selected_text: Color::from_rgb_u8(20, 220, 20),
@@ -2349,8 +2578,8 @@ mod tests {
                 selected_text,
             );
             assert_eq!(surface.layout_key, original_layout);
-            assert_ne!(pixels(&highlighted), pixels(&recolored));
-            assert_eq!(pixels(&recolored), pixels(&expected));
+            assert_ne!(picture(&highlighted), picture(&recolored));
+            assert_eq!(picture(&recolored), picture(&expected));
 
             document.update_selection(15, 15);
             let collapsed = draw(&mut surface, &document, selected_text);
@@ -2392,12 +2621,7 @@ mod tests {
                     style,
                     "",
                 );
-                rendered.tiles[0]
-                    .image
-                    .to_rgba8_premultiplied()
-                    .unwrap()
-                    .as_bytes()
-                    .to_vec()
+                picture(&rendered)
             };
             let mut plain = CosmicComposeEditor::default();
             let mut marked = CosmicComposeEditor::default();
@@ -3275,8 +3499,8 @@ mod tests {
         assert!(!is_whole_word(accented, &(0..3)));
     }
 
-    /// Lays `document` out `width` logical pixels wide at `scale` and returns the first tile's
-    /// pixels, one row after another, `width * scale` pixels to a row.
+    /// Lays `document` out `width` logical pixels wide at `scale` and returns the pixels, one
+    /// row after another, `width * scale` pixels to a row.
     fn painted(
         editor: &mut CosmicComposeEditor,
         document: &RichComposeDocument,
@@ -3294,14 +3518,7 @@ mod tests {
             style,
             "",
         );
-        rendered.tiles[0]
-            .image
-            .to_rgba8_premultiplied()
-            .unwrap()
-            .as_bytes()
-            .as_chunks::<4>()
-            .0
-            .to_vec()
+        picture(&rendered).as_chunks::<4>().0.to_vec()
     }
 
     /// Where each visual line's glyphs start and end.

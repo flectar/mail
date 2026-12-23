@@ -172,6 +172,8 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
             for tile in CalendarDescription.tiles : Image {
                 x: 0px; y: tile.y * 1px; width: scroll.visible-width; height: tile.height * 1px;
                 source: tile.image; image-fit: fill; accessible-role: none;
+                // Lets go of the last tile's pixels while out of view, too.
+                changed source => { }
             }
             input := TextInput {
                 x: CalendarDescription.caret-x * 1px - root.input-caret-x;

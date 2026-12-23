@@ -20,10 +20,25 @@ texture. Every icon on screen was rendered again in every frame that redrew it:
 about 6% of the UI thread while moving through messages with the arrow keys in
 the CPU renderer, which desktop builds start with.
 
+## Lines beside what is repainted
+
+When a part of the window changes, the renderer repaints the pixels it covers,
+whole ones at its edges too, but drew only the items within the part itself. A
+part mostly ends within a pixel at a display scale such as 125% or 150%, and at
+any scale where something is centered on half a pixel. A line in the rest of
+that pixel was painted over, so separators beside a list, a label or a text
+field lost pieces in CPU mode.
+
+## Shapes blended twice
+
+The parts to repaint may overlap. The renderer drew a `Path` into each of them,
+so its smooth edges were blended twice where two parts overlap. The outline of a
+tab and the caret of a tooltip came out darker there until the next repaint.
+
 ## Sources and adaptation
 
 `crates/i-slint-renderer-software` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus two patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below.
 
 `0001-scaled-picture-edges.patch` backports slint-ui/slint#14646 at
 `dc3c9f969ba3a2512da0a06ed43de0dc6cb507f1`, which upstream hasn't merged yet.
@@ -39,6 +54,13 @@ FemtoVG renderer keys its textures. They stay within the pixels of a
 larger than a quarter of that isn't kept, so one large picture can't push out
 the icons. A picture made at run time has no source to tell it apart by, so
 it's rendered each time as before.
+
+`0003-repaint-whole-pixels.patch` is ours. The renderer can already widen the
+part to repaint, for displays that take only aligned areas. It now does so as
+well when the part ends within a pixel.
+
+`0004-blend-shapes-once.patch` is ours. It draws a `Path` along the lines that
+the parts cover together, as the renderer does with everything else.
 
 Slint 1.19.0 also panicked on a rounded `Clip` far out of view or taller than
 32767 physical pixels, so Flectar Mail's CPU mode, the default, crashed on long
@@ -60,9 +82,8 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-When a Slint release draws the edges of scaled pictures and keeps SVG
-renderings between frames, remove the vendored crate, this directory,
-the three manifest patches, the root workspace exclusion, the `.gitignore` and
-`.gitattributes` entries, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+When a Slint release has all of these changes, remove the vendored crate, this
+directory, the three manifest patches, the root workspace exclusion, the
+`.gitignore` and `.gitattributes` entries, the verifier, its CI step, and its
+paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`, and keep the regression tests.
