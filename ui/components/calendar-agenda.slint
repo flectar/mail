@@ -311,9 +311,9 @@ export component CalendarAgenda inherits Rectangle {
                     padding-right: parent.inset;
                     spacing: 8px;
                     cross-axis-alignment: center;
-                    Rectangle { width: 6px; height: 6px; border-radius: self.height / 2; background: AppTheme.destructive; }
-                    Text { text: @tr("Now · {}", entry.time-label); color: AppTheme.destructive; font-size: TypeScale.caption; font-weight: 600; }
-                    Rectangle { height: 1px; background: AppTheme.destructive; horizontal-stretch: 1; }
+                    Rectangle { width: 6px; height: 6px; border-radius: self.height / 2; background: AppTheme.destructive-text; }
+                    Text { text: @tr("Now · {}", entry.time-label); color: AppTheme.destructive-text; font-size: TypeScale.caption; font-weight: 600; }
+                    Rectangle { height: 1px; background: AppTheme.destructive-text; horizontal-stretch: 1; }
                 }
                 if entry.kind == "end": Text { x: parent.inset; width: parent.width - 2 * parent.inset; height: parent.height; text: @tr("Nothing else is scheduled this month."); color: AppTheme.muted; font-size: TypeScale.secondary; vertical-alignment: center; }
             }

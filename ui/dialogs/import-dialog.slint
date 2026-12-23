@@ -210,14 +210,14 @@ component FindingLine inherits HorizontalLayout {
         width: 14px;
         height: 14px;
         source: root.finding.blocking ? Icons.alert : Icons.info;
-        colorize: root.finding.blocking ? AppTheme.destructive : AppTheme.secondary;
+        colorize: root.finding.blocking ? AppTheme.destructive-text : AppTheme.secondary;
         image-fit: contain;
         accessible-role: none;
     }
     Text {
         horizontal-stretch: 1;
         text: ImportText.finding(root.finding.code, root.finding.detail, root.finding.count);
-        color: root.finding.blocking ? AppTheme.destructive : AppTheme.secondary;
+        color: root.finding.blocking ? AppTheme.destructive-text : AppTheme.secondary;
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }
@@ -667,7 +667,7 @@ export component ImportDialog inherits Rectangle {
                                                 : account.sign-in == "google" ? @tr("Sign in with Google after import")
                                                 : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
                                                 : @tr("{} · enter your password after import", account.server);
-                                            color: account.status == "unsupported" ? AppTheme.destructive : AppTheme.secondary;
+                                            color: account.status == "unsupported" ? AppTheme.destructive-text : AppTheme.secondary;
                                             font-size: TypeScale.caption;
                                             wrap: word-wrap;
                                         }
@@ -768,7 +768,7 @@ export component ImportDialog inherits Rectangle {
                     }
                     if AccountImport.mail-results && AccountImport.mail-refused > 0 : Text {
                         text: @tr("The server refused one message: {1}" | "The server refused {0} messages: {1}" % AccountImport.mail-refused, Numbers.count(AccountImport.mail-refused), AccountImport.mail-refusal);
-                        color: AppTheme.destructive;
+                        color: AppTheme.destructive-text;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
@@ -785,13 +785,13 @@ export component ImportDialog inherits Rectangle {
                             spacing: 6px;
                             for failure in AccountImport.failures : Text {
                                 text: @tr("{} could not be imported: {}", failure.email, failure.error);
-                                color: AppTheme.destructive;
+                                color: AppTheme.destructive-text;
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
                             }
                             for failure in AccountImport.mail-failures : Text {
                                 text: @tr("Some mail in {} could not be read: {}", failure.email, failure.error);
-                                color: AppTheme.destructive;
+                                color: AppTheme.destructive-text;
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
                             }

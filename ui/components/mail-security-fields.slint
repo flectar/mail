@@ -163,7 +163,7 @@ export component MailSecurityFields inherits VerticalBox {
     }
     if root.incoming-security == "none" || (root.sends-mail && root.smtp-security == "none") : Text {
         text: @tr("Without encryption, anyone on the network can read your password and mail. Use this only with a server on a network you trust.");
-        color: AppTheme.destructive; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+        color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
     }
     if root.uses-tls : TrustedCertificateFields {
         certificate-pem <=> root.certificate-pem;

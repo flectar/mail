@@ -867,8 +867,8 @@ export component MailReadingPane inherits FocusScope {
                     ? @tr("Reminds you {} if nobody replies", ReminderUi.open-remind-time)
                     : @tr("Reminds you {}", ReminderUi.open-remind-time))
             : "";
-    private property <color> waiting-color: root.scheduled && SendLaterUi.open-send-error != "" ? AppTheme.destructive
-        : root.reminding && ReminderUi.open-due ? AppTheme.accent
+    private property <color> waiting-color: root.scheduled && SendLaterUi.open-send-error != "" ? AppTheme.destructive-text
+        : root.reminding && ReminderUi.open-due ? AppTheme.accent-text
         : root.secondary-text;
     private property <bool> waiting-line: root.compact && root.waiting-text != "";
     private property <length> waiting-line-height: root.waiting-line ? 30px : 0px;
@@ -2201,7 +2201,7 @@ export component MailReadingPane inherits FocusScope {
                                                         heading: root.heading;
                                                         body-text: root.heading;
                                                         secondary-text: root.secondary-text;
-                                                        error-color: #d04a43;
+                                                        error-color: AppTheme.destructive-text;
                                                         keyboard-entered => { heading-scroll.show(); }
                                                     }
                                                 }
@@ -2469,7 +2469,7 @@ export component MailReadingPane inherits FocusScope {
                                                     TranslationBar {
                                                         compact: root.compact;
                                                         text-color: root.secondary-text;
-                                                        error-color: #d04a43;
+                                                        error-color: AppTheme.destructive-text;
                                                     }
                                                 }
                                                 // A calendar the message carries (#228), above the
@@ -2871,7 +2871,7 @@ export component MailReadingPane inherits FocusScope {
                                                             : MessageSource.error != "" ? MessageSource.error
                                                             : MessageSource.partial ? @tr("Only the start. Save it to see all of it.")
                                                             : @tr("The message as it arrived");
-                                                        text-color: MessageSource.error != "" ? AppTheme.destructive : root.secondary-text;
+                                                        text-color: MessageSource.error != "" ? AppTheme.destructive-text : root.secondary-text;
                                                         buttons: [
                                                             { id: "copy", title: @tr("Copy"), disabled: MessageSource.loading || MessageSource.text == "" },
                                                             { id: "save", title: @tr("Save…"), disabled: MessageSource.loading || MessageSource.error != "" },

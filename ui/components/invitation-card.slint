@@ -174,7 +174,7 @@ export component InvitationCard inherits Rectangle {
                 alignment: start;
                 Text {
                     text: root.headline;
-                    color: Invitation.cancelled ? AppTheme.destructive : AppTheme.secondary;
+                    color: Invitation.cancelled ? AppTheme.destructive-text : AppTheme.secondary;
                     font-size: TypeScale.secondary;
                     font-weight: 600;
                     wrap: word-wrap;
@@ -242,7 +242,7 @@ export component InvitationCard inherits Rectangle {
         }
         if !Invitation.kept-out && Invitation.cancelled && Invitation.kind != "cancel" : CardNote {
             icon: Icons.info;
-            tint: AppTheme.destructive;
+            tint: AppTheme.destructive-text;
             text: @tr("This event has since been cancelled.");
         }
         if Invitation.answerable && !Invitation.invited : CardNote {

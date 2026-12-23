@@ -492,7 +492,7 @@ component SyncServiceCard inherits Rectangle {
                 label-width: parent.label-width;
                 value: root.plan;
                 label-color: root.secondary-text;
-                value-color: SyncUi.billing == "past-due" || SyncUi.billing == "trial-ended" || SyncUi.billing == "ended" || SyncUi.billing == "free-ended" ? AppTheme.destructive : root.body-text;
+                value-color: SyncUi.billing == "past-due" || SyncUi.billing == "trial-ended" || SyncUi.billing == "ended" || SyncUi.billing == "free-ended" ? AppTheme.destructive-text : root.body-text;
                 detail-color: root.faint-text;
             }
             Rectangle { height: 1px; background: root.card-border-color; }
@@ -3396,7 +3396,7 @@ export component SettingsDialog inherits Rectangle {
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
                                 faint-text: root.faint-text;
-                                error-color: #d04a43;
+                                error-color: AppTheme.destructive-text;
                                 open-ai => { root.settings_tab = "AI"; }
                             }
                         }
@@ -3426,7 +3426,7 @@ export component SettingsDialog inherits Rectangle {
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
                                 faint-text: root.faint-text;
-                                error-color: #d04a43;
+                                error-color: AppTheme.destructive-text;
                             }
                         }
                     }
@@ -3570,7 +3570,7 @@ export component SettingsDialog inherits Rectangle {
                                                         : rule.place == "some" ? @tr("{} · On some servers", self.accounts)
                                                         : rule.place == "app" ? @tr("{} · On this device", self.accounts)
                                                         : self.accounts;
-                                                    color: rule.problem ? AppTheme.destructive : root.faint-text;
+                                                    color: rule.problem ? AppTheme.destructive-text : root.faint-text;
                                                     font-size: TypeScale.caption;
                                                     wrap: rule.problem ? word-wrap : no-wrap;
                                                     overflow: elide;
@@ -4104,7 +4104,7 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                             }
                                             account-email := Text { height: max(16px, self.preferred-height); text: account.email; color: root.secondary-text; font-size: TypeScale.caption; overflow: elide; }
-                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                                            account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? AppTheme.destructive-text : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive-text : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                             // A shared mailbox names the account whose sign-in opens it.
                                             if account.opened_with != "" : Text { height: max(16px, self.preferred-height); text: @tr("Opened with {}", account.opened_with); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                             if account.checked_at != "" : Text { height: max(16px, self.preferred-height); text: AccountStatusText.last-checked(account.checked_day, account.checked_at); color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
@@ -4150,7 +4150,7 @@ export component SettingsDialog inherits Rectangle {
                                         text: account.sync_error == "" ? ""
                                             : account.status == "throttled" ? account.sync_error
                                             : @tr("Mail synchronization error: {}", account.sync_error);
-                                        text-color: account.status == "throttled" ? root.faint-text : AppTheme.destructive;
+                                        text-color: account.status == "throttled" ? root.faint-text : AppTheme.destructive-text;
                                         font-size: TypeScale.caption;
                                     }
                                     // The account's settings, below the header. Clipped only
@@ -4421,7 +4421,7 @@ export component SettingsDialog inherits Rectangle {
                                                 text: account.server_keeps_mail_days == 0
                                                     ? @tr("This server removes mail as soon as it's downloaded.")
                                                     : @tr("This server removes downloaded mail after one day." | "This server removes downloaded mail after {n} days." % account.server_keeps_mail_days);
-                                                color: AppTheme.destructive;
+                                                color: AppTheme.destructive-text;
                                                 font-size: TypeScale.caption;
                                                 wrap: word-wrap;
                                             }
@@ -4561,7 +4561,7 @@ export component SettingsDialog inherits Rectangle {
                                                         : contacts-row.outlook ? @tr("Outlook Contacts")
                                                         : account.carddav_google ? @tr("Google Contacts")
                                                         : account.carddav_url;
-                                                    color: contacts-row.needs-sign-in ? AppTheme.destructive : root.faint-text;
+                                                    color: contacts-row.needs-sign-in ? AppTheme.destructive-text : root.faint-text;
                                                     font-size: TypeScale.caption;
                                                     wrap: contacts-row.offers-provider ? TextWrap.word-wrap : TextWrap.no-wrap;
                                                     overflow: elide;
@@ -4628,7 +4628,7 @@ export component SettingsDialog inherits Rectangle {
                                                         ? @tr("Could not connect Outlook Contacts: {}", contacts-row.connect-error)
                                                         : @tr("Could not connect Google Contacts: {}", contacts-row.connect-error))
                                                         : @tr("Contacts sync error: {}", contacts-row.sync-error);
-                                                    text-color: AppTheme.destructive;
+                                                    text-color: AppTheme.destructive-text;
                                                     font-size: TypeScale.caption;
                                                 }
                                                 // Phones stack the buttons below the texts, as the
@@ -4812,7 +4812,7 @@ export component SettingsDialog inherits Rectangle {
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
                                 faint-text: root.faint-text;
-                                error-color: #d04a43;
+                                error-color: AppTheme.destructive-text;
                             }
                         }
                     }
@@ -5255,7 +5255,7 @@ export component SettingsDialog inherits Rectangle {
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
                                 faint-text: root.faint-text;
-                                warning-text: AppTheme.destructive;
+                                warning-text: AppTheme.destructive-text;
                             }
                         }
                     }
@@ -6153,7 +6153,7 @@ export component SettingsDialog inherits Rectangle {
                                 y: 8px;
                                 width: parent.width - 20px;
                                 text: root.sync_status;
-                                text-color: root.account_setup_in_progress ? root.body-text : AppTheme.destructive;
+                                text-color: root.account_setup_in_progress ? root.body-text : AppTheme.destructive-text;
                                 font-size: TypeScale.caption;
                             }
                         }

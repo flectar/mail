@@ -321,7 +321,7 @@ export component AccountMailSection inherits VerticalLayout {
                 for identity in AccountMailPreferences.sender-identity-rows : VerticalLayout {
                     spacing: 4px;
                     Text { min-height: self.preferred-height; vertical-stretch: 0; text: identity.name != "" ? identity.name + "  <" + identity.email + ">" : identity.email; color: root.title-color; font-weight: 600; overflow: elide; }
-                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-detail(identity); color: identity.delivery == "rejected" ? AppTheme.destructive : root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                    Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-detail(identity); color: identity.delivery == "rejected" ? AppTheme.destructive-text : root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     if root.identity-copies(identity) != "" : Text { min-height: self.preferred-height; vertical-stretch: 0; text: root.identity-copies(identity); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                     if !identity.wildcard : HorizontalLayout {
                         spacing: 8px;
