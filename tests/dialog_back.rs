@@ -219,11 +219,11 @@ fn back_waits_for_a_dialog_at_work() {
     draw();
     assert!(unsubscribe.get_stage().is_empty());
 
+    // Blocking has no dialog any more, so there is nothing to wait for.
     let block = app.global::<BlockSender>();
     block.set_stage("working".into());
     draw();
-    assert!(app.invoke_navigate_back());
-    draw();
+    assert!(!app.invoke_navigate_back());
     assert_eq!(block.get_stage(), "working");
     block.set_stage("".into());
     draw();

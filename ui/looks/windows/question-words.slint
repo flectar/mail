@@ -1,0 +1,42 @@
+import { AppTheme, DialogMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { QuestionHeading } from "question-heading.slint";
+
+// What a question says in the Windows look (docs/design-system.md, Looks): a
+// ContentDialog's title and its content under it, all in the text's own color.
+// The question (components/confirmation-dialog.slint) owns the card and the
+// answers.
+export component QuestionWords inherits Rectangle {
+    in property <string> title;
+    // Who or what it is about, in a line of its own.
+    in property <string> subject;
+    in property <string> description;
+    in property <string> detail;
+    // The detail says what went wrong.
+    in property <bool> detail-is-error;
+    in property <image> icon;
+    // The icon's color, by what the answer does.
+    in property <color> tone;
+    in property <color> title-color;
+    in property <color> body-color;
+    in property <color> muted-color;
+    // How wide the answers are in a row, which can be more than the words.
+    in property <length> answers-width;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+    // How wide the card wants to be, and from which width on its answers fit
+    // beside each other.
+    // As wide as the longest text or the answers in a row, between
+    // ContentDialogMinWidth and ContentDialogMaxWidth.
+    out property <length> card-width: clamp(max(words.preferred-width, root.answers-width) + 2 * DialogMetrics.side, 320px, 548px);
+
+    words := VerticalLayout {
+        QuestionHeading { title: root.title; title-color: root.title-color; }
+        VerticalLayout {
+            spacing: 8px;
+            if root.subject != "" : Text { text: root.subject; color: root.title-color; font-size: TypeScale.body; font-weight: 600; wrap: char-wrap; }
+            Text { text: root.description; color: root.title-color; font-size: TypeScale.body; wrap: word-wrap; }
+            if root.detail != "" : Text { text: root.detail; color: root.detail-is-error ? AppTheme.destructive-text : root.title-color; font-size: TypeScale.body; wrap: word-wrap; }
+        }
+    }
+}

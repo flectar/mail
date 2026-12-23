@@ -54,6 +54,7 @@ import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
 import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
 import { AddressBooksDialog, AddressBooksUi } from "../address-books.slint";
 import { CalendarColorDialog, CalendarsDialog, CalendarsUi } from "../calendars.slint";
+import { DeleteQuestion } from "delete-question.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint";
 import { SenderPicker } from "../components/search-picker.slint";
@@ -6610,7 +6611,16 @@ export component SettingsDialog inherits Rectangle {
                 muted-color: AppTheme.muted;
                 cancel => { AddressBooksUi.step = ""; }
                 submit(name) => { AddressBooksUi.submit-step(root.address-books-id, name); }
-                confirm-delete => { AddressBooksUi.submit-step(root.address-books-id, ""); }
+            }
+            if AddressBooksUi.step == "delete" : DeleteQuestion {
+                z: 1000;
+                open: true;
+                item-kind: "address-book";
+                name: AddressBooksUi.step-name;
+                shared: AddressBooksUi.step-shared;
+                error: AddressBooksUi.step-error;
+                cancelled => { AddressBooksUi.step = ""; }
+                confirmed => { AddressBooksUi.submit-step(root.address-books-id, ""); }
             }
         }
 
@@ -6650,7 +6660,16 @@ export component SettingsDialog inherits Rectangle {
                 muted-color: AppTheme.muted;
                 cancel => { CalendarsUi.step = ""; }
                 submit(name) => { CalendarsUi.submit-step(root.calendars-id, name); }
-                confirm-delete => { CalendarsUi.submit-step(root.calendars-id, ""); }
+            }
+            if CalendarsUi.step == "delete" : DeleteQuestion {
+                z: 1000;
+                open: true;
+                item-kind: "calendar";
+                name: CalendarsUi.step-name;
+                shared: CalendarsUi.step-shared;
+                error: CalendarsUi.step-error;
+                cancelled => { CalendarsUi.step = ""; }
+                confirmed => { CalendarsUi.submit-step(root.calendars-id, ""); }
             }
             if CalendarsUi.step == "color" : CalendarColorDialog {
                 name: CalendarsUi.step-name;
@@ -6700,7 +6719,6 @@ export component SettingsDialog inherits Rectangle {
             confirm-label: @tr("Delete everything");
             cancel-label: @tr("Keep my data");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6719,7 +6737,6 @@ export component SettingsDialog inherits Rectangle {
             confirm-label: @tr("Withdraw consent");
             cancel-label: @tr("Cancel");
             icon: Icons.shield;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6743,7 +6760,6 @@ export component SettingsDialog inherits Rectangle {
             confirm-label: @tr("Delete mail");
             cancel-label: @tr("Keep mail");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6771,7 +6787,6 @@ export component SettingsDialog inherits Rectangle {
             confirm-label: @tr("Remove account");
             cancel-label: @tr("Keep account");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6791,7 +6806,6 @@ export component SettingsDialog inherits Rectangle {
             confirm-label: @tr("Delete profile");
             cancel-label: @tr("Keep profile");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6811,7 +6825,6 @@ export component SettingsDialog inherits Rectangle {
             confirm-label: @tr("Remove calendar");
             cancel-label: @tr("Keep calendar");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6896,7 +6909,6 @@ export component SettingsDialog inherits Rectangle {
             confirm-label: @tr("Delete sync");
             cancel-label: @tr("Keep syncing");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6917,7 +6929,6 @@ export component SettingsDialog inherits Rectangle {
                 : @tr("It may still be signed in to {}. If it's lost or not yours, change those passwords, and remove Flectar Mail's access in each account's security settings.", SyncUi.synced-accounts);
             confirm-label: @tr("Remove");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6935,7 +6946,6 @@ export component SettingsDialog inherits Rectangle {
             description: @tr("Images in their mail are blocked again on every device you sync.");
             confirm-label: @tr("Remove all");
             icon: Icons.trash;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;
@@ -6953,7 +6963,6 @@ export component SettingsDialog inherits Rectangle {
             description: @tr("Every action goes back to its default keys.");
             confirm-label: @tr("Reset all");
             icon: Icons.undo;
-            surface: root.surface;
             dialog-border-color: root.border-subtle;
             title-color: root.title-color;
             body-color: root.body-text;

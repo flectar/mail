@@ -265,7 +265,10 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        let id = i64::from(app.global::<SavedSearchUi>().get_id());
+        let ui = app.global::<SavedSearchUi>();
+        // So that the same failure as before asks again too.
+        ui.set_error("".into());
+        let id = i64::from(ui.get_id());
         self.change(move |core| async move { core.delete_saved_search(id).await });
     }
 

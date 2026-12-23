@@ -112,6 +112,7 @@ import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
 export { ComposerUi } from "components/composer-ui.slint";
+import { DeleteQuestion } from "dialogs/delete-question.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { SavedSearchDialog } from "dialogs/saved-search-dialog.slint";
 import { SavedSearchUi } from "saved-searches.slint";
@@ -2211,7 +2212,13 @@ export component AppWindow inherits Window {
     private property <string> mark-all-read-name: "";
     private property <int> trash-delete-id: -1;
 
-    function confirm-trash-deletion(kind: string, id: int) {
+    public function ask-to-mark-all-read(scope: string, name: string) {
+        root.mark-all-read-scope = scope;
+        root.mark-all-read-name = name;
+        root.mark-all-read-open = true;
+    }
+
+    public function confirm-trash-deletion(kind: string, id: int) {
         root.trash-delete-kind = kind;
         root.trash-delete-id = id;
         root.trash-delete-open = true;
@@ -3539,7 +3546,7 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
-    if BlockSender.stage != "" : BlockSenderDialog {
+    if BlockSender.stage == "confirm" : BlockSenderDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3596,7 +3603,6 @@ export component AppWindow inherits Window {
         detail: @tr("This action cannot be undone.");
         confirm-label: root.trash-delete-kind == "empty" ? @tr("Empty Trash") : @tr("Delete permanently");
         icon: Icons.trash;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3626,7 +3632,6 @@ export component AppWindow inherits Window {
         detail: @tr("Undo brings the mail back, but the send stays cancelled." | "Undo brings the mail back, but the sends stay cancelled." % root.send-trash-count);
         confirm-label: @tr("Move to Trash");
         icon: Icons.trash;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3648,8 +3653,8 @@ export component AppWindow inherits Window {
         detail: @tr("This action cannot be undone.");
         confirm-label: @tr("Mark all as read");
         destructive: false;
+        safe-default: true;
         icon: Icons.mail-open;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3673,7 +3678,6 @@ export component AppWindow inherits Window {
         confirm-label: @tr("Run rule");
         destructive: false;
         icon: Icons.list-filter;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3722,6 +3726,7 @@ export component AppWindow inherits Window {
             : WholeListUi.action == "label" ? @tr("Add label")
             : @tr("Move");
         destructive: WholeListUi.action == "delete_permanently";
+        safe-default: !WholeListUi.undoable;
         icon: WholeListUi.action == "archive" ? Icons.archive
             : WholeListUi.action == "trash" || WholeListUi.action == "delete_permanently" ? Icons.trash
             : WholeListUi.action == "spam" ? Icons.alert
@@ -3731,7 +3736,6 @@ export component AppWindow inherits Window {
             : WholeListUi.action == "copy" ? Icons.copy
             : WholeListUi.action == "label" ? Icons.tag-filled
             : Icons.folder-move;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3762,7 +3766,6 @@ export component AppWindow inherits Window {
         icon: AutoReplies.question == "replace"
             ? Icons.pencil
             : Icons.list-filter;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3787,8 +3790,9 @@ export component AppWindow inherits Window {
         confirm-label: @tr("Send password");
         cancel-label: @tr("Don't send");
         destructive: false;
+        // It comes up by itself, while a Return may be meant for the form.
+        safe-default: true;
         icon: Icons.key;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3829,7 +3833,7 @@ export component AppWindow inherits Window {
         compact: root.compact-layout;
     }
 
-    if SavedSearchUi.stage != "" : SavedSearchDialog {
+    if SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete" : SavedSearchDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3837,7 +3841,44 @@ export component AppWindow inherits Window {
         z: 15000;
     }
 
-    if root.folder-dialog-open : FolderDialog {
+    if SavedSearchUi.stage == "delete" : DeleteQuestion {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
+        open: true;
+        item-kind: "saved-search";
+        name: SavedSearchUi.name;
+        error: SavedSearchUi.error;
+        cancelled => { SavedSearchUi.close(); }
+        confirmed => { SavedSearchUi.confirm-delete(); }
+    }
+
+    if root.folder-dialog-open && root.folder-dialog-mode == "delete" : DeleteQuestion {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
+        open: true;
+        item-kind: root.folder-dialog-item-kind;
+        name: root.folder-dialog-name;
+        parent-name: root.folder-dialog-parent-name;
+        has-descendants: root.folder-dialog-has-descendants;
+        device-only: root.folder-dialog-device-only;
+        cancelled => { root.folder-dialog-open = false; }
+        confirmed => {
+            root.folder-dialog-open = false;
+            if (root.folder-dialog-item-kind == "label") {
+                root.delete_mail_label(root.folder-dialog-folder-id);
+            } else {
+                root.delete-folder(root.folder-dialog-folder-id);
+            }
+        }
+    }
+
+    if root.folder-dialog-open && root.folder-dialog-mode != "delete" : FolderDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;

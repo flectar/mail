@@ -20,7 +20,7 @@ else has to know which look it is. This fails when
   gives one other properties,
 - a look that shows the system's symbols has no symbol for an icon, or none
   that the oldest systems the app runs on have,
-- a `slint!` test that draws the app's UI doesn't name the default look,
+- a `slint!` test that draws the app's UI names no look,
 - slint-project.json names another folder than the default look's.
 
 --fix writes each look's list of icons, the Rust that sets a look's icons to
@@ -65,7 +65,9 @@ SYMBOL = re.compile(r"([a-z0-9]+(?:\.[a-z0-9]+)*) ([0-9]{4})(?:\.([0-9]+))?")
 LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
 FAMILIES = {"outline": "", "filled": "-filled"}
 MACRO = re.compile(r"\bslint!\s*\{")
-LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/flectar"]'
+LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/{}"]'
+# A test that makes its window for several looks names each in a macro's call.
+LOOK_BY_MACRO = "#[library_path(look) = $folder]"
 
 ICON_FILE = re.compile(r'@image-url\("[^"]*icons/[a-z0-9-]+/(outline|filled)/([^/"]+)\.svg"\)')
 IMPORT = re.compile(r'^import\s*\{([^}]*)\}\s*from\s*"([^"]+)"\s*;[ \t]*\n', re.M)
@@ -299,10 +301,11 @@ def check_macros():
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 end += 1
             body = text[found.end():end]
-            if re.search(r'from\s*"\.\./(?:ui|docs)/', body) and LOOK_ATTRIBUTE not in body:
+            if re.search(r'from\s*"\.\./(?:ui|docs)/', body) and not any(
+                    LOOK_ATTRIBUTE.format(look) in body for look in ICON_SETS) and LOOK_BY_MACRO not in body:
                 line = text.count("\n", 0, found.start()) + 1
                 problems.append(f"{name(path)}:{line}: this `slint!` draws the app's UI without naming the "
-                                f"look. Add `{LOOK_ATTRIBUTE}` under its edition.")
+                                f"look. Add `{LOOK_ATTRIBUTE.format(DEFAULT.name)}` under its edition.")
     return problems
 
 

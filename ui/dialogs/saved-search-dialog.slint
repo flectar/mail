@@ -7,8 +7,8 @@ import { SavedSearchUi } from "../saved-searches.slint";
 import { DialogBack } from "../dialog-back.slint";
 import { Icons } from "../look.slint";
 
-// Saving a search to the sidebar, changing one, or taking one out. Taking one
-// out leaves its mail where it is, which the dialog says.
+// Saving a search to the sidebar, or changing one. DeleteQuestion
+// (delete-question.slint) asks before one is taken out.
 export component SavedSearchDialog inherits Rectangle {
     private property <string> stage: SavedSearchUi.stage;
     private property <string> heading: root.stage == "save" ? @tr("Save search")

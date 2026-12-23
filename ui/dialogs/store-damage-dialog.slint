@@ -125,7 +125,6 @@ export component StartOverQuestion inherits ConfirmationDialog {
     confirm-label: root.how == "quit" ? @tr("Quit and start over") : @tr("Start over");
     destructive: true;
     icon: Icons.alert;
-    surface: AppTheme.surface;
     dialog-border-color: AppTheme.border;
     title-color: AppTheme.title;
     body-color: AppTheme.body;
@@ -364,7 +363,6 @@ export component StoreDamageDialog inherits Rectangle {
             confirm-label: root.offers-repair ? @tr("Repair") : root.offers-start-over ? @tr("Start over") : root.copy-label;
             destructive: false;
             icon: Icons.alert;
-            surface: AppTheme.surface;
             dialog-border-color: AppTheme.border;
             title-color: AppTheme.title;
             body-color: AppTheme.body;
