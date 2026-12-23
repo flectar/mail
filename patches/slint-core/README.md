@@ -241,8 +241,10 @@ other fingers have no part in it, so it neither ends nor flings when one lands,
 and a swipe goes on as well. A pinch can't begin during a drag then. Flectar
 Mail has none. Slint waits for the release of a press that an open menu blocked.
 A cancelled one has none, so the next press ends the wait, and its tap isn't
-lost. The OHOS shell doesn't use Slint's touch input. It sends each finger as a
-press of its own, and those still click.
+lost. Fingers that pinch over a `TouchArea` left it hovered, as it ignores a
+pinch and never heard of its end. They don't hover over it now, while the mouse
+still does during a pinch on a trackpad. The OHOS shell doesn't use Slint's
+touch input. It sends each finger as a press of its own, and those still click.
 
 `0021-quick-drags-over-a-scroll-bar.patch` lets a quick drag that starts on a
 `TouchArea` without a `clicked` handler reach what is behind it. With the

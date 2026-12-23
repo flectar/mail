@@ -1375,6 +1375,11 @@ impl WindowInner {
         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
     }
 
+    /// Returns true while a finger is down.
+    pub(crate) fn has_active_touches(&self) -> bool {
+        self.touch_state.borrow().has_active_touches()
+    }
+
     /// The mouse pointer left the window. A finger on it goes on with what it does.
     pub(crate) fn process_mouse_left(&self) {
         if !self.touch_state.borrow().has_active_touches() {

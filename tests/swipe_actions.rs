@@ -1317,6 +1317,36 @@ fn a_finger_that_is_left_over_leaves_no_hover() {
     assert!(!ui.get_row_hovered());
 }
 
+/// The row between them would see no end of it.
+#[test]
+fn two_fingers_that_move_apart_leave_no_hover() {
+    let (screen, ui, _log) = scrolling();
+    screen.touch((200.0, 100.0), TouchPhase::Started);
+    screen.touch_by(1, (200.0, 130.0), TouchPhase::Started);
+    for y in [150.0, 170.0] {
+        screen.touch_by(1, (200.0, y), TouchPhase::Moved);
+        assert!(!ui.get_row_hovered());
+    }
+    screen.touch_by(1, (200.0, 170.0), TouchPhase::Ended);
+    screen.touch((200.0, 100.0), TouchPhase::Ended);
+    assert!(!ui.get_row_hovered());
+}
+
+/// The mouse still points at what it is over.
+#[test]
+fn a_pinch_on_a_trackpad_keeps_the_hover() {
+    let (screen, ui, _log) = scrolling();
+    screen.pointer(moved(0, (200.0, 100.0)));
+    for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+        screen.pointer(BackendMouseEvent::PinchGesture {
+            position: LogicalPoint::new(200.0, 100.0),
+            delta: 0.1,
+            phase,
+        });
+    }
+    assert!(ui.get_row_hovered());
+}
+
 /// The list is still moving, and the strip that would scroll sideways gives way
 /// to the row above it.
 #[test]

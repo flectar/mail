@@ -583,10 +583,23 @@ index 7648735d8..ab1395f1b 100644
          current_view_start: Coord, // cx or cy
          view_len: Coord,           // w or h
 diff --git a/crates/i-slint-core/items/input_items.rs b/crates/i-slint-core/items/input_items.rs
-index 7cb71ffc6..c9e9168be 100644
+index 7cb71ffc6..b97376377 100644
 --- a/crates/i-slint-core/items/input_items.rs
 +++ b/crates/i-slint-core/items/input_items.rs
-@@ -861,8 +861,8 @@ impl Item for SwipeGestureHandler {
+@@ -98,6 +98,12 @@ impl Item for TouchArea {
+             // Someone else has the grab, don't handle hover
+             return InputEventFilterResult::ForwardAndIgnore;
+         }
++        if matches!(event, MouseEvent::PinchGesture { .. } | MouseEvent::RotationGesture { .. })
++            && WindowInner::from_pub(window_adapter.window()).has_active_touches()
++        {
++            // Fingers don't hover, and as `input_event` ignores this, no `Exit` would end it
++            return InputEventFilterResult::ForwardAndIgnore;
++        }
+         if let Some(pos) = event.position() {
+             Self::FIELD_OFFSETS.mouse_x().apply_pin(self).set(pos.x_length());
+             Self::FIELD_OFFSETS.mouse_y().apply_pin(self).set(pos.y_length());
+@@ -861,8 +867,8 @@ impl Item for SwipeGestureHandler {
          }
  
          if self.is_from_another_pointer(event) {
@@ -598,7 +611,7 @@ index 7cb71ffc6..c9e9168be 100644
                  MouseEvent::Pressed { .. } => event.is_from_touch() || self.swiping(),
                  MouseEvent::Released { .. } => event.is_from_touch(),
 diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
-index d86861ee6..6c3f9a34b 100644
+index d86861ee6..f7c08f8cd 100644
 --- a/crates/i-slint-core/window.rs
 +++ b/crates/i-slint-core/window.rs
 @@ -1158,6 +1158,10 @@ impl WindowInner {
@@ -612,7 +625,19 @@ index d86861ee6..6c3f9a34b 100644
                  MouseEvent::Released { button, .. } if blocked_buttons & bit(button) != 0 => {
                      self.buttons_blocked_by_menu.set(blocked_buttons & !bit(button));
                      item_tree = None;
-@@ -1398,20 +1402,84 @@ impl WindowInner {
+@@ -1371,6 +1375,11 @@ impl WindowInner {
+         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
+     }
+ 
++    /// Returns true while a finger is down.
++    pub(crate) fn has_active_touches(&self) -> bool {
++        self.touch_state.borrow().has_active_touches()
++    }
++
+     /// The mouse pointer left the window. A finger on it goes on with what it does.
+     pub(crate) fn process_mouse_left(&self) {
+         if !self.touch_state.borrow().has_active_touches() {
+@@ -1398,20 +1407,84 @@ impl WindowInner {
          event_time: Option<crate::animations::Instant>,
          history: TouchHistory,
      ) -> Option<MouseDispatchResult> {
