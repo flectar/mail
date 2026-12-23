@@ -87,6 +87,10 @@ bind_java_type! {
             name = "hide_keyboard",
             sig = (),
         },
+        fn hide_cursor_handles {
+            name = "hide_cursor_handles",
+            sig = (),
+        },
         fn set_clipboard {
             name = "set_clipboard",
             sig = (text: JString),
@@ -462,6 +466,11 @@ impl JavaHelper {
                 if show { helper.show_keyboard(env) } else { helper.hide_keyboard(env) }
             },
         )
+    }
+
+    /// Hides the handles of the cursor and the selection, and leaves the keyboard as it is.
+    pub fn hide_cursor_handles(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.hide_cursor_handles(env))
     }
 
     pub fn set_imm_data(
