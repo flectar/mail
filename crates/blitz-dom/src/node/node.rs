@@ -39,7 +39,9 @@ use taffy::{Cache, prelude::Layout};
 use thin_vec::ThinVec;
 
 use super::stylo_data::{ComputedStyleRef, StyloData};
-use super::{Attribute, DocumentData, ElementData, LayoutData};
+use super::{
+    Attribute, DocumentData, ElementData, GeneratedText, LayoutData, TextBrush, TextLayout,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayOuter {
@@ -1617,33 +1619,17 @@ impl Node {
             let x = x - content_box_offset.x;
             let y = y - content_box_offset.y;
             let element_data = &self.element_data().unwrap();
-            if let Some(ild) = element_data.inline_layout_data.as_ref() {
-                let layout = &ild.layout;
-                let scale = layout.scale();
-                let y = y - ild.block_offset;
-
-                if let Some((cluster, _side)) =
-                    Cluster::from_point_exact(layout, x * scale, y * scale)
-                    // Parley clamps the block coordinate to the nearest
-                    // line, including in the space above and below a link.
-                    && (cluster.line().metrics().block_min_coord
-                        ..cluster.line().metrics().block_max_coord)
-                        .contains(&(y * scale))
-                {
-                    let node_id = cluster.style().brush.id;
-                    let text_pointer_events_none = self
-                        .with(node_id)
-                        .primary_styles()
-                        .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
-                    if !text_pointer_events_none {
-                        return Some(HitResult {
-                            node_id,
-                            x,
-                            y,
-                            is_text: true,
-                        });
-                    }
-                }
+            if let Some(ild) = element_data.inline_layout_data.as_ref()
+                && let Some((node_id, is_text)) =
+                    self.inline_content_at(ild, x, y - ild.block_offset)
+            {
+                return Some(HitResult {
+                    node_id,
+                    x,
+                    // Text is hit in its line boxes.
+                    y: if is_text { y - ild.block_offset } else { y },
+                    is_text,
+                });
             }
         }
 
@@ -1658,6 +1644,117 @@ impl Node {
         }
 
         None
+    }
+
+    /// What the line boxes of this inline root show at a point, in CSS pixels
+    /// from the first one's corner: the node of the text there (and `true`),
+    /// or the inline element with its padding or border there, as in a button.
+    ///
+    /// Each line is painted over the ones above, where a small line height or
+    /// padding makes them overlap. Around text that is lower than its line the
+    /// rest of the line belongs to it, so there are no gaps in a long link.
+    fn inline_content_at(&self, inline: &TextLayout, x: f32, y: f32) -> Option<(NodeId, bool)> {
+        use parley::{GlyphRun, PositionedLayoutItem};
+        use style::computed_values::pointer_events::T as PointerEvents;
+
+        let layout = &inline.layout;
+        let scale = layout.scale();
+        let (x, y) = (x * scale, y * scale);
+        let edges = inline.block_edges * scale;
+        // The content area of a run, as `blitz-paint` paints a background.
+        let content_area = |run: &GlyphRun<'_, TextBrush>| {
+            let font = run.run().font_metrics();
+            (
+                run.baseline() - font.ascent.round(),
+                run.baseline() + font.descent.round(),
+            )
+        };
+        let hittable = |node: &Node| {
+            node.primary_styles()
+                .is_none_or(|style| style.clone_pointer_events() != PointerEvents::None)
+        };
+        let mut beside_text = None;
+        for line in (0..layout.len()).rev().filter_map(|i| layout.get(i)) {
+            let metrics = line.metrics();
+            let in_line = (metrics.block_min_coord..metrics.block_max_coord).contains(&y);
+            let top = metrics.content_block_min_coord - edges;
+            let bottom = metrics.content_block_max_coord + edges;
+            if !in_line && !(top..bottom).contains(&y) {
+                continue;
+            }
+            let runs = || {
+                line.items().filter_map(|item| match item {
+                    PositionedLayoutItem::GlyphRun(run) => Some(run),
+                    PositionedLayoutItem::InlineBox(_) => None,
+                })
+            };
+            let Some(run) =
+                runs().find(|run| (run.offset()..run.offset() + run.advance()).contains(&x))
+            else {
+                continue;
+            };
+            let brush = run.style().brush;
+            let is_text = brush.generated == GeneratedText::None;
+            let (top, bottom) = content_area(&run);
+            if is_text && (top..bottom).contains(&y) && hittable(self.with(brush.id)) {
+                return Some((brush.id, true));
+            }
+            // The boxes of the inline elements around it, the innermost first.
+            let mut element = Some(brush.id);
+            while let Some(node) = element.map(|id| self.with(id)).filter(|n| n.id != self.id) {
+                element = node.parent;
+                let Some(style) = node.primary_styles() else {
+                    continue;
+                };
+                let display = style.clone_display();
+                if display.is_contents() {
+                    continue;
+                }
+                if !display.is_inline_flow() {
+                    break;
+                }
+                let (above, below) = crate::layout::construct::inline_block_edges(&style);
+                let (top, bottom) = runs()
+                    .find(|run| run.style().brush.id == node.id)
+                    .map_or((top, bottom), |own| content_area(&own));
+                if (top - above * scale..bottom + below * scale).contains(&y) && hittable(node) {
+                    return Some((node.id, false));
+                }
+            }
+            if in_line && beside_text.is_none() && hittable(self.with(brush.id)) {
+                beside_text = Some((brush.id, is_text));
+            }
+        }
+        beside_text
+    }
+
+    /// The top and bottom of what the line boxes of this inline root paint, in
+    /// device pixels from the top of its border box. Text with a small line
+    /// height and the padding of inline elements can go past the box itself.
+    pub(crate) fn inline_content_extent(&self) -> Option<(f64, f64)> {
+        if !self.flags.is_inline_root() || self.clips_content() {
+            return None;
+        }
+        let inline = self.element_data()?.inline_layout_data.as_ref()?;
+        let (top, bottom) = inline
+            .layout
+            .lines()
+            .map(|line| {
+                let metrics = line.metrics();
+                (
+                    metrics.content_block_min_coord,
+                    metrics.content_block_max_coord,
+                )
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        let layout = self.final_layout();
+        let scale = inline.layout.scale();
+        let origin = (layout.border.top + layout.padding.top + inline.block_offset) * scale;
+        let edges = inline.block_edges * scale;
+        Some((
+            f64::from(origin + top - edges),
+            f64::from(origin + bottom + edges),
+        ))
     }
 
     /// Find the inline root ancestor of this node (or self if this is an inline root).

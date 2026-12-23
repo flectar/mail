@@ -1228,6 +1228,74 @@ fn list_numbers_go_the_way_of_their_item() {
 }
 
 #[test]
+fn inline_buttons_answer_wherever_they_are_painted() {
+    // Rows in Chromium. Padding is painted beside a line without making it
+    // taller, and a small line height leaves the text itself outside of it.
+    let button = "<a id=a href='https://example.org' \
+                  style='padding:12px 24px;background:#06c;color:#06c'>View</a>";
+    let blue = [0, 0x66, 0xcc, 0xff];
+    let hits = |doc: &HtmlDocument, x: f32, y: usize, id| {
+        doc.hit(x, y as f32 + 0.5)
+            .is_some_and(|hit| doc.node_chain(hit.node_id).contains(&id))
+    };
+    for html in [
+        format!("<table style='border-spacing:0'><tr><td style='padding:20px'>{button}</table>"),
+        format!("<p style='margin:20px'>{button}</p>"),
+        format!("<div>Dear Sam,<br><br>{button}</div>"),
+        format!("<div style='margin:20px;line-height:0'>{button}</div>"),
+        format!("<div style='margin:20px;line-height:0'>{button}</div>").replace("12px 24px", "0"),
+        format!("<div style='margin:20px;font-size:32px;line-height:10px'>{button}</div>"),
+        format!(
+            "<div style='margin:20px'><b style='padding:30px;background:#06c'>{button}</b></div>"
+        )
+        .replace("<a id=a", "<a")
+        .replace("<b", "<b id=a"),
+    ] {
+        let mut doc = document(&html);
+        let id = node(&doc, "#a").id;
+        let (first, last) = rows_with(&paint(&mut doc), blue).unwrap();
+        assert!(last - first > 10, "{html}: {first}..={last}");
+        let rows: Vec<usize> = (0..300).filter(|&y| hits(&doc, 30.0, y, id)).collect();
+        assert_eq!(rows, (first..=last).collect::<Vec<_>>(), "{html}");
+    }
+}
+
+#[test]
+fn a_line_is_clicked_over_the_button_above_it() {
+    let doc = document(
+        "<div style='font:16px/20px sans-serif'>\
+         <a id=a href='https://example.org' style='padding:12px 80px 12px 0;background:#06c'>View</a><br>\
+         <b id=b>Next line</b><br><i id=i style='pointer-events:none;padding:30px'>Last</i></div>",
+    );
+    let hit = |x: f32, y: f32| {
+        let chain = doc.node_chain(doc.hit(x, y).unwrap().node_id);
+        ["#a", "#b", "#i"]
+            .into_iter()
+            .find(|id| chain.contains(&node(&doc, id).id))
+    };
+    assert_eq!(hit(5.0, 10.0), Some("#a"));
+    assert_eq!(hit(5.0, 30.0), Some("#b"));
+    // Beside that text the padding shows, and under it nothing.
+    assert_eq!(hit(100.0, 28.0), Some("#a"));
+    assert_eq!(hit(5.0, 50.0), None);
+    // A long link has no gaps between its lines.
+    let doc = document(
+        "<div style='width:80px;font:16px/40px sans-serif'><a id=a href='https://example.org'>\
+         View your order</a></div>",
+    );
+    let id = node(&doc, "#a").id;
+    let lines = text::inline(&doc, node(&doc, "div").id)
+        .unwrap()
+        .layout
+        .len();
+    assert!(lines > 1);
+    for y in 0..lines * 40 {
+        let hit = doc.hit(5.0, y as f32 + 0.5).unwrap();
+        assert!(doc.node_chain(hit.node_id).contains(&id), "row {y}");
+    }
+}
+
+#[test]
 fn arrows_cross_isolates_and_rtl_paragraph_edges_without_extra_stops() {
     let doc = document("<p id=r dir=rtl>אב<bdi dir=ltr>XY</bdi>גד</p><p id=l>Next</p>");
     let r = node(&doc, "#r").id;

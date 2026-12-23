@@ -83,6 +83,9 @@ pub struct TextLayout {
     /// nothing in them, so its lines are zero-height line boxes (CSS 2.1
     /// section 9.4.2).
     pub only_collapsible_space: bool,
+    /// The most padding and border an inline element has above or below its
+    /// text, in CSS px. They are painted, but take no room in its lines.
+    pub block_edges: f32,
     /// The byte ranges of `text` where a preserved tab is laid out as the
     /// spaces up to its tab stop, which copied text gives back as the tab.
     pub tabs: Vec<std::ops::Range<usize>>,

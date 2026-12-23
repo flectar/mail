@@ -1625,6 +1625,7 @@ pub(crate) fn build_inline_layout_into(
     text_layout.generated = std::mem::take(&mut edges.generated);
     text_layout.only_collapsible_space = !edges.content_started && !edges.used;
     text_layout.tabs = std::mem::take(&mut edges.tabs);
+    text_layout.block_edges = edges.block_edges;
     return;
 
     fn build_inline_layout_recursive(
@@ -1813,6 +1814,8 @@ pub(crate) fn build_inline_layout_into(
                                 .primary_styles()
                                 .map(|s| {
                                     edges.breaks_anywhere |= breaks_anywhere(&s);
+                                    let (above, below) = inline_block_edges(&s);
+                                    edges.block_edges = edges.block_edges.max(above).max(below);
                                     inline_edge_widths(&s)
                                 })
                                 .unwrap_or_default();
@@ -2148,6 +2151,34 @@ fn inline_edge_widths(style: &style::properties::ComputedValues) -> (f32, f32) {
     }
 }
 
+/// The padding and border of an inline element above and below its text, in
+/// CSS px, with percentages as zero, as `inline_edge_widths` has them.
+pub(crate) fn inline_block_edges(style: &style::properties::ComputedValues) -> (f32, f32) {
+    use style::values::computed::{BorderStyle, LengthPercentage};
+    let edge = |padding: &LengthPercentage, border: BorderStyle, width: app_units::Au| {
+        let padding = padding.to_length().map_or(0.0, |l| l.px());
+        let border = if border.none_or_hidden() {
+            0.0
+        } else {
+            width.to_f32_px()
+        };
+        padding + border
+    };
+    let (padding, border) = (style.get_padding(), style.get_border());
+    (
+        edge(
+            &padding.padding_top.0,
+            border.border_top_style,
+            border.border_top_width.0,
+        ),
+        edge(
+            &padding.padding_bottom.0,
+            border.border_bottom_style,
+            border.border_bottom_width.0,
+        ),
+    )
+}
+
 /// The columns between tab stops: `tab-size`, taking a length as the
 /// default 8.
 fn tab_columns(style: &style::properties::ComputedValues) -> usize {
@@ -2256,6 +2287,8 @@ struct InlineEdges {
     breaks_anywhere: bool,
     /// Where preserved tabs were laid out as spaces.
     tabs: Vec<std::ops::Range<usize>>,
+    /// See [`TextLayout::block_edges`].
+    block_edges: f32,
     scopes: BidiScopes,
 }
 
