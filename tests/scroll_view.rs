@@ -98,7 +98,8 @@ mod apple {
 }
 
 /// A list with its bar over it, as where it reaches under a page's own bars
-/// (`ListScrollbar`), in each look. A row counts the swipes across it.
+/// (`ListScrollbar`), in each look. A row counts the swipes across it, and what
+/// is around both holds presses back, as what pulls such a list down does.
 macro_rules! overlaid {
     // A `literal` would reach Slint's macro as a group, which it can't read.
     ($look:ident, $folder:tt) => {
@@ -117,26 +118,30 @@ macro_rules! overlaid {
                     height: 400px;
                     init => { MotionSettings.enabled = false; }
 
-                    // Neither has an id, as `:=` doesn't get through a macro.
-                    ListView {
-                        vertical-scrollbar-policy: always-off;
-                        content-y <=> root.place;
+                    // None has an id, as `:=` doesn't get through a macro.
+                    SwipeGestureHandler {
+                        handle-swipe-right: true;
 
-                        for index in 50 : Rectangle {
-                            height: 40px;
+                        ListView {
+                            vertical-scrollbar-policy: always-off;
+                            content-y <=> root.place;
 
-                            SwipeGestureHandler {
-                                handle-swipe-left: true;
-                                swiped => { root.swipes += 1; }
+                            for index in 50 : Rectangle {
+                                height: 40px;
+
+                                SwipeGestureHandler {
+                                    handle-swipe-left: true;
+                                    swiped => { root.swipes += 1; }
+                                }
                             }
                         }
-                    }
-                    ListScrollbar {
-                        x: root.width - self.width;
-                        height: root.height;
-                        list-content-height: 2000px;
-                        list-visible-height: root.height;
-                        content-y <=> root.place;
+                        ListScrollbar {
+                            x: root.width - self.width;
+                            height: root.height;
+                            list-content-height: 2000px;
+                            list-visible-height: root.height;
+                            content-y <=> root.place;
+                        }
                     }
                 }
             }
@@ -474,12 +479,15 @@ macro_rules! a_finger_on_the_bar_over_a_list {
             );
             screen.finger(BAR, 200.0, TouchPhase::Cancelled);
             assert_eq!(ui.get_swipes(), 1);
-            screen.advance(1000);
 
-            // The thumb is a fifth of the bar and still near its start.
+            // A mouse can have the bar half a second later. The thumb is a
+            // fifth of it and still near its start, and the press is held
+            // back for a moment too.
+            screen.advance(500);
             screen.wheel(100.0, 100.0, 60.0);
             let place = ui.get_place();
             screen.press(BAR, 100.0);
+            screen.advance(100);
             screen.mouse(BAR, 200.0);
             screen.release(BAR, 200.0);
             assert!(
@@ -497,6 +505,53 @@ a_finger_on_the_bar_over_a_list!(
     a_finger_on_the_bar_over_a_list_on_windows: overlaid_windows,
     a_finger_on_the_bar_over_a_list_on_android: overlaid_material
 );
+
+/// Material's bars show while the content moves and a moment longer. A finger
+/// can take the thumb until they have gone.
+#[test]
+fn a_finger_takes_the_thumb_on_android() {
+    let screen = Screen::new();
+    let ui = overlaid_material::Overlaid::new().unwrap();
+    screen.show(&ui);
+    let drag = || {
+        let place = ui.get_place();
+        screen.finger(BAR, 120.0, TouchPhase::Started);
+        for y in [100.0, 90.0, 80.0] {
+            screen.finger(BAR, y, TouchPhase::Moved);
+        }
+        screen.finger(BAR, 80.0, TouchPhase::Ended);
+        ui.get_place() - place
+    };
+    screen.wheel(100.0, 100.0, 300.0);
+    // The track ends 2 px inside the view, and the thumb is a fifth of it.
+    let track = 400.0 - 2.0 * 2.0;
+    near(
+        drag(),
+        40.0 * MAXIMUM / (track * 0.8),
+        "the thumb stays under the finger",
+    );
+    screen.advance(500);
+    let moved = drag();
+    assert!(moved < -20.0, "the list goes with the finger, by {moved}");
+}
+
+/// Nor does one bring out a bar that isn't there, by its first small moves.
+#[test]
+fn a_finger_leaves_a_hidden_bar_alone_on_android() {
+    let screen = Screen::new();
+    let ui = overlaid_material::Overlaid::new().unwrap();
+    screen.show(&ui);
+    screen.finger(BAR, 70.0, TouchPhase::Started);
+    for y in [66.0, 50.0, 30.0, 10.0] {
+        screen.finger(BAR, y, TouchPhase::Moved);
+    }
+    assert!(
+        ui.get_place() < -20.0,
+        "the list goes with the finger, to {}",
+        ui.get_place()
+    );
+    screen.finger(BAR, 10.0, TouchPhase::Ended);
+}
 
 #[test]
 fn a_list_makes_only_the_rows_that_show() {

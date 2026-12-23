@@ -1961,7 +1961,8 @@ fn send_delayed_event_on(
 
 /// Give a held press to the item further in that takes the drag the pointer makes, if there is one
 /// and the item that holds the press doesn't take it. A quick drag is over before the delay is.
-/// No other item is pressed early, and the one that held the press can still claim a later move.
+/// No other item is pressed early, apart from an area in front of that one with no use for a
+/// click. The item that held the press can still claim a later move.
 pub(crate) fn resolve_delayed_event_on_move(
     window_adapter: &Rc<dyn WindowAdapter>,
     mut mouse_input_state: MouseInputState,
@@ -1996,20 +1997,22 @@ pub(crate) fn resolve_delayed_event_on_move(
         return mouse_input_state;
     };
 
-    let mut taker = match holder.borrow().as_ref().input_event_filter_before_children(
+    let mut taker = DragTaker::default();
+    match holder.borrow().as_ref().input_event_filter_before_children(
         &event,
         window_adapter,
         &holder,
         &mut mouse_input_state.cursor,
     ) {
         InputEventFilterResult::Intercept => return mouse_input_state,
-        InputEventFilterResult::InterceptUnlessChildDoes => Some(holder.clone()),
-        _ => None,
-    };
+        InputEventFilterResult::InterceptUnlessChildDoes => taker.item = Some(holder.clone()),
+        _ => {}
+    }
     visit_children_front_to_back(&holder, &mut |child| {
         find_drag_taker(child, press, from, to, window_adapter, &mut taker)
     });
-    let Some(taker) = taker.filter(|taker| *taker != holder) else {
+    let behind_area = taker.behind_area;
+    let Some(taker) = taker.item.filter(|taker| *taker != holder) else {
         return mouse_input_state;
     };
 
@@ -2018,6 +2021,11 @@ pub(crate) fn resolve_delayed_event_on_move(
         && let MouseEvent::Pressed { event_time, .. } = event_for_children
     {
         event_time.get_or_insert(*time);
+    }
+    if behind_area {
+        // Unless the area keeps the press, an item behind it holds it back next
+        let state = send_delayed_event_on(window_adapter, mouse_input_state, None);
+        return resolve_delayed_event_on_move(window_adapter, state, current_event);
     }
     // Items on the way there hold the press back as well
     while matches!(mouse_input_state.delayed, Some(DelayedPress { _timer: Some(_), .. })) {
@@ -2031,6 +2039,14 @@ pub(crate) fn resolve_delayed_event_on_move(
     mouse_input_state
 }
 
+/// What [`find_drag_taker`] has found so far.
+#[derive(Default)]
+struct DragTaker {
+    item: Option<ItemRc>,
+    /// An area in front of the item gets the press first, and it may leave it to what is behind.
+    behind_area: bool,
+}
+
 /// Find the item that would take a drag between two points if all items at the first one
 /// had the `press`, by the rules of [`handle_mouse_grab`]. This leaves the items as they are.
 fn find_drag_taker(
@@ -2039,7 +2055,7 @@ fn find_drag_taker(
     mut from: LogicalPoint,
     mut to: LogicalPoint,
     window_adapter: &Rc<dyn WindowAdapter>,
-    taker: &mut Option<ItemRc>,
+    taker: &mut DragTaker,
 ) -> VisitChildrenResult {
     let geometry = item_rc.geometry();
     let contains = geometry.contains(from);
@@ -2066,24 +2082,28 @@ fn find_drag_taker(
     };
     match claim {
         InputEventFilterResult::Intercept => {
-            *taker = Some(item_rc.clone());
+            taker.item = Some(item_rc.clone());
             return VisitChildrenResult::abort(item_rc.index(), 0);
         }
-        InputEventFilterResult::InterceptUnlessChildDoes if taker.is_none() => {
-            *taker = Some(item_rc.clone());
+        InputEventFilterResult::InterceptUnlessChildDoes if taker.item.is_none() => {
+            taker.item = Some(item_rc.clone());
         }
         _ => {}
     }
     let result = visit_children_front_to_back(&item_rc, &mut |child| {
         find_drag_taker(child, press, from, to, window_adapter, taker)
     });
-    // What is behind an area that takes the press doesn't get it
-    let takes_press = contains
-        && item_rc
-            .downcast::<crate::items::TouchArea>()
-            .is_some_and(|area| area.as_pin_ref().enabled());
-    if takes_press && !result.has_aborted() {
-        return VisitChildrenResult::abort(item_rc.index(), 0);
+    if contains
+        && !result.has_aborted()
+        && let Some(area) = item_rc.downcast::<crate::items::TouchArea>()
+        && area.as_pin_ref().enabled()
+    {
+        // What is behind an area that takes the press doesn't get it. One without use for a click
+        // may not want it, as a scroll bar leaves fingers to its content.
+        if taker.item.is_some() || area.clicked.has_handler() {
+            return VisitChildrenResult::abort(item_rc.index(), 0);
+        }
+        taker.behind_area = true;
     }
     result
 }

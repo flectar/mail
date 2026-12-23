@@ -225,6 +225,14 @@ it was typed over when the focus goes to another item. The winit backend's
 with which a `TextInput` asks. `src/input_method.rs` calls it once a finger
 lifts from a text that the app draws.
 
+`0021-quick-drags-over-a-scroll-bar.patch` lets a quick drag that starts on a
+`TouchArea` without a `clicked` handler reach what is behind it. With the
+fifteenth patch alone any area ends the search for what takes the drag, so while
+a list could be pulled down, a flick or a swipe that began on its scroll bar did
+nothing. The area gets the press first and usually keeps it. One that is no
+longer enabled by the end of its `pointer-event` leaves it to what is behind, as
+our scroll bars do with a finger.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -246,9 +254,9 @@ scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
 application draws at the size it takes, lets the application choose its own
 motion preference, stops blinking the text cursor after a while, doesn't repaint
-an input of which nothing shows, gives a list's rows the swipes across them,
-keeps a touch when the mouse pointer leaves and lets the application ask for the
-keyboard, remove the vendored crate, this directory, the three manifest patches, the root workspace exclusion, the
+an input of which nothing shows, gives a list's rows the swipes across them and
+a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
+leaves and lets the application ask for the keyboard, remove the vendored crate, this directory, the three manifest patches, the root workspace exclusion, the
 `.gitattributes` entry, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

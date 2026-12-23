@@ -125,6 +125,7 @@ slint::slint! {
                 y: 350px;
                 width: 50px;
                 height: 50px;
+                clicked => { root.pressed("click"); }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down { root.pressed("button"); }
                 }
