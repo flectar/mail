@@ -120,7 +120,6 @@ pub struct PlacedFolder {
 pub struct Removed {
     pub thread_ids: Vec<i64>,
     pub paths: Vec<String>,
-    pub message_ids: Vec<i64>,
 }
 
 impl Removed {
@@ -137,7 +136,6 @@ impl Removed {
             self.thread(Some(thread_id));
         }
         self.paths.extend(other.paths);
-        self.message_ids.extend(other.message_ids);
     }
 }
 
@@ -382,7 +380,6 @@ fn remove_folder(conn: &Connection, folder_id: i64) -> Result<Removed> {
         removed.thread(thread_id);
         removed.paths.extend(path);
         super::messages::delete(conn, id)?;
-        removed.message_ids.push(id);
     }
     conn.execute(
         "DELETE FROM sync_failures WHERE folder_id = ?1",
@@ -506,7 +503,6 @@ pub fn finish_listing(conn: &Connection, folder_id: i64) -> Result<Removed> {
         removed.thread(thread_id);
         removed.paths.extend(path);
         super::messages::delete(conn, id)?;
-        removed.message_ids.push(id);
     }
     conn.execute(
         "UPDATE messages SET ews_unlisted = 0 WHERE folder_id = ?1 AND ews_unlisted = 1",
@@ -639,7 +635,6 @@ pub fn remove_message(conn: &Connection, message: &KeptMessage) -> Result<Remove
     removed.thread(message.thread_id);
     removed.paths.extend(message.raw_path.clone());
     super::messages::delete(conn, message.id)?;
-    removed.message_ids.push(message.id);
     Ok(removed)
 }
 
@@ -873,7 +868,6 @@ pub fn forget(conn: &Connection, id: i64) -> Result<Removed> {
     removed.thread(thread_id);
     removed.paths.extend(raw_path);
     super::messages::delete(conn, id)?;
-    removed.message_ids.push(id);
     Ok(removed)
 }
 

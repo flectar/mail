@@ -523,17 +523,6 @@ pub struct SyncCtx {
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
 }
 
-impl SyncCtx {
-    pub(crate) async fn detach_calendar_message_links(&self, message_ids: Vec<i64>) -> Result<()> {
-        if message_ids.is_empty() {
-            return Ok(());
-        }
-        self.calendar_db
-            .write(move |conn| repo::calendar::detach_message_links(conn, &message_ids))
-            .await
-    }
-}
-
 #[cfg(test)]
 impl SyncCtx {
     /// A context over the stores a test made, with no OAuth sign-in waiting
@@ -4288,7 +4277,7 @@ async fn reconcile_mailbox(
     let cursor = folder.backfill_cursor.unwrap_or(i64::MAX);
     let last_seen = folder.last_seen_uid;
 
-    let (changed, deleted_ids, missing) = ctx
+    let (changed, missing) = ctx
         .db
         .write(move |conn| {
             let remote: std::collections::HashSet<i64> =
@@ -4313,7 +4302,6 @@ async fn reconcile_mailbox(
                 .collect();
             let tx = conn.transaction()?;
             let mut changed_threads: Vec<i64> = Vec::new();
-            let mut deleted_ids: Vec<i64> = Vec::new();
             for (id, uid) in local {
                 if uid >= cursor
                     && !remote.contains(&uid)
@@ -4325,7 +4313,6 @@ async fn reconcile_mailbox(
                         continue;
                     }
                     repo::messages::delete(&tx, id)?;
-                    deleted_ids.push(id);
                     if let Some(tid) = row.thread_id {
                         repo::threads::recompute(&tx, tid)?;
                         if !changed_threads.contains(&tid) {
@@ -4335,10 +4322,9 @@ async fn reconcile_mailbox(
                 }
             }
             tx.commit()?;
-            Ok((changed_threads, deleted_ids, missing))
+            Ok((changed_threads, missing))
         })
         .await?;
-    ctx.detach_calendar_message_links(deleted_ids).await?;
 
     if !changed.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated {
