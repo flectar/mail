@@ -7,7 +7,7 @@
 //! all to archive, and so on. What can't go that way, such as a message whose
 //! UID isn't known here yet, goes by itself.
 
-use super::batch::{actions_of, claim, release};
+use super::batch::{self, actions_of, release};
 use super::*;
 use crate::db::repo::actions::{PendingAction, marks_mail};
 use crate::db::repo::folders::Folder;
@@ -60,32 +60,14 @@ pub(super) async fn execute(
     config: &AccountConfig,
     session: &mut Session,
 ) -> Result<ActionSliceResult> {
-    let account_id = config.id;
-    let mut turn = Turn {
-        ctx,
-        config,
+    let mut on_imap = OnImap {
+        turn: batch::Turn::begin(ctx, config),
         session,
         server: None,
         away: false,
-        ends: Instant::now() + MAX_SLICE_DURATION,
-        processed: 0,
     };
-    turn.run().await?;
-    let processed = turn.processed;
-    let due_remaining = ctx
-        .db
-        .read(move |conn| repo::actions::has_due_except_send(conn, account_id, now_ms()))
-        .await?;
-    Ok(ActionSliceResult {
-        processed,
-        due_remaining,
-    })
-}
-
-/// Whether a message leaves its folder on the server with an action of this
-/// kind.
-fn takes_away(kind: &str) -> bool {
-    is_move_kind(kind) || matches!(kind, "delete_permanently" | "remove_transferred")
+    on_imap.run().await?;
+    on_imap.turn.end().await
 }
 
 /// The flag or keyword that `action` changes, and whether it sets it.
@@ -225,74 +207,40 @@ fn on_server(
     Ok(place.and_then(|(folder_id, uid)| Some((folder_id?, valid_uid(uid)?))))
 }
 
-/// The account's turn to change mail on its server, before sync goes on.
-struct Turn<'a> {
-    ctx: &'a SyncCtx,
-    config: &'a AccountConfig,
+struct OnImap<'a> {
+    turn: batch::Turn<'a>,
     session: &'a mut Session,
     /// What the server offers, once asked.
     server: Option<imap::ServerCapabilities>,
     /// The folder that is changed isn't open since a look into another.
     away: bool,
-    ends: Instant,
-    processed: usize,
 }
 
-impl Turn<'_> {
-    fn is_over(&self) -> bool {
-        Instant::now() >= self.ends
-    }
-
+impl OnImap<'_> {
     async fn run(&mut self) -> Result<()> {
-        let account_id = self.config.id;
+        let (db, account_id) = (&self.turn.ctx.db, self.turn.config.id);
         loop {
-            let before = self.processed;
-            let plan = self.ctx.db.read(move |conn| plan(conn, account_id)).await?;
-            let nothing = plan.nothing.into_iter().map(|action| batch::Changed {
-                id: (),
-                actions: vec![action],
-            });
-            let nothing = self.claim(nothing.collect()).await?;
-            self.done(actions_of(nothing)).await?;
+            let before = self.turn.processed;
+            let plan = db.read(move |conn| plan(conn, account_id)).await?;
+            let nothing = self.turn.claim_each(plan.nothing).await?;
+            self.turn.done(nothing).await?;
             for folder in plan.folders {
-                if self.is_over() {
+                if self.turn.is_over() {
                     return Ok(());
                 }
                 self.change_folder(folder).await?;
             }
             self.one_by_one(plan.alone).await?;
             // Undo can have taken back all that was planned.
-            if self.is_over() || self.processed == before {
+            if self.turn.is_over() || self.turn.processed == before {
                 return Ok(());
             }
         }
     }
 
-    async fn claim<Id: Send + 'static>(
-        &mut self,
-        mail: Vec<batch::Changed<Id>>,
-    ) -> Result<Vec<batch::Changed<Id>>> {
-        let mail = claim(self.ctx, mail).await?;
-        self.processed += mail.iter().map(|mail| mail.actions.len()).sum::<usize>();
-        Ok(mail)
-    }
-
-    async fn done(&self, actions: Vec<PendingAction>) -> Result<()> {
-        let ids = actions.iter().map(|action| action.id).collect::<Vec<_>>();
-        note_each(self.ctx, &ids, |conn, id| {
-            repo::actions::set_state(conn, id, "done", None)
-        })
-        .await
-    }
-
     async fn one_by_one(&mut self, actions: Vec<PendingAction>) -> Result<()> {
-        if actions.is_empty() {
-            return Ok(());
-        }
-        let target = ActionTarget::Imap(self.config, self.session);
-        let ran = execute_actions(self.ctx, self.config.id, target, actions, self.ends).await?;
-        self.processed += ran.processed;
-        Ok(())
+        let target = ActionTarget::Imap(self.turn.config, self.session);
+        self.turn.one_by_one(target, actions).await
     }
 
     async fn server(&mut self) -> Result<imap::ServerCapabilities> {
@@ -308,8 +256,8 @@ impl Turn<'_> {
             Ok(selected) => selected,
             Err(error) => {
                 let mail = changes.into_values().flatten().collect();
-                let mail = self.claim(mail).await?;
-                return batch::failed(self.ctx, actions_of(mail), error).await;
+                let mail = self.turn.claim(mail).await?;
+                return self.turn.failed(actions_of(mail), error).await;
             }
         };
         self.away = false;
@@ -317,7 +265,7 @@ impl Turn<'_> {
         let numbered = folder.uidvalidity.is_some() && uids_hold(&folder, &selected);
         let mut alone = Vec::new();
         for ((change, tries), mail) in changes {
-            if self.is_over() {
+            if self.turn.is_over() {
                 return Ok(());
             }
             if numbered && self.takes_many(&change).await? {
@@ -370,11 +318,11 @@ impl Turn<'_> {
         // smaller parts. Should it be over one message, only that one runs out
         // of tries.
         let most = (most >> (2 * tries.clamp(0, 5))).max(1);
-        while !mail.is_empty() && !self.is_over() {
+        while !mail.is_empty() && !self.turn.is_over() {
             let uids = mail.iter().take(most).map(|mail| mail.id);
             let uids = uids.collect::<Vec<_>>();
             let rest = mail.split_off(limits.fit(&uids, argument));
-            let part = self.claim(std::mem::replace(&mut mail, rest)).await?;
+            let part = self.turn.claim(std::mem::replace(&mut mail, rest)).await?;
             self.send(folder, change, part).await?;
         }
         Ok(())
@@ -396,9 +344,9 @@ impl Turn<'_> {
             if part.is_empty() {
                 continue;
             }
-            if settled && self.is_over() {
+            if settled && self.turn.is_over() {
                 parts.push(part);
-                return release(self.ctx, parts.into_iter().flatten().collect()).await;
+                return release(self.turn.ctx, parts.into_iter().flatten().collect()).await;
             }
             let (mut left, error) = self.command(folder, change, part).await?;
             let Some(error) = error else {
@@ -410,9 +358,9 @@ impl Turn<'_> {
             if !settled {
                 let rest = left.split_off(left.len() / 2);
                 parts.extend([rest, left]);
-            } else if let Err(error) = batch::failed(self.ctx, actions_of(left), error).await {
+            } else if let Err(error) = self.turn.failed(actions_of(left), error).await {
                 // The next command would meet it too.
-                release(self.ctx, parts.into_iter().flatten().collect()).await?;
+                release(self.turn.ctx, parts.into_iter().flatten().collect()).await?;
                 return Err(error);
             }
         }
@@ -453,12 +401,7 @@ impl Turn<'_> {
         if let Err(error) = result {
             return Ok((mail, Some(error)));
         }
-        let actions = actions_of(mail);
-        if *change == Change::Delete {
-            let gone = actions.iter().filter_map(|action| action.message_id);
-            crate::sync::finish_permanent_deletes(self.ctx, gone.collect()).await?;
-        }
-        self.done(actions).await?;
+        self.turn.done(actions_of(mail)).await?;
         Ok((Vec::new(), None))
     }
 
@@ -537,7 +480,7 @@ impl Turn<'_> {
             action.payload[COPIES_START] = serde_json::json!([start.0, start.1]);
             ids.push(action.id);
         }
-        note_each(self.ctx, &ids, move |conn, id| {
+        note_each(self.turn.ctx, &ids, move |conn, id| {
             repo::actions::note_copies_start(conn, id, start)
         })
         .await?;
@@ -622,6 +565,7 @@ impl Turn<'_> {
             .filter_map(|mail| Some((mail.id, mail.actions.first()?.message_id?)))
             .collect::<Vec<_>>();
         let rest = self
+            .turn
             .ctx
             .db
             .read(move |conn| {
@@ -684,7 +628,8 @@ impl Turn<'_> {
                 .iter()
                 .map(|mail| uids.get(&mail.id).copied())
                 .collect::<Vec<_>>();
-            self.ctx
+            self.turn
+                .ctx
                 .db
                 .write(move |conn| {
                     let tx = conn.transaction()?;

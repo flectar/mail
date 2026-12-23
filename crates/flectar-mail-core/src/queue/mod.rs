@@ -14,6 +14,7 @@ use crate::sync::engine::SyncCtx;
 use tokio::time::{Duration, Instant};
 
 pub(crate) mod batch;
+mod exchange_changes;
 mod imap_changes;
 
 const MAX_ATTEMPTS: i64 = 8;
@@ -127,20 +128,12 @@ pub(crate) async fn execute_due_on_exchange(
     config: &AccountConfig,
     client: &crate::sync::exchange::Mailbox,
 ) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, config.id, ActionTarget::Exchange(config, client)).await
+    exchange_changes::execute(ctx, config, client).await
 }
 
 /// Complete the due actions of an account whose mail exists only on this
 /// device. Nothing here contacts a server.
 pub async fn execute_due_on_device(ctx: &SyncCtx, account_id: i64) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, account_id, ActionTarget::Device).await
-}
-
-async fn execute_due_except_send(
-    ctx: &SyncCtx,
-    account_id: i64,
-    target: ActionTarget<'_>,
-) -> Result<ActionSliceResult> {
     let due = ctx
         .db
         .read(move |conn| {
@@ -148,14 +141,19 @@ async fn execute_due_except_send(
         })
         .await?;
     let ends = Instant::now() + MAX_SLICE_DURATION;
-    let result = execute_actions(ctx, account_id, target, due, ends).await?;
+    let ran = execute_actions(ctx, account_id, ActionTarget::Device, due, ends).await?;
+    turn_over(ctx, account_id, ran.processed).await
+}
+
+/// What a turn did that `processed` so many of the account's actions.
+async fn turn_over(ctx: &SyncCtx, account_id: i64, processed: usize) -> Result<ActionSliceResult> {
     let due_remaining = ctx
         .db
         .read(move |conn| repo::actions::has_due_except_send(conn, account_id, now_ms()))
         .await?;
     Ok(ActionSliceResult {
+        processed,
         due_remaining,
-        ..result
     })
 }
 
@@ -438,6 +436,17 @@ fn is_move_kind(kind: &str) -> bool {
         kind,
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move"
     )
+}
+
+/// Whether an action of this kind deletes a message for good.
+fn deletes(kind: &str) -> bool {
+    matches!(kind, "delete_permanently" | "remove_transferred")
+}
+
+/// Whether a message leaves its folder on the server with an action of this
+/// kind.
+fn takes_away(kind: &str) -> bool {
+    is_move_kind(kind) || deletes(kind)
 }
 
 /// Mark an exhausted action failed and undo its optimistic move when it is
