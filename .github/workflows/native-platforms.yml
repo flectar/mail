@@ -1221,6 +1221,17 @@ jobs:
           app="target/macos-check/Flectar Mail.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --display --verbose=2 "$app"
+          # macos-release asks Gatekeeper on an Intel Mac. Ask here as well,
+          # on the kind of Mac each app is for.
+          if [[ "$(cat target/macos-release/macos-signing.txt)" == developer-id ]]; then
+            bash scripts/retry-apple-service.sh xcrun stapler validate "$app"
+            assessment="$(spctl --assess --type execute --verbose=4 "$app" 2>&1)" || true
+            printf '%s\n' "$assessment"
+            if [[ "$assessment" != *"accepted"* || "$assessment" != *"source=Notarized Developer ID"* ]]; then
+              echo "::error::Gatekeeper does not accept the app from the ZIP as notarized."
+              exit 1
+            fi
+          fi
           python3 scripts/test-pdf-preview.py "$app/Contents/MacOS/flectar-mail"
           python3 scripts/test-macos-look.py "$app"
           python3 scripts/test-look-start-guard.py "$app"

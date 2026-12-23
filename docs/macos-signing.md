@@ -46,7 +46,8 @@ A ticket can't be stapled to a ZIP, which is why the app is stapled before it
 is zipped. The two notarizations usually take a few minutes each.
 
 Then the `macos-release-check` job, which can't see any secret, unpacks each
-ZIP as people get it and runs the PDF preview test on the app inside. No job
+ZIP as people get it, checks the ticket and asks Gatekeeper again on the kind
+of Mac the app is for, and runs the PDF preview test on the app inside. No job
 that holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
