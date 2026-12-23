@@ -215,6 +215,8 @@ fn onedrive_is_connected_opened_and_changed() {
     assert_eq!(sent.take(), ["connect  onedrive"]);
     files.set_busy(true);
     files.set_signing_in(true);
+    stage.draw();
+    assert!(!stage.says("Finish signing in in your browser."));
     app.set_address("https://login.example.com/".into());
     stage.draw();
     assert!(stage.item("Connect OneDrive").is_none());
@@ -292,7 +294,7 @@ fn onedrive_is_connected_opened_and_changed() {
     stage.picture("delete");
     files.set_dialog("share".into());
     stage.draw();
-    assert!(stage.says("anyone can open without signing in"));
+    assert!(stage.says("anyone can open without signing in until you remove it"));
     stage.picture("share");
     stage.press("Remove link");
     assert_eq!(sent.take(), ["unshare  "]);
@@ -317,7 +319,14 @@ fn onedrive_is_connected_opened_and_changed() {
     files.set_onedrive(false);
     files.set_preview_open(false);
     stage.draw();
-    assert!(stage.item("Connect OneDrive").is_some());
+    let height = |label: &str| stage.item(label).unwrap().geometry().height();
+    assert!(height("Connect OneDrive") >= 44.0);
     stage.picture("phone-unconnected");
+    files.set_onedrive(true);
+    files.set_connected(true);
+    files.set_setup_open(true);
+    stage.draw();
+    assert!(height("Disconnect") >= 44.0);
+    stage.picture("phone-dialog");
     app.hide().unwrap();
 }

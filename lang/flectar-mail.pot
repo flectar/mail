@@ -16424,7 +16424,7 @@ msgid "Clear displayed activity"
 msgstr ""
 
 #: ui/views/files-view.slint
-msgid "“{}” and everything in it moves to the OneDrive recycle bin."
+msgid "“{}” moves to the OneDrive recycle bin."
 msgstr ""
 
 #: ui/views/files-view.slint
@@ -16538,7 +16538,7 @@ msgstr ""
 #: ui/views/files-view.slint
 msgid ""
 "Enter an email address to invite someone. Without one, you get a link that "
-"anyone can open without signing in."
+"anyone can open without signing in until you remove it."
 msgstr ""
 
 #: ui/views/files-view.slint

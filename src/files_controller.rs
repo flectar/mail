@@ -349,7 +349,9 @@ pub(crate) fn register(
         let onedrive_oauth = action == "connect" && b == "onedrive";
         if onedrive_oauth {
             if app.get_oauth_in_progress() || app.get_oauth_settings_saving() {
-                ui.set_status("Another sign-in is already in progress.".into());
+                ui.set_status(translated(&app, &UiMessage::plain(
+                    "Another browser authorization is already in progress; finish it or choose Cancel.",
+                )));
                 return;
             }
             app.set_oauth_authorization_url("".into());
@@ -562,6 +564,10 @@ pub(crate) fn register(
                         ui.set_link_revision(ui.get_link_revision().wrapping_add(1));
                         ui.set_status(translated(&app, &UiMessage::plain("Copied link")));
                     }
+                    Err(error) if onedrive_oauth && error.ends_with("sign-in cancelled") => {}
+                    Err(error) if onedrive_oauth && error.ends_with("access_denied") => {
+                        ui.set_status(translated(&app, &declined()));
+                    }
                     // Errors stay in English, as elsewhere in the app.
                     Err(error) => ui.set_status(error.into()),
                 }
@@ -600,6 +606,13 @@ fn progress_message(progress: files::progress::Snapshot) -> UiMessage {
     }
 }
 
+/// The user or an administrator didn't allow the app to use OneDrive.
+fn declined() -> UiMessage {
+    UiMessage::detail(
+        "Microsoft did not grant permission for {}. Try again or contact your administrator.",
+        "OneDrive",
+    )
+}
 /// What a finished action says, in the catalog's words.
 fn status_message(status: Status) -> UiMessage {
     match status {
