@@ -48,13 +48,15 @@ pub(super) struct Squiggle {
 
 impl Paragraphs {
     /// The styled spans already include preedit. Object spaces have the
-    /// same UTF-8 length as their placeholders in the document.
+    /// same UTF-8 length as their placeholders in the document. `rtl_at`
+    /// tells whether the line at a document byte goes from right to left.
     pub(super) fn lines(
         &mut self,
         spans: &[(&str, Attrs<'_>)],
         default_attrs: &Attrs<'_>,
         preedit: Range<usize>,
         format_at: impl Fn(usize) -> ParagraphStyle,
+        rtl_at: impl Fn(usize) -> bool,
     ) -> Vec<RichLine> {
         self.column = None;
         self.text.clear();
@@ -71,40 +73,54 @@ impl Paragraphs {
         self.ranges
             .extend(paragraph::lines(&self.text).map(|(line, _)| line));
         let mut first = 0;
-        self.ranges
-            .iter()
-            .map(|line| {
-                while styles
-                    .get(first)
-                    .is_some_and(|(span, _)| span.end <= line.start)
-                {
-                    first += 1;
+        let mut lines = Vec::<RichLine>::with_capacity(self.ranges.len());
+        let mut above = 0;
+        for line in &self.ranges {
+            while styles
+                .get(first)
+                .is_some_and(|(span, _)| span.end <= line.start)
+            {
+                first += 1;
+            }
+            let mut attrs = AttrsList::new(default_attrs);
+            for (span, style) in styles[first..]
+                .iter()
+                .take_while(|(span, _)| span.start < line.end)
+            {
+                let start = span.start.max(line.start);
+                let end = span.end.min(line.end);
+                if start < end && **style != attrs.defaults() {
+                    attrs.add_span(start - line.start..end - line.start, style);
                 }
-                let mut attrs = AttrsList::new(default_attrs);
-                for (span, style) in styles[first..]
-                    .iter()
-                    .take_while(|(span, _)| span.start < line.end)
-                {
-                    let start = span.start.max(line.start);
-                    let end = span.end.min(line.end);
-                    if start < end && **style != attrs.defaults() {
-                        attrs.add_span(start - line.start..end - line.start, style);
-                    }
-                }
-                let style = format_at(self.document_byte(line.start));
-                RichLine {
-                    text: self.text[line.clone()].to_owned(),
-                    attrs,
-                    align: match style.align {
-                        Alignment::Auto => None,
-                        Alignment::Left => Some(Align::Left),
-                        Alignment::Center => Some(Align::Center),
-                        Alignment::Right => Some(Align::Right),
-                    },
-                    direction: text_direction(style.direction),
-                }
-            })
-            .collect()
+            }
+            let start = self.document_byte(line.start);
+            let style = format_at(start);
+            let mut direction = text_direction(style.direction);
+            // An empty line has no letter to follow, so the caret stays on
+            // the side of the paragraph above, where the writer was.
+            if line.is_empty()
+                && direction == Direction::Auto
+                && lines.last().is_some_and(|line| match line.direction {
+                    Direction::Auto => rtl_at(above),
+                    chosen => chosen == Direction::RightToLeft,
+                })
+            {
+                direction = Direction::RightToLeft;
+            }
+            above = start;
+            lines.push(RichLine {
+                text: self.text[line.clone()].to_owned(),
+                attrs,
+                align: match style.align {
+                    Alignment::Auto => None,
+                    Alignment::Left => Some(Align::Left),
+                    Alignment::Center => Some(Align::Center),
+                    Alignment::Right => Some(Align::Right),
+                },
+                direction,
+            });
+        }
+        lines
     }
 
     pub(super) fn cursor(&self, visual_offset: i32) -> Cursor {
@@ -491,7 +507,11 @@ mod tests {
         buffer.set_wrap(Wrap::WordOrGlyph);
         let mut map = Paragraphs::default();
         let base = Attrs::new();
-        let lines = map.lines(&[(text, base.clone())], &base, 0..0, format);
+        let rtl_at = |at: usize| {
+            let line = text[at..].lines().next().unwrap_or_default();
+            unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl
+        };
+        let lines = map.lines(&[(text, base.clone())], &base, 0..0, format, rtl_at);
         for i in replace_changed_lines(&mut buffer, lines) {
             buffer.line_layout(&mut fonts, i);
         }
@@ -514,7 +534,7 @@ mod tests {
             ("UTC", time.weight(Weight::BOLD)),
             (" غداً", base.clone()),
         ];
-        let lines = map.lines(&spans, &base, 0..0, |_| ParagraphStyle::default());
+        let lines = map.lines(&spans, &base, 0..0, |_| ParagraphStyle::default(), |_| true);
         replace_changed_lines(&mut buffer, lines);
         buffer.shape_until_scroll(&mut fonts, false);
         let run = buffer.layout_runs().next().unwrap();
@@ -556,7 +576,7 @@ mod tests {
             let mut isolated = base.clone();
             isolated.isolate = Some(text_direction(direction));
             let spans = [(name, isolated), (greeting, base.clone())];
-            let lines = map.lines(&spans, &base, 0..0, |_| ParagraphStyle::default());
+            let lines = map.lines(&spans, &base, 0..0, |_| ParagraphStyle::default(), |_| true);
             assert_eq!(replace_changed_lines(&mut buffer, lines), 0..1);
             buffer.line_layout(&mut fonts, 0);
             buffer.shape_until_scroll(&mut fonts, false);
@@ -649,6 +669,24 @@ mod tests {
             }
             assert!((xs[0] - xs[1]).abs() > 5.);
         }
+    }
+
+    #[test]
+    fn the_caret_in_an_empty_line_is_on_the_side_of_the_paragraph_above() {
+        let text = "\nموعد\n\n\n12:30\n\nAda\n";
+        let (_, editor, map) = layout(text, 320., |_| ParagraphStyle::default());
+        editor.with_buffer(|buffer| {
+            let rtl: Vec<_> = buffer.layout_runs().map(|run| run.rtl).collect();
+            assert_eq!(rtl, [false, true, true, true, false, false, false, false]);
+            let below = map.cursor(text.find("12").unwrap() as i32 - 1);
+            assert_eq!(caret(buffer, below).unwrap().0, 320.);
+        });
+        // A direction chosen for the line itself stays.
+        let (_, editor, _) = layout("موعد\n", 320., |at| ParagraphStyle {
+            direction: if at == 0 { Auto } else { Ltr },
+            ..ParagraphStyle::default()
+        });
+        editor.with_buffer(|buffer| assert!(!buffer.layout_runs().last().unwrap().rtl));
     }
 
     #[test]
@@ -956,9 +994,13 @@ mod tests {
         let mut apply = |buffer: &mut Buffer, text: &str| {
             let replaced = replace_changed_lines(
                 buffer,
-                Paragraphs::default().lines(&[(text, attrs.clone())], &attrs, 0..0, |_| {
-                    ParagraphStyle::default()
-                }),
+                Paragraphs::default().lines(
+                    &[(text, attrs.clone())],
+                    &attrs,
+                    0..0,
+                    |_| ParagraphStyle::default(),
+                    |_| false,
+                ),
             );
             let reshaped = buffer
                 .lines
@@ -994,9 +1036,13 @@ mod tests {
         editor.with_buffer_mut(|buffer| {
             assert!(!buffer.lines[1].shape_opt().unwrap().rtl);
             for (text, rtl) in [("One\n123 موعد\nThree", true), (original, false)] {
-                let lines = map.lines(&[(text, base.clone())], &base, 0..0, |_| {
-                    ParagraphStyle::default()
-                });
+                let lines = map.lines(
+                    &[(text, base.clone())],
+                    &base,
+                    0..0,
+                    |_| ParagraphStyle::default(),
+                    |_| false,
+                );
                 assert_eq!(replace_changed_lines(buffer, lines), 1..2);
                 assert!(
                     buffer.lines[0].shape_opt().is_some() && buffer.lines[2].shape_opt().is_some()
@@ -1034,10 +1080,11 @@ mod tests {
         let text = format!("{SAMPLE}\n{SAMPLE}\n{SAMPLE}");
         let (mut fonts, mut editor, mut map) = layout(&text, 400., |_| ParagraphStyle::default());
         let base = Attrs::new();
-        let lines = map.lines(&[(&text, base.clone())], &base, 0..0, |at| ParagraphStyle {
+        let second_rtl = |at| ParagraphStyle {
             direction: if at == SAMPLE.len() + 1 { Rtl } else { Auto },
             ..Default::default()
-        });
+        };
+        let lines = map.lines(&[(&text, base.clone())], &base, 0..0, second_rtl, |_| false);
         editor.with_buffer_mut(|buffer| {
             assert_eq!(replace_changed_lines(buffer, lines), 1..2);
             assert!(buffer.lines[0].shape_opt().is_some() && buffer.lines[2].shape_opt().is_some());
@@ -1078,9 +1125,13 @@ mod tests {
                             (preedit, bold.clone()),
                             (&text[at..], base.clone()),
                         ];
-                        let lines = map.lines(&spans, &base, at..at + preedit.len(), |_| {
-                            ParagraphStyle::default()
-                        });
+                        let lines = map.lines(
+                            &spans,
+                            &base,
+                            at..at + preedit.len(),
+                            |_| ParagraphStyle::default(),
+                            |_| false,
+                        );
                         assert_eq!(lines.len(), 2);
                         let caret = map.cursor((at + preedit.len()) as i32);
                         assert_eq!(caret.line, usize::from(at >= after));
@@ -1104,6 +1155,7 @@ mod tests {
             &base,
             0..0,
             |_| ParagraphStyle::default(),
+            |_| false,
         );
         assert_eq!(
             lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),

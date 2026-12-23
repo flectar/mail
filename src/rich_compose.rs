@@ -1977,15 +1977,15 @@ impl RichComposeDocument {
         let paragraph = self.paragraph_style(start);
         let line_start = paragraph::start(&self.text, start);
         let auto_align_right = paragraph.align == Alignment::Auto && {
-            let line = self.text[line_start..]
-                .split(paragraph::is_break)
-                .next()
-                .unwrap();
-            paragraph.direction.rtl(&direction_text(
-                &self.text,
-                &self.styles,
-                line_start..line_start + line.len(),
-            ))
+            // An empty line is on the side of the paragraph above, as the editor shows it.
+            let mut from = line_start;
+            while from > 0
+                && self.line_at(from).is_empty()
+                && self.paragraph_style(from).direction == ParagraphDirection::Auto
+            {
+                from = paragraph::start(&self.text, from - 1);
+            }
+            self.line_is_rtl(from)
         };
         ActiveMarks {
             bold: marks & BOLD != 0,
@@ -2020,6 +2020,15 @@ impl RichComposeDocument {
     fn line_at(&self, line_start: usize) -> &str {
         let line = &self.text[line_start..];
         &line[..line.find('\n').unwrap_or(line.len())]
+    }
+
+    /// Whether the line that starts at `line_start` goes from right to left, by its direction
+    /// or else its first letter.
+    pub(crate) fn line_is_rtl(&self, line_start: usize) -> bool {
+        let line = line_start..line_start + self.line_at(line_start).len();
+        self.paragraph_style(line_start)
+            .direction
+            .rtl(&direction_text(&self.text, &self.styles, line))
     }
 
     /// The heading level of the paragraph starting at `line_start`, or 0 for body text, as
@@ -7295,6 +7304,29 @@ mod tests {
         document.format("align:auto", text, last, last);
         assert!(document.active_marks().auto_align_right);
         document.format("direction:ltr", text, last, last);
+        assert!(!document.active_marks().auto_align_right);
+    }
+
+    #[test]
+    fn an_empty_line_shows_the_side_of_the_paragraph_above() {
+        let text = "موعد\n\n\n123\n";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        let number = text.find('1').unwrap() as i32;
+        let end = text.len() as i32;
+        for (at, right) in [
+            (0, true),
+            (number - 2, true),
+            (number - 1, true),
+            (number, false),
+            (end, false),
+        ] {
+            document.update_selection(at, at);
+            assert_eq!(document.active_marks().auto_align_right, right, "{at}");
+            assert_eq!(document.active_marks().direction, ParagraphDirection::Auto);
+        }
+        document.format("direction:ltr", text, number - 2, number - 2);
+        document.update_selection(number - 1, number - 1);
         assert!(!document.active_marks().auto_align_right);
     }
 

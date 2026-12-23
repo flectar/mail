@@ -734,6 +734,7 @@ impl CosmicComposeEditor {
             &default_attrs,
             preedit_offset..preedit_offset + preedit_text.len(),
             |start| document.paragraph_style(start),
+            |start| document.line_is_rtl(start),
         );
         let font_system = &mut self.font_system;
         self.editor.with_buffer_mut(|buffer| {
@@ -1912,7 +1913,8 @@ mod tests {
         let text = "héllo\n世界";
         let mut paragraphs = Paragraphs::default();
         let base = Attrs::new();
-        paragraphs.lines(&[(text, base.clone())], &base, 0..0, |_| Default::default());
+        let span = (text, base.clone());
+        paragraphs.lines(&[span], &base, 0..0, |_| Default::default(), |_| false);
         for offset in [0, 1, 3, 6, 7, text.len() as i32] {
             let cursor = paragraphs.cursor(offset);
             assert_eq!(
@@ -3036,9 +3038,8 @@ mod tests {
                 None,
             );
             let mut actual = Buffer::new(&mut font_system, Metrics::new(13.0, 18.0));
-            let lines = Paragraphs::default().lines(&spans, &base, 0..0, |_| {
-                paragraph::ParagraphStyle::default()
-            });
+            let style = |_| paragraph::ParagraphStyle::default();
+            let lines = Paragraphs::default().lines(&spans, &base, 0..0, style, |_| false);
             replace_changed_lines(&mut actual, lines);
             assert_eq!(actual.lines.len(), expected.lines.len(), "{spans:?}");
             for (line, reference) in actual.lines.iter().zip(&expected.lines) {
