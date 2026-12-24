@@ -273,7 +273,13 @@ pub(super) fn same_fields(current: &ContactRecord, edited: &ContactRecord) -> bo
             record.tags.clone(),
         ]
     };
-    fields(current) == fields(edited)
+    // Parts that weren't read are the ones the contact has.
+    let same_parts = match (&current.details.name_parts, &edited.details.name_parts) {
+        (Some(current), Some(edited)) => current.trimmed() == edited.trimmed(),
+        _ => true,
+    };
+    same_parts
+        && fields(current) == fields(edited)
         && values(&current.details.emails) == values(&edited.details.emails)
         && values(&current.details.phones) == values(&edited.details.phones)
 }
@@ -318,10 +324,29 @@ pub fn attach_new(conn: &Connection, record: &ContactRecord, id: i64) -> Result<
     if record.id > 0 || (suggested && super::accounts::is_shared(conn, account_id)?) {
         return Ok(());
     }
-    if !super::carddav::attach_new_contact(conn, account_id, id)? {
+    if !super::carddav::attach_contact_made_here(conn, account_id, id)? {
         super::jmap_contacts::attach_new_contact(conn, account_id, id)?;
     }
     Ok(())
+}
+
+/// A contact to edit, with the parts of its name, which only its document
+/// has.
+pub fn open(conn: &Connection, id: i64) -> Result<Option<ContactRecord>> {
+    let Some(mut record) = super::contacts::get_record(conn, id)? else {
+        return Ok(None);
+    };
+    record.details.name_parts = Some(if id > 0 {
+        let document: String = conn.query_row(
+            "SELECT document FROM contact_entries WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        vcard::name_parts(&document)
+    } else {
+        Default::default()
+    });
+    Ok(Some(record))
 }
 
 /// Save an edited or new contact and return its id. Email addresses and phone
@@ -329,7 +354,7 @@ pub fn attach_new(conn: &Connection, record: &ContactRecord, id: i64) -> Result<
 /// must be based on the entry's current revision.
 pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
     let current = if record.id > 0 {
-        let current = super::contacts::get_record(conn, record.id)?
+        let current = open(conn, record.id)?
             .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
         if current.details.revision != record.details.revision {
             return Err(CoreError::Other(
@@ -387,7 +412,16 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
         .retain(|value| !value.value.is_empty());
     record.refresh_primary_values();
     record.name = record.name.trim().to_owned();
+    record.details.name_parts = record.details.name_parts.map(|parts| parts.trimmed());
+    if record.name.is_empty()
+        && let Some(parts) = &record.details.name_parts
+    {
+        record.name = crate::contact_name::full_name(parts);
+    }
     validate(&record)?;
+    let previous_parts = current
+        .as_ref()
+        .and_then(|current| current.details.name_parts.clone());
     let existing = match current {
         Some(current) => Some((
             current.id,
@@ -421,10 +455,16 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
         .as_ref()
         .is_some_and(|(_, previous)| !vcard::equivalent(previous, card.document()))
     {
+        // Outlook takes only the name parts that changed here since the last
+        // upload, as this device's copy of the others may be out of date.
+        let name_changes = previous_parts
+            .zip(card.record().details.name_parts.as_ref())
+            .map_or(0, |(before, after)| before.changes(after));
         conn.execute(
-            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1, graph_refused = NULL
+            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1, graph_refused = NULL,
+               graph_name_changes = CASE dirty WHEN 1 THEN graph_name_changes ELSE 0 END | ?2
              WHERE entry_id = ?1 AND deleted = 0",
-            [id],
+            params![id, name_changes],
         )?;
         conn.execute(
             "UPDATE jmap_cards SET dirty = 1, revision = revision + 1, refused = NULL
@@ -1001,6 +1041,107 @@ mod tests {
     }
 
     #[test]
+    fn a_name_edit_keeps_the_other_parts_and_notes_what_changed() {
+        let (conn, book) = setup();
+        let document = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Dr. Ada Lovelace\r\nN:Lovelace;Ada;Augusta;Dr.;\r\nEND:VCARD\r\n";
+        carddav::apply_remote(
+            &conn,
+            book,
+            "/a.vcf",
+            Some("1"),
+            &Card::parse(document).unwrap(),
+        )
+        .unwrap();
+        let listed = contacts::list_records(&conn, "", 10).unwrap().remove(0);
+        assert_eq!(listed.details.name_parts, None);
+        let mut opened = open(&conn, listed.id).unwrap().unwrap();
+        let parts = opened.details.name_parts.as_mut().unwrap();
+        assert_eq!(parts.middle, "Augusta");
+        parts.surname = " King ".into();
+        opened.name = "Dr. Ada King".into();
+        save(&conn, &opened).unwrap();
+        let pending = carddav::pending_uploads(&conn, 1).unwrap().remove(0);
+        assert_eq!(pending.name_changes, 0b0_1000);
+        assert_eq!(
+            pending.document.unwrap(),
+            document.replace("Lovelace", "King")
+        );
+        // A second edit before the upload adds to the first.
+        let mut opened = open(&conn, listed.id).unwrap().unwrap();
+        opened.details.name_parts.as_mut().unwrap().prefix.clear();
+        opened.name = "Ada King".into();
+        save(&conn, &opened).unwrap();
+        let pending = carddav::pending_uploads(&conn, 1).unwrap().remove(0);
+        assert_eq!(pending.name_changes, 0b0_1001);
+        carddav::acknowledge_upload(
+            &conn,
+            pending.id,
+            pending.revision,
+            Some("2"),
+            pending.document.as_deref().unwrap(),
+        )
+        .unwrap();
+        // Saved from a list, which has no parts, the name keeps them.
+        let mut listed = contacts::list_records(&conn, "", 10).unwrap().remove(0);
+        listed.notes = "Met in Turin".into();
+        save(&conn, &listed).unwrap();
+        let pending = carddav::pending_uploads(&conn, 1).unwrap().remove(0);
+        assert_eq!(pending.name_changes, 0);
+        assert!(
+            pending
+                .document
+                .unwrap()
+                .contains("N:King;Ada;Augusta;;\r\n")
+        );
+        // Parts alone make a name.
+        let mut new = vcard::parse(&card("new", "")).unwrap();
+        new.name.clear();
+        new.details.name_parts = Some(crate::models::ContactName {
+            given: "Eva".into(),
+            surname: "Beck".into(),
+            ..Default::default()
+        });
+        let id = save(&conn, &new).unwrap();
+        assert_eq!(open(&conn, id).unwrap().unwrap().name, "Eva Beck");
+    }
+
+    /// Clients that show N alone would show no name otherwise.
+    #[test]
+    fn a_name_without_parts_is_the_given_name_in_a_carddav_book_only() {
+        let (conn, _) = setup();
+        let mut record = Card::parse(card("ada", "")).unwrap().record().clone();
+        record.id = 0;
+        record.name = "Acme Widgets GmbH".into();
+        record.details.name_parts = Some(Default::default());
+        let document = |id: i64| -> String {
+            conn.query_row(
+                "SELECT document FROM contact_entries WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let here = save(&conn, &record).unwrap();
+        assert!(document(here).contains("FN:Acme Widgets GmbH\r\nN:;;;;\r\n"));
+        carddav::attach_contact_made_here(&conn, 1, here).unwrap();
+        assert!(document(here).contains("FN:Acme Widgets GmbH\r\nN:;Acme Widgets GmbH;;;\r\n"));
+        let outlook = carddav::CardDavConfig {
+            account_id: 1,
+            kind: crate::models::CardDavKind::Microsoft,
+            base_url: String::new(),
+            username: "me".into(),
+            principal_url: None,
+            home_set_url: String::new(),
+            enabled: true,
+            last_error: None,
+        };
+        carddav::upsert_config(&conn, &outlook).unwrap();
+        let outlook = save(&conn, &record).unwrap();
+        carddav::attach_contact_made_here(&conn, 1, outlook).unwrap();
+        assert!(document(outlook).contains("N:;;;;\r\n"));
+    }
+
+    #[test]
     fn a_new_contacts_destination_is_the_book_it_is_saved_to() {
         let (conn, personal) = setup();
         // First by name, but saving goes by the order they were found in.
@@ -1393,6 +1534,7 @@ mod tests {
         let mut record = vcard::parse(&card("draft", "")).unwrap();
         record.id = 0;
         record.name.clear();
+        record.details.name_parts = Some(Default::default());
         let saved = edit(&conn, &record);
         assert_eq!(saved.name, "123");
         assert_eq!(saved.details.sync, ContactSync::Local);

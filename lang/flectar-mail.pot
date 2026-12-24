@@ -16256,11 +16256,41 @@ msgid "Keep server version"
 msgstr ""
 
 #: ui/views/contacts-view.slint
+msgid "LAST NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "FIRST NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "MIDDLE NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "SECOND LAST NAME"
+msgstr ""
+
+#. What comes before a person's name, such as "Dr."
+#: ui/views/contacts-view.slint
+msgid "PREFIX"
+msgstr ""
+
+#. What comes after a person's name, such as "Jr."
+#: ui/views/contacts-view.slint
+msgid "SUFFIX"
+msgstr ""
+
+#: ui/views/contacts-view.slint
 msgid "NAME"
 msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "Full name"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "More name fields"
 msgstr ""
 
 #: ui/views/contacts-view.slint

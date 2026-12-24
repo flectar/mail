@@ -1747,6 +1747,69 @@ pub enum ContactSync {
     Failed(String),
 }
 
+/// The parts of a contact's name, each as one text. Address books keep them
+/// apart from the full name, `ContactRecord::name`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContactName {
+    pub prefix: String,
+    pub given: String,
+    pub middle: String,
+    pub surname: String,
+    /// Only of a card that keeps it apart from the surname (RFC 9554
+    /// section 2.2).
+    pub second_surname: String,
+    pub suffix: String,
+}
+
+impl ContactName {
+    /// `changes` between names that differ in every part.
+    pub const ALL_CHANGES: u8 = 0b1_1111;
+
+    pub fn is_empty(&self) -> bool {
+        self.parts().iter().all(|part| part.trim().is_empty())
+    }
+
+    /// The parts that differ, one bit for each that Outlook keeps: prefix,
+    /// given, middle, surnames and suffix.
+    pub fn changes(&self, other: &Self) -> u8 {
+        [
+            self.prefix != other.prefix,
+            self.given != other.given,
+            self.middle != other.middle,
+            self.surname != other.surname || self.second_surname != other.second_surname,
+            self.suffix != other.suffix,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(bit, changed)| u8::from(changed) << bit)
+        .sum()
+    }
+
+    pub fn trimmed(&self) -> Self {
+        let [prefix, given, middle, surname, second_surname, suffix] =
+            self.parts().map(|part| part.trim().to_owned());
+        Self {
+            prefix,
+            given,
+            middle,
+            surname,
+            second_surname,
+            suffix,
+        }
+    }
+
+    fn parts(&self) -> [&String; 6] {
+        [
+            &self.prefix,
+            &self.given,
+            &self.middle,
+            &self.surname,
+            &self.second_surname,
+            &self.suffix,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContactDetails {
     /// Changes whenever the stored contact changes. Saving or resolving a
@@ -1754,6 +1817,10 @@ pub struct ContactDetails {
     pub revision: i64,
     pub emails: Vec<ContactValue>,
     pub phones: Vec<ContactValue>,
+    /// None when they weren't read, as in lists. Saving then keeps the ones
+    /// the contact has.
+    #[serde(default)]
+    pub name_parts: Option<ContactName>,
     /// Address book name and account, or None for a contact stored only on
     /// this device.
     pub source: Option<String>,
@@ -1809,6 +1876,29 @@ impl ContactRecord {
         };
         self.email = primary(&self.details.emails).to_lowercase();
         self.phone = primary(&self.details.phones);
+    }
+
+    /// Whether an address or a number stands in for the name.
+    pub fn has_stand_in_name(&self) -> bool {
+        let details = &self.details;
+        details
+            .name_parts
+            .as_ref()
+            .is_none_or(ContactName::is_empty)
+            && details
+                .emails
+                .iter()
+                .chain(&details.phones)
+                .map(|value| &value.value)
+                .chain([&self.email, &self.phone])
+                .any(|value| *value == self.name)
+    }
+
+    /// Leave the name empty when an address or a number stands in for one.
+    pub fn clear_stand_in_name(&mut self) {
+        if self.has_stand_in_name() {
+            self.name.clear();
+        }
     }
 }
 

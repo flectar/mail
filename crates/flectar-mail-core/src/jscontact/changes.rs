@@ -252,6 +252,52 @@ mod tests {
     }
 
     #[test]
+    fn a_name_edit_uploads_the_changed_part_in_its_place() {
+        let mut base = served();
+        base["name"]["components"][0]["phonetic"] = "eɪdə".into();
+        base["name"]["components"][1]["phonetic"] = "ˈlʌvleɪs".into();
+        base["name"]["phoneticSystem"] = "ipa".into();
+        let document = edited(&held(&base), |record| {
+            assert_eq!(record.name, "Ada Lovelace");
+            record.details.name_parts.as_mut().unwrap().surname = "King".into();
+            record.name = "Ada King".into();
+        });
+        let patch = edits(&base, &document).unwrap();
+        let mut uploaded = base.clone();
+        assert!(apply(&mut uploaded, &patch));
+        // The name is still what its parts make, so no full name is set.
+        assert!(uploaded["name"].get("full").is_none(), "{patch:?}");
+        assert_eq!(uploaded["name"]["isOrdered"], true);
+        assert_eq!(uploaded["name"]["phoneticSystem"], "ipa");
+        let values = uploaded["name"]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| {
+                (
+                    part["kind"].as_str(),
+                    part["value"].as_str(),
+                    part["phonetic"].as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            [
+                (Some("given"), Some("Ada"), Some("eɪdə")),
+                (Some("surname"), Some("King"), None)
+            ]
+        );
+
+        // A full name of its own leaves the parts alone.
+        let document = edited(&held(&base), |record| record.name = "The Countess".into());
+        assert_eq!(
+            Value::Object(edits(&base, &document).unwrap()),
+            json!({"name/full": "The Countess"})
+        );
+    }
+
+    #[test]
     fn edits_merge_with_other_changes_of_the_server() {
         let base = served();
         let document = edited(&held(&base), |record| {
