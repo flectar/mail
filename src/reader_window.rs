@@ -12,6 +12,7 @@
 //! their own.
 
 use super::*;
+use crate::mail::WindowReads;
 use crate::reader_host::ChangedMail;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -479,6 +480,16 @@ fn close(id: u64) {
 /// Read the conversation again, and show the message `selected` of it, else
 /// the one shown, else its last.
 fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>) {
+    load_with(windows, reader, selected, &Arc::default());
+}
+
+/// `load`, with what the windows loading at once share.
+fn load_with(
+    windows: &Rc<Windows>,
+    reader: &Rc<WindowReader>,
+    selected: Option<i64>,
+    reads: &Arc<WindowReads>,
+) {
     let Some(core) = windows.state.borrow().core.clone() else {
         return;
     };
@@ -493,9 +504,10 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
         .loading
         .set(shown.and_then(|id| i32::try_from(id).ok()));
     let id = reader.id;
+    let reads = Arc::clone(reads);
     let task = windows
         .runtime
-        .spawn(async move { core.load_window(&row, shown).await });
+        .spawn(async move { core.load_window(&row, shown, &reads).await });
     let spawned = slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
@@ -560,7 +572,9 @@ pub(crate) fn load_now(id: u64, runtime: &tokio::runtime::Runtime) {
     let core = windows.state.borrow().core.clone().unwrap();
     let row = reader.row.borrow().clone();
     let shown = shown_conversation_message(id);
-    let (row, conversation) = runtime.block_on(core.load_window(&row, shown)).unwrap();
+    let (row, conversation) = runtime
+        .block_on(core.load_window(&row, shown, &WindowReads::default()))
+        .unwrap();
     show_loaded(&windows, &reader, row, conversation.messages, shown);
 }
 
@@ -695,10 +709,11 @@ pub(super) fn mail_changed(changed: &ChangedMail<'_>) {
     let Some(windows) = registry() else {
         return;
     };
+    let reads = Arc::default();
     for reader in all() {
         let reached = changed.reaches(&reader.row.borrow(), &reader.messages.borrow());
         if reached {
-            load(&windows, &reader, None);
+            load_with(&windows, &reader, None, &reads);
         }
     }
 }

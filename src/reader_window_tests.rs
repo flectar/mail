@@ -2,7 +2,7 @@
 //! conversation, which shows it, acts on it alone, and closes once the
 //! conversation leaves.
 use super::*;
-use crate::mail::Acted;
+use crate::mail::{Acted, WindowReads};
 use crate::mail_window_tests::{Event, Events};
 use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
@@ -840,6 +840,27 @@ fn a_window_keeps_its_row_until_the_list_changes() {
     reader_window::list_changed();
     assert_eq!(labels(), [7]);
     reader_window::close_all();
+}
+
+/// Windows that load at once read the scheduled sends once.
+#[test]
+fn windows_that_load_at_once_share_what_they_read() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let first = schedule(&inbox, 3, 1);
+    let send_at = |reads: &WindowReads| {
+        let (_, loaded) = inbox
+            .runtime
+            .block_on(inbox.core.load_window(&row, Some(3), reads))
+            .unwrap();
+        loaded.messages.iter().find_map(|message| message.send_at)
+    };
+    let reads = WindowReads::default();
+    assert_eq!(send_at(&reads), Some(first));
+    let second = schedule(&inbox, 3, 2);
+    assert_eq!(send_at(&reads), Some(first));
+    assert_eq!(send_at(&WindowReads::default()), Some(second));
 }
 
 /// The rows of a mail database that starts over (#948) are other rows' in

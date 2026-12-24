@@ -22,6 +22,7 @@ use flectar_mail_core::{
         UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
 };
+use std::borrow::Cow;
 use std::pin::Pin;
 use std::slice;
 use std::sync::Arc;
@@ -456,6 +457,12 @@ impl MailTarget {
 pub struct MailConversation {
     pub messages: Vec<MailMessage>,
 }
+
+/// The accounts and the scheduled sends, which conversation windows that load
+/// at once read once for all of them.
+#[cfg(desktop)]
+#[derive(Default)]
+pub struct WindowReads(tokio::sync::OnceCell<(Vec<Account>, Vec<ScheduledSend>)>);
 
 #[derive(Clone, Debug)]
 pub struct MailMetadata {
@@ -1701,7 +1708,7 @@ impl CoreMailSource {
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<MailConversation, String> {
-        self.conversation(row, selected_message_id, false)
+        self.conversation(row, selected_message_id, false, None)
             .await?
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
@@ -1714,30 +1721,50 @@ impl CoreMailSource {
         &self,
         row: &MailMessage,
         selected_message_id: Option<i64>,
+        reads: &WindowReads,
     ) -> Result<(MailMessage, MailConversation), String> {
-        let row = self.current_row(row).await?.unwrap_or_else(|| row.clone());
-        let conversation = self.load_conversation(&row, selected_message_id).await?;
+        let (accounts, sends) = reads
+            .0
+            .get_or_try_init(|| async {
+                Ok::<_, CoreError>((
+                    self.core.list_accounts().await?,
+                    self.core.scheduled_sends().await?,
+                ))
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        let row = self
+            .current_row(row, accounts)
+            .await?
+            .unwrap_or_else(|| row.clone());
+        let conversation = self
+            .conversation(&row, selected_message_id, false, Some(sends))
+            .await?
+            .ok_or_else(|| "message body is unavailable".to_owned())?;
         Ok((row, conversation))
     }
 
     /// `row` as the core has it now, or None when its mail is gone.
     #[cfg(desktop)]
-    async fn current_row(&self, row: &MailMessage) -> Result<Option<MailMessage>, String> {
+    async fn current_row(
+        &self,
+        row: &MailMessage,
+        accounts: &[Account],
+    ) -> Result<Option<MailMessage>, String> {
         let text = |error: CoreError| error.to_string();
-        let accounts = self.core.list_accounts().await.map_err(text)?;
         let current = match (row.message_id, row.thread_id) {
             (Some(message), _) => self
                 .core
                 .get_message_summary(message)
                 .await
                 .map_err(text)?
-                .and_then(|message| message_summary_to_message(message, &accounts, &row.folder)),
+                .and_then(|message| message_summary_to_message(message, accounts, &row.folder)),
             (None, Some(thread)) => self
                 .core
                 .get_thread_summary(thread)
                 .await
                 .map_err(text)?
-                .and_then(|thread| summary_to_message(thread, &accounts, &row.folder)),
+                .and_then(|thread| summary_to_message(thread, accounts, &row.folder)),
             (None, None) => None,
         };
         Ok(current.map(|current| MailMessage {
@@ -1754,14 +1781,16 @@ impl CoreMailSource {
         &self,
         row: &MailMessage,
     ) -> Result<Option<MailConversation>, String> {
-        self.conversation(row, None, true).await
+        self.conversation(row, None, true, None).await
     }
 
+    /// `sends` are the scheduled sends when they were read already.
     async fn conversation(
         &self,
         row: &MailMessage,
         selected_message_id: Option<i64>,
         stored_only: bool,
+        sends: Option<&[ScheduledSend]>,
     ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
@@ -1769,7 +1798,7 @@ impl CoreMailSource {
                 return Ok(None);
             };
             let reply_to_line = self.reply_to_line(&message).await;
-            let sends = self.sends_for(slice::from_ref(&message)).await?;
+            let sends = self.sends_for(slice::from_ref(&message), sends).await?;
             let mut message = detail_to_conversation_message(row, &message, &sends, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
@@ -1812,7 +1841,7 @@ impl CoreMailSource {
         {
             *message = selected;
         }
-        let sends = self.sends_for(&thread.messages).await?;
+        let sends = self.sends_for(&thread.messages, sends).await?;
         let mut messages = thread
             .messages
             .iter()
@@ -2012,16 +2041,23 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The scheduled sends for `messages` to find their own in, which is none
-    /// when no message is a draft.
-    async fn sends_for(&self, messages: &[MessageDetail]) -> Result<Vec<ScheduledSend>, String> {
-        if !messages.iter().any(|message| message.is_draft) {
-            return Ok(Vec::new());
+    /// The scheduled sends for `messages` to find their own in: `known` when
+    /// they were read already, and none when no message is a draft.
+    async fn sends_for<'a>(
+        &self,
+        messages: &[MessageDetail],
+        known: Option<&'a [ScheduledSend]>,
+    ) -> Result<Cow<'a, [ScheduledSend]>, String> {
+        match known {
+            Some(sends) => Ok(Cow::Borrowed(sends)),
+            None if !messages.iter().any(|message| message.is_draft) => Ok(Cow::Borrowed(&[])),
+            None => self
+                .core
+                .scheduled_sends()
+                .await
+                .map(Cow::Owned)
+                .map_err(|error| error.to_string()),
         }
-        self.core
-            .scheduled_sends()
-            .await
-            .map_err(|error| error.to_string())
     }
 
     /// The scheduled send of a row's draft, if it waits for one. A row that
