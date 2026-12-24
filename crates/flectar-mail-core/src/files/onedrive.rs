@@ -561,7 +561,7 @@ impl OneDriveClient {
         // counts in a personal drive only: the others write properties into
         // Office files.
         let right_place = match replace {
-            Some((node, _)) => split_id(&made.id).1 == split_id(&node.id).1,
+            Some((node, _)) => same_id(split_id(&made.id).1, split_id(&node.id).1),
             None => made.name == name,
         };
         let own = place.is_none_or(|id| split_id(id).0.is_none());
@@ -607,8 +607,19 @@ impl OneDriveClient {
         self.json(self.http.get(url)).await
     }
 
+    /// `node` with the tags it has now, or nothing when Graph doesn't give it.
+    pub(super) async fn tagged(&self, node: &FileNode) -> Result<Option<FileNode>> {
+        let mut url = self.item_url(&node.id, &[])?;
+        url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
+        match self.call(self.http.get(url)).await? {
+            Ok(now) => Ok(self.node(&now)),
+            Err((status @ 500.., body)) => Err(graph_error(status, &body)),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// `node` as it is now.
-    pub(super) async fn item(&self, node: &FileNode) -> Result<FileNode> {
+    async fn item(&self, node: &FileNode) -> Result<FileNode> {
         let now = self.read(node).await?;
         self.node(&now).ok_or_else(|| err(CHANGED))
     }

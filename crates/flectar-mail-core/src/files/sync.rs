@@ -248,10 +248,9 @@ async fn tag_kept_files(
         .await?;
     let mut tagged = Vec::new();
     for node in untagged {
-        // Without an answer it stays as the changes told it.
-        if let Ok(now) = client.item(&node).await {
-            tagged.push(now);
-        }
+        // What OneDrive refuses stays as the changes told it. When it can't be
+        // reached, the next turn reads these changes again.
+        tagged.extend(client.tagged(&node).await?);
     }
     stage(core, space, tagged).await
 }

@@ -1511,6 +1511,40 @@ async fn declining_leaves_the_account_as_it_was() {
 }
 
 #[tokio::test]
+async fn a_cancelled_sign_in_connects_nothing() {
+    let drive = drive(|_| {}).await;
+    let profile = profile(&drive).await;
+    grant(&profile.refresh, MS_FILES_SCOPE, None);
+    crate::oauth::providers::set_configured(
+        Provider::Microsoft,
+        "22222222-3333-4444-8555-666666666666",
+        "",
+    );
+    let core = profile.core.clone();
+    let error = profile
+        .core
+        .authorize_onedrive_files(profile.account, |_| {
+            tokio::spawn(async move {
+                // Once the app waits for the browser.
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                core.cancel_oauth();
+            });
+            Ok(())
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.ends_with("sign-in cancelled"), "{error}");
+    let settings = profile
+        .core
+        .file_connection_settings(profile.account)
+        .await
+        .unwrap();
+    assert_eq!(settings, ConnectionSettings::default());
+    assert!(drive.lock().unwrap().requests.is_empty());
+}
+
+#[tokio::test]
 async fn a_change_that_was_made_is_not_called_failed() {
     let drive = drive(|drive| {
         drive.add("a", "root", "a.txt", Some(b"a"));
@@ -1702,6 +1736,14 @@ async fn a_file_kept_offline_opens_after_the_changes_were_read() {
     };
     let mut told = change.clone();
     told["eTag"] = json!("e2");
+    drive
+        .lock()
+        .unwrap()
+        .script("GET /me/drive/items/a", silence());
+    changes(&drive, vec![told.clone()], DELTA, "token=2");
+    assert!(sync::account(&profile.core, profile.account).await.is_err());
+    assert_eq!(open().await.unwrap(), b"plan");
+    // The changes that broke off are read once more.
     drive
         .lock()
         .unwrap()
