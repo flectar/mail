@@ -143,6 +143,8 @@ struct MockJmap {
     /// The next change by Email/set meets another one, which Stalwart turns
     /// down as `forbidden`.
     conflict: AtomicBool,
+    /// A label this server refuses, with the error it gives.
+    refuse_keyword: Option<(&'static str, &'static str)>,
     /// The drafts that Email/import made, for a server that keeps them, each
     /// a copy of the draft of [`with_draft`].
     imported: Option<Arc<std::sync::Mutex<Vec<Value>>>>,
@@ -242,6 +244,7 @@ impl Default for MockJmap {
             refuse_updates: false,
             read_only: false,
             conflict: AtomicBool::new(false),
+            refuse_keyword: None,
             imported: None,
             lose_import: Arc::default(),
             one_per_message: false,
@@ -991,6 +994,12 @@ impl MockJmap {
         for (id, patch) in args["update"].as_object().into_iter().flatten() {
             if refused {
                 not_updated.insert(id.clone(), json!({"type": "forbidden"}));
+                continue;
+            }
+            if let Some((keyword, error)) = self.refuse_keyword
+                && patch.get(format!("keywords/{keyword}")) == Some(&json!(true))
+            {
+                not_updated.insert(id.clone(), json!({"type": error}));
                 continue;
             }
             if self.refuse_updates {
