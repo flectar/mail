@@ -91,6 +91,9 @@ pub(super) struct ComposeSession {
     /// Downloads of a forward's files still on their way, and uploads of files sent by link,
     /// which sending waits for.
     attaching: Cell<u32>,
+    /// Stops copying files another app shared once the message is gone, as
+    /// these are dropped.
+    copying_shared: RefCell<Vec<tokio::sync::oneshot::Sender<()>>>,
     /// Files the message sends by link, and the timer that shows how far along their uploads
     /// are.
     links: RefCell<Vec<links::LinkedFile>>,
@@ -1109,6 +1112,7 @@ impl Composers {
             host_id: Cell::new(0),
             files: RefCell::default(),
             attaching: Cell::new(0),
+            copying_shared: RefCell::default(),
             links: RefCell::default(),
             next_link: Cell::new(0),
             originals: RefCell::default(),
@@ -2457,6 +2461,7 @@ impl ComposeSession {
         self.stop_keeping();
         self.files.borrow_mut().clear();
         self.attaching.set(0);
+        self.copying_shared.borrow_mut().clear();
         // Files already shared stay so: a sent message links to them.
         self.links.borrow_mut().clear();
         self.originals.borrow_mut().clear();
@@ -2523,7 +2528,8 @@ impl ComposeSession {
         [ui.get_to(), ui.get_cc(), ui.get_bcc(), ui.get_subject()]
             .iter()
             .all(|text| text.trim().is_empty())
-            && self.files.borrow().is_empty()
+            && self.attached_files().is_empty()
+            && !self.is_attaching()
             && self.quote.borrow().is_none()
             && self.only_inserted_signature(&ui.get_body())
     }
@@ -4116,7 +4122,12 @@ impl ComposeSession {
     /// that would take the message's images and attachments past what it carries, which go
     /// by link instead when a storage service is connected, and says what went in.
     fn attach(self: &Rc<Self>, new: Vec<NewAttachment>) {
-        if new.is_empty() {
+        self.attach_some(new, 0);
+    }
+
+    /// As [`Self::attach`], when `unread` more files couldn't be read at all.
+    fn attach_some(self: &Rc<Self>, new: Vec<NewAttachment>, unread: usize) {
+        if new.is_empty() && unread == 0 {
             return;
         }
         let Some(host) = self.host() else {
@@ -4137,7 +4148,7 @@ impl ComposeSession {
             .sum::<u64>()
             .saturating_add(self.photos.image_bytes(&self.document.borrow()));
         let mut added = 0usize;
-        let mut skipped = 0usize;
+        let mut skipped = unread;
         let mut shrinking = Vec::new();
         let mut by_link = Vec::new();
         let mut linking = None;
@@ -4198,11 +4209,80 @@ impl ComposeSession {
             );
             self.share_by_link(by_link);
         } else if shrinking.is_empty() || added + skipped > 0 {
-            let (notice, error) = attachments_notice(added, skipped);
-            ui.set_notice(notice, error);
+            say_attached(&ui, added, skipped);
         }
         self.photos.attach_when_shrunk(shrinking);
         self.refresh_photos();
+    }
+
+    /// Copies the files another app shared and attaches them, as picked files are. Sending
+    /// waits for them.
+    pub(super) fn attach_shared(self: &Rc<Self>, files: Vec<String>) {
+        let Some(composers) = self.composers().filter(|_| !files.is_empty()) else {
+            return;
+        };
+        let count = files.len();
+        let copies = composers
+            .documents
+            .copy_shared(files, MAX_COMPOSE_ATTACHMENT_FILES);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        self.copying_shared.borrow_mut().push(stop);
+        let request: documents::DocumentFuture<_> = Box::pin(async move {
+            tokio::select! {
+                copies = copies => copies,
+                _ = stopped => Ok(Vec::new()),
+            }
+        });
+        self.count_attaching(true);
+        let weak = Rc::downgrade(self);
+        let started_in = self.generation.get();
+        documents::run_request(&composers.runtime, request, move |copied| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            // Copies that reach no message are removed as they're dropped.
+            if session.generation.get() != started_in {
+                return;
+            }
+            session.shared_copied(count, copied);
+            session.count_attaching(false);
+        });
+    }
+
+    /// Attaches the copies of `count` shared files, less those that couldn't be read.
+    fn shared_copied(
+        self: &Rc<Self>,
+        count: usize,
+        copied: Result<Vec<documents::ImportedDocument>, String>,
+    ) {
+        match copied {
+            Ok(documents) => {
+                let unread = count.saturating_sub(documents.len());
+                let new = documents
+                    .into_iter()
+                    .map(|document| NewAttachment {
+                        path: document.path().to_path_buf(),
+                        filename: document.name(),
+                        import: Some(document),
+                    })
+                    .collect();
+                self.attach_some(new, unread);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "shared files could not be copied");
+                if let Some(host) = self.host() {
+                    host.ui().set_notice(
+                        UiMessage::detail("Could not add attachments: {}", error),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Whether files are still on their way into the message.
+    pub(super) fn is_attaching(&self) -> bool {
+        self.attaching.get() > 0
     }
 
     /// The storage service the message's files go by link from, as its account says: the
@@ -4417,6 +4497,14 @@ impl ComposeSession {
         self.attaching.set(count);
         if let Some(host) = self.host() {
             host.ui().set_attaching_files(count > 0);
+        }
+        // A link that came meanwhile can save the message and open now.
+        if count == 0
+            && let Some(app) = self
+                .composers()
+                .and_then(|composers| composers.app.upgrade())
+        {
+            mailto_links::open_pending_soon(&app);
         }
     }
 
@@ -5585,6 +5673,16 @@ fn read_image_file(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max_bytes).then_some(bytes)
 }
 
+/// Says what adding files did. That another message went to Drafts stays when
+/// all of them went in, which the message shows by itself.
+fn say_attached(ui: &ComposerUi<'_>, added: usize, skipped: usize) {
+    if skipped == 0 && ui.notice_is(&mailto_links::saved_previous_notice()) {
+        return;
+    }
+    let (notice, error) = attachments_notice(added, skipped);
+    ui.set_notice(notice, error);
+}
+
 /// What adding files did, and whether that's an error: none of them went in.
 fn attachments_notice(added: usize, skipped: usize) -> (UiMessage, bool) {
     if skipped == 0 {
@@ -6644,6 +6742,106 @@ mod tests {
         assert_eq!(
             message.argument,
             "There is not enough free space on this device."
+        );
+    }
+
+    #[test]
+    fn shared_files_go_in_with_their_names_and_say_what_is_missing() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let copy = |stored: &str, name: &str| {
+            let path = cache.path().join(stored);
+            std::fs::write(&path, stored).unwrap();
+            documents::ImportedDocument::temporary(path, |path| {
+                let _ = std::fs::remove_file(path);
+            })
+            .with_name(name)
+        };
+
+        session.shared_copied(
+            3,
+            Ok(vec![copy("1", "Plan.pdf"), copy("2", "../../Notes.txt")]),
+        );
+        let names = session
+            .attached_files()
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Plan.pdf", ".._.._Notes.txt"]);
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        assert!(ui.get_message().key.starts_with("Attachments added: {}."));
+        assert!(!ui.get_notice_is_error());
+
+        // That another message was saved stays when every file went in.
+        ui.set_notice(mailto_links::saved_previous_notice(), false);
+        session.shared_copied(1, Ok(vec![copy("3", "Map.pdf")]));
+        assert!(ui.notice_is(&mailto_links::saved_previous_notice()));
+        assert_eq!(session.attached_files().len(), 3);
+
+        // Nothing could be read, or the copying stopped altogether.
+        session.shared_copied(2, Ok(Vec::new()));
+        assert!(ui.get_notice_is_error());
+        session.shared_copied(1, Err("There is not enough free space.".into()));
+        assert_eq!(ui.get_message().key, "Could not add attachments: {}");
+        assert_eq!(session.attached_files().len(), 3);
+
+        // The copies go with the message.
+        session.dispose();
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_message_whose_files_are_on_their_way_is_not_blank() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        assert!(session.is_blank());
+        session.count_attaching(true);
+        assert!(!session.is_blank());
+        session.count_attaching(false);
+        assert!(session.is_blank());
+    }
+
+    /// A phone shows no notice of the main window while a message is open.
+    #[test]
+    fn a_phones_message_says_that_what_was_shared_waits_for_its_files() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_screen(&app);
+        app.window().set_size(slint::PhysicalSize::new(400, 800));
+        settle(app.window());
+        assert!(app.get_compact_layout());
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+        session.count_attaching(true);
+        mailto_links::install(&app, composers.clone());
+        let shared = mailto_links::Shared {
+            files: vec!["content://example/1".into()],
+            ..Default::default()
+        };
+        mailto_links::open_from_share(&app, shared);
+        settle(app.window());
+        assert_eq!(app.global::<ComposerUi>().get_to(), "ana@example.test");
+        assert_eq!(
+            app.global::<ComposerUi>().get_message().key,
+            "What you shared will open when you close this message."
         );
     }
 

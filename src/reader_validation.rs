@@ -980,13 +980,17 @@ fn mailto_links_open_without_losing_the_draft(
     let saved = Rc::new(RefCell::new(Vec::new()));
     let weak = app.as_weak();
     let recorded = saved.clone();
-    ui.on_save(move |_, to, _, _, subject, _, send| {
-        assert!(!send, "a link must never send");
-        recorded
-            .borrow_mut()
-            .push((to.to_string(), subject.to_string()));
-        weak.unwrap().global::<ComposerUi>().invoke_close();
-    });
+    let record_saves = || {
+        let (weak, recorded) = (weak.clone(), recorded.clone());
+        ui.on_save(move |_, to, _, _, subject, _, send| {
+            assert!(!send, "a link must never send");
+            recorded
+                .borrow_mut()
+                .push((to.to_string(), subject.to_string()));
+            weak.unwrap().global::<ComposerUi>().invoke_close();
+        });
+    };
+    record_saves();
     // The reader's link handler was replaced by a recorder above; open the
     // link the way it does.
     mailto_links::open(
@@ -1012,6 +1016,29 @@ fn mailto_links_open_without_losing_the_draft(
     );
     assert_eq!(ui.get_message().argument, "/etc/passwd");
     assert!(ui.get_attachments().row_count() == 0);
+
+    // What another app shares opens as a link does, and is never sent.
+    // The message that opened since connected its own way to save.
+    record_saves();
+    app.global::<AccountMailPreferences>()
+        .set_composer_sender_email("me@example.test".into());
+    mailto_links::open_from_share(
+        app,
+        mailto_links::Shared {
+            extras: flectar_mail_core::mailto::Extras {
+                subject: Some("Shared page".into()),
+                text: Some("https://example.com/page".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    frame();
+    assert_eq!(saved.borrow().len(), 2);
+    assert!(ui.get_open());
+    assert_eq!(ui.get_to(), "");
+    assert_eq!(ui.get_subject(), "Shared page");
+    assert!(ui.get_body().starts_with("https://example.com/page"));
 }
 
 /// The desktop mail view at scale 2, drawn by Slint's software renderer like

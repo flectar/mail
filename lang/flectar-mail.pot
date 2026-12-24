@@ -1903,6 +1903,10 @@ msgid "The email link will open when you close this message."
 msgstr ""
 
 #: ui/app.slint
+msgid "What you shared will open when you close this message."
+msgstr ""
+
+#: ui/app.slint
 msgid "The message you were writing was saved to Drafts."
 msgstr ""
 

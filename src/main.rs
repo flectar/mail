@@ -190,7 +190,7 @@ mod shortcuts;
 mod signature_pictures;
 pub mod spelling;
 pub use composer::{drag_files_hovered, files_drop_failed, files_dropped};
-pub use mailto_links::open_external_links;
+pub use mailto_links::{Shared, open_external_links, open_shared};
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;

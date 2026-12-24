@@ -103,6 +103,7 @@ pub(crate) fn attach(
             Request::Quit => crate::window_controller::ask_to_quit(&app),
             Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
             Request::OpenMailLinks(links) => crate::mailto_links::open(&app, "host", links),
+            Request::OpenShared(shared) => crate::mailto_links::open_from_share(&app, shared),
         });
     });
     WINDOW.with(|window| {

@@ -118,6 +118,17 @@ pub trait DocumentProvider: Send + Sync {
         let import = self.import_with(dialog);
         Box::pin(async move { Ok(import.await?.into_iter().collect()) })
     }
+    /// Copies the files another app shared, by the addresses the host passed
+    /// to [`crate::open_shared`]. The result leaves out those that couldn't
+    /// be read, and more than `limit` files are refused. Hosts that take no
+    /// shared files need not support it.
+    fn copy_shared(
+        &self,
+        _files: Vec<String>,
+        _limit: usize,
+    ) -> DocumentFuture<Vec<ImportedDocument>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 /// Runs one document request and hands its result to `on_ready` on the UI
 /// thread. Providers rely on Tokio timers and file I/O, so the request runs on
@@ -698,7 +709,10 @@ mod tests {
             imports: AtomicUsize::new(0),
             cancel_after: usize::MAX,
         });
-        let documents = provider.import_many(20, DocumentDialog::default()).await.unwrap();
+        let documents = provider
+            .import_many(20, DocumentDialog::default())
+            .await
+            .unwrap();
         assert_eq!(documents.len(), 1);
         assert_eq!(provider.imports.load(Ordering::SeqCst), 1);
         drop(documents);
@@ -713,7 +727,10 @@ mod tests {
             imports: AtomicUsize::new(0),
             cancel_after: 0,
         });
-        let documents = provider.import_many(20, DocumentDialog::default()).await.unwrap();
+        let documents = provider
+            .import_many(20, DocumentDialog::default())
+            .await
+            .unwrap();
         assert!(documents.is_empty());
         assert_eq!(provider.imports.load(Ordering::SeqCst), 1);
     }

@@ -473,6 +473,8 @@ pub(crate) enum Request {
     /// Open mailto links the system handed the app, as the desktop's link
     /// handler opens them.
     OpenMailLinks(Vec<String>),
+    /// Start a message with what another app shared.
+    OpenShared(crate::mailto_links::Shared),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -864,6 +866,12 @@ pub(crate) fn quit() {
 /// window, like the click that launched the app.
 pub(crate) fn open_mail_links(links: Vec<String>) {
     request(Request::OpenMailLinks(links));
+}
+
+/// Start a message with what another app shared, from any thread. It waits
+/// for the window as links do.
+pub(crate) fn open_shared(shared: crate::mailto_links::Shared) {
+    request(Request::OpenShared(shared));
 }
 
 /// Requests go to a handler while this is kept, and then wait for the next.
