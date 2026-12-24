@@ -22,7 +22,7 @@ use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
 use crate::models::{
-    Calendar, CalendarChange, CalendarConnectionKind, JmapCalendar, JmapCalendars,
+    Calendar, CalendarChange, CalendarConnectionKind, CalendarEvent, JmapCalendar, JmapCalendars,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -1154,6 +1154,50 @@ pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<bool> {
         settle.uid(uid)?;
     }
     Ok(settle.settled.changed)
+}
+
+/// Marks those of `events` that are private events in someone else's
+/// calendar, of which the server shows the time and nothing of what they
+/// are (draft section 5.7), also when a mail tells more of them. It shows a
+/// team's to its members in full.
+pub fn mark_private(conn: &Connection, events: &mut [CalendarEvent]) -> Result<()> {
+    // None, unless the user opens a shared mailbox.
+    let theirs: HashSet<i64> = conn
+        .prepare_cached(
+            "SELECT c.id FROM calendars c JOIN calendar_connections n ON n.id = c.connection_id
+             WHERE c.shared_in = 1 AND n.kind = 'jmap'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut statement = conn.prepare_cached(
+        "SELECT EXISTS (
+           SELECT 1 FROM calendar_events e
+           JOIN calendars c ON c.id = e.calendar_id
+           JOIN jmap_calendar_events j
+             ON j.connection_id = c.connection_id AND j.uid = e.ical_uid
+           WHERE e.id = ?1
+             AND COALESCE(json_extract(j.object, '$.privacy'), 'public') <> 'public'
+             AND COALESCE(json_extract(j.object, '$.title'),
+                          json_extract(j.object, '$.description'),
+                          json_extract(j.object, '$.locations'),
+                          json_extract(j.object, '$.participants')) IS NULL)",
+    )?;
+    // The occurrences of a series share its row.
+    let mut known = HashMap::new();
+    for event in events {
+        if !event.calendar_id.is_some_and(|id| theirs.contains(&id)) {
+            continue;
+        }
+        event.private = match known.get(&event.id) {
+            Some(private) => *private,
+            None => {
+                let private = statement.query_row([event.id], |row| row.get(0))?;
+                known.insert(event.id, private);
+                private
+            }
+        };
+    }
+    Ok(())
 }
 
 /// Marks the calendars of the connection as someone else's: those of a

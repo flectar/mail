@@ -5255,6 +5255,11 @@ pub struct CalendarEvent {
     /// to answer. Set by [`crate::Core::list_events`].
     #[serde(default)]
     pub invited: bool,
+    /// Someone else's private event, of which their server shows its time
+    /// alone (draft-ietf-calext-jscalendarbis, `privacy`). Set by
+    /// [`crate::Core::list_events`].
+    #[serde(default)]
+    pub private: bool,
     /// For one occurrence of a repeating event, as the calendar lists it: the
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]

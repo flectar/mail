@@ -3626,6 +3626,7 @@ fn a_jmap_server_tells_the_guests_as_decided_when_the_change_was_made() {
         status: None,
         method: None,
         invited: false,
+        private: false,
         recurrence_id: None,
     };
     let jmap = calendar_of(CalendarConnectionKind::Jmap);

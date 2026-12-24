@@ -11752,6 +11752,7 @@ impl Core {
             .calendar_db
             .read(move |conn| {
                 repo::calendar::graph_occurrence_proxies(conn, &mut events, start_ms, end_ms)?;
+                repo::jmap_calendars::mark_private(conn, &mut events)?;
                 Ok(events)
             })
             .await?;

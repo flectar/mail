@@ -55,6 +55,8 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) editable: bool,
     /// The user is among its guests and doesn't organize it.
     pub(crate) invited: bool,
+    /// Someone else's, of which only its time shows.
+    pub(crate) private: bool,
     /// For one occurrence of a repeating event, its RECURRENCE-ID.
     pub(crate) recurrence_id: Option<i64>,
 }
@@ -544,6 +546,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         is_local: event.is_local,
         editable: event.editable,
         invited: event.invited,
+        private: event.private,
         recurrence_id: event.recurrence_id,
     }
 }
@@ -908,10 +911,12 @@ fn event_row(
     CalendarEventRow {
         id: event.id,
         editable: event.editable,
-        title: if event.title.is_empty() {
-            app.global::<I18n>().invoke_untitled_event()
-        } else {
+        title: if !event.title.is_empty() {
             event.title.clone().into()
+        } else if event.private {
+            app.global::<I18n>().invoke_private_event()
+        } else {
+            app.global::<I18n>().invoke_untitled_event()
         },
         detail: if event.all_day {
             let last_day = (event.end - ChronoDuration::nanoseconds(1)).date();
@@ -1410,6 +1415,7 @@ mod tests {
             is_local: true,
             editable: true,
             invited: false,
+            private: false,
             recurrence_id: None,
         }
     }
@@ -1814,6 +1820,7 @@ mod tests {
             status: None,
             method: None,
             invited: false,
+            private: false,
             recurrence_id: None,
         };
         let shown = core_calendar_event(event.clone());

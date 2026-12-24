@@ -1693,6 +1693,7 @@ mod tests {
             status: None,
             method: None,
             invited: false,
+            private: false,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);

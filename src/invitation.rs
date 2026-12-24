@@ -527,7 +527,10 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
     } else {
         i32::try_from(accepted).unwrap_or(i32::MAX)
     });
-    ui.set_conflict(card.conflicts.first().cloned().unwrap_or_default().into());
+    ui.set_conflict(match card.conflicts.first() {
+        Some(title) if title.is_empty() => app.global::<I18n>().invoke_private_event(),
+        title => title.cloned().unwrap_or_default().into(),
+    });
     ui.set_more_conflicts(i32::try_from(card.conflicts.len().saturating_sub(1)).unwrap_or(0));
     ui.set_more_events(i32::try_from(card.more_events).unwrap_or(i32::MAX));
     ui.set_my_answer(card.my_answer.clone().unwrap_or_default().into());

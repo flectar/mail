@@ -513,16 +513,8 @@ impl Core {
         let (row, source, calendar, changeable) = self
             .calendar_db
             .read(move |conn| {
-                let row = repo::calendar::sync_row_for(conn, event_id)?;
                 let source = repo::event_reminders::sources(conn, &[event_id])?.remove(&event_id);
-                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
-                    Some(id) => repo::caldav::get_calendar(conn, id)?,
-                    None => None,
-                };
-                let changeable = match &calendar {
-                    Some(calendar) => reminders_changeable(conn, calendar)?,
-                    None => true,
-                };
+                let (row, calendar, changeable) = reminded(conn, event_id)?;
                 Ok((row, source, calendar, changeable))
             })
             .await?;
@@ -566,18 +558,7 @@ impl Core {
     ) -> Result<ReminderChoice> {
         let (row, calendar, changeable) = self
             .calendar_db
-            .read(move |conn| {
-                let row = repo::calendar::sync_row_for(conn, event_id)?;
-                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
-                    Some(id) => repo::caldav::get_calendar(conn, id)?,
-                    None => None,
-                };
-                let changeable = match &calendar {
-                    Some(calendar) => reminders_changeable(conn, calendar)?,
-                    None => true,
-                };
-                Ok((row, calendar, changeable))
-            })
+            .read(move |conn| reminded(conn, event_id))
             .await?;
         let row = row
             .filter(|row| !row.deleted)
@@ -890,6 +871,29 @@ fn send_acknowledgement(
     let account_id = row.event.account_id;
     repo::event_reminders::send_acknowledgement(conn, account_id, event_id, occurrence, at, until)?;
     Ok(Some(account_id))
+}
+
+/// The event `event_id`, its calendar, and whether the user may choose its
+/// reminders: where its calendar lets them (see [`reminders_changeable`]),
+/// but not those of an event someone else keeps private there, which only
+/// they may change in any way (see [`CalendarEvent::private`]).
+fn reminded(
+    conn: &rusqlite::Connection,
+    event_id: i64,
+) -> Result<(Option<repo::calendar::SyncRow>, Option<Calendar>, bool)> {
+    let Some(mut row) = repo::calendar::sync_row_for(conn, event_id)? else {
+        return Ok((None, None, true));
+    };
+    repo::jmap_calendars::mark_private(conn, std::slice::from_mut(&mut row.event))?;
+    let calendar = match row.event.calendar_id {
+        Some(id) => repo::caldav::get_calendar(conn, id)?,
+        None => None,
+    };
+    let changeable = match &calendar {
+        Some(calendar) => !row.event.private && reminders_changeable(conn, calendar)?,
+        None => true,
+    };
+    Ok((Some(row), calendar, changeable))
 }
 
 /// Whether the user may change the reminders of the events of `calendar`

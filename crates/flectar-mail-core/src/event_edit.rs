@@ -38,6 +38,9 @@ pub(crate) fn allowed(
     {
         return false;
     }
+    if event.private {
+        return false;
+    }
     if event.is_local {
         return true;
     }

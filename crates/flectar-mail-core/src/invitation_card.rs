@@ -627,7 +627,11 @@ impl Core {
                 && other.all_day == all_day
                 && other.starts_at < end
                 && other.ends_at.unwrap_or(other.starts_at) > start;
-            let title = other.summary.filter(|title| !title.trim().is_empty());
+            let title = if other.private {
+                Some(String::new())
+            } else {
+                other.summary.filter(|title| !title.trim().is_empty())
+            };
             if busy
                 && !same_meeting.contains(&other.id)
                 && let Some(title) = title

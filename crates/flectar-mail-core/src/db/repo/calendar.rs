@@ -65,6 +65,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         status: row.get("status")?,
         method: row.get("method")?,
         invited: false,
+        private: false,
         recurrence_id: None,
     })
 }

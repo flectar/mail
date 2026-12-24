@@ -936,6 +936,11 @@ msgstr ""
 msgid "(untitled event)"
 msgstr ""
 
+#. Someone else's, of which only the time shows.
+#: ui/app.slint
+msgid "Private event"
+msgstr ""
+
 #: ui/app.slint
 msgid "Recovered mail"
 msgstr ""
