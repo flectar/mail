@@ -51,6 +51,14 @@ const MULTI_CLICK_DISTANCE: f32 = 5.0;
 const OBJECT_SPACE: &str = "\u{200b}";
 const _: () = assert!(OBJECT_SPACE.len() == OBJECT_PLACEHOLDER.len_utf8());
 
+/// The most memory the pictures of a message's layout blocks take together. Those past it are
+/// painted smaller and shown stretched.
+const LAYOUT_PICTURE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Layout blocks painted at the width the text lays out in, by block, width, scale and
+/// alignment.
+type LayoutPictures = HashMap<(u64, u32, u32, Alignment), Arc<LayoutPicture>>;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ComposeEditorStyle {
     pub text: Color,
@@ -136,9 +144,8 @@ pub struct CosmicComposeEditor {
     /// Images decoded at the size they're shown, premultiplied RGBA, by image and size: only
     /// the size each shows at now.
     image_pixels: HashMap<(u64, u32, u32), Arc<[u8]>>,
-    /// Layout blocks painted at the width the text lays out in, by block, width, scale and
-    /// alignment, in `layout_picture_colors`: only those the layout shows.
-    layout_pictures: HashMap<(u64, u32, u32, Alignment), Arc<LayoutPicture>>,
+    /// The layout blocks in `layout_picture_colors`: only those the layout shows.
+    layout_pictures: LayoutPictures,
     layout_picture_colors: Option<EmailAppearance>,
 }
 
@@ -753,18 +760,35 @@ impl CosmicComposeEditor {
         let mut objects = Vec::new();
         let mut shown = Vec::new();
         let pictures = &mut self.layout_pictures;
+        pictures.retain(|(_, width, scale, _), _| {
+            (*width, *scale) == (key.physical_width, key.scale_bits)
+        });
+        // The blocks still to paint share the room the others leave. When that is little, all
+        // of them are painted anew.
+        let mut unpainted = document
+            .layouts()
+            .filter(|block| !pictures.keys().any(|(id, ..)| *id == block.id))
+            .count();
+        let left = LAYOUT_PICTURE_BYTES.saturating_sub(picture_bytes(pictures));
+        if unpainted > 0 && left / unpainted < LAYOUT_PICTURE_BYTES / document.layouts().count() / 4
+        {
+            pictures.clear();
+            unpainted = document.layouts().count();
+        }
         let mut picture = |block: &LayoutBlock, align: Alignment| {
             let key = (block.id, physical_width, scale_factor.to_bits(), align);
             shown.push(key);
-            Arc::clone(pictures.entry(key).or_insert_with(|| {
-                layout_picture(
-                    block,
-                    align,
-                    logical_width,
-                    scale_factor,
-                    style.layout_colors,
-                )
-            }))
+            if let Some(picture) = pictures.get(&key) {
+                return Arc::clone(picture);
+            }
+            pictures.retain(|(id, ..), _| *id != block.id);
+            let left = LAYOUT_PICTURE_BYTES.saturating_sub(picture_bytes(pictures));
+            let room = left / unpainted.max(1);
+            unpainted = unpainted.saturating_sub(1);
+            let colors = style.layout_colors;
+            let picture = layout_picture(block, align, logical_width, scale_factor, colors, room);
+            pictures.insert(key, Arc::clone(&picture));
+            picture
         };
         let spans = rich_spans(
             document,
@@ -1066,6 +1090,7 @@ impl CosmicComposeEditor {
                             width: picture.width,
                             height: picture.height,
                             id: PictureId::Layout(*id, *align),
+                            painted: picture.painted,
                             pixels: Arc::clone(&picture.pixels),
                         },
                     );
@@ -1099,6 +1124,7 @@ impl CosmicComposeEditor {
                     width,
                     height,
                     id: PictureId::Image(image.id),
+                    painted: (width, height),
                     pixels,
                 },
             );
@@ -1387,21 +1413,28 @@ fn layout_attrs(
         .metadata(OBJECT | slot)
 }
 
+/// The memory `pictures` take.
+fn picture_bytes(pictures: &LayoutPictures) -> usize {
+    pictures.values().map(|picture| picture.pixels.len()).sum()
+}
+
 /// `block` painted `width` logical pixels wide at `scale`, lined up as `align` says, in
-/// `colors`. One that can't be painted shows as a gray box, as an image that can't be decoded
-/// does.
+/// `colors`, from no more than `room` bytes. One that can't be painted shows as a gray box, as
+/// an image that can't be decoded does.
 fn layout_picture(
     block: &LayoutBlock,
     align: Alignment,
     width: f32,
     scale: f32,
     colors: EmailAppearance,
+    room: usize,
 ) -> Arc<LayoutPicture> {
     let align = match align {
         Alignment::Auto => "left",
         physical => physical.name(),
     };
-    let painted = crate::renderer::paint_layout_block(&block.html, align, width, scale, colors);
+    let html = crate::compose_paste::with_picture_boxes(&block.html);
+    let painted = crate::renderer::paint_layout_block(&html, align, width, scale, colors, room);
     Arc::new(painted.unwrap_or_else(|error| {
         tracing::warn!(%error, "layout block shown as a box");
         let width = (width * scale).ceil().max(1.0) as u32;
@@ -1409,6 +1442,7 @@ fn layout_picture(
         LayoutPicture {
             width,
             height,
+            painted: (width, height),
             pixels: [0x60, 0x60, 0x60, 0x60]
                 .repeat(width as usize * height as usize)
                 .into(),
@@ -1851,6 +1885,55 @@ impl<'a> TileCanvas<'a> {
         }
     }
 
+    /// Draws `pixels`, `from` wide and high, at the size `to`, each blended from the four
+    /// nearest: a layout block too long to be painted at its full size.
+    fn stretched_image(&mut self, x: i32, y: i32, to: (u32, u32), from: (u32, u32), pixels: &[u8]) {
+        if pixels.len() < from.0 as usize * from.1 as usize * 4 {
+            return;
+        }
+        // Where the middle of a pixel shown comes from: the pixel before it, the one after
+        // it, and how much of 256 the second has.
+        let source = |shown: u32, to: u32, from: u32| {
+            let at = ((f64::from(shown) + 0.5) * f64::from(from) / f64::from(to.max(1)) - 0.5)
+                .clamp(0.0, f64::from(from.saturating_sub(1)));
+            let first = at as u32;
+            let part = ((at - f64::from(first)) * 256.0) as u32;
+            (
+                first as usize,
+                (first + 1).min(from.saturating_sub(1)) as usize,
+                part,
+            )
+        };
+        let columns = (0..to.0)
+            .map(|column| source(column, to.0, from.0))
+            .collect::<Vec<_>>();
+        let top = self.y_offset as i32;
+        let shown = y.max(top)..y.saturating_add(to.1 as i32).min(top + self.height as i32);
+        let mut line = vec![0; to.0 as usize * 4];
+        for row in shown {
+            let (above, below, down) = source((row - y) as u32, to.1, from.1);
+            for (pixel, &(left, right, across)) in
+                line.as_chunks_mut::<4>().0.iter_mut().zip(&columns)
+            {
+                let at =
+                    |row: usize, column: usize| &pixels[(row * from.0 as usize + column) * 4..];
+                let corners = [
+                    at(above, left),
+                    at(above, right),
+                    at(below, left),
+                    at(below, right),
+                ];
+                for (channel, value) in pixel.iter_mut().enumerate() {
+                    let [one, two, three, four] = corners.map(|corner| u32::from(corner[channel]));
+                    let upper = one * (256 - across) + two * across;
+                    let lower = three * (256 - across) + four * across;
+                    *value = ((upper * (256 - down) + lower * down + (1 << 15)) >> 16) as u8;
+                }
+            }
+            self.image(x, row, to.0, 1, &line);
+        }
+    }
+
     fn draw(&mut self, drawing: &Drawing, font_system: &mut FontSystem, glyphs: &mut GlyphImages) {
         match drawing {
             Drawing::Rectangle {
@@ -1871,8 +1954,18 @@ impl<'a> TileCanvas<'a> {
                 width,
                 height,
                 id: _,
+                painted,
                 pixels,
-            } => self.image(*x, *y, *width, *height, pixels),
+            } if *painted == (*width, *height) => self.image(*x, *y, *width, *height, pixels),
+            Drawing::Picture {
+                x,
+                y,
+                width,
+                height,
+                id: _,
+                painted,
+                pixels,
+            } => self.stretched_image(*x, *y, (*width, *height), *painted, pixels),
             Drawing::Squiggle(squiggle, scale, color) => {
                 draw_squiggle(self, squiggle, *scale, *color);
             }
@@ -1978,6 +2071,8 @@ enum Drawing {
         width: u32,
         height: u32,
         id: PictureId,
+        /// The width and height its pixels are in.
+        painted: (u32, u32),
         pixels: Arc<[u8]>,
     },
     /// The line under a misspelled word, at this scale.
@@ -2010,6 +2105,7 @@ impl Hash for Drawing {
                 width,
                 height,
                 id,
+                painted: _,
                 pixels: _,
             } => (x, y, width, height, id).hash(state),
             Self::Squiggle(squiggle, scale, color) => {
@@ -2104,6 +2200,9 @@ fn multiply_alpha(first: u8, second: u8) -> u8 {
 /// An image's pixels at `width` by `height`, turned upright as its camera recorded, as
 /// premultiplied RGBA. One it can't decode shows as a gray box.
 fn decode_image(image: &InlineImage, width: u32, height: u32) -> Arc<[u8]> {
+    if image.on_the_web.is_some() {
+        return picture_box(image, width, height);
+    }
     let decoded = (|| {
         // A photo is read at little more than the size it shows, rather than all of it.
         let read = if image.mime_type == "image/jpeg" {
@@ -2140,6 +2239,45 @@ fn decode_image(image: &InlineImage, width: u32, height: u32) -> Arc<[u8]> {
         let alpha = u32::from(pixel[3]);
         for channel in &mut pixel[..3] {
             *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    pixels.into()
+}
+
+/// The box that stands for a picture on the web, which says what the picture shows.
+fn picture_box(image: &InlineImage, width: u32, height: u32) -> Arc<[u8]> {
+    let mut pixels = [0xc8, 0xc8, 0xc8, 0xff].repeat(width as usize * height as usize);
+    if !image.alt.trim().is_empty() {
+        let (shown_width, shown_height) = image.shown_size();
+        // Narrower than it would show, the text keeps its size for the box that is left.
+        let scale = (width as f32 / shown_width.max(1) as f32).clamp(1.0, 4.0);
+        let html =
+            crate::compose_paste::picture_box(shown_width, shown_height, &image.alt, "block");
+        let painted = crate::renderer::paint_layout_block(
+            &html,
+            "left",
+            width as f32 / scale,
+            scale,
+            EmailAppearance::default(),
+            usize::MAX,
+        );
+        if let Ok(painted) = painted {
+            let row = width.min(painted.width) as usize * 4;
+            for (to, from) in pixels
+                .chunks_exact_mut(width as usize * 4)
+                .zip(painted.pixels.chunks_exact(painted.width as usize * 4))
+            {
+                for (to, from) in to[..row]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(from.as_chunks::<4>().0)
+                {
+                    if from[3] == 0xff {
+                        *to = *from;
+                    }
+                }
+            }
         }
     }
     pixels.into()
@@ -3399,6 +3537,53 @@ mod tests {
             width: 600.0,
             fixed_width: false,
         }
+    }
+
+    /// The pictures of all the tables of a message share one limit, and each still shows whole.
+    #[test]
+    fn many_long_tables_stay_within_the_memory_for_them() {
+        let tables = |count: usize| {
+            let table = format!(
+                "<table width=\"700\"><tr><td>One</td><td>{}</td></tr></table>",
+                "<div style=\"height:100px\">Row</div>".repeat(40)
+            );
+            let html = format!("<p>Hello</p>{}", table.repeat(count));
+            let read =
+                crate::compose_paste::draft::read(&html, &CharacterStyle::default()).unwrap();
+            let mut document = RichComposeDocument::default();
+            document.load_read(read.text, read.runs);
+            document
+        };
+        let selection = ComposeSelection { start: 0, end: 0 };
+        let show = |document: &RichComposeDocument| {
+            let mut editor = CosmicComposeEditor::default();
+            let _ = editor.render(
+                document,
+                selection,
+                700.0,
+                200.0,
+                0.0,
+                2.0,
+                spelling_style(),
+                "",
+            );
+            let pictures = editor.layout_pictures.values();
+            pictures
+                .map(|picture| (picture.height, picture.pixels.len()))
+                .collect::<Vec<_>>()
+        };
+        let one = show(&tables(1));
+        let many = show(&tables(12));
+        assert_eq!((one.len(), many.len()), (1, 12));
+        let bytes = |shown: &[(u32, usize)]| shown.iter().map(|(_, bytes)| bytes).sum::<usize>();
+        // Each takes 45 MB when it's alone.
+        assert!(bytes(&many) < LAYOUT_PICTURE_BYTES + 100_000);
+        assert!(bytes(&many) > LAYOUT_PICTURE_BYTES / 2);
+        assert!(
+            many.iter().all(|(height, _)| *height == one[0].0),
+            "{many:?}"
+        );
+        assert_eq!(one[0].1, 1400 * one[0].0 as usize * 4);
     }
 
     /// The picture of a layout block, for text that has none.

@@ -198,6 +198,28 @@ fn descriptions_are_translated_in_place() {
     );
 }
 
+/// An address can hold what tells who reads the message.
+#[test]
+fn addresses_stay_away_from_the_service() {
+    let html = "<p>See <img src=\"https://pictures.example/a.png?to=ben\" alt=\"Logo\" \
+                style=\"background:url(https://pictures.example/b.png)\"> and \
+                <a href=\"https://shop.example/?to=ben\">this</a></p>";
+    let document = Document::parse(html).unwrap();
+    for tags in [true, false] {
+        let pieces = document.pieces(tags);
+        assert!(!pieces.is_empty());
+        for text in texts(&pieces) {
+            assert!(!text.contains("example"), "{text}");
+        }
+    }
+    let pieces = document.pieces(true);
+    let out = document.translated(&pieces, &shout(&pieces), "ltr");
+    assert!(
+        out.contains("https://pictures.example/a.png?to=ben"),
+        "{out}"
+    );
+}
+
 #[test]
 fn entities_from_a_service_are_read_and_bare_ampersands_kept() {
     let html = "<p>Tom <b>and</b> Jerry</p>";
