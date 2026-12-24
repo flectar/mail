@@ -2187,13 +2187,14 @@ export component AppWindow inherits Window {
         : Platform.os == OperatingSystemType.ios ? root.height - root.virtual-keyboard-position.y
         : root.virtual-keyboard-size.height;
     // What it takes from a page. A field without any room to show loses the
-    // cursor, so a row, a line of text and a bar stay on a small phone held
-    // sideways. With a hardware keyboard attached, Android's own on-screen
-    // keyboard can report the whole window as its place while it shows
-    // nothing. Then the page stays as it is.
+    // cursor, so a field and a bar stay on a small phone held sideways, and a
+    // message can do with less. With a hardware keyboard attached, Android's
+    // own on-screen keyboard can report the whole window as its place while it
+    // shows nothing. Then the page stays as it is.
     private property <length> keyboard-inset: max(root.end-inset,
         root.keyboard-height > root.height - root.content-y - 44px ? 0px
-        : min(root.keyboard-height, root.height - root.content-y - 144px));
+        : min(root.keyboard-height, root.height - root.content-y - (root.message-alone ? 88px : 144px)));
+    private property <bool> message-alone: root.compact-layout && ComposerUi.open && !root.dialog-open;
     changed keyboard-inset => { root.sync-window-chrome(); }
     // The questions placed over the content area, and the pickers and forms.
     private property <bool> asking: BlockSender.stage == "confirm"
