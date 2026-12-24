@@ -12112,6 +12112,14 @@ msgid "Quit Flectar Mail"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Hide Dock icon in the background"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "dock icon menu bar only"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
 msgstr ""
 
@@ -12644,6 +12652,12 @@ msgstr ""
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Open "
 "Flectar Mail again to bring its window back."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Removes Flectar Mail from the Dock and app switcher while its windows are "
+"closed. Requires the menu bar icon."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

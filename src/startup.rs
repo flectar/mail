@@ -2177,6 +2177,7 @@ mod warm_start_tests {
                 show_tray_icon: false,
                 keep_running_on_close: true,
                 start_in_background: true,
+                hide_dock_icon: true,
             },
             ..Settings::default()
         };
@@ -2206,6 +2207,7 @@ mod warm_start_tests {
         assert!(!app.get_show_tray_icon());
         assert_eq!(app.get_keep_running_on_close(), cfg!(desktop));
         assert_eq!(app.get_start_in_background(), cfg!(desktop));
+        assert_eq!(app.get_hide_dock_icon(), cfg!(target_os = "macos"));
 
         // A data reset deletes the saved settings.
         harness.apply(&Settings::default(), SettingsChange::Reset);
@@ -2234,6 +2236,7 @@ mod warm_start_tests {
         assert!(!app.get_show_tray_icon());
         assert!(!app.get_keep_running_on_close());
         assert!(!app.get_start_in_background());
+        assert!(!app.get_hide_dock_icon());
     }
 
     /// Another device's change shows the choices that sync and leaves those
