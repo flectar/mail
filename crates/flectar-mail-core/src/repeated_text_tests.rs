@@ -20,7 +20,7 @@ fn plain(text: &str) -> Body {
 
 fn end_of(shown: &Body, earlier: &Body) -> RepeatedEnd {
     let mut shown = Shown::new(shown);
-    shown.compare(earlier);
+    shown.compare(1, earlier);
     shown.end()
 }
 
@@ -976,6 +976,7 @@ impl Conversation {
             "to_json",
             &people(&["ben@example.com", "me@test.dev"]),
         );
+        conversation.set(first, "is_read", "1");
         conversation.store(first, QUESTION);
         conversation.store(
             second,
@@ -1009,7 +1010,7 @@ impl Conversation {
             .execute(
                 "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
                  from_addr, to_json, date, is_read, is_draft, is_outgoing)
-                 SELECT thread_id, 1, 1, 1000 + ?1, 'more' || ?1, subject, ?2, to_json, ?1, 0, 0, 0
+                 SELECT thread_id, 1, 1, 1000 + ?1, 'more' || ?1, subject, ?2, to_json, ?1, 1, 0, 0
                  FROM messages WHERE id = ?3",
                 params![date, from, self.first],
             )
@@ -1131,6 +1132,8 @@ fn only_earlier_messages_that_are_here_count() {
         ("date", "3000"),
         ("body_state", "none"),
         ("is_draft", "1"),
+        // Nobody saw its text.
+        ("is_read", "0"),
     ] {
         let conversation = Conversation::new();
         conversation.set(conversation.first, column, value);
@@ -1145,6 +1148,25 @@ fn only_earlier_messages_that_are_here_count() {
         )
         .unwrap();
     assert!(!conversation.repeats());
+}
+
+/// One's own message is known, however the server has it.
+#[test]
+fn what_one_sent_counts_unread_too() {
+    let conversation = Conversation::new();
+    conversation.set(conversation.first, "is_read", "0");
+    conversation.set(conversation.first, "is_outgoing", "1");
+    assert!(conversation.repeats());
+}
+
+/// The newest message is unread as a rule, and folds what one read before.
+#[test]
+fn an_unread_message_repeats_one_that_was_read() {
+    let conversation = Conversation::new();
+    conversation.set(conversation.second, "is_read", "0");
+    let newer = conversation.add(1500, "ben@example.com", QUESTION);
+    conversation.set(newer, "is_read", "0");
+    assert_eq!(conversation.compared(), [conversation.first]);
 }
 
 /// The reader hasn't seen what is in Spam, be it a folder or a label.

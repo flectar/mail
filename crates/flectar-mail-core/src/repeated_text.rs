@@ -1173,6 +1173,8 @@ fn repeated_lengths(text: &str, earlier: &str) -> impl Iterator<Item = usize> + 
 pub struct RepeatedEnd {
     pub html: Option<Arc<str>>,
     pub text: Option<Arc<str>>,
+    /// The messages it repeats.
+    pub messages: Vec<i64>,
 }
 
 /// A stored body.
@@ -1193,19 +1195,25 @@ impl Body {
 struct Version {
     text: ComparedText,
     start: Option<usize>,
+    message: Option<i64>,
 }
 
 impl Version {
     fn new(text: ComparedText) -> Self {
-        Self { text, start: None }
+        Self {
+            text,
+            start: None,
+            message: None,
+        }
     }
 
-    fn compare(&mut self, earlier: &ComparedText) {
+    fn compare(&mut self, message: i64, earlier: &ComparedText) {
         if self.start.is_none() && !self.text.restyled && !earlier.restyled {
             let len = self.text.text.len();
             self.start = repeated_lengths(&self.text.text, &earlier.text)
                 .find(|&length| self.text.quotes_from(len - length, earlier, length))
                 .map(|length| len - length);
+            self.message = self.start.map(|_| message);
         }
     }
 
@@ -1234,7 +1242,7 @@ impl Shown {
         }
     }
 
-    fn compare(&mut self, earlier: &Body) {
+    fn compare(&mut self, message: i64, earlier: &Body) {
         // As the reader shows it.
         let earlier = match (earlier.own_html(), &earlier.text) {
             (Some(html), _) => ComparedText::of_html(html),
@@ -1242,7 +1250,7 @@ impl Shown {
         };
         if let Some(earlier) = earlier {
             for own in [&mut self.html, &mut self.text].into_iter().flatten() {
-                own.compare(&earlier);
+                own.compare(message, &earlier);
             }
         }
     }
@@ -1257,9 +1265,11 @@ impl Shown {
 
     fn end(&self) -> RepeatedEnd {
         let end = |version: &Option<Version>| version.as_ref().and_then(Version::end);
+        let versions = [&self.html, &self.text].into_iter().flatten();
         RepeatedEnd {
             html: end(&self.html),
             text: end(&self.text),
+            messages: versions.filter_map(|version| version.message).collect(),
         }
     }
 }
@@ -1285,6 +1295,7 @@ fn may_quote(text: Option<&str>, html: Option<&str>) -> bool {
 /// Who an earlier message is from and who got it.
 struct Earlier {
     id: i64,
+    seen: bool,
     bytes: usize,
     from: String,
     from_list: bool,
@@ -1327,8 +1338,9 @@ fn lower(email: &str) -> String {
 }
 
 /// The earlier messages of the conversation that `recipients` may be sent the
-/// quote of, the newest first, and no more than may be read. It reads how long
-/// their bodies are, and not the bodies.
+/// quote of, the newest first, and no more than may be read. One that is
+/// unread doesn't count, as nobody saw its text. It reads how long their
+/// bodies are, and not the bodies.
 fn earlier_messages(
     conn: &Connection,
     thread_id: i64,
@@ -1345,7 +1357,8 @@ fn earlier_messages(
     let mut statement = conn.prepare_cached(
         "SELECT m.id, m.from_addr, m.reply_to, m.to_json, m.cc_json,
                 m.list_unsubscribe IS NOT NULL,
-                COALESCE(octet_length(b.html_body), 0) + COALESCE(octet_length(b.text_body), 0)
+                COALESCE(octet_length(b.html_body), 0) + COALESCE(octet_length(b.text_body), 0),
+                m.is_read = 1 OR m.is_outgoing = 1
          FROM messages m JOIN message_bodies b ON b.message_id = m.id
          WHERE m.thread_id = ?1 AND m.date < ?2 AND m.is_draft = 0 AND m.body_state = 'cached'
            AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')
@@ -1364,6 +1377,7 @@ fn earlier_messages(
                 recipients: to,
                 from_list: row.get(5)?,
                 bytes: usize::try_from(row.get::<_, i64>(6)?).unwrap_or(usize::MAX),
+                seen: row.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1378,7 +1392,7 @@ fn earlier_messages(
     let mut left = MOST_BYTES;
     Ok(earlier
         .iter()
-        .filter(|message| message.is_answered_by(recipients, &writers, &own))
+        .filter(|message| message.seen && message.is_answered_by(recipients, &writers, &own))
         .filter(|message| {
             let fits = message.bytes <= left;
             left -= if fits { message.bytes } else { 0 };
@@ -1442,11 +1456,53 @@ impl ReplyBody {
 }
 
 impl Core {
+    /// The messages of a conversation that others sent and that are unread.
+    pub async fn unread_in_thread(&self, thread_id: i64) -> Result<Vec<i64>> {
+        self.db
+            .read(move |conn| {
+                Ok(conn
+                    .prepare_cached(
+                        "SELECT id FROM messages
+                         WHERE thread_id = ?1 AND is_read = 0 AND is_outgoing = 0",
+                    )?
+                    .query_map([thread_id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+    }
+
+    /// Whether all of these messages are here and none is unread.
+    pub async fn are_read(&self, ids: Vec<i64>) -> bool {
+        self.db
+            .read(move |conn| {
+                let mut statement = conn.prepare_cached(
+                    "SELECT is_read = 1 OR is_outgoing = 1 FROM messages WHERE id = ?1",
+                )?;
+                for id in ids {
+                    let read = statement.query_row([id], |row| row.get(0)).optional()?;
+                    if read != Some(true) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+            .await
+            .unwrap_or(false)
+    }
+
     /// How a message ends where it repeats an earlier message of its
     /// conversation that is stored on this device. It reads one body after
     /// the other until it finds the quoted one, so nothing else that asks the
     /// database waits long.
-    pub async fn repeated_end(&self, reply: ReplyBody) -> RepeatedEnd {
+    ///
+    /// `was_unread` tells of messages that were unread when the conversation
+    /// opened and may have been marked as read since. It is asked after the
+    /// database, so one that is noted before it is marked is never missed.
+    pub async fn repeated_end(
+        &self,
+        reply: ReplyBody,
+        was_unread: impl Fn(i64) -> bool + Send,
+    ) -> RepeatedEnd {
         let started = Instant::now();
         let ReplyBody {
             thread_id,
@@ -1454,11 +1510,12 @@ impl Core {
             recipients,
             body,
         } = reply;
-        let earlier = self
+        let mut earlier = self
             .db
             .read(move |conn| earlier_messages(conn, thread_id, date, &recipients))
             .await
             .unwrap_or_default();
+        earlier.retain(|&id| !was_unread(id));
         if earlier.is_empty() {
             return RepeatedEnd::default();
         }
@@ -1474,7 +1531,7 @@ impl Core {
             };
             // The database has one reader, which needn't wait for this.
             let compared = tokio::task::spawn_blocking(move || {
-                shown.compare(&earlier);
+                shown.compare(id, &earlier);
                 shown
             });
             match compared.await {

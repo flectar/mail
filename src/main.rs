@@ -9624,10 +9624,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     runtime.spawn(async move {
         while let Some((core, target)) = mark_read_rx.recv().await {
-            let result = core
-                .perform_message_action(target, "mark_read")
-                .await
-                .map(|_| ());
+            let result = core.mark_opened_read(target).await;
             let _ = read_results.send((target, result)).await;
         }
     });

@@ -4,11 +4,16 @@
 //! One runs at a time. A message shows whole when its search takes longer
 //! than it may wait, and what is found later is kept for the next time that
 //! it opens. The search ends when another message opens.
+//!
+//! A message that was unread as its conversation opened isn't what another
+//! repeats there: opening marks all of a conversation as read, and nobody saw
+//! that message's text by then. The next time that the conversation opens, the
+//! text was on the screen once.
 
 use flectar_mail_core::Core;
 use flectar_mail_core::models::MessageDetail;
 use flectar_mail_core::repeated_text::{RepeatedEnd, ReplyBody};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -23,6 +28,17 @@ pub(crate) struct RepeatedEnds {
     found: Mutex<VecDeque<(i64, RepeatedEnd)>>,
     /// The search for the message opened last.
     opened: Mutex<Option<(i64, JoinHandle<RepeatedEnd>)>>,
+    unread: Mutex<Unread>,
+}
+
+/// The messages that were unread as their conversation opened.
+#[derive(Default)]
+struct Unread {
+    /// The row that the main window shows, by its conversation and, where it
+    /// opens one message alone, that.
+    shown: Option<(i64, Option<i64>)>,
+    /// By conversation.
+    noted: HashMap<i64, HashSet<i64>>,
 }
 
 /// A search, or what an earlier one found.
@@ -40,6 +56,42 @@ fn bytes(end: &RepeatedEnd) -> usize {
 }
 
 impl RepeatedEnds {
+    /// The main window opens a row. What was unread in the one before is
+    /// forgotten, but for the conversations in windows of their own.
+    pub(crate) fn show(&self, thread_id: i64, message_id: Option<i64>, windows: &[i64]) {
+        let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        if unread.shown.replace((thread_id, message_id)) != Some((thread_id, message_id)) {
+            unread.noted.retain(|thread, _| windows.contains(thread));
+        }
+    }
+
+    /// A conversation opens in a window of its own.
+    #[cfg(desktop)]
+    pub(crate) fn show_in_window(&self, thread_id: i64) {
+        let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        if unread.shown.is_none_or(|(shown, _)| shown != thread_id) {
+            unread.noted.remove(&thread_id);
+        }
+    }
+
+    /// These messages of an open conversation are unread. Whoever marks them
+    /// as read notes them first.
+    pub(crate) fn note_unread(&self, thread_id: i64, messages: impl IntoIterator<Item = i64>) {
+        let mut messages = messages.into_iter().peekable();
+        if messages.peek().is_some() {
+            let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+            unread.noted.entry(thread_id).or_default().extend(messages);
+        }
+    }
+
+    pub(crate) fn was_unread(&self, message_id: i64) -> bool {
+        let unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        unread
+            .noted
+            .values()
+            .any(|noted| noted.contains(&message_id))
+    }
+
     /// Message `id` opens, so the search for the one before it ends.
     pub(crate) fn open(&self, id: i64) {
         let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
@@ -51,14 +103,17 @@ impl RepeatedEnds {
     /// Starts to look for what `message` repeats, beside what else loads with
     /// it. What can't wait at all isn't searched for, as the search would hold
     /// up the database that it reads from.
-    pub(crate) fn search(
+    pub(crate) async fn search(
         self: &Arc<Self>,
         core: &Arc<Core>,
         message: &MessageDetail,
         wait: Duration,
     ) -> Search {
         if let Some(found) = self.found(message.id) {
-            return Search::Found(found);
+            // The user can have marked a message as unread since.
+            let read = core.are_read(found.messages.clone()).await
+                && !found.messages.iter().any(|&id| self.was_unread(id));
+            return Search::Found(if read { found } else { RepeatedEnd::default() });
         }
         if wait.is_zero() {
             return Search::Found(RepeatedEnd::default());
@@ -69,7 +124,7 @@ impl RepeatedEnds {
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
         Search::Runs(tokio::spawn(async move {
             let _turn = ends.turn.lock().await;
-            let end = core.repeated_end(reply).await;
+            let end = core.repeated_end(reply, |id| ends.was_unread(id)).await;
             ends.keep(id, &end);
             end
         }))

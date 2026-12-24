@@ -125,6 +125,14 @@ pub(super) fn install(
     ui.on_open(open);
 }
 
+/// The conversations that have a window of their own.
+pub(super) fn open_threads() -> Vec<i64> {
+    all()
+        .iter()
+        .filter_map(|reader| reader.row.borrow().thread_id)
+        .collect()
+}
+
 /// How many conversation windows are open.
 pub(super) fn open_windows() -> usize {
     registry().map_or(0, |windows| windows.open.borrow().len())
@@ -365,6 +373,10 @@ fn open_row(
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
     if activation_token.is_some() {
         crate::window_chrome::focus(&reader.window, activation_token);
+    }
+    let opened = reader.row.borrow().thread_id;
+    if let (Some(core), Some(thread)) = (&windows.state.borrow().core, opened) {
+        core.repeated_ends.show_in_window(thread);
     }
     load(windows, &reader, message_id);
     mark_read(windows, &reader);
@@ -698,7 +710,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
     let app = windows.app.clone();
     let mark = move || {
         runtime.spawn(async move {
-            if let Err(error) = core.perform_message_action(target, "mark_read").await {
+            if let Err(error) = core.mark_opened_read(target).await {
                 let _ = app.upgrade_in_event_loop(move |app| {
                     app.set_render_status(UiMessage::detail(
                         "Could not mark message as read: {}",

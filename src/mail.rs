@@ -1748,7 +1748,8 @@ impl CoreMailSource {
             };
             let search = self
                 .repeated_ends
-                .search(&self.core, &message, repeated_end_wait);
+                .search(&self.core, &message, repeated_end_wait)
+                .await;
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
@@ -1787,13 +1788,20 @@ impl CoreMailSource {
             .ok_or_else(|| "thread has no messages".to_owned())?;
         if !stored_only {
             self.repeated_ends.open(selected_message_id);
+            let unread = thread
+                .messages
+                .iter()
+                .filter(|message| !message.is_read && !message.is_outgoing);
+            self.repeated_ends
+                .note_unread(thread_id, unread.map(|message| message.id));
         }
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
         };
         let search = self
             .repeated_ends
-            .search(&self.core, &selected, repeated_end_wait);
+            .search(&self.core, &selected, repeated_end_wait)
+            .await;
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
@@ -3401,6 +3409,23 @@ impl CoreMailSource {
         }
         .map(|_| ())
         .map_err(|error| error.to_string())
+    }
+
+    /// Marks an opened row as read. Whether the end of a message repeats an
+    /// earlier one depends on what was unread until then, so that is noted
+    /// first. A row of one message opens nothing that another could repeat.
+    pub async fn mark_opened_read(&self, target: MailTarget) -> Result<(), String> {
+        if let MailTarget::Thread(thread_id) = target {
+            let unread = self
+                .core
+                .unread_in_thread(thread_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            self.repeated_ends.note_unread(thread_id, unread);
+        }
+        self.perform_message_action(target, "mark_read")
+            .await
+            .map(|_| ())
     }
 
     /// Act on mail.

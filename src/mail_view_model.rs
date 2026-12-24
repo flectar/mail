@@ -775,6 +775,19 @@ pub(super) fn render_current(
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
         state.kept.clear();
+        if let Some(core) = &state.core
+            && let Some(row) = state
+                .messages
+                .iter()
+                .find(|row| Some(row.id) == selected_id)
+            && let Some(thread_id) = row.thread_id
+        {
+            #[cfg(desktop)]
+            let windows = crate::reader_window::open_threads();
+            #[cfg(not(desktop))]
+            let windows = Vec::new();
+            core.repeated_ends.show(thread_id, row.message_id, &windows);
+        }
         // A conversation read ahead opens with its body now
         // instead of a frame after the snippet. It is loaded again when it
         // shows, as an uncached row would be, in case it changed. A new list
@@ -788,8 +801,14 @@ pub(super) fn render_current(
         {
             // What it repeats can have been found after it was read.
             if let Some(core) = &state.core
-                && let Some(message) = conversation.messages.last_mut()
+                && let Some((message, earlier)) = conversation.messages.split_last_mut()
                 && let Some(end) = core.repeated_ends.found(i64::from(message.id))
+                && end.messages.iter().all(|&id| {
+                    !core.repeated_ends.was_unread(id)
+                        && earlier.iter().any(|message| {
+                            i64::from(message.id) == id && (!message.unread || message.is_outgoing)
+                        })
+                })
             {
                 message.repeated_end = end;
             }

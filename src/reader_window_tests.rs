@@ -751,6 +751,137 @@ fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
     panic!("the search never found it");
 }
 
+/// What the list and the reader do when a row opens: the search for the
+/// message before ends, and what was unread there is forgotten.
+fn show(inbox: &Inbox, row: &MailMessage) {
+    inbox
+        .core
+        .repeated_ends
+        .show(row.thread_id.unwrap(), None, &[]);
+}
+
+fn set_unread(inbox: &Inbox, id: i64) {
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_read=0 WHERE id=?1", [id])?;
+            Ok(())
+        }))
+        .unwrap();
+}
+
+fn mark_opened(inbox: &Inbox, row: &MailMessage) {
+    let target = MailTarget::Thread(row.thread_id.unwrap());
+    inbox
+        .runtime
+        .block_on(inbox.core.mark_opened_read(target))
+        .unwrap();
+}
+
+/// Whether the newest message of a conversation repeats an earlier one, once
+/// the search for that is over.
+fn repeats(inbox: &Inbox, row: &MailMessage) -> bool {
+    let wait = Duration::from_secs(20);
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_stored_conversation(row, wait))
+        .unwrap()
+        .unwrap();
+    loaded.messages.last().unwrap().repeated_end.html.is_some()
+}
+
+/// Opening a conversation marks all of it as read, often before the search
+/// begins. A message in it that nobody has read yet isn't folded away for
+/// that, until the conversation opens again.
+#[test]
+fn a_quote_of_a_message_that_was_unread_shows_whole_at_first() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    // Marked before the search, and after it.
+    for (number, first) in [(2, true), (3, false)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        set_unread(&inbox, row.thread_id.unwrap());
+        set_unread(&inbox, i64::from(row.id));
+        show(&inbox, &row);
+        if first {
+            mark_opened(&inbox, &row);
+        }
+        assert!(!repeats(&inbox, &row), "marked first: {first}");
+        if !first {
+            mark_opened(&inbox, &row);
+        }
+        // Loaded again, as after a sync, and chosen again in the list.
+        show(&inbox, &row);
+        assert!(!repeats(&inbox, &row), "marked first: {first}");
+
+        show(&inbox, &other);
+        show(&inbox, &row);
+        assert!(repeats(&inbox, &row), "marked first: {first}");
+    }
+}
+
+/// A conversation that opens notes by itself what is unread in it, whoever
+/// marks it as read afterwards.
+#[test]
+fn a_conversation_that_opens_notes_what_is_unread() {
+    let inbox = inbox();
+    let mut row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    row.message_id = None;
+    set_unread(&inbox, row.thread_id.unwrap());
+    show(&inbox, &row);
+    inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(&row, None))
+        .unwrap();
+    let target = MailTarget::Thread(row.thread_id.unwrap());
+    inbox
+        .runtime
+        .block_on(inbox.core.perform_message_action(target, "mark_read"))
+        .unwrap();
+    assert!(!repeats(&inbox, &row));
+}
+
+/// One in a window of its own is noted there, until that opens again.
+#[cfg(desktop)]
+#[test]
+fn what_was_unread_in_a_window_stays_noted_while_it_is_open() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let (thread, ends) = (row.thread_id.unwrap(), &inbox.core.repeated_ends);
+    set_unread(&inbox, thread);
+    show(&inbox, &other);
+    ends.show_in_window(thread);
+    mark_opened(&inbox, &row);
+    let main = other.thread_id.unwrap() + 100;
+    ends.show(main, None, &[thread]);
+    assert!(!repeats(&inbox, &row));
+    ends.show_in_window(thread);
+    assert!(repeats(&inbox, &row));
+}
+
+#[test]
+fn a_quote_of_a_message_that_was_read_folds_in_an_unread_one() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    set_unread(&inbox, i64::from(row.id));
+    show(&inbox, &row);
+    mark_opened(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// What was found is no longer true once the user marks the message that is
+/// repeated as unread.
+#[test]
+fn a_quote_shows_whole_again_once_its_message_is_marked_unread() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    set_unread(&inbox, row.thread_id.unwrap());
+    assert!(!repeats(&inbox, &row));
+}
+
 /// On a slow device the search can take longer than a message waits for it.
 #[test]
 fn a_message_whose_search_was_late_folds_the_next_time_and_not_on_screen() {
