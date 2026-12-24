@@ -2621,6 +2621,7 @@ dependencies = [
  "flectar-mail-sync-client",
  "flectar-mail-sync-crypto",
  "futures",
+ "h2",
  "hf-hub",
  "hmac 0.13.0",
  "hostname",
