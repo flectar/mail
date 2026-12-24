@@ -1,16 +1,32 @@
 //! The message scrolls with the wheel while the pointer rests on its text,
-//! rather than jumping back to the caret (#488).
-use slint::ComponentHandle;
+//! rather than jumping back to the caret (#488). On a phone held sideways the
+//! rows above the text scroll to the one with the cursor.
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::Flickable;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use slint::{ComponentHandle, PlatformError};
+use std::{cell::Cell, iter, ops::ControlFlow, ops::Range, rc::Rc, time::Duration};
+
+#[path = "../src/recipient_chips.rs"]
+#[allow(dead_code)]
+mod recipient_chips;
+#[path = "../src/recipient_field.rs"]
+#[allow(dead_code)]
+mod recipient_field;
 
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
+    import { ComposeDialog } from "../ui/dialogs/compose-dialog.slint";
+    import { ComposerUi } from "../ui/components/composer-ui.slint";
+    import { RecipientChip, RecipientChips } from "../ui/models.slint";
+    export { ComposerUi, RecipientChip, RecipientChips }
     export { MotionSettings } from "../ui/design-system.slint";
 
     export component ComposerHarness inherits Window {
@@ -41,6 +57,20 @@ slint::slint! {
             }
         }
     }
+
+    // A message on a phone. The page ends where the keyboard starts, and the
+    // window stays as it is.
+    export component PhoneHarness inherits Window {
+        in property <length> keyboard;
+
+        if ComposerUi.open : ComposeDialog {
+            compact: true;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height - root.keyboard;
+        }
+    }
 }
 
 struct Headless {
@@ -49,7 +79,7 @@ struct Headless {
 }
 
 impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.window.clone())
     }
 
@@ -58,14 +88,23 @@ impl Platform for Headless {
     }
 }
 
-struct Harness {
-    ui: ComposerHarness,
+struct Harness<T> {
+    ui: T,
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
 }
 
-impl Harness {
+impl Harness<ComposerHarness> {
     fn new() -> Self {
+        let harness = Self::show(ComposerHarness::new, 900, 640);
+        harness.ui.global::<MotionSettings>().set_enabled(false);
+        harness.settle();
+        harness
+    }
+}
+
+impl<T: ComponentHandle> Harness<T> {
+    fn show(create: fn() -> Result<T, PlatformError>, width: u32, height: u32) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
         slint::platform::set_platform(Box::new(Headless {
@@ -73,9 +112,9 @@ impl Harness {
             clock: clock.clone(),
         }))
         .unwrap();
-        let ui = ComposerHarness::new().unwrap();
-        ui.window().set_size(slint::PhysicalSize::new(900, 640));
-        ui.global::<MotionSettings>().set_enabled(false);
+        let ui = create().unwrap();
+        ui.window()
+            .set_size(slint::PhysicalSize::new(width, height));
         ui.show().unwrap();
         let harness = Self { ui, window, clock };
         harness.settle();
@@ -87,6 +126,14 @@ impl Harness {
         slint::platform::update_timers_and_animations();
         self.ui.window().request_redraw();
         self.window.draw_if_needed(|_| {});
+    }
+
+    fn draw(&self, width: u32, height: u32) {
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+        self.ui.window().request_redraw();
+        self.window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        });
     }
 
     fn move_to(&self, x: f32, y: f32) {
@@ -130,6 +177,100 @@ impl Harness {
             });
         self.settle();
     }
+}
+
+impl Harness<PhoneHarness> {
+    fn phone(width: u32, height: u32) -> Self {
+        let phone = Self::show(PhoneHarness::new, width, height);
+        recipient_chips::install(&phone.ui.global::<RecipientChips>());
+        phone
+            .ui
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        phone
+    }
+
+    /// Opens a new message, which has the cursor in To.
+    fn write(&self) {
+        self.ui.global::<ComposerUi>().set_open(true);
+        self.frame();
+    }
+
+    fn frame(&self) {
+        let size = self.ui.window().size();
+        self.draw(size.width, size.height);
+    }
+
+    /// The first frame after the keyboard's height changed.
+    fn raise_keyboard(&self, height: u32) {
+        self.ui.set_keyboard(height as f32);
+        self.clock.set(self.clock.get() + Duration::from_millis(16));
+        slint::platform::update_timers_and_animations();
+        self.frame();
+    }
+
+    fn tap(&self, label: &str) {
+        let row = place(&self.item(label));
+        let x = self.ui.window().size().width as f32 / 2.0;
+        let y = (row.start + row.end) / 2.0;
+        self.press(x, y);
+        self.release(x, y);
+        self.frame();
+    }
+
+    fn type_in(&self, text: &str) {
+        for key in text.chars() {
+            let text = slint::SharedString::from(key);
+            self.ui
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            self.ui
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        self.frame();
+    }
+
+    /// An element has to be whole in what shows of the page it scrolls with.
+    #[track_caller]
+    fn assert_in_view(&self, label: &str) {
+        let item = self.item(label);
+        let (at, page) = (place(&item), page_around(&item));
+        assert!(
+            at.start >= page.start && at.end <= page.end,
+            "{label} is at {at:?} and {page:?} shows"
+        );
+    }
+
+    fn item(&self, label: &str) -> ItemRc {
+        ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component())
+            .visit_descendants(|item| {
+                let name = item.accessible_string_property(AccessibleStringProperty::Label);
+                if name.is_some_and(|name| name == label) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no {label}"))
+    }
+}
+
+/// From where to where an element is in the window.
+fn place(item: &ItemRc) -> Range<f32> {
+    let geometry = item.geometry();
+    let start = item.map_to_window(geometry.origin).y;
+    start..start + geometry.height()
+}
+
+/// From where to where the page shows that an element scrolls with.
+fn page_around(item: &ItemRc) -> Range<f32> {
+    iter::successors(Some(item.clone()), |item| {
+        item.parent_item(ParentItemTraversalMode::StopAtPopups)
+    })
+    .find(|item| item.downcast::<Flickable>().is_some())
+    .map(|page| place(&page))
+    .expect("nothing scrolls it")
 }
 
 #[test]
@@ -195,12 +336,92 @@ fn the_frame_after_a_jump_has_the_text_scrolled_to() {
     harness.ui.set_body("A long message".into());
     harness.settle();
     harness.ui.set_caret_y(1960.0);
-    let mut pixels = vec![slint::Rgb8Pixel::default(); 900 * 640];
-    harness.ui.window().request_redraw();
-    harness.window.draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, 900);
-    });
+    harness.draw(900, 640);
     let end = harness.ui.get_scroll_y();
     assert!(end > 1000.0, "the message didn't scroll to the caret");
     assert_eq!(harness.ui.get_drawn_at(), end);
+}
+
+/// With its keyboard open, a phone on its side has room for one or two of the
+/// rows above the text. They scroll to the one with the cursor, or to the last
+/// one while the cursor is in the text. Send is right above the keyboard in
+/// every frame.
+#[test]
+fn a_phones_keyboard_leaves_the_row_with_the_cursor_in_view() {
+    // Higher than a phone on its side, so that without the keyboard every row
+    // is there to tap.
+    let phone = Harness::phone(844, 600);
+    let composer = phone.ui.global::<ComposerUi>();
+    composer.set_cc("ana@example.com".into());
+    phone.write();
+    let text = "Write your message…";
+    for (tapped, shown) in [
+        (None, "To"),
+        (Some("Cc"), "Cc"),
+        (Some("Subject"), "Subject"),
+        (Some("To"), "To"),
+        (Some(text), "Subject"),
+    ] {
+        if let Some(field) = tapped {
+            phone.tap(field);
+        }
+        for keyboard in [250, 320, 390] {
+            phone.raise_keyboard(keyboard);
+            phone.assert_in_view(shown);
+            let (send, edge) = (place(&phone.item("Send")), 600 - keyboard);
+            assert!(
+                send.end <= edge as f32,
+                "Send is at {send:?} and the keyboard at {edge}"
+            );
+        }
+        let above = phone.item("From");
+        assert!(
+            place(&above).start < page_around(&above).start,
+            "there was room for every row"
+        );
+        phone.raise_keyboard(0);
+    }
+
+    // A row that is in view already stays under the finger.
+    phone.tap("Cc");
+    phone.raise_keyboard(320);
+    let before = place(&phone.item("To"));
+    phone.tap("To");
+    assert_eq!(place(&phone.item("To")), before);
+}
+
+/// The keyboard goes and leaves the cursor in To. The page's head, which has the
+/// button that closes it, is back as soon as there is room.
+#[test]
+fn the_head_of_a_message_returns_as_a_phones_keyboard_goes() {
+    let phone = Harness::phone(844, 600);
+    phone.ui.set_keyboard(390.0);
+    phone.write();
+    phone.settle();
+    phone.assert_in_view("To");
+    // It goes in steps, as it does on a phone.
+    for keyboard in [320, 260] {
+        phone.raise_keyboard(keyboard);
+        phone.assert_in_view("To");
+    }
+    phone.assert_in_view("New message");
+}
+
+/// An address that is still being typed becomes a chip as the cursor leaves To,
+/// which can make that row a line higher and push the next ones down.
+#[test]
+fn a_tapped_subject_stays_in_view_as_to_grows() {
+    let phone = Harness::phone(375, 667);
+    phone.write();
+    phone.raise_keyboard(260);
+    phone.type_in("ana.garcia.fernandez@example.com, bob.martin.dupont@example.com");
+    let below_to = || place(&phone.item("Subject")).start - place(&phone.item("To")).start;
+    let typed = below_to();
+    phone.tap("Subject");
+    let chosen = below_to();
+    assert!(
+        chosen > typed,
+        "Subject went from {typed} to {chosen} below To"
+    );
+    phone.assert_in_view("Subject");
 }

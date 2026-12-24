@@ -35,11 +35,20 @@ Turning a device takes the focus from the window for a moment. Slint then told
 Android that there is no text to edit and hid the keyboard, which didn't always
 come back.
 
+Before the keyboard moves, Android reports where it will be in the end. Slint
+passed that on at once, and what stands above the keyboard could jump to its
+last place for a frame, go back and only then move along.
+
+Slint's view always calls itself a text editor. After a key press, on a hardware
+keyboard for example, Android gives a view of a new window the focus without a
+touch, and Android 8 always does. It could then open the keyboard over the mail
+list as the app started.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seven local patches
-and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight local patches
+and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
 only when the app lets the window close.
@@ -143,6 +152,39 @@ moves the mark while the text stays the same. Slint no longer hears of a mark
 that moves alone, and a selection made in Slint no longer brings an older mark
 back, whose word the next letter would have replaced.
 
+`0010-wait-for-the-keyboards-movement.patch` holds back the insets that come
+while the keyboard moves. The ones between `onPrepare` and the first step are
+those of the movement's end
+([`WindowInsetsAnimation.Callback`](https://developer.android.com/reference/android/view/WindowInsetsAnimation.Callback)).
+A view draws only after that step, but Slint draws on a thread of its own. The
+listener is adapted from Compose's, which waits in the same way
+([`WindowInsets.android.kt`](https://github.com/androidx/androidx/blob/androidx-main/compose/foundation/foundation-layout/src/androidMain/kotlin/androidx/compose/foundation/layout/WindowInsets.android.kt)).
+Android 11 doesn't tell of an animation that is cancelled before it starts, so
+there the insets go on right after the layout if none has started by then. After
+the movement the last ones go on, but only once a layout that Android has asked
+for is done. On Android 16 a swipe for Back over the keyboard closes it for the
+layout as it begins. When the swipe is given up, the insets of the open keyboard
+come with that layout
+([`ImeBackAnimationController`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/view/ImeBackAnimationController.java)).
+Before Android 15 Android lays the views out between the system bars and doesn't
+tell them of the movement
+([`ViewGroup`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/java/android/view/ViewGroup.java#7440)),
+so nothing changes there.
+
+`0011-keep-the-view-out-of-the-focus-order.patch` backports
+[Slint #15217](https://github.com/slint-ui/slint/pull/15217)
+([833770f](https://github.com/slint-ui/slint/commit/833770f748103625ae0eb778ad4510e572cc02cb)).
+The view can take the focus only while a text input wants the keyboard. The rest
+is ours, and `0006` needs it to keep a keyboard away that was put away. Android
+can open the keyboard for a text editor that still has the focus as the window
+comes back from the launcher, so the view gives the focus up when the window
+goes. With the window's focus the view takes it back alone, as the input method
+of a hardware keyboard needs that connection to write Korean, Japanese or
+Chinese. Of several quick changes of the window's focus, which a turn can bring,
+Android tells only the last, so a loss that it left out is made up for. Before
+Android 11 a keyboard is known only by what it leaves of the window, and the
+system's bars alone no longer count as one.
+
 ## Verification and removal
 
 ```sh
@@ -158,8 +200,9 @@ local crate for Slint 1.19.1.
 The [Android tests](../../platform/android/TESTING.md#keyboard-input) exercise
 the Java connection. Drop `0004` and `0005` when a Slint release includes
 both upstream fixes and handles both orders of the key and the end of
-composition. Recheck read-only selection with `0002` and update the host
-tests and the test APK's Java source path when replacing the backend.
+composition, and `0011` without our own steps when one includes its fix. Recheck
+read-only selection with `0002` and update the host tests and the test APK's
+Java source path when replacing the backend.
 
 Drop `0002-read-only-text-menu.patch` together with the core's
 `0006-read-only-selection-updates.patch` when a Slint release places the text
@@ -171,7 +214,9 @@ keeps the keyboard of a device that is turned while someone writes, and
 before it waits. Drop `0008-mouse-is-no-finger.patch` when a Slint release
 passes the button of a mouse on once. Drop `0009-marked-word-selection.patch`
 when a Slint release keeps a selection made while the keyboard marks a word,
-which its main branch didn't in December 2026. When no patch is left, because
+which its main branch didn't in December 2026. Drop
+`0010-wait-for-the-keyboards-movement.patch` when one no longer passes on the
+end of a movement first. When no patch is left, because
 Flectar Mail also takes Back as a key itself, remove the vendored crate, this
 directory, the manifest patch, the root workspace exclusion, the `.gitignore`
 and `.gitattributes` entries, the verifier, its CI step, and its paragraph in

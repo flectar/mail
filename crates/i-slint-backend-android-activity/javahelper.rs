@@ -83,6 +83,10 @@ bind_java_type! {
             name = "finish_activity",
             sig = (),
         },
+        fn focus_input_view {
+            name = "focus_input_view",
+            sig = (),
+        },
         fn hide_keyboard {
             name = "hide_keyboard",
             sig = (),
@@ -464,6 +468,12 @@ impl JavaHelper {
                 if show { helper.show_keyboard(env) } else { helper.hide_keyboard(env) }
             },
         )
+    }
+
+    /// Gives the input view the focus and with it the connection to the input method, but
+    /// doesn't show the keyboard.
+    pub fn focus_input_view(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.focus_input_view(env))
     }
 
     /// Hides the handles of the cursor and the selection, and leaves the keyboard as it is.
