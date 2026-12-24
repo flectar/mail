@@ -10003,6 +10003,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     } else {
         slint::run_event_loop()
     };
+    notifications::ui::detach();
     closing::finish();
     // In GPU mode the event loop ends with the error of a window it could
     // not create or draw: at the start, on a return from the background, and
