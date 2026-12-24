@@ -1029,12 +1029,18 @@ export component MailListPane inherits FocusScope {
         pagination.reset();
         root.restore-scroll();
     }
-    // On phones the list seeks its first row itself. Moved there by its
-    // offset alone, it would put that row where its estimate for the rows
-    // above says, which leaves out the room above it. A seek would also win
-    // over a shown tab's position, so that one keeps the offset.
+    // The list seeks its first row itself. Moved there by its offset alone, it
+    // would put that row where its estimate for the rows above says. Date
+    // headers are lower than messages and a phone's first row has the bars'
+    // room above it, so the estimate can be too high and leave an empty strip,
+    // or too low and cut the row off. A seek would also win over a shown tab's
+    // position, so that one keeps the offset.
     function scroll-to-top() {
-        if root.bars-overlay && root.list_entries.length > 0 && TabsUi.list-restore < 0px {
+        if root.list_entries.length > 0 && TabsUi.list-restore < 0px {
+            // Going to another list can ask twice before the rows are laid
+            // out. With the offset at the top already, the second time would
+            // take the first row for being in view and drop the seek.
+            mail-list-scroll.content-y = -1px;
             mail-list-scroll.ensure-row-visible(0, ScrollBehavior.instant);
         } else {
             mail-list-scroll.content-y = 0px;

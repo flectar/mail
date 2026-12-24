@@ -804,6 +804,40 @@ export component ComposerRecipients inherits Rectangle {
         }
     }
 
+    // Cc and Bcc open with the cursor in them, as what is typed next is meant
+    // for them, and without suggestions until something is typed. A field that
+    // closes gives the cursor it has back to To, which always shows.
+    function toggle-cc() {
+        root.suggestions-dismissed = true;
+        if !root.show-cc {
+            root.show-cc = true;
+            root.active-recipient = 1;
+            cc-row.focus();
+        } else {
+            root.leave-row(cc-row.has-focus);
+            root.show-cc = false;
+        }
+    }
+
+    function toggle-bcc() {
+        root.suggestions-dismissed = true;
+        if !root.show-bcc {
+            root.show-bcc = true;
+            root.active-recipient = 2;
+            bcc-row.focus();
+        } else {
+            root.leave-row(bcc-row.has-focus);
+            root.show-bcc = false;
+        }
+    }
+
+    function leave-row(has-cursor: bool) {
+        if has-cursor {
+            root.active-recipient = 0;
+            to-row.focus();
+        }
+    }
+
     function search-field(field: int, value: string) {
         root.active-recipient = field;
         root.suggestions-dismissed = false;
@@ -939,7 +973,7 @@ export component ComposerRecipients inherits Rectangle {
                     selected-text-color: AppTheme.accent-text;
                     hover-color: root.control-hover-color;
                     selected-background: root.accent-background;
-                    clicked => { root.show-cc = !root.show-cc; }
+                    clicked => { root.toggle-cc(); }
                 }
                 bcc-mode := ModeButton {
                     width: max(38px, self.label-width + 12px);
@@ -949,7 +983,7 @@ export component ComposerRecipients inherits Rectangle {
                     selected-text-color: AppTheme.accent-text;
                     hover-color: root.control-hover-color;
                     selected-background: root.accent-background;
-                    clicked => { root.show-bcc = !root.show-bcc; }
+                    clicked => { root.toggle-bcc(); }
                 }
             }
 
