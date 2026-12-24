@@ -1810,7 +1810,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .map(crate::attachment_controller::list_attachment)
                     .unwrap_or_default(),
                 attachment_total: i32::try_from(email.attachment_total).unwrap_or(i32::MAX),
-                limits: crate::mail_limits::limits(email.rights),
+                limits: crate::mail_limits::of(email),
                 selected: Some(email.id) == selected_id,
                 checked: checked_ids.contains(&email.id),
             }
@@ -2987,6 +2987,8 @@ mod tests {
             attachment_total: 0,
             detached: false,
             rights: Default::default(),
+            in_trash: Default::default(),
+            from_trash: false,
         }
     }
 

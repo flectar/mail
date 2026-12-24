@@ -21,8 +21,8 @@ use flectar_mail_core::{
     db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
-        MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
+        Account, AccountConfig, CalendarConnection, CardDavConnection, InTrash, JmapContacts,
+        ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
         normalized_workspace_list_pane_width,
     },
 };
@@ -86,6 +86,10 @@ pub(crate) struct WarmStartMessage {
     pub(crate) account_uses_labels: bool,
     #[serde(default)]
     pub(crate) rights: RowRights,
+    #[serde(default)]
+    pub(crate) in_trash: InTrash,
+    #[serde(default)]
+    pub(crate) from_trash: bool,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -118,6 +122,8 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             sender_verification: message.sender_verification.clone(),
             account_uses_labels: message.account_uses_labels,
             rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
         }
     }
 }
@@ -178,6 +184,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
             rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
@@ -1917,6 +1925,8 @@ mod warm_start_tests {
             attachment_total: 1,
             detached: false,
             rights: Default::default(),
+            in_trash: Default::default(),
+            from_trash: false,
         }
     }
 

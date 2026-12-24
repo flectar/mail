@@ -2131,6 +2131,7 @@ pub struct ThreadSummary {
     /// How many files the thread holds.
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
 }
 
 /// What the user may do with the mail of a list row, as the folders it is in
@@ -2169,6 +2170,19 @@ impl Default for RowRights {
     fn default() -> Self {
         Self::ALL
     }
+}
+
+/// How much of a list row's mail is in Trash. A conversation can have some of
+/// its messages there and the others elsewhere, and so can a JMAP message,
+/// which can be in several folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InTrash {
+    #[default]
+    None,
+    Part,
+    /// Moving it to Trash would change nothing.
+    All,
 }
 
 /// Whether mail lists show conversations or each message on its own, like
@@ -2219,6 +2233,7 @@ pub struct MessageSummary {
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -86,7 +86,6 @@ slint::slint! {
             list_entries: root.entries;
             selection-count: root.selected;
             scope_role: root.role;
-            trash_view: root.role == MailboxRole.trash;
             search_query: root.query;
             message_action_for_email(id, action) => { root.acted(id, action); }
             select_email(id) => { root.acted(id, "open"); }
@@ -905,7 +904,7 @@ fn swipes_do_nothing_where_their_action_has_no_use() {
     );
     assert_eq!(
         done(Role::Trash),
-        "- delete_permanently mark_unread unstar move snooze spam -"
+        "- trash mark_unread unstar move snooze spam -"
     );
     assert_eq!(done(Role::Drafts), "- trash - - - - - -");
     assert_eq!(done(Role::Scheduled), "- trash - - - - - -");
@@ -942,6 +941,7 @@ fn swipes_do_nothing_that_a_messages_folder_does_not_allow() {
         no_moving: true,
         no_marking: true,
         no_starring: true,
+        ..free.clone()
     };
     let stays = MailLimits {
         no_marking: false,
@@ -957,17 +957,18 @@ fn swipes_do_nothing_that_a_messages_folder_does_not_allow() {
     assert_eq!(done(only_leaves), "archive trash - - move snooze spam -");
     assert_eq!(done(read_only), "- - - - - snooze - -");
 
-    // Out of Trash, a swipe deletes for good.
-    ui.set_role(MailboxRole::Trash);
-    assert_eq!(done(stays), "- - mark_unread star - snooze - -");
-    let no_trash = MailLimits {
+    // A swipe deletes mail in Trash for good, in Trash and where a search
+    // finds it.
+    let in_trash = |limits| MailLimits {
         no_trash: true,
-        ..free
+        deletes_for_good: true,
+        ..limits
     };
-    assert_eq!(
-        done(no_trash),
-        "- delete_permanently mark_unread star move snooze spam -"
-    );
+    assert_eq!(done(in_trash(stays)), "- - mark_unread star - snooze - -");
+    let deletes = "delete_permanently mark_unread star move snooze spam -";
+    assert_eq!(done(in_trash(free.clone())), format!("archive {deletes}"));
+    ui.set_role(MailboxRole::Trash);
+    assert_eq!(done(in_trash(free)), format!("- {deletes}"));
 }
 
 #[test]

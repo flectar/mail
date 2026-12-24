@@ -601,9 +601,6 @@ fn render(windows: &Windows, reader: &WindowReader) {
         let allow_remote = state.allow_remote_images(&shown, reader.images_for.get().is_some());
         (shown, sent_here, allow_remote)
     };
-    reader
-        .window
-        .set_trash_view(crate::mail_view_model::is_trash_scope(reader.scope));
     let reminder = host.reminder();
     reminder.set_open_remind_time(
         shown
@@ -627,7 +624,11 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         .iter()
         .find(|row| row.id == reader.row.borrow().id && reader.shows(row));
     if let Some(current) = current {
-        *reader.row.borrow_mut() = current.clone();
+        let mut row = reader.row.borrow_mut();
+        // The window stays with what it was opened from.
+        let from_trash = row.from_trash;
+        row.clone_from(current);
+        row.from_trash = from_trash;
     }
 }
 
@@ -641,13 +642,13 @@ pub(super) fn list_changed() {
         return;
     };
     for reader in all() {
-        let (labels, rights) = {
+        let (labels, rights, in_trash) = {
             let row = reader.row.borrow();
-            (row.labels.clone(), row.rights)
+            (row.labels.clone(), row.rights, row.in_trash)
         };
         refresh_row(&windows, &reader);
         let row = reader.row.borrow().clone();
-        if row.rights != rights {
+        if row.rights != rights || row.in_trash != in_trash {
             crate::mail_limits::show_selected(&reader.reader(&app), Some(&row));
         }
         // The rights say which labels the picker lists.

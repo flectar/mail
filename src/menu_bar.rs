@@ -169,21 +169,20 @@ struct Target {
     draft: bool,
     /// Mail kept on this device, which has no archive or spam.
     local: bool,
-    in_trash: bool,
-    /// What its folders don't allow, as in a mailbox shared to be read.
+    /// What its folders don't allow, as in a mailbox shared to be read, and
+    /// whether Delete is for good.
     limits: MailLimits,
 }
 
 impl Target {
-    fn of_rows(app: AppWindow, rows: &[&MailMessage], rights: RowRights) -> Self {
+    fn of_rows(app: AppWindow, rows: &[&MailMessage], limits: MailLimits) -> Self {
         let local = app.global::<LocalMailUi>().get_account_id();
         Self {
             unread: rows.iter().any(|row| row.unread),
             starred: rows.iter().all(|row| row.starred),
             draft: rows.iter().all(|row| is_draft(row)),
             local: rows.iter().all(|row| row.account_id == i64::from(local)),
-            in_trash: app.get_trash_view(),
-            limits: mail_limits::limits(rights),
+            limits,
             reader: None,
             app,
         }
@@ -196,10 +195,6 @@ impl Target {
             starred: ui.get_selected_starred(),
             draft: ui.get_selected_is_draft(),
             local: reader.global::<LocalMailUi>().get_selected(),
-            in_trash: match &reader {
-                ReaderRef::Main(app) => app.get_trash_view(),
-                ReaderRef::Window { window, .. } => window.get_trash_view(),
-            },
             limits: reader.global::<MailLimitsUi>().get_selected(),
             app: reader.app().clone_strong(),
             reader: Some(reader),
@@ -210,7 +205,7 @@ impl Target {
     fn command(self, id: &str) -> Option<Command> {
         let limits = &self.limits;
         let can = match id {
-            "trash" if self.in_trash => !limits.no_moving,
+            "trash" if limits.deletes_for_good => !limits.no_moving,
             "trash" => !limits.no_trash,
             _ if self.draft => false,
             "archive" => !self.local && !limits.no_archive,
@@ -223,7 +218,7 @@ impl Target {
         let opposite = match id {
             "toggle-read" => !self.unread,
             "toggle-star" => self.starred,
-            "trash" => self.in_trash,
+            "trash" => limits.deletes_for_good,
             _ => false,
         };
         // The names the views and Rust have for these.
@@ -238,7 +233,7 @@ impl Target {
             "copy-to" => "copy",
             "archive" => "archive",
             "spam" => "spam",
-            _ if self.in_trash => "delete_permanently",
+            _ if limits.deletes_for_good => "delete_permanently",
             _ => "trash",
         };
         when(can, move || self.act(action)).map(|command| command.opposite(opposite))
@@ -540,11 +535,11 @@ impl Menus {
                 })
                 .collect();
             if let Some(first) = rows.first() {
-                let rights = match checked {
-                    true => mail.selected_rights(),
-                    false => first.rights,
+                let limits = match checked {
+                    true => mail.selected_limits(),
+                    false => mail_limits::of(first),
                 };
-                return Some(Target::of_rows(app, &rows, rights));
+                return Some(Target::of_rows(app, &rows, limits));
             }
         }
         front.reader().map(Target::open)

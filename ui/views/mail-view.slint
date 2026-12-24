@@ -7,6 +7,7 @@ import { MailListPane } from "mail-list-pane.slint";
 import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { MenuCommands, Shortcuts } from "../shortcuts.slint";
+import { MailLimitsUi } from "../mail-limits.slint";
 import { Notice } from "../notice.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
@@ -481,7 +482,6 @@ export component MailView inherits FocusScope {
                 selected_scope: root.selected_scope;
                 scope_title: root.selected_scope_title;
                 scope_role: root.selected_scope_role;
-                trash_view: root.trash_view;
                 search_query <=> root.search_query;
                 search_filter: root.search_filter;
                 oldest_first: root.mail_oldest_first;
@@ -583,6 +583,8 @@ export component MailView inherits FocusScope {
                 previous-email-id: root.previous-email-id;
                 next-email-id: root.next-email-id;
                 trash_view: root.trash_view;
+                // While mail is checked, Delete is for that.
+                delete-limits: root.selection-count > 0 ? MailLimitsUi.checked : MailLimitsUi.selected;
                 request_empty_trash => { root.request_empty_trash(-1); }
                 accent: root.accent;
                 accent-soft: root.accent-soft;

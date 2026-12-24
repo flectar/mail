@@ -32,6 +32,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
         rights: RowRights::ALL,
+        in_trash: InTrash::None,
     })
 }
 
@@ -390,6 +391,56 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
     Ok(())
 }
 
+fn find_threads_in_trash(conn: &Connection, rows: &mut [ThreadSummary]) -> Result<()> {
+    find_in_trash(conn, "thread_id", rows, |row| (row.id, &mut row.in_trash))
+}
+
+/// Set how much of the mail of list rows is in Trash, each row given by its
+/// value in the messages' column `key` and where the answer goes. A message
+/// has something left to throw away where the Trash action finds a folder to
+/// take it from: any of a JMAP message's, and another one's home.
+fn find_in_trash<T>(
+    conn: &Connection,
+    key: &str,
+    rows: &mut [T],
+    parts: impl Fn(&mut T) -> (i64, &mut InTrash),
+) -> Result<()> {
+    let ids = rows.iter_mut().map(|row| parts(row).0).collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let found = conn
+        .prepare_cached(&format!(
+            "SELECT m.{key},
+                    MAX(home.role IS 'trash' OR EXISTS (
+                        SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                        WHERE mf.message_id = m.id AND f.role = 'trash')) AS thrown_away,
+                    MAX(home.id IS NOT NULL AND home.role IS NOT 'trash'
+                        OR a.mail_protocol = 'jmap' AND EXISTS (
+                            SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                            WHERE mf.message_id = m.id AND f.role IS NOT 'trash')) AS remains
+             FROM messages m
+             JOIN accounts a ON a.id = m.account_id
+             LEFT JOIN folders home ON home.id = m.folder_id
+             WHERE m.{key} IN (SELECT value FROM json_each(?1))
+             GROUP BY m.{key} HAVING thrown_away"
+        ))?
+        .query_map(params![serde_json::to_string(&ids)?], |row| {
+            let in_trash = if row.get(2)? {
+                InTrash::Part
+            } else {
+                InTrash::All
+            };
+            Ok((row.get(0)?, in_trash))
+        })?
+        .collect::<rusqlite::Result<std::collections::HashMap<i64, InTrash>>>()?;
+    for row in rows {
+        let (id, in_trash) = parts(row);
+        *in_trash = found.get(&id).copied().unwrap_or_default();
+    }
+    Ok(())
+}
+
 pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSummary>> {
     let sql = format!("{SUMMARY_SELECT} WHERE t.id = ?1");
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -397,6 +448,7 @@ pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSum
         .query_row(params![thread_id], summary_from_row)
         .optional()?;
     super::rights::limit_threads(conn, thread.as_mut_slice())?;
+    find_threads_in_trash(conn, thread.as_mut_slice())?;
     Ok(thread)
 }
 
@@ -418,6 +470,7 @@ pub fn get_summaries(conn: &Connection, thread_ids: &[i64]) -> Result<Vec<Thread
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     super::rights::limit_threads(conn, &mut rows)?;
+    find_threads_in_trash(conn, &mut rows)?;
     let mut by_id: std::collections::HashMap<i64, ThreadSummary> =
         rows.into_iter().map(|t| (t.id, t)).collect();
     Ok(thread_ids
@@ -1272,6 +1325,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
         first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
         rights: RowRights::ALL,
+        in_trash: InTrash::None,
     })
 }
 
@@ -1408,6 +1462,7 @@ pub fn get_message_summaries(
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     super::rights::limit_messages(conn, &mut rows)?;
+    find_in_trash(conn, "id", &mut rows, |row| (row.id, &mut row.in_trash))?;
     let mut by_id: std::collections::HashMap<i64, MessageSummary> =
         rows.into_iter().map(|m| (m.id, m)).collect();
     Ok(message_ids
@@ -1907,6 +1962,87 @@ mod tests {
         for step in ["SEARCH theirs", "SEARCH ours"] {
             let step = format!("{step} USING INDEX idx_messages_thread (thread_id=?)");
             assert!(plan.contains(&step), "{step}: {plan:?}");
+        }
+    }
+
+    /// A row says how much of its mail is in Trash, which is all of it where
+    /// the Trash action would change nothing.
+    #[test]
+    fn a_row_says_how_much_of_its_mail_is_in_trash() {
+        // The folders each message of a conversation is in, its home first,
+        // in the Inbox (1), Trash (2) and a folder or label (3).
+        type Filed = &'static [&'static [i64]];
+        let cases: [(&str, Filed, InTrash); 9] = [
+            ("imap", &[&[1]], InTrash::None),
+            ("imap", &[&[3]], InTrash::None),
+            ("imap", &[&[2]], InTrash::All),
+            ("imap", &[&[2], &[2]], InTrash::All),
+            ("imap", &[&[1], &[2]], InTrash::Part),
+            // Gmail's mail in Trash keeps its labels.
+            ("gmail", &[&[2, 3]], InTrash::All),
+            ("jmap", &[&[1, 3]], InTrash::None),
+            ("jmap", &[&[2]], InTrash::All),
+            // It is in another folder too, which it can still leave.
+            ("jmap", &[&[2, 3]], InTrash::Part),
+        ];
+        for (protocol, filed, in_trash) in cases {
+            let mut conn = crate::db::testutil::conn();
+            crate::db::testutil::seed_account(&conn);
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role) VALUES
+                 (2, 1, 'Trash', 'trash'), (3, 1, 'Project', NULL);",
+            )
+            .unwrap();
+            let provider = if protocol == "gmail" {
+                protocol
+            } else {
+                "generic"
+            };
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1, provider = ?2",
+                [protocol, provider],
+            )
+            .unwrap();
+            if protocol == "jmap" {
+                conn.execute("UPDATE folders SET jmap_id = 'F' || id", [])
+                    .unwrap();
+            }
+            let mut messages = Vec::new();
+            let mut thread = 0;
+            for (n, folders) in filed.iter().enumerate() {
+                let (own, message) = crate::db::testutil::seed_message(
+                    &conn,
+                    "ana@example.org",
+                    &format!("Plans {n}"),
+                    false,
+                );
+                if n == 0 {
+                    thread = own;
+                }
+                conn.execute(
+                    "UPDATE messages SET thread_id = ?2, folder_id = ?3, uid = NULL WHERE id = ?1",
+                    params![message, thread, folders[0]],
+                )
+                .unwrap();
+                super::super::gmail::set_message_folders(&conn, message, folders).unwrap();
+                messages.push(message);
+            }
+            let named = format!("{protocol} {filed:?}");
+            let row = get_summary(&conn, thread).unwrap().unwrap();
+            assert_eq!(row.in_trash, in_trash, "{named}");
+            let rows = get_summaries(&conn, &[thread]).unwrap();
+            assert_eq!(rows[0].in_trash, in_trash, "{named}");
+            if let [message] = messages[..] {
+                let rows = get_message_summaries(&conn, &[message]).unwrap();
+                assert_eq!(rows[0].in_trash, in_trash, "{named}");
+            }
+            let trash = crate::models::ActionKind::Trash;
+            let moved = crate::apply_thread_action(&mut conn, thread, None, trash, None).unwrap();
+            assert_eq!(
+                moved.actions.is_empty(),
+                in_trash == InTrash::All,
+                "{named}"
+            );
         }
     }
 
