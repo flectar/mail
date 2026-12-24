@@ -3949,14 +3949,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/h2/h2-0.4.19.crate",
-        "sha256": "ef8e5e5a340588f4452631496976cf8636d4a7ecf600239fdc27615d2530bc16",
-        "dest": "cargo/vendor/h2-0.4.19"
+        "url": "https://static.crates.io/crates/h2/h2-0.4.21.crate",
+        "sha256": "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8",
+        "dest": "cargo/vendor/h2-0.4.21"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"ef8e5e5a340588f4452631496976cf8636d4a7ecf600239fdc27615d2530bc16\", \"files\": {}}",
-        "dest": "cargo/vendor/h2-0.4.19",
+        "contents": "{\"package\": \"b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8\", \"files\": {}}",
+        "dest": "cargo/vendor/h2-0.4.21",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5691,14 +5691,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/mail-builder/mail-builder-0.4.4.crate",
-        "sha256": "900998f307338c4013a28ab14d760b784067324b164448c6d98a89e44810473b",
-        "dest": "cargo/vendor/mail-builder-0.4.4"
+        "url": "https://static.crates.io/crates/mail-builder/mail-builder-0.5.0.crate",
+        "sha256": "4c942e8a4b83f9351236c1e531ea9fa0237913d63c7fc36818430e0128a1ddf3",
+        "dest": "cargo/vendor/mail-builder-0.5.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"900998f307338c4013a28ab14d760b784067324b164448c6d98a89e44810473b\", \"files\": {}}",
-        "dest": "cargo/vendor/mail-builder-0.4.4",
+        "contents": "{\"package\": \"4c942e8a4b83f9351236c1e531ea9fa0237913d63c7fc36818430e0128a1ddf3\", \"files\": {}}",
+        "dest": "cargo/vendor/mail-builder-0.5.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {

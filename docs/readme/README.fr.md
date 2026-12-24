@@ -137,7 +137,7 @@ Flectar Mail a son propre style, celui de l’image ci-dessus et des autres imag
 | Avantage | Détails |
 | --- | --- |
 | **Rapide dès le premier clic** | Une interface native et un accès aux données privilégiant le stockage local vous conduisent à votre boîte de réception sans attendre le démarrage d’un environnement de navigateur. |
-| **Environ 20 Mo de mémoire privée au repos** | Environ 110 Mo en comptant son code et ses bibliothèques, et un douzième de la mémoire privée de Thunderbird avec la même boîte aux lettres. Voir [Performances](#-performances). |
+| **Environ 20 Mo de mémoire privée au repos** | Environ 60 Mo en comptant son code et ses bibliothèques, et moins d’un douzième de la mémoire privée de Thunderbird avec la même boîte aux lettres. Voir [Performances](#-performances). |
 | **Tout au même endroit** | Passez de la messagerie aux calendriers et aux contacts sans devoir assembler plusieurs applications. |
 | **Pensé pour fonctionner hors ligne** | Votre messagerie et votre calendrier sont stockés localement : vos données synchronisées restent donc utiles sans connexion. |
 | **Compatible avec vos comptes** | Gmail, Outlook et Microsoft 365, ou des services reposant sur IMAP, POP3, SMTP, JMAP, CalDAV et CardDAV. |
@@ -149,17 +149,15 @@ Flectar Mail a son propre style, celui de l’image ci-dessus et des autres imag
 
 ## ⚡ Performances
 
-| Au repos, même boîte aux lettres | Mémoire privée | Y compris le code et les bibliothèques (PSS) | Rendu des e-mails |
-| --- | ---: | ---: | --- |
-| **Flectar Mail** | **18,2 – 18,3 Mio** | **102,9 – 102,9 Mio** | Blitz |
-| Geary 46 | 126,1 – 126,2 Mio (+592 %) | 309,6 – 311,4 Mio (+202 %) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 Mio (+952 %) | 395,0 – 395,9 Mio (+284 %) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 Mio (+1 251 %) | 424,4 – 427,1 Mio (+314 %) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 Mio (+1 249 %) | 411,9 – 419,7 Mio (+304 %) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 Mio (+1 619 %) | 551,1 – 551,7 Mio (+436 %) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 Mio (+2 258 %) | 660,4 – 678,0 Mio (+550 %) | WebKitGTK |
+<picture>
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="../../resources/charts/performance-dark.svg">
+  <source media="(prefers-color-scheme: light) and (min-width: 768px)" srcset="../../resources/charts/performance-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../../resources/charts/performance-narrow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../../resources/charts/performance-narrow-light.svg">
+  <img src="../../resources/charts/performance-light.svg" alt="Graphiques à barres de la mémoire privée, du démarrage, de l’ouverture d’un message et du temps processeur au repos de neuf clients de messagerie, Flectar Mail ayant chaque fois la valeur la plus basse">
+</picture>
 
-Mesures effectuées sur Linux avec un compte IMAP (860 messages), la boîte de réception ouverte et une newsletter HTML affichée, 60 secondes après le lancement, avec le moteur de rendu CPU par défaut. Chaque fourchette couvre deux mesures, et chaque pourcentage indique combien de mémoire une application utilise en plus de Flectar Mail, d’après la moyenne de ces mesures. Tous les processus lancés par chaque application sont comptés. La mémoire privée correspond à la colonne **Mémoire** du Gestionnaire des tâches de Windows. Sous Windows, avec 7 comptes réels et environ 69 000 messages non lus, le Gestionnaire des tâches affichait 37,8 Mio avec la fenêtre ouverte et 4,2 Mio une fois celle-ci fermée dans la zone de notification. Découvrez [comment nous mesurons et comment vérifier ces chiffres par vous-même](../performance.md).
+Les graphiques comparent neuf clients de messagerie sur le même ordinateur Linux et avec la même boîte aux lettres : mémoire privée, démarrage jusqu’à l’affichage de la liste des messages, clic jusqu’à l’affichage complet du message et temps processeur au repos. Plus la barre est courte, mieux c’est, et chaque pourcentage indique combien de mémoire ou de temps une application demande en plus par rapport à Flectar Mail. Les durées du démarrage et du clic sont les médianes de plusieurs essais. La [page sur les performances](../performance.md) présente tous les chiffres sous forme de tableaux à copier et explique comment nous mesurons.
 
 ### Comparatif
 

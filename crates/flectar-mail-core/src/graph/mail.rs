@@ -147,9 +147,9 @@ impl Mail {
                     CoreError::Auth(_) => CoreError::ExchangeRefused(
                         "Microsoft rejected Graph authorization. Check the app registration and your organization's permissions.".into(),
                     ),
-                    CoreError::Offline => {
-                        CoreError::Network("could not connect to Microsoft's sign-in".into())
-                    }
+                    CoreError::Offline => CoreError::NotConnected(Box::new(CoreError::Network(
+                        "could not connect to Microsoft's sign-in".into(),
+                    ))),
                     other => other,
                 })
         } else if self.shared.is_some() {

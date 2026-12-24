@@ -79,11 +79,18 @@ bash "$scripts/sign-macos-app.sh" "$app" "$identity" "$team_id"
 # job runs the PDF test on the signed app, without any secret.
 
 notary_key="$work/notary-key.p8"
-notary_minutes=45
-notarytool() {
-  local action="$1" subject="$2"
-  shift 2
-  xcrun notarytool "$action" "$subject" --key "$notary_key" --key-id "$FLECTAR_MACOS_NOTARY_KEY_ID" \
+# Two uploads and two waits have to fit into timeout-minutes of the jobs in
+# native-platforms.yml and macos-signing.yml, with 25 minutes for the rest.
+notary_minutes=60
+upload_minutes=15
+upload_try_seconds=300
+# LIMIT ends notarytool after that many seconds, 0 never. macOS has no
+# timeout(1), but an alarm set by its perl stays with the command it starts.
+notarytool() { # LIMIT ACTION SUBJECT [OPTION...]
+  local limit="$1" action="$2" subject="$3"
+  shift 3
+  perl -e 'alarm shift; exec @ARGV or die "$ARGV[0]: $!\n"' "$limit" \
+    xcrun notarytool "$action" "$subject" --key "$notary_key" --key-id "$FLECTAR_MACOS_NOTARY_KEY_ID" \
     --issuer "$FLECTAR_MACOS_NOTARY_ISSUER_ID" "$@"
 }
 
@@ -96,18 +103,47 @@ except ValueError:
     print("-")' "$1" <<<"$2"
 }
 
-notarize() {
-  local file="$1" name result submission status deadline left code attempt
-  name="$(basename "$file")"
-  printf 'Submitting %s to the notary service.\n' "$name"
-  # Submit and wait in two steps, so the ID is known when the waiting fails.
-  code=0
-  result="$(notarytool submit "$file" --output-format json)" || code=$?
-  submission="$(notary_field id "$result")"
-  if [[ "$code" != 0 || "$submission" == - ]]; then
-    printf 'Could not submit %s to the notary service:\n%s\n' "$name" "$result" >&2
-    exit 1
+# Whether another try can't help: Apple refused the request with a 4xx answer
+# (but 408 and 429 ask for patience), or notarytool refused the file, the key
+# or an option before it asked Apple (exit 64, or "invalidP8").
+notary_refused() { # EXIT_STATUS ERROR_FILE
+  local answer
+  if (($1 == 64)) || grep -q 'Error: invalidP8' "$2"; then
+    return 0
   fi
+  answer="$(grep -ioE 'status ?code: (Optional\()?4[0-9][0-9]' "$2" || true)"
+  [[ -n "$answer" && "$answer" != *408 && "$answer" != *429 ]]
+}
+
+notarize() {
+  local file="$1" name result submission status deadline left limit code attempt delay=15
+  name="$(basename "$file")"
+  # Submit and wait in two steps, so the ID is known when the waiting fails.
+  # notarytool prints the ID once the upload is complete. Until then nothing
+  # is notarized, and Apple says to start the upload again, under a new ID.
+  # An upload that stalls ends by itself after about 200 seconds. The limit is
+  # for one that crawls, since an upload usually takes less than a minute.
+  deadline=$((SECONDS + upload_minutes * 60))
+  for ((attempt = 1; ; attempt++)); do
+    printf 'Submitting %s to the notary service.\n' "$name"
+    left=$((deadline - SECONDS))
+    limit=$((left < upload_try_seconds ? left : upload_try_seconds))
+    code=0
+    result="$(notarytool "$limit" submit "$file" --output-format json 2>"$work/notary-error")" || code=$?
+    cat "$work/notary-error" >&2
+    submission="$(notary_field id "$result")"
+    if ((code == 0)) && [[ "$submission" != - ]]; then
+      break
+    fi
+    if ((attempt == 6 || SECONDS + delay + 30 >= deadline)) || notary_refused "$code" "$work/notary-error"; then
+      printf 'Could not submit %s to the notary service (exit %s):\n%s\n' "$name" "$code" "$result" >&2
+      exit 1
+    fi
+    printf 'The upload of %s failed (exit %s). Trying again in %s seconds (attempt %s of 6).\n' \
+      "$name" "$code" "$delay" "$((attempt + 1))" >&2
+    sleep "$delay"
+    delay=$((delay * 2))
+  done
   printf 'Submission %s was uploaded.\n' "$submission"
   deadline=$((SECONDS + notary_minutes * 60))
   for ((attempt = 1; ; attempt++)); do
@@ -115,7 +151,7 @@ notarize() {
     code=0
     # The exit status doesn't tell an Invalid submission from an accepted
     # one, so the status in the output decides.
-    result="$(notarytool wait "$submission" --timeout "${left}s" --output-format json)" || code=$?
+    result="$(notarytool 0 wait "$submission" --timeout "${left}s" --output-format json)" || code=$?
     status="$(notary_field status "$result")"
     case "$status" in
       Accepted | Invalid | Rejected) break ;;
@@ -139,7 +175,7 @@ notarize() {
   done
   printf 'Submission %s: %s\n' "$submission" "$status"
   # Apple advises reading the log even after a success, for warnings.
-  if notarytool log "$submission" "$work/notary-log.json" >/dev/null; then
+  if notarytool 0 log "$submission" "$work/notary-log.json" >/dev/null; then
     python3 -m json.tool "$work/notary-log.json"
   else
     printf 'Could not fetch the notary log for %s.\n' "$submission" >&2
@@ -179,7 +215,7 @@ if [[ "$throwaway" != 1 ]]; then
   ditto -c -k --keepParent "$app" "$work/notarize.zip"
   notarize "$work/notarize.zip"
   staple "$app"
-  xcrun stapler validate "$app"
+  bash "$scripts/retry-apple-service.sh" xcrun stapler validate "$app"
 fi
 
 mkdir -p "$output_dir"
@@ -187,7 +223,7 @@ archive="$output_dir/flectar-mail-macos-$architecture"
 rm -f "$archive.zip" "$archive.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive.zip"
 bash "$scripts/macos-disk-image.sh" "$app" "$archive.dmg"
-codesign --force --sign "$identity" --timestamp "$archive.dmg"
+bash "$scripts/retry-apple-service.sh" codesign --force --sign "$identity" --timestamp "$archive.dmg"
 codesign --verify --strict --verbose=2 "$archive.dmg"
 
 if [[ "$throwaway" != 1 ]]; then
@@ -200,8 +236,8 @@ if [[ "$throwaway" != 1 ]]; then
   ditto -x -k "$archive.zip" "$work/check"
   checked="$work/check/Flectar Mail.app"
   codesign --verify --deep --strict --verbose=2 "$checked"
-  xcrun stapler validate "$checked"
-  xcrun stapler validate "$archive.dmg"
+  bash "$scripts/retry-apple-service.sh" xcrun stapler validate "$checked"
+  bash "$scripts/retry-apple-service.sh" xcrun stapler validate "$archive.dmg"
   # spctl fails when it refuses, so keep its reason for the check below.
   app_assessment="$(spctl --assess --type execute --verbose=4 "$checked" 2>&1)" || true
   dmg_assessment="$(spctl --assess --type open --context context:primary-signature --verbose=4 "$archive.dmg" 2>&1)" || true

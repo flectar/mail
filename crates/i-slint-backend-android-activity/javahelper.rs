@@ -83,6 +83,10 @@ bind_java_type! {
             name = "finish_activity",
             sig = (),
         },
+        fn focus_input_view {
+            name = "focus_input_view",
+            sig = (),
+        },
         fn hide_keyboard {
             name = "hide_keyboard",
             sig = (),
@@ -191,8 +195,6 @@ bind_java_type! {
                     text: JString,
                     cursor_position: jint,
                     anchor_position: jint,
-                    preedit_start: jint,
-                    preedit_end: jint,
                     text_changed: jboolean
             ) -> (),
             fn = callback_update_text,
@@ -468,6 +470,12 @@ impl JavaHelper {
         )
     }
 
+    /// Gives the input view the focus and with it the connection to the input method, but
+    /// doesn't show the keyboard.
+    pub fn focus_input_view(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.focus_input_view(env))
+    }
+
     /// Hides the handles of the cursor and the selection, and leaves the keyboard as it is.
     pub fn hide_cursor_handles(&self) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.hide_cursor_handles(env))
@@ -496,32 +504,21 @@ impl JavaHelper {
             }
 
             let to_utf16 = |x| byte_offset_to_utf16_offset(&text, x as usize) as i32;
-            let mut last_known = self.3.borrow_mut();
-            // Slint doesn't track the composition, which input methods keep in the text, so their
-            // composing region is kept until the text changes.
-            let composing = if !data.preedit_text.is_empty() {
+            let (preedit_start, preedit_end) = if data.preedit_text.is_empty() {
+                (-1, -1)
+            } else {
                 (
                     to_utf16(data.preedit_offset),
                     to_utf16(data.preedit_offset + data.preedit_text.len()),
                 )
-            } else {
-                last_known
-                    .as_ref()
-                    .filter(|known| !new_client && known.text == text)
-                    .map_or((-1, -1), |known| known.composing)
             };
             let state = ImeEditState::new(
                 text.clone(),
                 to_utf16(cursor_position),
                 to_utf16(anchor_position),
-                composing.0,
-                composing.1,
             );
+            let last_known = self.3.replace(Some(state.clone()));
             let update_editing_state = new_client || last_known.as_ref() != Some(&state);
-            if update_editing_state {
-                *last_known = Some(state.clone());
-            }
-            drop(last_known);
             let text = JString::new(env, text.as_str())?;
 
             let input_type = match data.input_type {
@@ -616,8 +613,8 @@ impl JavaHelper {
                 &text,
                 state.cursor,
                 state.anchor,
-                state.composing.0,
-                state.composing.1,
+                preedit_start,
+                preedit_end,
                 cur_x,
                 cur_y,
                 anchor_x,
@@ -781,30 +778,14 @@ fn callback_update_text<'local>(
     text: JString<'local>,
     cursor_position: jint,
     anchor_position: jint,
-    preedit_start: jint,
-    preedit_end: jint,
     text_changed: bool,
 ) -> Result<(), jni::errors::Error> {
-    let remote_state = ImeEditState::new(
-        text.to_string(),
-        cursor_position,
-        anchor_position,
-        preedit_start,
-        preedit_end,
-    );
+    let remote_state = ImeEditState::new(text.to_string(), cursor_position, anchor_position);
 
     i_slint_core::api::invoke_from_event_loop(move || {
         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
-            // Input methods also move the composing region when the user taps or selects, which
-            // mustn't hide the handles.
-            let previous = adaptor.java_helper.3.replace(Some(remote_state.clone()));
-            if previous.is_none_or(|previous| {
-                (&previous.text, previous.cursor, previous.anchor)
-                    != (&remote_state.text, remote_state.cursor, remote_state.anchor)
-            }) {
-                adaptor.show_cursor_handles.set(false);
-            }
-
+            adaptor.show_cursor_handles.set(false);
+            adaptor.java_helper.3.replace(Some(remote_state.clone()));
             remote_state.apply(&adaptor.window, text_changed);
         }
     })

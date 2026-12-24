@@ -1551,6 +1551,20 @@ impl MouseInputState {
         }
     }
 
+    /// Whether the pointer moves something along: the content of a `Flickable`, a swipe
+    /// or data to drop. Its release is no click then.
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag_data.is_some()
+            || self.grabbed
+                && self.top_item().is_some_and(|item| {
+                    item.downcast::<crate::items::Flickable>()
+                        .is_some_and(|flickable| flickable.as_pin_ref().is_dragged())
+                        || item
+                            .downcast::<crate::items::SwipeGestureHandler>()
+                            .is_some_and(|handler| handler.as_pin_ref().swiping())
+                })
+    }
+
     /// Returns true if there is a pending delayed event (e.g. from a Flickable)
     pub fn has_delayed_event(&self) -> bool {
         self.delayed.is_some()
@@ -1961,7 +1975,8 @@ fn send_delayed_event_on(
 
 /// Give a held press to the item further in that takes the drag the pointer makes, if there is one
 /// and the item that holds the press doesn't take it. A quick drag is over before the delay is.
-/// No other item is pressed early, and the one that held the press can still claim a later move.
+/// No other item is pressed early, apart from an area in front of that one with no use for a
+/// click. The item that held the press can still claim a later move.
 pub(crate) fn resolve_delayed_event_on_move(
     window_adapter: &Rc<dyn WindowAdapter>,
     mut mouse_input_state: MouseInputState,
@@ -1996,20 +2011,22 @@ pub(crate) fn resolve_delayed_event_on_move(
         return mouse_input_state;
     };
 
-    let mut taker = match holder.borrow().as_ref().input_event_filter_before_children(
+    let mut taker = DragTaker::default();
+    match holder.borrow().as_ref().input_event_filter_before_children(
         &event,
         window_adapter,
         &holder,
         &mut mouse_input_state.cursor,
     ) {
         InputEventFilterResult::Intercept => return mouse_input_state,
-        InputEventFilterResult::InterceptUnlessChildDoes => Some(holder.clone()),
-        _ => None,
-    };
+        InputEventFilterResult::InterceptUnlessChildDoes => taker.item = Some(holder.clone()),
+        _ => {}
+    }
     visit_children_front_to_back(&holder, &mut |child| {
         find_drag_taker(child, press, from, to, window_adapter, &mut taker)
     });
-    let Some(taker) = taker.filter(|taker| *taker != holder) else {
+    let behind_area = taker.behind_area;
+    let Some(taker) = taker.item.filter(|taker| *taker != holder) else {
         return mouse_input_state;
     };
 
@@ -2018,6 +2035,11 @@ pub(crate) fn resolve_delayed_event_on_move(
         && let MouseEvent::Pressed { event_time, .. } = event_for_children
     {
         event_time.get_or_insert(*time);
+    }
+    if behind_area {
+        // Unless the area keeps the press, an item behind it holds it back next
+        let state = send_delayed_event_on(window_adapter, mouse_input_state, None);
+        return resolve_delayed_event_on_move(window_adapter, state, current_event);
     }
     // Items on the way there hold the press back as well
     while matches!(mouse_input_state.delayed, Some(DelayedPress { _timer: Some(_), .. })) {
@@ -2031,6 +2053,29 @@ pub(crate) fn resolve_delayed_event_on_move(
     mouse_input_state
 }
 
+/// What [`find_drag_taker`] has found so far.
+#[derive(Default)]
+struct DragTaker {
+    item: Option<ItemRc>,
+    /// An area in front of the item gets the press first, and it may leave it to what is behind.
+    behind_area: bool,
+}
+
+/// Whether an item in `root` would take a drag to the point `to` that begins with `press`.
+pub(crate) fn takes_drag(
+    root: ItemRc,
+    press: &MouseEvent,
+    to: LogicalPoint,
+    window_adapter: &Rc<dyn WindowAdapter>,
+) -> bool {
+    let mut taker = DragTaker::default();
+    if let Some(from) = press.position() {
+        find_drag_taker(root, press, from, to, window_adapter, &mut taker);
+    }
+    // An area in front of the item may keep the press
+    taker.item.is_some() && !taker.behind_area
+}
+
 /// Find the item that would take a drag between two points if all items at the first one
 /// had the `press`, by the rules of [`handle_mouse_grab`]. This leaves the items as they are.
 fn find_drag_taker(
@@ -2039,7 +2084,7 @@ fn find_drag_taker(
     mut from: LogicalPoint,
     mut to: LogicalPoint,
     window_adapter: &Rc<dyn WindowAdapter>,
-    taker: &mut Option<ItemRc>,
+    taker: &mut DragTaker,
 ) -> VisitChildrenResult {
     let geometry = item_rc.geometry();
     let contains = geometry.contains(from);
@@ -2066,26 +2111,48 @@ fn find_drag_taker(
     };
     match claim {
         InputEventFilterResult::Intercept => {
-            *taker = Some(item_rc.clone());
+            taker.item = Some(item_rc.clone());
             return VisitChildrenResult::abort(item_rc.index(), 0);
         }
-        InputEventFilterResult::InterceptUnlessChildDoes if taker.is_none() => {
-            *taker = Some(item_rc.clone());
+        InputEventFilterResult::InterceptUnlessChildDoes if taker.item.is_none() => {
+            taker.item = Some(item_rc.clone());
         }
         _ => {}
     }
     let result = visit_children_front_to_back(&item_rc, &mut |child| {
         find_drag_taker(child, press, from, to, window_adapter, taker)
     });
-    // What is behind an area that takes the press doesn't get it
-    let takes_press = contains
-        && item_rc
-            .downcast::<crate::items::TouchArea>()
-            .is_some_and(|area| area.as_pin_ref().enabled());
-    if takes_press && !result.has_aborted() {
-        return VisitChildrenResult::abort(item_rc.index(), 0);
+    if contains && !result.has_aborted() {
+        let area = item_rc.downcast::<crate::items::TouchArea>();
+        // What is behind an item that takes the press doesn't get it. An area without use for a
+        // click may not want it, as a scroll bar leaves fingers to its content.
+        if taker.item.is_none()
+            && area.is_some_and(|area| area.as_pin_ref().enabled() && !area.clicked.has_handler())
+        {
+            taker.behind_area = true;
+        } else if claim != InputEventFilterResult::ForwardAndIgnore || takes_press(&item_rc) {
+            return VisitChildrenResult::abort(item_rc.index(), 0);
+        }
     }
     result
+}
+
+/// Whether an item that takes no drag takes the press of a finger.
+fn takes_press(item: &ItemRc) -> bool {
+    use crate::items::{
+        ContextMenu, DragArea, FocusScope, StyledTextItem, TextInput, TouchArea, WindowMoveArea,
+    };
+    item.downcast::<TouchArea>().is_some_and(|area| area.as_pin_ref().enabled())
+        || item.downcast::<TextInput>().is_some_and(|input| input.as_pin_ref().enabled())
+        || item.downcast::<StyledTextItem>().is_some()
+        || item.downcast::<DragArea>().is_some_and(|area| area.as_pin_ref().enabled())
+        || item.downcast::<WindowMoveArea>().is_some_and(|area| area.as_pin_ref().enabled())
+        || item.downcast::<FocusScope>().is_some_and(|scope| {
+            let scope = scope.as_pin_ref();
+            scope.enabled() && scope.focus_on_click() && !scope.has_focus()
+        })
+        || cfg!(target_os = "android")
+            && item.downcast::<ContextMenu>().is_some_and(|menu| menu.as_pin_ref().enabled())
 }
 
 fn visit_children_front_to_back(
@@ -2520,7 +2587,7 @@ impl TouchMap {
 /// Fixed-capacity buffer for [`MouseEvent`]s produced by the touch state machine.
 ///
 /// No branch in [`TouchState::process`] emits more than 3 events (gesture end
-/// produces PinchEnded + RotationEnded + Pressed/Exit). Capacity 4 provides a
+/// produces PinchEnded + RotationEnded + Exit). Capacity 4 provides a
 /// margin without heap allocation.
 const MAX_TOUCH_EVENTS: usize = 4;
 
@@ -2565,6 +2632,9 @@ enum GestureRecognitionState {
         last_scale: f32,
         last_angle: euclid::Angle<f32>,
     },
+    /// Another finger lifted. The one that remains is forwarded once something takes its drag
+    /// from `position`, where it was at `event_time`.
+    RemainingFinger { id: i32, position: LogicalPoint, event_time: crate::animations::Instant },
 }
 
 /// Tracks all active touch points and recognizes pinch/rotation gestures.
@@ -2573,11 +2643,18 @@ enum GestureRecognitionState {
 /// When two fingers are down and move beyond a threshold, synthesized
 /// `PinchGesture` and `RotationGesture` events are emitted — the same events
 /// that platform gesture recognition (e.g. macOS trackpad) produces.
+///
+/// A finger that drags something goes on with it, whatever the others do. Any other press
+/// ends without a click when a second finger lands. A finger that remains after that presses
+/// nothing, but can start a drag.
 pub(crate) struct TouchState {
     active_touches: TouchMap,
     /// The finger forwarded as mouse events during single-touch.
     primary_touch_id: Option<i32>,
     gesture_state: GestureRecognitionState,
+    /// Whether something is dragged by the finger that is forwarded, or would be by the one
+    /// that remains. The window sets this before each event.
+    pub(crate) dragging: bool,
 }
 
 impl Default for TouchState {
@@ -2586,6 +2663,7 @@ impl Default for TouchState {
             active_touches: TouchMap::default(),
             primary_touch_id: None,
             gesture_state: GestureRecognitionState::Idle,
+            dragging: false,
         }
     }
 }
@@ -2607,7 +2685,7 @@ impl TouchState {
         match self.gesture_state {
             GestureRecognitionState::TwoFingersDown { finger_ids, .. }
             | GestureRecognitionState::Pinching { finger_ids, .. } => Some(finger_ids),
-            GestureRecognitionState::Idle => None,
+            GestureRecognitionState::Idle | GestureRecognitionState::RemainingFinger { .. } => None,
         }
     }
 
@@ -2664,18 +2742,63 @@ impl TouchState {
         match phase {
             TouchPhase::Started => self.process_started(id, position, &mut events),
             TouchPhase::Moved => self.process_moved(id, position, history, &mut events),
-            TouchPhase::Ended => self.process_ended(id, position, false, &mut events),
-            TouchPhase::Cancelled => self.process_ended(id, position, true, &mut events),
+            TouchPhase::Ended => self.process_ended(id, position, false, event_time, &mut events),
+            TouchPhase::Cancelled => {
+                self.process_ended(id, position, true, event_time, &mut events)
+            }
         }
         for event in events.events[..events.len].iter_mut().flatten() {
             match event {
                 MouseEvent::Pressed { event_time: time, .. }
                 | MouseEvent::Released { event_time: time, .. }
-                | MouseEvent::Moved { event_time: time, .. } => *time = event_time,
+                | MouseEvent::Moved { event_time: time, .. } => *time = time.or(event_time),
                 _ => {}
             }
         }
         events
+    }
+
+    /// A finger lifted. Another one that is still down can go on, unless the touch was cancelled.
+    fn go_on_with_remaining_finger(
+        &mut self,
+        is_cancelled: bool,
+        event_time: Option<crate::animations::Instant>,
+    ) {
+        self.gesture_state = match self.active_touches.first() {
+            Some(&TouchPoint { id, position }) if !is_cancelled => {
+                let event_time = event_time.unwrap_or_else(crate::animations::current_tick);
+                GestureRecognitionState::RemainingFinger { id, position, event_time }
+            }
+            _ => GestureRecognitionState::Idle,
+        };
+    }
+
+    /// Nothing took the drag of the finger that remains. This ends its press.
+    pub(crate) fn take_back_press(
+        &mut self,
+        event_time: Option<crate::animations::Instant>,
+    ) -> MouseEvent {
+        self.primary_touch_id = None;
+        self.go_on_with_remaining_finger(false, event_time);
+        MouseEvent::Exit
+    }
+
+    /// The press that a drag of the finger `id` begins with, if that is the one that remains.
+    pub(crate) fn press_of_remaining_finger(&self, id: i32) -> Option<MouseEvent> {
+        match self.gesture_state {
+            GestureRecognitionState::RemainingFinger { id: remaining, position, event_time }
+                if remaining == id =>
+            {
+                Some(MouseEvent::Pressed {
+                    position,
+                    button: PointerEventButton::Left,
+                    click_count: 0,
+                    touch_finger_id: id + 1,
+                    event_time: Some(event_time),
+                })
+            }
+            _ => None,
+        }
     }
 
     fn process_started(&mut self, id: i32, position: LogicalPoint, events: &mut TouchEventBuffer) {
@@ -2693,17 +2816,9 @@ impl TouchState {
                 touch_finger_id: id + 1,
                 event_time: None,
             });
-        } else if total == 2 {
+        } else if total == 2 && !(self.dragging && self.primary_touch_id.is_some()) {
             // Second finger: transition Idle → TwoFingersDown.
             let finger_ids = self.active_touches.first_two_ids().unwrap_or((0, 0));
-
-            // Synthesize a Release for the primary finger to clear any
-            // Flickable grab / delay state.
-            let primary_pos = self
-                .primary_touch_id
-                .and_then(|pid| self.active_touches.get(pid))
-                .map(|tp| tp.position)
-                .unwrap_or(position);
 
             // Compute initial geometry for threshold detection.
             let (initial_distance, last_angle) =
@@ -2714,15 +2829,12 @@ impl TouchState {
                 last_angle,
             };
 
-            events.push(MouseEvent::Released {
-                position: primary_pos,
-                button: PointerEventButton::Left,
-                click_count: 0,
-                touch_finger_id: id + 1,
-                event_time: None,
-            });
+            // End what the primary finger pressed, without a click.
+            if self.primary_touch_id.take().is_some() {
+                events.push(MouseEvent::Exit);
+            }
         }
-        // 3+ fingers: tracked in active_touches but ignored for gesture.
+        // 3+ fingers, or a drag: tracked in active_touches but ignored for gesture.
     }
 
     #[allow(clippy::collapsible_match)]
@@ -2738,6 +2850,14 @@ impl TouchState {
         }
 
         let is_gesture_finger = self.is_gesture_finger(id);
+
+        if self.dragging
+            && let Some(press) = self.press_of_remaining_finger(id)
+        {
+            self.primary_touch_id = Some(id);
+            self.gesture_state = GestureRecognitionState::Idle;
+            events.push(press);
+        }
 
         match self.gesture_state {
             GestureRecognitionState::Idle => {
@@ -2832,6 +2952,7 @@ impl TouchState {
         id: i32,
         position: LogicalPoint,
         is_cancelled: bool,
+        event_time: Option<crate::animations::Instant>,
         events: &mut TouchEventBuffer,
     ) {
         // Check gesture membership *before* removing from the map.
@@ -2853,46 +2974,23 @@ impl TouchState {
                         });
                     }
                     events.push(MouseEvent::Exit);
+                    self.go_on_with_remaining_finger(is_cancelled, event_time);
                 }
+            }
+            GestureRecognitionState::RemainingFinger { id: remaining, .. } if remaining == id => {
+                self.go_on_with_remaining_finger(is_cancelled, event_time);
+                // It pressed nothing, but X11 moves the mouse along with it.
+                events.push(MouseEvent::Exit);
             }
             GestureRecognitionState::TwoFingersDown { .. } if is_gesture_finger => {
-                self.gesture_state = GestureRecognitionState::Idle;
-                if !is_cancelled {
-                    if let Some(remaining) = self.active_touches.first() {
-                        let remaining_pos = remaining.position;
-                        self.primary_touch_id = Some(remaining.id);
-                        events.push(MouseEvent::Pressed {
-                            position: remaining_pos,
-                            button: PointerEventButton::Left,
-                            click_count: 0,
-                            touch_finger_id: remaining.id + 1,
-                            event_time: None,
-                        });
-                    } else {
-                        self.primary_touch_id = None;
-                        events.push(MouseEvent::Exit);
-                    }
-                } else {
-                    self.primary_touch_id = None;
-                    events.push(MouseEvent::Exit);
-                }
+                self.go_on_with_remaining_finger(is_cancelled, event_time);
+                events.push(MouseEvent::Exit);
             }
             GestureRecognitionState::Pinching { .. } if is_gesture_finger => {
-                self.gesture_state = GestureRecognitionState::Idle;
+                self.go_on_with_remaining_finger(is_cancelled, event_time);
 
                 let gesture_phase =
                     if is_cancelled { TouchPhase::Cancelled } else { TouchPhase::Ended };
-
-                let remaining = if !is_cancelled {
-                    self.active_touches.first().map(|tp| (tp.id, tp.position))
-                } else {
-                    None
-                };
-                if let Some((rid, _)) = remaining {
-                    self.primary_touch_id = Some(rid);
-                } else {
-                    self.primary_touch_id = None;
-                }
 
                 events.push(MouseEvent::PinchGesture {
                     position: midpoint,
@@ -2904,18 +3002,7 @@ impl TouchState {
                     delta: 0.0,
                     phase: gesture_phase,
                 });
-
-                if let Some((rid, rpos)) = remaining {
-                    events.push(MouseEvent::Pressed {
-                        position: rpos,
-                        button: PointerEventButton::Left,
-                        click_count: 0,
-                        touch_finger_id: rid + 1,
-                        event_time: None,
-                    });
-                } else {
-                    events.push(MouseEvent::Exit);
-                }
+                events.push(MouseEvent::Exit);
             }
             _ => {}
         }
@@ -2940,19 +3027,22 @@ mod touch_tests {
         use crate::animations::Instant;
 
         let mut state = TouchState::default();
-        for (id, phase, nanos, expected_time) in [
-            (0, TouchPhase::Started, 0, Some(0)),
-            (0, TouchPhase::Moved, 10_500_125, Some(10_500_125)),
-            (1, TouchPhase::Started, 20_000_000, None),
-            (1, TouchPhase::Ended, 30_250_375, Some(30_250_375)),
-            (0, TouchPhase::Moved, 40_000_000, Some(40_000_000)),
-            (0, TouchPhase::Cancelled, 50_000_000, None),
-            (0, TouchPhase::Started, 60_000_000, Some(60_000_000)),
-            (0, TouchPhase::Moved, 70_000_000, Some(70_000_000)),
+        // The press of a finger that remains has the time when the other one lifted.
+        for (id, y, phase, nanos, expected_times) in [
+            (0, 0., TouchPhase::Started, 0, vec![0]),
+            (0, 0., TouchPhase::Moved, 10_500_125, vec![10_500_125]),
+            (1, 0., TouchPhase::Started, 20_000_000, vec![]),
+            (1, 0., TouchPhase::Ended, 30_250_375, vec![]),
+            (0, 20., TouchPhase::Moved, 40_000_000, vec![30_250_375, 40_000_000]),
+            (0, 20., TouchPhase::Moved, 45_000_000, vec![45_000_000]),
+            (0, 20., TouchPhase::Cancelled, 50_000_000, vec![]),
+            (0, 0., TouchPhase::Started, 60_000_000, vec![60_000_000]),
+            (0, 0., TouchPhase::Moved, 70_000_000, vec![70_000_000]),
         ] {
+            state.dragging = matches!(phase, TouchPhase::Moved);
             let events = state.process(
                 id,
-                pt(0., 0.),
+                pt(0., y),
                 phase,
                 Some(Instant::from_nanos(nanos)),
                 TouchHistory::default(),
@@ -2966,7 +3056,7 @@ mod touch_tests {
                 })
                 .collect();
             let expected: Vec<_> =
-                expected_time.into_iter().map(|nanos| Some(Instant::from_nanos(nanos))).collect();
+                expected_times.into_iter().map(|nanos| Some(Instant::from_nanos(nanos))).collect();
             assert_eq!(times, expected);
         }
     }
@@ -3102,6 +3192,10 @@ mod touch_tests {
             .collect()
     }
 
+    fn touch(state: &mut TouchState, id: i32, (x, y): (f32, f32), phase: TouchPhase) -> Vec<Ev> {
+        classify(&state.process(id, pt(x, y), phase, None, Default::default()))
+    }
+
     // -----------------------------------------------------------------------
     // TouchState: single-finger forwarding
     // -----------------------------------------------------------------------
@@ -3147,16 +3241,16 @@ mod touch_tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn two_fingers_synthesize_release_then_gesture() {
+    fn two_fingers_end_press_then_gesture() {
         let mut state = TouchState::default();
 
         // Finger 1 down.
         let evs = state.process(1, pt(100.0, 200.0), TouchPhase::Started, None, Default::default());
         assert_eq!(classify(&evs), vec![Ev::Pressed(100.0, 200.0)]);
 
-        // Finger 2 down → synthesized release for finger 1.
+        // Finger 2 down → what finger 1 pressed isn't clicked.
         let evs = state.process(2, pt(200.0, 200.0), TouchPhase::Started, None, Default::default());
-        assert_eq!(classify(&evs), vec![Ev::Released(100.0, 200.0)]);
+        assert_eq!(classify(&evs), vec![Ev::Exit]);
         assert!(matches!(state.gesture_state, GestureRecognitionState::TwoFingersDown { .. }));
 
         // Move finger 2 far enough to trigger pinch (> 8px threshold).
@@ -3273,12 +3367,15 @@ mod touch_tests {
         // Trigger pinch.
         state.process(2, pt(120.0, 0.0), TouchPhase::Moved, None, Default::default());
 
-        // Lift finger 2 → gesture ends, finger 1 gets re-pressed.
+        // Lift finger 2 → gesture ends, finger 1 presses nothing.
         let evs = state.process(2, pt(120.0, 0.0), TouchPhase::Ended, None, Default::default());
         let classified = classify(&evs);
-        assert_eq!(classified, vec![Ev::PinchEnded, Ev::RotationEnded, Ev::Pressed(0.0, 0.0)]);
-        assert!(matches!(state.gesture_state, GestureRecognitionState::Idle));
-        assert_eq!(state.primary_touch_id, Some(1));
+        assert_eq!(classified, vec![Ev::PinchEnded, Ev::RotationEnded, Ev::Exit]);
+        assert!(matches!(
+            state.gesture_state,
+            GestureRecognitionState::RemainingFinger { id: 1, .. }
+        ));
+        assert!(state.primary_touch_id.is_none());
     }
 
     #[test]
@@ -3297,7 +3394,7 @@ mod touch_tests {
     }
 
     #[test]
-    fn two_fingers_down_lift_before_threshold_returns_to_idle() {
+    fn two_fingers_down_lift_before_threshold_clicks_nothing() {
         let mut state = TouchState::default();
 
         state.process(1, pt(100.0, 200.0), TouchPhase::Started, None, Default::default());
@@ -3306,11 +3403,90 @@ mod touch_tests {
 
         // Lift finger 2 without exceeding movement threshold.
         let evs = state.process(2, pt(200.0, 200.0), TouchPhase::Ended, None, Default::default());
-        let classified = classify(&evs);
-        // Remaining finger 1 gets re-pressed.
-        assert_eq!(classified, vec![Ev::Pressed(100.0, 200.0)]);
+        assert_eq!(classify(&evs), vec![Ev::Exit]);
+
+        // Nor does finger 1, wherever it goes and lifts.
+        assert_eq!(touch(&mut state, 1, (150.0, 190.0), TouchPhase::Moved), vec![]);
+        assert_eq!(touch(&mut state, 1, (100.0, 200.0), TouchPhase::Ended), vec![Ev::Exit]);
         assert!(matches!(state.gesture_state, GestureRecognitionState::Idle));
-        assert_eq!(state.primary_touch_id, Some(1));
+
+        // The next touch is a tap again.
+        assert_eq!(
+            touch(&mut state, 1, (50.0, 60.0), TouchPhase::Started),
+            vec![Ev::Pressed(50.0, 60.0)]
+        );
+        assert_eq!(
+            touch(&mut state, 1, (50.0, 60.0), TouchPhase::Ended),
+            vec![Ev::Released(50.0, 60.0), Ev::Exit]
+        );
+    }
+
+    #[test]
+    fn remaining_finger_drags_from_where_it_was() {
+        let mut state = TouchState::default();
+        touch(&mut state, 1, (100.0, 190.0), TouchPhase::Started);
+        touch(&mut state, 2, (200.0, 200.0), TouchPhase::Started);
+        touch(&mut state, 1, (100.0, 200.0), TouchPhase::Moved);
+        touch(&mut state, 2, (200.0, 200.0), TouchPhase::Ended);
+
+        assert_eq!(touch(&mut state, 1, (100.0, 206.0), TouchPhase::Moved), vec![]);
+        // Something takes the drag by now.
+        state.dragging = true;
+        assert_eq!(
+            touch(&mut state, 1, (100.0, 220.0), TouchPhase::Moved),
+            vec![Ev::Pressed(100.0, 200.0), Ev::Moved(100.0, 220.0)]
+        );
+        assert_eq!(
+            touch(&mut state, 1, (100.0, 230.0), TouchPhase::Moved),
+            vec![Ev::Moved(100.0, 230.0)]
+        );
+        assert_eq!(
+            touch(&mut state, 1, (100.0, 230.0), TouchPhase::Ended),
+            vec![Ev::Released(100.0, 230.0), Ev::Exit]
+        );
+    }
+
+    #[test]
+    fn press_of_remaining_finger_is_taken_back() {
+        let mut state = TouchState::default();
+        touch(&mut state, 1, (100.0, 200.0), TouchPhase::Started);
+        touch(&mut state, 2, (200.0, 200.0), TouchPhase::Started);
+        touch(&mut state, 2, (200.0, 200.0), TouchPhase::Ended);
+        state.dragging = true;
+        touch(&mut state, 1, (100.0, 220.0), TouchPhase::Moved);
+
+        // Nothing took the drag.
+        assert!(matches!(state.take_back_press(None), MouseEvent::Exit));
+        state.dragging = false;
+        assert_eq!(touch(&mut state, 1, (100.0, 224.0), TouchPhase::Moved), vec![]);
+        state.dragging = true;
+        assert_eq!(
+            touch(&mut state, 1, (100.0, 240.0), TouchPhase::Moved),
+            vec![Ev::Pressed(100.0, 220.0), Ev::Moved(100.0, 240.0)]
+        );
+    }
+
+    #[test]
+    fn drag_goes_on_with_other_fingers() {
+        let mut state = TouchState::default();
+        touch(&mut state, 1, (100.0, 200.0), TouchPhase::Started);
+        state.dragging = true;
+        assert_eq!(touch(&mut state, 2, (200.0, 200.0), TouchPhase::Started), vec![]);
+        assert_eq!(touch(&mut state, 2, (200.0, 240.0), TouchPhase::Moved), vec![]);
+        assert_eq!(
+            touch(&mut state, 1, (100.0, 300.0), TouchPhase::Moved),
+            vec![Ev::Moved(100.0, 300.0)]
+        );
+        assert_eq!(
+            touch(&mut state, 1, (100.0, 300.0), TouchPhase::Ended),
+            vec![Ev::Released(100.0, 300.0), Ev::Exit]
+        );
+
+        // Finger 2 goes on from where it is by now.
+        assert_eq!(
+            touch(&mut state, 2, (200.0, 260.0), TouchPhase::Moved),
+            vec![Ev::Pressed(200.0, 240.0), Ev::Moved(200.0, 260.0)]
+        );
     }
 
     #[test]
@@ -3346,6 +3522,12 @@ mod touch_tests {
         let evs = state.process(3, pt(50.0, 50.0), TouchPhase::Started, None, Default::default());
         assert!(classify(&evs).is_empty());
         assert_eq!(state.active_touches.len(), 3);
+
+        // Each one that lifts leaves the next, and none of them clicks.
+        for id in [1, 3, 2] {
+            assert_eq!(touch(&mut state, id, (50.0, 50.0), TouchPhase::Ended), vec![Ev::Exit]);
+        }
+        assert!(!state.has_active_touches());
     }
 
     // -----------------------------------------------------------------------

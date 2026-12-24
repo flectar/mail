@@ -1,0 +1,143 @@
+diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+index a79f297f5..a1bae6d91 100644
+--- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
++++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
+@@ -170,10 +170,11 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
+                 let new_client = set_client(&props);
+                 // A keyboard that the user put away before the window lost the focus stays away.
+                 if new_client || self.keyboard_was_open.get() != Some(false) {
+-                    self.java_helper
+-                        .show_or_hide_soft_input(true)
+-                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
++                    self.java_helper.show_or_hide_soft_input(true)
++                } else {
++                    self.java_helper.focus_input_view()
+                 }
++                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                 self.keyboard_was_open.set(None);
+                 self.set_focus_handle_color();
+             }
+@@ -319,6 +320,14 @@ impl AndroidWindowAdapter {
+ 
+     /// Passes on that the window got or lost the focus.
+     fn set_window_active(&self, active: bool) -> Result<(), PlatformError> {
++        // Android tells only the last of several quick changes. Without the loss before it, a
++        // return would open a keyboard that was put away.
++        if WindowInner::from_pub(&self.window).active() == active {
++            if !active {
++                return Ok(());
++            }
++            self.set_window_active(false)?;
++        }
+         #[cfg(feature = "native-activity")]
+         self.window_focus_changes.set(true);
+         let result =
+@@ -434,6 +443,14 @@ impl AndroidWindowAdapter {
+                 // The window, and with it the context that a rendering notifier's resources belong
+                 // to, is only valid until this callback returns.
+                 self.renderer.suspend()?;
++                // Android can open a keyboard that was put away for a text editor that still has
++                // the focus as the window comes back from the launcher.
++                #[cfg(feature = "native-activity")]
++                if self.keyboard_was_open.get() == Some(false) {
++                    self.java_helper
++                        .show_or_hide_soft_input(false)
++                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
++                }
+             }
+             PollEvent::Main(
+                 MainEvent::WindowResized { .. } | MainEvent::ContentRectChanged { .. },
+diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+index 83187871a..7f76cdbaf 100644
+--- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
++++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
+@@ -509,8 +509,10 @@ class SlintInputView extends View {
+ 
+     public SlintInputView(Context context) {
+         super(context);
+-        setFocusable(true);
+-        setFocusableInTouchMode(true);
++        // Out of the focus order until a text input wants the keyboard: a focused text editor makes Android show
++        // the keyboard by itself when a window of the app gets focus, and without touch mode (a D-pad, a hardware
++        // keyboard, Android TV) the view gets the focus without a touch.
++        setFocusable(false);
+         mEditable = new SlintEditable();
+     }
+ 
+@@ -519,6 +521,11 @@ class SlintInputView extends View {
+         return true;
+     }
+ 
++    void setKeyboardWanted(boolean wanted) {
++        setFocusable(wanted);
++        setFocusableInTouchMode(wanted);
++    }
++
+     @Override
+     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+         if (!mHasClient) {
+@@ -946,21 +953,36 @@ public class SlintAndroidJavaHelper {
+         } else {
+             keyboard.right = right;
+         }
++        // The system's bars alone are no keyboard.
++        if (keyboard.left <= safeArea.left && keyboard.top <= safeArea.top && keyboard.right <= safeArea.right
++                && keyboard.bottom <= safeArea.bottom) {
++            keyboard.setEmpty();
++        }
+ 
+         sendInsets(windowRect, safeArea, keyboard);
+     }
+ 
+     public void show_keyboard() {
+         mActivity.runOnUiThread(() -> {
++            mInputView.setKeyboardWanted(true);
+             mInputView.requestFocus();
+             mActivity.getSystemService(InputMethodManager.class).showSoftInput(mInputView, 0);
+         });
+     }
+ 
++    // Connects a hardware keyboard's input method, and leaves the keyboard on the screen closed.
++    public void focus_input_view() {
++        mActivity.runOnUiThread(() -> {
++            mInputView.setKeyboardWanted(true);
++            mInputView.requestFocus();
++        });
++    }
++
+     public void hide_keyboard() {
+         mActivity.runOnUiThread(() -> {
+             mActivity.getSystemService(InputMethodManager.class)
+                     .hideSoftInputFromWindow(mInputView.getWindowToken(), 0);
++            mInputView.setKeyboardWanted(false);
+             mInputView.clearFocus();
+             mInputView.hideCursor();
+         });
+diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
+index c48403623..3f6540271 100644
+--- a/crates/i-slint-backend-android-activity/javahelper.rs
++++ b/crates/i-slint-backend-android-activity/javahelper.rs
+@@ -83,6 +83,10 @@ bind_java_type! {
+             name = "finish_activity",
+             sig = (),
+         },
++        fn focus_input_view {
++            name = "focus_input_view",
++            sig = (),
++        },
+         fn hide_keyboard {
+             name = "hide_keyboard",
+             sig = (),
+@@ -466,6 +470,12 @@ impl JavaHelper {
+         )
+     }
+ 
++    /// Gives the input view the focus and with it the connection to the input method, but
++    /// doesn't show the keyboard.
++    pub fn focus_input_view(&self) -> Result<(), jni::errors::Error> {
++        self.with_jni_env(|env, helper| helper.focus_input_view(env))
++    }
++
+     /// Hides the handles of the cursor and the selection, and leaves the keyboard as it is.
+     pub fn hide_cursor_handles(&self) -> Result<(), jni::errors::Error> {
+         self.with_jni_env(|env, helper| helper.hide_cursor_handles(env))

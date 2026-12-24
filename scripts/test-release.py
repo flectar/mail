@@ -366,7 +366,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID", names)
         bundle = (SCRIPTS.parent / "packaging/flatpak/com.flectar.mail.yml").read_text()
         passed = bundle.split("      secret-env:\n")[1].split("    build-commands:\n")[0]
-        self.assertEqual(re.findall(r"^        - (\S+)$", passed, re.MULTILINE), names)
+        self.assertEqual(
+            re.findall(r"^        - (\S+)$", passed, re.MULTILINE), [*names, "FLECTAR_MAIL_COMMIT"]
+        )
         workflow = (SCRIPTS.parent / ".github/workflows/native-platforms.yml").read_text()
         job = workflow.split("\n  flatpak:\n")[1].split("\n  flathub:\n")[0]
         checked = job.split("for name in ")[1].split("; do\n")[0].split()
@@ -376,6 +378,45 @@ class ReleaseTests(unittest.TestCase):
                 # Once for the build and once for the check that it reached
                 # the binary.
                 self.assertEqual(job.count(f"{name}: ${{{{ secrets.{name} }}}}"), 2)
+
+    def test_packages_built_without_git_are_given_their_commit(self):
+        # Settings → About shows it (build.rs). The RPM's container can't read
+        # the checkout with git, and the Flatpak's sources leave .git out.
+        project = SCRIPTS.parent
+        workflow = (project / ".github/workflows/native-platforms.yml").read_text()
+        step = workflow.split("      - name: Build Fedora release executable\n")[1].split("      - name: ")[0]
+        self.assertIn("          FLECTAR_MAIL_COMMIT: ${{ github.sha }}\n", step)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "tools").mkdir()
+            shutil.copy2(SCRIPTS / "build-flatpak.sh", root / "scripts")
+            for name, body in {
+                "flatpak-builder": 'printf "%s" "${FLECTAR_MAIL_COMMIT-unset}" > "$COMMIT_SEEN"',
+                "flatpak": 'printf bundle > "$BUNDLE"',
+                "git": "echo 0123456789abcdef",
+            }.items():
+                tool = root / "tools" / name
+                tool.write_text(f"#!/bin/sh\n{body}\n")
+                tool.chmod(0o755)
+            environment = {
+                **os.environ, "PATH": f"{root / 'tools'}:{os.environ['PATH']}",
+                "COMMIT_SEEN": str(root / "seen"),
+                "BUNDLE": str(root / "target/flatpak/flectar-mail.flatpak"),
+            }
+            environment.pop("SOURCE_DATE_EPOCH", None)
+            for given, checkout, expected in (
+                ("", False, ""), ("", True, "0123456789abcdef"), ("fedcba98", True, "fedcba98"),
+            ):
+                with self.subTest(given=given, checkout=checkout):
+                    if checkout:
+                        (root / ".git").touch()
+                    result = subprocess.run(
+                        ["bash", "scripts/build-flatpak.sh"], cwd=root,
+                        env={**environment, "FLECTAR_MAIL_COMMIT": given}, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((root / "seen").read_text(), expected)
 
     def test_flatpak_cargo_sources_match_lockfile(self):
         project = SCRIPTS.parent
@@ -1577,6 +1618,12 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "    flags = '0x10002(adhoc,runtime)' if runtime else '0x2(adhoc)'\n"
                 "    print(f'CodeDirectory v=20500 size=99 flags={flags} hashes=1+7', file=sys.stderr)\n"
             )
+            (tools / "lipo").write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "assert sys.argv[1] == '-archs'\n"
+                "print(os.environ.get('FAKE_ARCHITECTURE', 'arm64'))\n"
+            )
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
@@ -1606,6 +1653,13 @@ for name in {ios_release.LICENSE_FILES!r}:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not signed with the hardened runtime", result.stderr)
             self.assertNotIn("test-pdf-preview", calls.read_text())
+
+            # An app built for the other kind of Mac is refused.
+            result = subprocess.run(
+                command, cwd=root, env={**environment, "FAKE_ARCHITECTURE": "x86_64"}, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("is built for x86_64, not arm64", result.stderr)
 
             # With the library of the Apple-style look, which is signed like
             # PDFium and then started from in the signed app.
@@ -1738,7 +1792,8 @@ for name in {ios_release.LICENSE_FILES!r}:
             tools.mkdir()
             calls = root / "calls"
             answers = root / "answers.json"
-            shutil.copyfile(SCRIPTS / "sign-macos-release.sh", scripts / "sign-macos-release.sh")
+            for name in ("sign-macos-release.sh", "retry-apple-service.sh"):
+                shutil.copyfile(SCRIPTS / name, scripts / name)
             (scripts / "macos-signing-keychain.sh").write_text('if [[ "$1" == import ]]; then echo "ABC TEAM123456"; fi\n')
             (scripts / "sign-macos-app.sh").write_text("")
             (scripts / "check-macos-app-zip.py").write_text("")
@@ -1747,25 +1802,30 @@ for name in {ios_release.LICENSE_FILES!r}:
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" == -c ]]; then echo zip > "${@: -1}"; else mkdir -p "${@: -1}/Flectar Mail.app"; fi\n'
             )
-            (tools / "codesign").write_text("#!/usr/bin/env bash\n")
+            # Signs only the disk image here, and `codesign --verify` is not planned.
+            (tools / "codesign").write_text('#!/usr/bin/env bash\n[[ "$1" == --verify ]] || xcrun codesign sign "${@: -1}"\n')
             (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
             (tools / "xcrun").write_text(
                 "#!/usr/bin/env python3\n"
-                "import json, pathlib, sys\n"
+                "import json, pathlib, sys, time\n"
                 f"calls, answers = pathlib.Path({str(calls)!r}), pathlib.Path({str(answers)!r})\n"
                 "action, subject = sys.argv[2:4]\n"
                 "if action == 'log':\n"
                 "    pathlib.Path(sys.argv[-1]).write_text('{}')\n"
-                "if action in ('submit', 'wait', 'staple'):\n"
+                "if action in ('submit', 'wait', 'staple', 'validate', 'sign'):\n"
                 "    with calls.open('a') as log:\n"
                 "        log.write(f'{action} {pathlib.Path(subject).name}\\n')\n"
                 "    if action == 'wait':\n"
-                "        assert sys.argv[sys.argv.index('--timeout') + 1].endswith('s')\n"
+                "        # An hour, however long the upload took.\n"
+                "        assert 3598 <= int(sys.argv[sys.argv.index('--timeout') + 1].removesuffix('s')) <= 3600\n"
                 "    plan = json.loads(answers.read_text())\n"
                 "    done = {'submit': {'id': 'id-' + pathlib.Path(subject).suffix[1:]}, 'wait': {'status': 'Accepted'}}\n"
-                "    output, code = plan[action].pop(0) if plan.get(action) else (json.dumps(done.get(action, '')), 0)\n"
+                "    output, code, *error = plan[action].pop(0) if plan.get(action) else (json.dumps(done.get(action, '')), 0)\n"
                 "    answers.write_text(json.dumps(plan))\n"
+                "    if output == 'crawl':\n"
+                "        time.sleep(60)\n"
                 "    print(output)\n"
+                "    print(*error, file=sys.stderr)\n"
                 "    sys.exit(code)\n"
             )
             (tools / "spctl").write_text(
@@ -1792,19 +1852,23 @@ for name in {ios_release.LICENSE_FILES!r}:
                 return result, calls.read_text().splitlines()
 
             first = ["submit notarize.zip", "wait id-zip"]
-            second = ["submit flectar-mail-macos-arm64.dmg", "wait id-dmg"]
+            sign = "sign flectar-mail-macos-arm64.dmg"
+            check_app = "validate Flectar Mail.app"
+            check_image = "validate flectar-mail-macos-arm64.dmg"
+            second = [check_app, sign, "submit flectar-mail-macos-arm64.dmg", "wait id-dmg"]
             image = "staple flectar-mail-macos-arm64.dmg"
             app = "staple Flectar Mail.app"
+            checks = [check_app, check_image]
             with self.subTest("accepted at once"):
                 result, log = run()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(log, [*first, app, *second, image])
+                self.assertEqual(log, [*first, app, *second, image, *checks])
             with self.subTest("a late ticket"):
                 result, log = run(staple=[["", 65], ["", 68], ["", 73], ["", 0], ["", 65]])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(log, [
                     *first, app, "sleep 15", app, "sleep 30", app, "sleep 60", app,
-                    *second, image, "sleep 15", image,
+                    *second, image, "sleep 15", image, *checks,
                 ])
                 self.assertEqual(result.stderr.count("Could not staple"), 4)
             with self.subTest("a ticket that never comes"):
@@ -1818,8 +1882,29 @@ for name in {ios_release.LICENSE_FILES!r}:
                 result, log = run(wait=[["", 1], ["", 1]])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(log, [
-                    *first, "sleep 30", "wait id-zip", "sleep 30", "wait id-zip", app, *second, image,
+                    *first, "sleep 30", "wait id-zip", "sleep 30", "wait id-zip", app, *second, image, *checks,
                 ])
+            no_timestamp = ["Mail.dmg: The timestamp service is not available.", 1]
+            offline = ["CloudKit's response is inconsistent with expections: (null)\nThe validate action failed! Error 68.", 68]
+            with self.subTest("a dropped connection while signing and checking"):
+                result, log = run(sign=[no_timestamp], validate=[offline, ["", 0], ["", 0], offline, offline])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, app, check_app, "sleep 15", check_app, sign, "sleep 15", *second[1:], image,
+                    check_app, check_image, "sleep 15", check_image, "sleep 30", check_image,
+                ])
+                self.assertIn(no_timestamp[0], result.stderr)
+                self.assertIn(offline[0], result.stderr)
+            with self.subTest("another signing error"):
+                result, log = run(sign=[["Mail.dmg: no identity found", 1]])
+                self.assertEqual((result.returncode, log), (1, [*first, app, check_app, sign]))
+                self.assertIn("no identity found", result.stderr)
+            for before, after in ((0, [check_app]), (1, [*second, image, *checks[:1]]), (2, [*second, image, *checks])):
+                with self.subTest("a missing ticket", before=before):
+                    missing = ["The app does not have a ticket stapled to it.", 65]
+                    result, log = run(validate=[*[["", 0]] * before, missing])
+                    self.assertEqual((result.returncode, log), (65, [*first, app, *after]))
+                    self.assertIn(missing[0], result.stderr)
             with self.subTest("a connection that stays down"):
                 result, log = run(wait=[["", 1]] * 50)
                 self.assertNotEqual(result.returncode, 0)
@@ -1838,16 +1923,163 @@ for name in {ios_release.LICENSE_FILES!r}:
                 self.assertEqual(log, first)
                 self.assertIn("Submission id-zip: Invalid", result.stdout)
                 self.assertIn("Notarization of notarize.zip failed", result.stderr)
-            with self.subTest("a refused upload"):
-                result, log = run(submit=[["", 69]])
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(log, first[:1])
+            # What notarytool printed on a Mac with the connection cut before
+            # the first request, during the upload, and when Apple was busy.
+            lost = (
+                'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1005 '
+                '"The network connection was lost.")'
+            )
+            broken = "Error: abortedUpload(resumeRequest: ..., error: HTTPClientError.deadlineExceeded)"
+            busy = "Error: HTTP status code: 500. Please try again at a later time."
+            with self.subTest("a dropped upload"):
+                # A crash prints nothing.
+                result, log = run(submit=[["", 1, lost], ["", 1, broken], ["", 138], ["", 1, busy]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *(line for wait in (15, 30, 60, 120) for line in (first[0], f"sleep {wait}")),
+                    *first, app, *second, image, *checks,
+                ])
+                for error in (lost, broken, busy):
+                    self.assertIn(error, result.stderr)
+            with self.subTest("a dropped upload of the disk image"):
+                done = ['{"id": "id-zip"}', 0]
+                result, log = run(submit=[done, ["", 1, lost]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, app, *second[:3], "sleep 15", *second[2:], image, *checks,
+                ])
+            with self.subTest("an upload that never works"):
+                result, log = run(submit=[["", 1, lost]] * 20)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(log, [
+                    first[0], *(line for wait in (15, 30, 60, 120, 240) for line in (f"sleep {wait}", first[0])),
+                ])
+                self.assertEqual(result.stderr.count(lost), 6)
                 self.assertIn("Could not submit notarize.zip", result.stderr)
+            script = scripts / "sign-macos-release.sh"
+            text = script.read_text()
+            minutes = dict(re.findall(r"^(notary_minutes|upload_minutes)=(\d+)$", text, re.M))
+            with self.subTest("the limits fit into the job's"):
+                for workflow, job in (("native-platforms", "macos-release"), ("macos-signing", "real-identity")):
+                    steps = (SCRIPTS.parent / f".github/workflows/{workflow}.yml").read_text()
+                    steps = re.search(rf"^  {job}:\n(?:(?:    .*)?\n)+", steps, re.M)[0]
+                    limit = int(re.search(r"^    timeout-minutes: (\d+)$", steps, re.M)[1])
+                    self.assertLessEqual(2 * sum(map(int, minutes.values())) + 25, limit, job)
+            with self.subTest("an upload that crawls"):
+                self.assertIn("\nupload_try_seconds=300\n", text)
+                script.write_text(text.replace("upload_try_seconds=300", "upload_try_seconds=2"))
+                result, log = run(submit=[["crawl", 0], ["crawl", 0]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log[:6], [first[0], "sleep 15", first[0], "sleep 30", *first])
+                self.assertEqual(result.stderr.count("The upload of notarize.zip failed (exit 142)"), 2)
+            with self.subTest("uploads that take too long together"):
+                script.write_text(re.sub(r"^upload_minutes=\d+$", "upload_minutes=1", text, flags=re.M))
+                result, log = run(submit=[["", 1, lost]] * 20)
+                self.assertEqual((result.returncode, log), (1, [first[0], "sleep 15", first[0]]))
+                self.assertIn("Could not submit notarize.zip", result.stderr)
+                self.assertNotIn("Apple has not finished", result.stderr)
+            script.write_text(text)
+            for error, code in (
+                ("Error: HTTP status code: 401. Unauthenticated. Ensure that all authentication arguments are correct.", 1),
+                ("Error: HTTP status code: 403. A required agreement is missing or has expired.", 1),
+                ('Error: forbidden(statusCode: Optional(403), jsonData: Optional(["statusCode": 403]))', 1),
+                ("Error: invalidP8", 1),
+                ("Error: notarize.zip must be a zip archive (.zip)", 64),
+            ):
+                for before in ([], [["", 1, lost]]):
+                    with self.subTest("a refused upload", error=error, before=before):
+                        result, log = run(submit=[*before, ["", code, error]])
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(log, [*([first[0], "sleep 15"] if before else []), first[0]])
+                        self.assertIn(error, result.stderr)
+                        self.assertIn("Could not submit notarize.zip", result.stderr)
+            with self.subTest("Apple asks for patience"):
+                result, log = run(submit=[["", 1, "Error: unknownError(statusCode: Optional(429), strData: nil)"]])
+                self.assertEqual((result.returncode, log[:3]), (0, [first[0], "sleep 15", first[0]]))
             with self.subTest("refused by Gatekeeper"):
                 result, log = run(refusal="rejected source=Unnotarized Developer ID")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("rejected source=Unnotarized Developer ID", result.stdout)
                 self.assertIn("Gatekeeper does not accept", result.stderr)
+
+    def test_macos_signing_waits_for_a_timestamp(self):
+        # Run the real script with stand-ins for the Mac's tools. The stand-in
+        # codesign fails with the messages planned for each name, then signs.
+        lost = "The timestamp service is not available."
+        missing = "A timestamp was expected but was not found."
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            tools = root / "bin"
+            scripts.mkdir()
+            tools.mkdir()
+            calls = root / "calls"
+            plan = root / "plan.json"
+            shutil.copyfile(SCRIPTS / "retry-apple-service.sh", scripts / "retry-apple-service.sh")
+            script = (SCRIPTS / "sign-macos-app.sh").read_text()
+            self.assertIn("/usr/libexec/PlistBuddy", script)
+            (scripts / "sign-macos-app.sh").write_text(script.replace("/usr/libexec/PlistBuddy", "PlistBuddy"))
+            (tools / "PlistBuddy").write_text("#!/usr/bin/env bash\necho flectar-mail\n")
+            (tools / "file").write_text('#!/usr/bin/env bash\necho "Mach-O 64-bit executable arm64"\n')
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "codesign").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, plan = pathlib.Path({str(calls)!r}), pathlib.Path({str(plan)!r})\n"
+                "name = pathlib.Path(sys.argv[-1]).name\n"
+                "if '--display' in sys.argv:\n"
+                "    print('flags=0x10000(runtime)\\nTimestamp=now\\nTeamIdentifier=TEAM123456', file=sys.stderr)\n"
+                "if '--sign' in sys.argv:\n"
+                "    assert '--force' in sys.argv and '--timestamp' in sys.argv\n"
+                "    with calls.open('a') as log:\n"
+                "        log.write(name + '\\n')\n"
+                "    failures = json.loads(plan.read_text())\n"
+                "    if failures.get(name):\n"
+                "        print(f'{name}: {failures[name].pop(0)}', file=sys.stderr)\n"
+                "        plan.write_text(json.dumps(failures))\n"
+                "        sys.exit(1)\n"
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            app = root / "Flectar Mail.app"
+            for name in ("MacOS/flectar-mail", "Frameworks/libpdfium.dylib"):
+                (app / "Contents" / name).parent.mkdir(parents=True)
+                (app / "Contents" / name).write_bytes(b"code")
+
+            def run(**failures):
+                calls.write_text("")
+                plan.write_text(json.dumps({{"library": library, "app": app.name}[k]: v for k, v in failures.items()}))
+                result = subprocess.run(
+                    ["bash", str(scripts / "sign-macos-app.sh"), str(app), "ABC", "TEAM123456"],
+                    env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}, capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            library = "libpdfium.dylib"
+            with self.subTest("signed at once"):
+                result, log = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [library, app.name])
+            with self.subTest("a dropped connection"):
+                result, log = run(library=[lost, missing], app=[lost])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    library, "sleep 15", library, "sleep 30", library, app.name, "sleep 15", app.name,
+                ])
+                self.assertIn(f"{library}: {lost}", result.stderr)
+                self.assertIn(f"{library}: {missing}", result.stderr)
+            with self.subTest("a connection that stays down"):
+                result, log = run(library=[lost] * 20)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(log, [
+                    library, *(line for wait in (15, 30, 60, 120, 240) for line in (f"sleep {wait}", library)),
+                ])
+            for before in ([], [lost]):
+                with self.subTest("another error", before=before):
+                    result, log = run(library=[*before, "no identity found"])
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(log, [*([library, "sleep 15"] if before else []), library])
+                    self.assertIn("no identity found", result.stderr)
 
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so

@@ -39,6 +39,37 @@ export global DrawerMetrics {
     public pure function settings(page: length) -> length { return min(310px, page - 48px); }
 }
 
+// The part of a phone's drawer behind the system's bars, with what it dims and
+// with the motion of the drawer itself.
+export component DrawerBehindBars inherits Rectangle {
+    in property <bool> open;
+    in property <color> dim;
+    in property <color> ground;
+    // Where the page starts beside a bar, on a phone on its side.
+    in property <length> page-x;
+    in property <length> drawer-width;
+
+    Rectangle {
+        visible: root.open || self.opacity > 0;
+        background: root.dim;
+        opacity: root.open ? 1 : 0;
+        animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+    Rectangle {
+        visible: root.open || self.x > -root.drawer-width - 11px;
+        x: root.open ? 0px : -root.drawer-width - 12px;
+        width: root.page-x + root.drawer-width;
+        background: root.ground;
+        opacity: root.open ? 1 : 0.92;
+        drop-shadow-blur: root.open ? 24px : 0px;
+        drop-shadow-offset-x: 6px;
+        drop-shadow-color: #00000035;
+        animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
+        animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
+    }
+}
+
 // A vertical divider between panes. Under the tab strip it fades in from the
 // strip's border, so it doesn't run into the open foot of the active tab.
 export component PaneDivider inherits Rectangle {

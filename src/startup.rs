@@ -42,7 +42,8 @@ use tokio::io::AsyncReadExt;
 // Version 6 keeps message dates as timestamps instead of English text.
 // Version 7 records whether the rows are conversations or single messages.
 // Version 8 stores mailbox badges as numbers.
-const WARM_START_FORMAT_VERSION: u32 = 8;
+// Version 9 drops the sender badges that the store has cleared.
+const WARM_START_FORMAT_VERSION: u32 = 9;
 const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WARM_START_ACCOUNTS: usize = 64;
 const MAX_WARM_START_MESSAGES: usize = 25;

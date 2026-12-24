@@ -1490,6 +1490,26 @@ export component MailReadingPane inherits FocusScope {
         root.viewport-pending = false;
         if EmailReader.available { root.report-email-scroll(); EmailReader.command("viewport"); }
     } }
+    // Where in the window the pointer last was over the body. The TouchArea's
+    // own position is the one on the message, and it isn't told of the message
+    // moving under the pointer.
+    private property <Point> pointer-place;
+    // The address shown is that of what lies under a mouse, rather than that
+    // of a link with the keyboard focus.
+    private property <bool> address-from-mouse: false;
+    // Scrolling moves the message under a still mouse, and with it what the
+    // mouse points at. What the heading slides over isn't pointed at.
+    private property <Point> body-place: email-input.absolute-position;
+    changed body-place => { root.follow-mouse(); }
+    changed heading-cover => { root.follow-mouse(); }
+    function follow-mouse() {
+        if !root.address-from-mouse || !email-input.has-hover || root.selecting { return; }
+        let x = root.pointer-place.x - root.body-place.x;
+        let y = root.pointer-place.y - root.body-place.y;
+        let on-body = x >= 0px && x < email-input.width && y >= 0px && y < email-input.height
+            && root.pointer-place.y >= email-surface.absolute-position.y + root.heading-cover;
+        EmailReader.destination = on-body ? EmailReader.link-at(x / 1px, y / 1px) : "";
+    }
     private property <bool> selecting: false;
     private property <bool> touch-pending: false;
     private property <float> touch-x: 0;
@@ -2689,12 +2709,18 @@ export component MailReadingPane inherits FocusScope {
 
                                                         changed has-hover => { if !self.has-hover { EmailReader.destination = ""; } }
                                                         pointer-event(event) => {
+                                                            root.pointer-place = {
+                                                                x: self.absolute-position.x + self.mouse-x,
+                                                                y: self.absolute-position.y + self.mouse-y,
+                                                            };
+                                                            if event.touch-finger-id != 0 { root.address-from-mouse = false; }
                                                             // `moved` only fires while pressed; plain hover
                                                             // must also update the link cursor and destination.
                                                             // Not while a selection is dragged, as each move
                                                             // would hit-test again, and not for a finger, which
                                                             // points at nothing: a long press shows the address.
                                                             if event.kind == PointerEventKind.move && !root.selecting && event.touch-finger-id == 0 {
+                                                                root.address-from-mouse = true;
                                                                 EmailReader.destination = EmailReader.link-at(self.mouse-x / 1px, self.mouse-y / 1px);
                                                             }
                                                             root.drag-x = email-input.mouse-x / 1px; root.drag-y = email-input.mouse-y / 1px;
@@ -3024,6 +3050,7 @@ export component MailReadingPane inherits FocusScope {
                                                 accessible-action-default => { EmailReader.open-link(link.url, link.text); }
                                                 changed has-focus => {
                                                     if self.has-focus {
+                                                        root.address-from-mouse = false;
                                                         EmailReader.destination = link.url; EmailReader.context-link = link.url; EmailReader.context-link-text = link.text;
                                                         // Clear of the edge fades, and of the address over the lower one.
                                                         let fade = message-fade.fade-height;
@@ -3586,8 +3613,8 @@ export component MailReadingPane inherits FocusScope {
                                 // other half, as in a browser, so it covers no link
                                 // that's pointed at.
                                 if EmailReader.destination != "": Rectangle {
-                                    private property <length> pointer-x: email-input.absolute-position.x + email-input.mouse-x - email-surface.absolute-position.x;
-                                    private property <length> pointer-y: email-input.absolute-position.y + email-input.mouse-y - email-surface.absolute-position.y;
+                                    private property <length> pointer-x: root.pointer-place.x - email-surface.absolute-position.x;
+                                    private property <length> pointer-y: root.pointer-place.y - email-surface.absolute-position.y;
                                     private property <bool> beside-pointer: email-input.has-hover && self.pointer-y > parent.height - message-fade.fade-height;
                                     x: self.beside-pointer && self.pointer-x < parent.width / 2 ? parent.width - self.width - root.page-padding : root.page-padding;
                                     y: parent.height - self.height - 4px - WindowChrome.end-inset;

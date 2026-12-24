@@ -4445,6 +4445,16 @@ pub(crate) fn compose_args(
     if require_recipient && recipients.is_empty() {
         return Err("enter at least one recipient".to_owned());
     }
+    let (cc, bcc) = (
+        parse_recipients(message.cc)?,
+        parse_recipients(message.bcc)?,
+    );
+    // Before anything is saved: a message that can't go out stays open in the
+    // composer, and each try would leave one more draft.
+    if require_recipient {
+        flectar_mail_core::mime::check_addresses(recipients.iter().chain(&cc).chain(&bcc))
+            .map_err(|error| error.to_string())?;
+    }
     Ok(SaveDraftArgs {
         draft_id: message.draft_id,
         account_id: message.account_id,
@@ -4453,8 +4463,8 @@ pub(crate) fn compose_args(
             email: email.to_owned(),
         }),
         to: recipients,
-        cc: parse_recipients(message.cc)?,
-        bcc: parse_recipients(message.bcc)?,
+        cc,
+        bcc,
         subject: message.subject.trim().to_owned(),
         body_text: message.body.to_owned(),
         // Plain text has none, and goes out without.
@@ -6647,6 +6657,41 @@ mod tests {
         assert_eq!(draft.body_text, "notes");
         assert_eq!(draft.body_html, None);
         assert!(compose_args(message(), true).is_err());
+    }
+
+    #[test]
+    fn a_message_to_an_address_with_a_broken_part_saves_as_a_draft_only() {
+        let args = |to: &str, cc: &str, bcc: &str, sends| {
+            compose_args(
+                ComposeMessage {
+                    draft_id: None,
+                    account_id: 7,
+                    sender_email: None,
+                    to,
+                    cc,
+                    bcc,
+                    subject: "Plan",
+                    body: "Hi",
+                    body_html: None,
+                    attachments: &[],
+                    mode: "new",
+                    in_reply_to_message_id: None,
+                    in_reply_to_header: None,
+                    request_read_receipt: false,
+                    importance: Importance::Normal,
+                },
+                sends,
+            )
+        };
+        let (whole, broken) = (r#""a b"@x.test"#, r#""a"b"@x.test"#);
+        assert!(args(whole, whole, whole, true).is_ok());
+        for (to, cc, bcc) in [(broken, "", ""), (whole, broken, ""), (whole, "", broken)] {
+            assert_eq!(
+                args(to, cc, bcc, true).err().as_deref(),
+                Some(r#""a"b"@x.test is not an address a message can go to"#)
+            );
+            assert!(args(to, cc, bcc, false).is_ok());
+        }
     }
 
     #[test]
