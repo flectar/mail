@@ -1928,8 +1928,8 @@ impl ComposeSession {
         let Some(app) = composers.app.upgrade() else {
             return;
         };
-        let width = ui.get_editor_width().ceil();
-        let viewport = ui.get_editor_viewport_height().ceil();
+        let width = ui.get_editor_width();
+        let viewport = ui.get_editor_viewport_height();
         let scale = view.window.scale_factor();
         let mut slot = self.quote_renderer.borrow_mut();
         if slot.is_none() {
@@ -1941,7 +1941,7 @@ impl ComposeSession {
             if let Err(error) = renderer.configure_resources(composers.runtime.clone(), false) {
                 tracing::warn!(%error, "quoted message images unavailable");
             }
-            renderer.prepare_for(width as u32, viewport as u32, scale);
+            renderer.prepare_for(width, viewport, scale);
             // Line the quote up with the reply above it, and give unstyled
             // text such as the attribution line the reply's size rather than
             // the reader's 16px default. A plain-text message shows the
@@ -1983,7 +1983,7 @@ impl ComposeSession {
         // Content laid out wider, even zoomed out, is scaled down to the
         // editor's width whole rather than squeezed sideways.
         let top = ui.get_editor_scroll_y() - ui.get_quote_top();
-        match renderer.render_scaled_to_width(top, width as u32, viewport as u32, scale) {
+        match renderer.render_scaled_to_width(top, width, viewport, scale) {
             Ok(Some(rendered)) => {
                 // Tiles come normalized to the laid-out width.
                 let tiles = rendered

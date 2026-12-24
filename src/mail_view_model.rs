@@ -1206,7 +1206,7 @@ fn show_selected(
             .flatten()
             .unwrap_or(email);
         if conversation_ready {
-            let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+            let viewport_width = email_viewport_size(&ReaderRef::main(app)).0;
             let kept = kept_messages::rows(&state, viewport_width);
             reconcile_model_rows_by(
                 &state.conversation_rows,
@@ -1357,7 +1357,7 @@ pub(super) fn make_thread_rows(
 /// Build the conversation's rows again, after a message kept open was
 /// painted or changed height.
 pub(super) fn refresh_thread_rows(app: &AppWindow, state: &InboxState) {
-    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0;
     let kept = kept_messages::rows(state, viewport_width);
     reconcile_model_rows_by(
         &state.conversation_rows,
@@ -2121,7 +2121,7 @@ pub(super) fn refresh_rows_only(
             let state = state.borrow();
             (state.conversation_owner_id == selected_id && !state.conversation_messages.is_empty())
                 .then(|| {
-                    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+                    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0;
                     let kept = kept_messages::rows(&state, viewport_width);
                     (
                         make_thread_rows(

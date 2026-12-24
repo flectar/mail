@@ -2802,10 +2802,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 if complex_message || email_gpu_unavailable.is_some() {
                     let fallback = email_renderer_for_notifier
                         .borrow_mut()
-                        .render_cpu_if_needed(
-                            logical_width.max(1.0).ceil() as u32,
-                            logical_height.max(1.0).ceil() as u32,
+                        .render_cpu(
+                            logical_width,
+                            logical_height,
                             scale_factor,
+                            renderer::PaintExtent::Everything,
                         );
                     match fallback {
                         Ok(Some(frame)) => {
@@ -2864,10 +2865,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         }));
                         let fallback = email_renderer_for_notifier
                             .borrow_mut()
-                            .render_cpu_if_needed(
-                                logical_width.max(1.0).ceil() as u32,
-                                logical_height.max(1.0).ceil() as u32,
+                            .render_cpu(
+                                logical_width,
+                                logical_height,
                                 scale_factor,
+                                renderer::PaintExtent::Everything,
                             );
                         match fallback {
                             Ok(Some(frame)) => {
