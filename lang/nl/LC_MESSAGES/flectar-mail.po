@@ -3043,14 +3043,12 @@ msgid "Message action failed: message is no longer available"
 msgstr "Berichtactie mislukt: bericht is niet langer beschikbaar"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No other folder to move this mail to."
 msgid "You don't have permission to change this mail."
-msgstr "Er is geen andere map om deze e-mail naartoe te verplaatsen."
+msgstr "Je hebt geen toestemming voor deze wijziging."
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
-msgstr ""
+msgstr "Je hebt geen toestemming om sommige van deze berichten te wijzigen."
 
 #: ui/app.slint
 msgid "Label added."
@@ -5350,12 +5348,16 @@ msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to use "
 "“{}”."
 msgstr ""
+"Ontvangers zien deze naam naast je aanmeldadres. Laat het veld leeg om „{}” "
+"te gebruiken."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
 msgstr ""
+"Ontvangers zien deze naam naast je aanmeldadres. Laat het veld leeg om "
+"zonder naam te verzenden, alleen met het adres."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -7006,7 +7008,7 @@ msgstr "Dit bericht alleen als platte tekst verzenden"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
+msgstr "Opnieuw"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -11830,11 +11832,9 @@ msgid "Snooze"
 msgstr "Uitstellen"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "None"
 msgctxt "what a swipe does"
 msgid "None"
-msgstr "Geen"
+msgstr "Geen actie"
 
 #: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
@@ -12206,21 +12206,19 @@ msgid "mark read opened delay receipts"
 msgstr "gelezen geopend vertraging bevestigingen"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align left"
 msgid "Swipe left"
-msgstr "Links uitlijnen"
+msgstr "Naar links vegen"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align right"
 msgid "Swipe right"
-msgstr "Rechts uitlijnen"
+msgstr "Naar rechts vegen"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
+"vegen veeg swipen swipe gebaar acties archief archiveren prullenbak "
+"verwijderen gelezen ongelezen ster verplaatsen uitstellen spam"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12398,7 +12396,7 @@ msgstr "handtekening scheidingslijn streepjes --"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "sender name your name display name full name"
-msgstr ""
+msgstr "afzendernaam je naam weergavenaam volledige naam voornaam achternaam"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12729,11 +12727,11 @@ msgstr "Toon inklapbare datumsecties in de e-maillijst."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the left in the list."
-msgstr ""
+msgstr "Wat er gebeurt met een bericht dat je in de lijst naar links veegt."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the right in the list."
-msgstr ""
+msgstr "Wat er gebeurt met een bericht dat je in de lijst naar rechts veegt."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15887,72 +15885,53 @@ msgid "Unified Drafts"
 msgstr "Uniforme Concepten"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Quit Flectar Mail"
 msgid "About Flectar Mail"
-msgstr "Flectar Mail afsluiten"
+msgstr "Over Flectar Mail"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Settings"
 msgid "Settings…"
-msgstr "Instellingen"
+msgstr "Instellingen…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Services"
 msgctxt "submenu of the Mac's menu bar with what other apps offer"
 msgid "Services"
-msgstr "Diensten"
+msgstr "Voorzieningen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Flectar Mail"
 msgid "Hide Flectar Mail"
-msgstr "Flectar Mail"
+msgstr "Flectar Mail verbergen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folders"
 msgctxt "hide the windows of every other app on a Mac"
 msgid "Hide others"
-msgstr "Mappen verbergen"
+msgstr "Andere verbergen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show mail"
 msgctxt "show the hidden windows of every app on a Mac"
 msgid "Show all"
-msgstr "E-mail tonen"
+msgstr "Alles tonen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "File"
 msgctxt "menu in a Mac's menu bar"
 msgid "File"
-msgstr "Bestand"
+msgstr "Archief"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 msgid "Open in new window"
 msgstr "Openen in nieuw venster"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close find"
 msgid "Close window"
-msgstr "Zoeken sluiten"
+msgstr "Venster sluiten"
 
 #: ui/menu-bar.slint
 msgid "Print…"
-msgstr ""
+msgstr "Afdrukken…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Edit"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
-msgstr "Bewerken"
+msgstr "Wijzig"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Find in message"
@@ -15963,53 +15942,40 @@ msgid "Search mail"
 msgstr "E-mail zoeken"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Normal"
 msgctxt "menu in a Mac's menu bar"
 msgid "Format"
-msgstr "Normaal"
+msgstr "Opmaak"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "View"
-msgstr ""
+msgstr "Weergave"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folder"
 msgid "Hide sidebar"
-msgstr "Map verbergen"
+msgstr "Zijbalk verbergen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show in sidebar"
 msgid "Show sidebar"
-msgstr "In zijbalk tonen"
+msgstr "Zijbalk tonen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Text size"
 msgid "Actual size"
-msgstr "Tekstgrootte"
+msgstr "Werkelijke grootte"
 
 #: ui/menu-bar.slint
 msgid "Enter full screen"
-msgstr ""
+msgstr "Schermvullende weergave inschakelen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Mail"
 msgctxt "menu in a Mac's menu bar"
 msgid "Mailbox"
-msgstr "E-mail"
+msgstr "Postbus"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Messages"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
-msgstr "Berichten"
+msgstr "Bericht"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -16026,22 +15992,18 @@ msgid "Show message source"
 msgstr "Bron van het bericht tonen"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Copied the message source"
 msgid "Hide message source"
-msgstr "Bron van bericht gekopieerd"
+msgstr "Bron van het bericht verbergen"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Window"
-msgstr ""
+msgstr "Venster"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Zoom in"
 msgctxt "make a Mac's window as large as its content needs"
 msgid "Zoom"
-msgstr "Inzoomen"
+msgstr "Vergroten/verkleinen"
 
 #: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Previous tab"
@@ -16053,12 +16015,12 @@ msgstr "Volgend tabblad"
 
 #: ui/menu-bar.slint
 msgid "Bring all to front"
-msgstr ""
+msgstr "Alles naar de voorgrond halen"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
-msgstr ""
+msgstr "Help"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16481,10 +16443,8 @@ msgid "Remove all…"
 msgstr "Alles verwijderen…"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid "Email address or DOMAIN\\name"
 msgid "Email address or name"
-msgstr "E-mailadres of DOMAIN\\name"
+msgstr "E-mailadres of naam"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16504,18 +16464,14 @@ msgstr ""
 "voordat ze van kracht worden."
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid ""
-#| "Type the address your server shares the mailbox under, such as a team's. "
-#| "The server must let this account change it and send from it."
 msgid ""
 "Type the address or name your server shares the mailbox under, such as a "
 "team's. The server decides what you can change in it and whether you can "
 "send from it."
 msgstr ""
-"Voer het adres in waaronder je server de postbus deelt, bijvoorbeeld dat van "
-"een team. De server moet dit account toestaan die postbus te wijzigen en "
-"ervanuit te verzenden."
+"Voer het adres of de naam in waaronder je server de postbus deelt, "
+"bijvoorbeeld die van een team. De server bepaalt wat je erin kunt wijzigen "
+"en of je ervanuit kunt verzenden."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

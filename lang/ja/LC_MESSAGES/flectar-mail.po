@@ -3019,14 +3019,12 @@ msgid "Message action failed: message is no longer available"
 msgstr "メールの操作に失敗しました：メールは利用できなくなりました"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No other folder to move this mail to."
 msgid "You don't have permission to change this mail."
-msgstr "このメールの移動先となる他のフォルダーはありません。"
+msgstr "このメールを変更する権限がありません。"
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
-msgstr ""
+msgstr "一部のメールを変更する権限がありません。"
 
 #: ui/app.slint
 msgid "Label added."
@@ -5260,12 +5258,16 @@ msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to use "
 "“{}”."
 msgstr ""
+"受信者には、サインインアドレスの横にこの名前が表示されます。空のままにすると"
+"「{}」を使用します。"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
 msgstr ""
+"受信者には、サインインアドレスの横にこの名前が表示されます。空のままにする"
+"と、名前を付けずにアドレスだけで送信します。"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -6896,7 +6898,7 @@ msgstr "このメールをプレーンテキストのみで送信"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
+msgstr "やり直す"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -11656,8 +11658,6 @@ msgid "Snooze"
 msgstr "スヌーズ"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "None"
 msgctxt "what a swipe does"
 msgid "None"
 msgstr "なし"
@@ -12032,21 +12032,19 @@ msgid "mark read opened delay receipts"
 msgstr "既読 開封 遅延 開封確認 mark read delay read receipts"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align left"
 msgid "Swipe left"
-msgstr "左揃え"
+msgstr "左にスワイプ"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align right"
 msgid "Swipe right"
-msgstr "右揃え"
+msgstr "右にスワイプ"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
+"スワイプ ジェスチャー 操作 アクション アーカイブ ゴミ箱 ごみ箱 削除 既読 未"
+"読 スター 移動 スヌーズ 迷惑メール スパム swipe gesture"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12231,6 +12229,8 @@ msgstr "署名 区切り線 ダッシュ --"
 #: ui/dialogs/settings-dialog.slint
 msgid "sender name your name display name full name"
 msgstr ""
+"差出人の表示名 差出人名 送信者名 自分の名前 表示名 氏名 sender name display "
+"name"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12571,11 +12571,11 @@ msgstr "メール一覧に折りたたみ可能な日付セクションを表示
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the left in the list."
-msgstr ""
+msgstr "一覧でメールを左にスワイプしたときの動作です。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the right in the list."
-msgstr ""
+msgstr "一覧でメールを右にスワイプしたときの動作です。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15659,48 +15659,33 @@ msgid "Unified Drafts"
 msgstr "統合下書き"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Quit Flectar Mail"
 msgid "About Flectar Mail"
-msgstr "Flectar Mail を終了"
+msgstr "Flectar Mail について"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Settings"
 msgid "Settings…"
-msgstr "設定"
+msgstr "設定…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Services"
 msgctxt "submenu of the Mac's menu bar with what other apps offer"
 msgid "Services"
 msgstr "サービス"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Flectar Mail"
 msgid "Hide Flectar Mail"
-msgstr "Flectar Mail"
+msgstr "Flectar Mail を非表示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folders"
 msgctxt "hide the windows of every other app on a Mac"
 msgid "Hide others"
-msgstr "フォルダーを非表示"
+msgstr "ほかを非表示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show mail"
 msgctxt "show the hidden windows of every app on a Mac"
 msgid "Show all"
-msgstr "メールを表示"
+msgstr "すべてを表示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "File"
 msgctxt "menu in a Mac's menu bar"
 msgid "File"
 msgstr "ファイル"
@@ -15710,18 +15695,14 @@ msgid "Open in new window"
 msgstr "新しいウィンドウで開く"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close find"
 msgid "Close window"
-msgstr "検索を閉じる"
+msgstr "ウィンドウを閉じる"
 
 #: ui/menu-bar.slint
 msgid "Print…"
-msgstr ""
+msgstr "印刷…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Edit"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "編集"
@@ -15735,50 +15716,37 @@ msgid "Search mail"
 msgstr "メールを検索"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Normal"
 msgctxt "menu in a Mac's menu bar"
 msgid "Format"
-msgstr "標準"
+msgstr "フォーマット"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "View"
-msgstr ""
+msgstr "表示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folder"
 msgid "Hide sidebar"
-msgstr "フォルダーを非表示"
+msgstr "サイドバーを非表示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show in sidebar"
 msgid "Show sidebar"
-msgstr "サイドバーに表示"
+msgstr "サイドバーを表示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Text size"
 msgid "Actual size"
-msgstr "文字サイズ"
+msgstr "実際のサイズ"
 
 #: ui/menu-bar.slint
 msgid "Enter full screen"
-msgstr ""
+msgstr "フルスクリーンにする"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Mail"
 msgctxt "menu in a Mac's menu bar"
 msgid "Mailbox"
-msgstr "メール"
+msgstr "メールボックス"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Messages"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "メール"
@@ -15798,22 +15766,18 @@ msgid "Show message source"
 msgstr "メールのソースを表示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Copied the message source"
 msgid "Hide message source"
-msgstr "メールのソースをコピーしました"
+msgstr "メールのソースを非表示"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Window"
-msgstr ""
+msgstr "ウインドウ"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Zoom in"
 msgctxt "make a Mac's window as large as its content needs"
 msgid "Zoom"
-msgstr "拡大"
+msgstr "拡大/縮小"
 
 #: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Previous tab"
@@ -15825,12 +15789,12 @@ msgstr "次のタブ"
 
 #: ui/menu-bar.slint
 msgid "Bring all to front"
-msgstr ""
+msgstr "すべてを手前に移動"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
-msgstr ""
+msgstr "ヘルプ"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16248,10 +16212,8 @@ msgid "Remove all…"
 msgstr "すべて削除…"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid "Email address or DOMAIN\\name"
 msgid "Email address or name"
-msgstr "メールアドレスまたは DOMAIN\\name"
+msgstr "メールアドレスまたは名前"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16271,18 +16233,14 @@ msgstr ""
 "映されるまで最大 1 時間かかることがあります。"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid ""
-#| "Type the address your server shares the mailbox under, such as a team's. "
-#| "The server must let this account change it and send from it."
 msgid ""
 "Type the address or name your server shares the mailbox under, such as a "
 "team's. The server decides what you can change in it and whether you can "
 "send from it."
 msgstr ""
-"サーバーがメールボックスを共有しているアドレス（チームのアドレスなど）を入力"
-"してください。サーバーは、このアカウントにメールボックスの変更と、そこからの"
-"送信を許可している必要があります。"
+"サーバーがメールボックスを共有しているアドレスまたは名前（チームのアドレスな"
+"ど）を入力してください。メールボックスで変更できる内容と、そこから送信できる"
+"かどうかは、サーバーが決定します。"
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

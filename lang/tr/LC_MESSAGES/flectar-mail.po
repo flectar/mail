@@ -3013,14 +3013,12 @@ msgid "Message action failed: message is no longer available"
 msgstr "İleti işlemi başarısız: ileti artık mevcut değil"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No other folder to move this mail to."
 msgid "You don't have permission to change this mail."
-msgstr "Bu e-postayı taşımak için başka klasör yok."
+msgstr "Bu değişiklik için iznin yok."
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
-msgstr ""
+msgstr "Bu iletilerin bazılarını değiştirme iznin yok."
 
 #: ui/app.slint
 msgid "Label added."
@@ -5285,12 +5283,16 @@ msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to use "
 "“{}”."
 msgstr ""
+"Alıcılar bu adı oturum açma adresinin yanında görür. “{}” adını kullanmak "
+"için boş bırak."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
 msgstr ""
+"Alıcılar bu adı oturum açma adresinin yanında görür. Ad olmadan, yalnızca "
+"adresle göndermek için boş bırak."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -6931,7 +6933,7 @@ msgstr "Bu iletiyi yalnızca düz metin olarak gönder"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
+msgstr "Yinele"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -11709,8 +11711,6 @@ msgid "Snooze"
 msgstr "Ertele"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "None"
 msgctxt "what a swipe does"
 msgid "None"
 msgstr "Yok"
@@ -12083,21 +12083,19 @@ msgid "mark read opened delay receipts"
 msgstr "okundu işaretle açıldı gecikme okundu bilgileri"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align left"
 msgid "Swipe left"
-msgstr "Sola hizala"
+msgstr "Sola kaydırma"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align right"
 msgid "Swipe right"
-msgstr "Sağa hizala"
+msgstr "Sağa kaydırma"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
+"kaydır kaydırma parmakla hareket işlem eylem arşivle çöp kutusu sil okundu "
+"okunmadı yıldız taşı ertele spam istenmeyen"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12274,7 +12272,7 @@ msgstr "imza ayırıcı çizgi tireler --"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "sender name your name display name full name"
-msgstr ""
+msgstr "gönderen adı adın görünen ad tam ad soyadı isim"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12603,11 +12601,11 @@ msgstr "E-posta listesinde katlanabilir tarih bölümlerini göster."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the left in the list."
-msgstr ""
+msgstr "Listede sola kaydırdığın bir iletiye ne olacağı."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the right in the list."
-msgstr ""
+msgstr "Listede sağa kaydırdığın bir iletiye ne olacağı."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15708,48 +15706,33 @@ msgid "Unified Drafts"
 msgstr "Birleşik Taslaklar"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Quit Flectar Mail"
 msgid "About Flectar Mail"
-msgstr "Flectar Mail'den çık"
+msgstr "Flectar Mail hakkında"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Settings"
 msgid "Settings…"
-msgstr "Ayarlar"
+msgstr "Ayarlar…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Services"
 msgctxt "submenu of the Mac's menu bar with what other apps offer"
 msgid "Services"
-msgstr "Hizmetler"
+msgstr "Servisler"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Flectar Mail"
 msgid "Hide Flectar Mail"
-msgstr "Flectar Mail"
+msgstr "Flectar Mail'i gizle"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folders"
 msgctxt "hide the windows of every other app on a Mac"
 msgid "Hide others"
-msgstr "Klasörleri gizle"
+msgstr "Diğerlerini gizle"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show mail"
 msgctxt "show the hidden windows of every app on a Mac"
 msgid "Show all"
-msgstr "E-postayı göster"
+msgstr "Tümünü göster"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "File"
 msgctxt "menu in a Mac's menu bar"
 msgid "File"
 msgstr "Dosya"
@@ -15759,21 +15742,17 @@ msgid "Open in new window"
 msgstr "Yeni pencerede aç"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close find"
 msgid "Close window"
-msgstr "Aramayı kapat"
+msgstr "Pencereyi kapat"
 
 #: ui/menu-bar.slint
 msgid "Print…"
-msgstr ""
+msgstr "Yazdır…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Edit"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
-msgstr "Düzenle"
+msgstr "Düzen"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Find in message"
@@ -15784,53 +15763,40 @@ msgid "Search mail"
 msgstr "E-posta ara"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Normal"
 msgctxt "menu in a Mac's menu bar"
 msgid "Format"
-msgstr "Normal"
+msgstr "Biçim"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "View"
-msgstr ""
+msgstr "Görüntü"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folder"
 msgid "Hide sidebar"
-msgstr "Klasörü gizle"
+msgstr "Kenar çubuğunu gizle"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show in sidebar"
 msgid "Show sidebar"
-msgstr "Kenar çubuğunda göster"
+msgstr "Kenar çubuğunu göster"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Text size"
 msgid "Actual size"
-msgstr "Metin boyutu"
+msgstr "Gerçek boyut"
 
 #: ui/menu-bar.slint
 msgid "Enter full screen"
-msgstr ""
+msgstr "Tam ekrana geç"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Mail"
 msgctxt "menu in a Mac's menu bar"
 msgid "Mailbox"
-msgstr "E-posta"
+msgstr "Posta kutusu"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Messages"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
-msgstr "İletiler"
+msgstr "İleti"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -15847,22 +15813,18 @@ msgid "Show message source"
 msgstr "İleti kaynağını göster"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Copied the message source"
 msgid "Hide message source"
-msgstr "İleti kaynağı kopyalandı"
+msgstr "İleti kaynağını gizle"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Window"
-msgstr ""
+msgstr "Pencere"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Zoom in"
 msgctxt "make a Mac's window as large as its content needs"
 msgid "Zoom"
-msgstr "Yakınlaştır"
+msgstr "Büyüt/küçült"
 
 #: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Previous tab"
@@ -15874,12 +15836,12 @@ msgstr "Sonraki sekme"
 
 #: ui/menu-bar.slint
 msgid "Bring all to front"
-msgstr ""
+msgstr "Tümünü öne getir"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
-msgstr ""
+msgstr "Yardım"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16298,10 +16260,8 @@ msgid "Remove all…"
 msgstr "Tümünü kaldır…"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid "Email address or DOMAIN\\name"
 msgid "Email address or name"
-msgstr "E-posta adresi veya DOMAIN\\name"
+msgstr "E-posta adresi veya ad"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16321,18 +16281,14 @@ msgstr ""
 "kadar sürebilir."
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid ""
-#| "Type the address your server shares the mailbox under, such as a team's. "
-#| "The server must let this account change it and send from it."
 msgid ""
 "Type the address or name your server shares the mailbox under, such as a "
 "team's. The server decides what you can change in it and whether you can "
 "send from it."
 msgstr ""
-"Sunucunun posta kutusunu paylaştığı adresi yaz; örneğin bir ekibin adresi. "
-"Sunucu, bu hesabın posta kutusunda değişiklik yapmasına ve oradan "
-"göndermesine izin vermelidir."
+"Sunucunun posta kutusunu paylaştığı adresi veya adı yaz; örneğin bir ekibin "
+"adresi. Posta kutusunda neleri değiştirebileceğine ve oradan gönderip "
+"gönderemeyeceğine sunucu karar verir."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

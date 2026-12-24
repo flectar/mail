@@ -3055,14 +3055,12 @@ msgid "Message action failed: message is no longer available"
 msgstr "Akce se zprávou se nezdařila: zpráva už není dostupná"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No other folder to move this mail to."
 msgid "You don't have permission to change this mail."
-msgstr "Neexistuje jiná složka, do které by šla tato pošta přesunout."
+msgstr "Nemáte oprávnění tuto poštu měnit."
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
-msgstr ""
+msgstr "Některé z těchto zpráv nemáte oprávnění měnit."
 
 #: ui/app.slint
 msgid "Label added."
@@ -5390,12 +5388,16 @@ msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to use "
 "“{}”."
 msgstr ""
+"Příjemci vidí toto jméno vedle vaší přihlašovací adresy. Chcete-li použít "
+"jméno „{}“, ponechte pole prázdné."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
 msgstr ""
+"Příjemci vidí toto jméno vedle vaší přihlašovací adresy. Chcete-li odesílat "
+"jen s adresou bez jména, ponechte pole prázdné."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -7042,7 +7044,7 @@ msgstr "Odeslat tuto zprávu pouze jako prostý text"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
+msgstr "Znovu provést"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -11854,11 +11856,9 @@ msgid "Snooze"
 msgstr "Odložit"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "None"
 msgctxt "what a swipe does"
 msgid "None"
-msgstr "Žádná"
+msgstr "Žádná akce"
 
 #: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
@@ -12229,21 +12229,19 @@ msgid "mark read opened delay receipts"
 msgstr "označit přečtené otevřeno prodleva potvrzení"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align left"
 msgid "Swipe left"
-msgstr "Zarovnat vlevo"
+msgstr "Přejetí doleva"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align right"
 msgid "Swipe right"
-msgstr "Zarovnat vpravo"
+msgstr "Přejetí doprava"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
+"přejet přejetí prstem tažení gesto akce archivovat koš smazat přečtené "
+"nepřečtené hvězdička přesunout odložit spam nevyžádaná"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12419,7 +12417,7 @@ msgstr "oddělovač podpisu (pomlčky) --"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "sender name your name display name full name"
-msgstr ""
+msgstr "jméno odesílatele vaše jméno zobrazované jméno celé jméno příjmení"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12748,11 +12746,11 @@ msgstr "Zobrazovat v seznamu pošty sbalitelné sekce podle data."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the left in the list."
-msgstr ""
+msgstr "Co se stane se zprávou, po které v seznamu přejedete doleva."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the right in the list."
-msgstr ""
+msgstr "Co se stane se zprávou, po které v seznamu přejedete doprava."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15908,48 +15906,33 @@ msgid "Unified Drafts"
 msgstr "Sjednocené koncepty"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Quit Flectar Mail"
 msgid "About Flectar Mail"
-msgstr "Ukončit aplikaci Flectar Mail"
+msgstr "O aplikaci Flectar Mail"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Settings"
 msgid "Settings…"
-msgstr "Nastavení"
+msgstr "Nastavení…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Services"
 msgctxt "submenu of the Mac's menu bar with what other apps offer"
 msgid "Services"
 msgstr "Služby"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Flectar Mail"
 msgid "Hide Flectar Mail"
-msgstr "Flectar Mail"
+msgstr "Skrýt Flectar Mail"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folders"
 msgctxt "hide the windows of every other app on a Mac"
 msgid "Hide others"
-msgstr "Skrýt složky"
+msgstr "Skrýt ostatní"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show mail"
 msgctxt "show the hidden windows of every app on a Mac"
 msgid "Show all"
-msgstr "Zobrazit poštu"
+msgstr "Zobrazit vše"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "File"
 msgctxt "menu in a Mac's menu bar"
 msgid "File"
 msgstr "Soubor"
@@ -15959,21 +15942,17 @@ msgid "Open in new window"
 msgstr "Otevřít v novém okně"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close find"
 msgid "Close window"
-msgstr "Zavřít hledání"
+msgstr "Zavřít okno"
 
 #: ui/menu-bar.slint
 msgid "Print…"
-msgstr ""
+msgstr "Vytisknout…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Edit"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
-msgstr "Upravit"
+msgstr "Úpravy"
 
 #: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Find in message"
@@ -15984,53 +15963,40 @@ msgid "Search mail"
 msgstr "Hledat poštu"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Normal"
 msgctxt "menu in a Mac's menu bar"
 msgid "Format"
-msgstr "Normální"
+msgstr "Formát"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "View"
-msgstr ""
+msgstr "Zobrazení"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folder"
 msgid "Hide sidebar"
-msgstr "Skrýt složku"
+msgstr "Skrýt postranní panel"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show in sidebar"
 msgid "Show sidebar"
-msgstr "Zobrazit v postranním panelu"
+msgstr "Zobrazit postranní panel"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Text size"
 msgid "Actual size"
-msgstr "Velikost textu"
+msgstr "Skutečná velikost"
 
 #: ui/menu-bar.slint
 msgid "Enter full screen"
-msgstr ""
+msgstr "Spustit režim celé obrazovky"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Mail"
 msgctxt "menu in a Mac's menu bar"
 msgid "Mailbox"
-msgstr "Pošta"
+msgstr "Schránka"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Messages"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
-msgstr "Zprávy"
+msgstr "Zpráva"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -16047,22 +16013,18 @@ msgid "Show message source"
 msgstr "Zobrazit zdroj zprávy"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Copied the message source"
 msgid "Hide message source"
-msgstr "Zdroj zprávy byl zkopírován"
+msgstr "Skrýt zdroj zprávy"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Window"
-msgstr ""
+msgstr "Okno"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Zoom in"
 msgctxt "make a Mac's window as large as its content needs"
 msgid "Zoom"
-msgstr "Zvětšit"
+msgstr "Přepnout velikost"
 
 #: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Previous tab"
@@ -16074,12 +16036,12 @@ msgstr "Další karta"
 
 #: ui/menu-bar.slint
 msgid "Bring all to front"
-msgstr ""
+msgstr "Převést vše do popředí"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
-msgstr ""
+msgstr "Nápověda"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16497,10 +16459,8 @@ msgid "Remove all…"
 msgstr "Odebrat vše…"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid "Email address or DOMAIN\\name"
 msgid "Email address or name"
-msgstr "E-mailová adresa nebo DOMAIN\\name"
+msgstr "E-mailová adresa nebo jméno"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16520,17 +16480,13 @@ msgstr ""
 "Projevení nových oprávnění může trvat až hodinu."
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid ""
-#| "Type the address your server shares the mailbox under, such as a team's. "
-#| "The server must let this account change it and send from it."
 msgid ""
 "Type the address or name your server shares the mailbox under, such as a "
 "team's. The server decides what you can change in it and whether you can "
 "send from it."
 msgstr ""
-"Zadejte adresu, pod kterou server schránku sdílí, například adresu týmu. "
-"Server musí tomuto účtu umožnit ji měnit a odesílat z ní."
+"Zadejte adresu nebo jméno, pod kterým server schránku sdílí, například "
+"adresu týmu. Server určuje, co v ní můžete měnit a zda z ní můžete odesílat."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

@@ -3060,14 +3060,12 @@ msgid "Message action failed: message is no longer available"
 msgstr "Azione sul messaggio non riuscita: il messaggio non è più disponibile"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No other folder to move this mail to."
 msgid "You don't have permission to change this mail."
-msgstr "Nessun'altra cartella in cui spostare questa posta."
+msgstr "Non hai l'autorizzazione per effettuare questa modifica."
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
-msgstr ""
+msgstr "Non hai l'autorizzazione per modificare alcuni di questi messaggi."
 
 #: ui/app.slint
 msgid "Label added."
@@ -5360,12 +5358,16 @@ msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to use "
 "“{}”."
 msgstr ""
+"I destinatari vedono questo nome accanto al tuo indirizzo di accesso. Lascia "
+"vuoto il campo per usare “{}”."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
 msgstr ""
+"I destinatari vedono questo nome accanto al tuo indirizzo di accesso. Lascia "
+"vuoto il campo per inviare solo con l'indirizzo, senza nome."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -7022,7 +7024,7 @@ msgstr "Invia questo messaggio solo come testo semplice"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
+msgstr "Ripristina"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -11841,11 +11843,9 @@ msgid "Snooze"
 msgstr "Rimanda"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "None"
 msgctxt "what a swipe does"
 msgid "None"
-msgstr "Nessuno"
+msgstr "Nessuna azione"
 
 #: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
@@ -12216,21 +12216,19 @@ msgid "mark read opened delay receipts"
 msgstr "segna letto apertura ritardo ricevute"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align left"
 msgid "Swipe left"
-msgstr "Allinea a sinistra"
+msgstr "Scorrimento a sinistra"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align right"
 msgid "Swipe right"
-msgstr "Allinea a destra"
+msgstr "Scorrimento a destra"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
+"scorrere scorri scorrimento swipe gesto azioni archivia cestino elimina "
+"letto non letto stellina sposta rimanda spam"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12410,6 +12408,8 @@ msgstr "firma linea separatrice trattini --"
 #: ui/dialogs/settings-dialog.slint
 msgid "sender name your name display name full name"
 msgstr ""
+"nome mittente nome del mittente il tuo nome nome visualizzato nome completo "
+"cognome"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12746,11 +12746,11 @@ msgstr "Mostra sezioni di data comprimibili nell'elenco della posta."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the left in the list."
-msgstr ""
+msgstr "Cosa succede a un messaggio che fai scorrere a sinistra nell'elenco."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the right in the list."
-msgstr ""
+msgstr "Cosa succede a un messaggio che fai scorrere a destra nell'elenco."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15912,69 +15912,50 @@ msgid "Unified Drafts"
 msgstr "Bozze unificate"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Quit Flectar Mail"
 msgid "About Flectar Mail"
-msgstr "Esci da Flectar Mail"
+msgstr "Informazioni su Flectar Mail"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Settings"
 msgid "Settings…"
-msgstr "Impostazioni"
+msgstr "Impostazioni…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Services"
 msgctxt "submenu of the Mac's menu bar with what other apps offer"
 msgid "Services"
 msgstr "Servizi"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Flectar Mail"
 msgid "Hide Flectar Mail"
-msgstr "Flectar Mail"
+msgstr "Nascondi Flectar Mail"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folders"
 msgctxt "hide the windows of every other app on a Mac"
 msgid "Hide others"
-msgstr "Nascondi cartelle"
+msgstr "Nascondi altre"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show mail"
 msgctxt "show the hidden windows of every app on a Mac"
 msgid "Show all"
-msgstr "Mostra posta"
+msgstr "Mostra tutte"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "File"
 msgctxt "menu in a Mac's menu bar"
 msgid "File"
-msgstr "File generico"
+msgstr "File"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 msgid "Open in new window"
 msgstr "Apri in una nuova finestra"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close find"
 msgid "Close window"
-msgstr "Chiudi ricerca"
+msgstr "Chiudi finestra"
 
 #: ui/menu-bar.slint
 msgid "Print…"
-msgstr ""
+msgstr "Stampa…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Edit"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "Modifica"
@@ -15988,53 +15969,40 @@ msgid "Search mail"
 msgstr "Cerca nella posta"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Normal"
 msgctxt "menu in a Mac's menu bar"
 msgid "Format"
-msgstr "Normale"
+msgstr "Formato"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "View"
-msgstr ""
+msgstr "Vista"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folder"
 msgid "Hide sidebar"
-msgstr "Nascondi cartella"
+msgstr "Nascondi barra laterale"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show in sidebar"
 msgid "Show sidebar"
-msgstr "Mostra nella barra laterale"
+msgstr "Mostra barra laterale"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Text size"
 msgid "Actual size"
-msgstr "Dimensione del testo"
+msgstr "Dimensioni reali"
 
 #: ui/menu-bar.slint
 msgid "Enter full screen"
-msgstr ""
+msgstr "Attiva modalità a tutto schermo"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Mail"
 msgctxt "menu in a Mac's menu bar"
 msgid "Mailbox"
-msgstr "Posta"
+msgstr "Casella"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Messages"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
-msgstr "Messaggi"
+msgstr "Messaggio"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -16051,22 +16019,18 @@ msgid "Show message source"
 msgstr "Mostra l'origine del messaggio"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Copied the message source"
 msgid "Hide message source"
-msgstr "Origine del messaggio copiata"
+msgstr "Nascondi l'origine del messaggio"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Window"
-msgstr ""
+msgstr "Finestra"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Zoom in"
 msgctxt "make a Mac's window as large as its content needs"
 msgid "Zoom"
-msgstr "Aumenta zoom"
+msgstr "Ridimensiona"
 
 #: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Previous tab"
@@ -16078,12 +16042,12 @@ msgstr "Scheda successiva"
 
 #: ui/menu-bar.slint
 msgid "Bring all to front"
-msgstr ""
+msgstr "Porta tutto in primo piano"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
-msgstr ""
+msgstr "Aiuto"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16505,10 +16469,8 @@ msgid "Remove all…"
 msgstr "Rimuovi tutti…"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid "Email address or DOMAIN\\name"
 msgid "Email address or name"
-msgstr "Indirizzo e-mail o DOMAIN\\name"
+msgstr "Indirizzo e-mail o nome"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16528,18 +16490,14 @@ msgstr ""
 "un'ora per essere attive."
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid ""
-#| "Type the address your server shares the mailbox under, such as a team's. "
-#| "The server must let this account change it and send from it."
 msgid ""
 "Type the address or name your server shares the mailbox under, such as a "
 "team's. The server decides what you can change in it and whether you can "
 "send from it."
 msgstr ""
-"Digita l'indirizzo con cui il tuo server condivide la casella di posta, ad "
-"esempio quello di un team. Il server deve consentire a questo account di "
-"modificarla e di inviare da essa."
+"Digita l'indirizzo o il nome con cui il tuo server condivide la casella di "
+"posta, ad esempio quello di un team. Il server stabilisce cosa puoi "
+"modificare al suo interno e se puoi inviare da essa."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

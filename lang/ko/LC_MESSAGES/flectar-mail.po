@@ -2988,14 +2988,12 @@ msgid "Message action failed: message is no longer available"
 msgstr "메일을 더 이상 사용할 수 없어 작업을 마치지 못했습니다"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No other folder to move this mail to."
 msgid "You don't have permission to change this mail."
-msgstr "이 메일을 옮길 다른 폴더가 없습니다."
+msgstr "이 메일을 변경할 권한이 없습니다."
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
-msgstr ""
+msgstr "일부 메일을 변경할 권한이 없습니다."
 
 #: ui/app.slint
 msgid "Label added."
@@ -5204,12 +5202,16 @@ msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to use "
 "“{}”."
 msgstr ""
+"받는 사람에게 로그인 주소와 함께 이 이름이 표시됩니다. ‘{}’ 이름을 사용하려"
+"면 비워 두십시오."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
 msgstr ""
+"받는 사람에게 로그인 주소와 함께 이 이름이 표시됩니다. 주소만 표시하여 보내려"
+"면 비워 두십시오."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -6826,7 +6828,7 @@ msgstr "이 메일을 일반 텍스트로만 보내기"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
+msgstr "다시 실행"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -11543,8 +11545,6 @@ msgid "Snooze"
 msgstr "나중에 알림"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "None"
 msgctxt "what a swipe does"
 msgid "None"
 msgstr "없음"
@@ -11913,21 +11913,19 @@ msgid "mark read opened delay receipts"
 msgstr "읽음 표시 열기 지연 읽음 확인"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align left"
 msgid "Swipe left"
-msgstr "왼쪽 정렬"
+msgstr "왼쪽으로 스와이프"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align right"
 msgid "Swipe right"
-msgstr "오른쪽 정렬"
+msgstr "오른쪽으로 스와이프"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
+"스와이프 쓸어넘기기 밀기 제스처 동작 보관 휴지통 삭제 읽음 읽지 않음 별표 이"
+"동 나중에 알림 스팸 정크"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12101,7 +12099,7 @@ msgstr "서명 구분선 대시 하이픈 --"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "sender name your name display name full name"
-msgstr ""
+msgstr "보내는 사람 이름 발신자 이름 내 이름 표시 이름 전체 이름 성명"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12421,11 +12419,11 @@ msgstr "메일 목록을 날짜별로 접거나 펼칠 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the left in the list."
-msgstr ""
+msgstr "목록에서 메일을 왼쪽으로 스와이프할 때 실행할 동작입니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the right in the list."
-msgstr ""
+msgstr "목록에서 메일을 오른쪽으로 스와이프할 때 실행할 동작입니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15458,69 +15456,50 @@ msgid "Unified Drafts"
 msgstr "통합 임시보관함"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Quit Flectar Mail"
 msgid "About Flectar Mail"
-msgstr "Flectar Mail 종료"
+msgstr "Flectar Mail에 관하여"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Settings"
 msgid "Settings…"
-msgstr "설정"
+msgstr "설정…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Services"
 msgctxt "submenu of the Mac's menu bar with what other apps offer"
 msgid "Services"
 msgstr "서비스"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Flectar Mail"
 msgid "Hide Flectar Mail"
-msgstr "Flectar Mail"
+msgstr "Flectar Mail 가리기"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folders"
 msgctxt "hide the windows of every other app on a Mac"
 msgid "Hide others"
-msgstr "폴더 숨기기"
+msgstr "기타 가리기"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show mail"
 msgctxt "show the hidden windows of every app on a Mac"
 msgid "Show all"
-msgstr "메일 보기"
+msgstr "모두 보기"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "File"
 msgctxt "menu in a Mac's menu bar"
 msgid "File"
-msgstr "일반 파일"
+msgstr "파일"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 msgid "Open in new window"
 msgstr "새 창에서 열기"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close find"
 msgid "Close window"
-msgstr "찾기 닫기"
+msgstr "창 닫기"
 
 #: ui/menu-bar.slint
 msgid "Print…"
-msgstr ""
+msgstr "인쇄…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Edit"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "편집"
@@ -15534,50 +15513,37 @@ msgid "Search mail"
 msgstr "메일 검색"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Normal"
 msgctxt "menu in a Mac's menu bar"
 msgid "Format"
-msgstr "보통"
+msgstr "포맷"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "View"
-msgstr ""
+msgstr "보기"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folder"
 msgid "Hide sidebar"
-msgstr "폴더 숨기기"
+msgstr "사이드바 숨기기"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show in sidebar"
 msgid "Show sidebar"
-msgstr "사이드바에 표시"
+msgstr "사이드바 표시"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Text size"
 msgid "Actual size"
-msgstr "글자 크기"
+msgstr "실제 크기"
 
 #: ui/menu-bar.slint
 msgid "Enter full screen"
-msgstr ""
+msgstr "전체 화면 시작"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Mail"
 msgctxt "menu in a Mac's menu bar"
 msgid "Mailbox"
-msgstr "메일"
+msgstr "편지함"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Messages"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "메일"
@@ -15597,22 +15563,18 @@ msgid "Show message source"
 msgstr "메일 원본 소스 표시"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Copied the message source"
 msgid "Hide message source"
-msgstr "메일 원문을 복사했습니다"
+msgstr "메일 원본 소스 숨기기"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Window"
-msgstr ""
+msgstr "윈도우"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Zoom in"
 msgctxt "make a Mac's window as large as its content needs"
 msgid "Zoom"
-msgstr "확대"
+msgstr "확대/축소"
 
 #: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Previous tab"
@@ -15624,12 +15586,12 @@ msgstr "다음 탭"
 
 #: ui/menu-bar.slint
 msgid "Bring all to front"
-msgstr ""
+msgstr "모두 앞으로 가져오기"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
-msgstr ""
+msgstr "도움말"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -16042,10 +16004,8 @@ msgid "Remove all…"
 msgstr "모두 제거…"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid "Email address or DOMAIN\\name"
 msgid "Email address or name"
-msgstr "이메일 주소 또는 DOMAIN\\name"
+msgstr "이메일 주소 또는 이름"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16065,17 +16025,14 @@ msgstr ""
 "시간이 걸릴 수 있습니다."
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid ""
-#| "Type the address your server shares the mailbox under, such as a team's. "
-#| "The server must let this account change it and send from it."
 msgid ""
 "Type the address or name your server shares the mailbox under, such as a "
 "team's. The server decides what you can change in it and whether you can "
 "send from it."
 msgstr ""
-"서버가 사서함을 공유하는 주소(예: 팀 주소)를 입력하십시오. 서버가 이 계정에 "
-"해당 사서함의 변경과 발송을 허용해야 합니다."
+"서버가 사서함을 공유하는 주소 또는 이름(예: 팀 주소)을 입력하십시오. 사서함에"
+"서 변경할 수 있는 항목과 사서함에서 메일을 보낼 수 있는지는 서버가 결정합니"
+"다."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

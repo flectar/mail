@@ -2942,14 +2942,12 @@ msgid "Message action failed: message is no longer available"
 msgstr "邮件操作失败：邮件已不存在"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No other folder to move this mail to."
 msgid "You don't have permission to change this mail."
-msgstr "没有其他文件夹可移动这封邮件。"
+msgstr "您没有权限进行此更改。"
 
 #: ui/app.slint
 msgid "You don't have permission to change some of this mail."
-msgstr ""
+msgstr "您没有权限更改其中部分邮件。"
 
 #: ui/app.slint
 msgid "Label added."
@@ -5108,13 +5106,13 @@ msgstr "添加发件人地址"
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to use "
 "“{}”."
-msgstr ""
+msgstr "收件人会在您的登录地址旁看到此名称。留空则使用“{}”。"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Recipients see this name next to your sign-in address. Leave it empty to "
 "send with the address alone."
-msgstr ""
+msgstr "收件人会在您的登录地址旁看到此名称。留空则发送时仅显示地址。"
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -6689,7 +6687,7 @@ msgstr "仅以纯文本发送这封邮件"
 
 #: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Redo"
-msgstr ""
+msgstr "重做"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -11286,8 +11284,6 @@ msgid "Snooze"
 msgstr "延后"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "None"
 msgctxt "what a swipe does"
 msgid "None"
 msgstr "无"
@@ -11647,21 +11643,18 @@ msgid "mark read opened delay receipts"
 msgstr "标记已读 打开 延迟 回执"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align left"
 msgid "Swipe left"
-msgstr "左对齐"
+msgstr "向左滑动"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Align right"
 msgid "Swipe right"
-msgstr "右对齐"
+msgstr "向右滑动"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "swipe gesture actions archive trash delete read unread star move snooze spam"
 msgstr ""
+"滑动 轻扫 划动 手势 操作 归档 回收站 删除 已读 未读 星标 移动 延后 垃圾邮件"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -11831,7 +11824,7 @@ msgstr "签名 分隔线 破折号 --"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "sender name your name display name full name"
-msgstr ""
+msgstr "发件人名称 发件人姓名 您的姓名 你的名字 显示名称 全名 昵称"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12136,11 +12129,11 @@ msgstr "在邮件列表中显示可折叠日期部分。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the left in the list."
-msgstr ""
+msgstr "在列表中向左滑动邮件时执行的操作。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "What happens to a message you swipe to the right in the list."
-msgstr ""
+msgstr "在列表中向右滑动邮件时执行的操作。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -15028,69 +15021,50 @@ msgid "Unified Drafts"
 msgstr "统一草稿箱"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Quit Flectar Mail"
 msgid "About Flectar Mail"
-msgstr "退出 Flectar Mail"
+msgstr "关于 Flectar Mail"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Settings"
 msgid "Settings…"
-msgstr "设置"
+msgstr "设置…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Services"
 msgctxt "submenu of the Mac's menu bar with what other apps offer"
 msgid "Services"
 msgstr "服务"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Flectar Mail"
 msgid "Hide Flectar Mail"
-msgstr "Flectar Mail"
+msgstr "隐藏 Flectar Mail"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folders"
 msgctxt "hide the windows of every other app on a Mac"
 msgid "Hide others"
-msgstr "隐藏文件夹"
+msgstr "隐藏其他"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show mail"
 msgctxt "show the hidden windows of every app on a Mac"
 msgid "Show all"
-msgstr "显示邮件"
+msgstr "全部显示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "kind of file"
-#| msgid "File"
 msgctxt "menu in a Mac's menu bar"
 msgid "File"
-msgstr "普通文件"
+msgstr "文件"
 
 #: ui/menu-bar.slint ui/views/mail-list-pane.slint
 msgid "Open in new window"
 msgstr "在新窗口中打开"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Close find"
 msgid "Close window"
-msgstr "关闭查找"
+msgstr "关闭窗口"
 
 #: ui/menu-bar.slint
 msgid "Print…"
-msgstr ""
+msgstr "打印…"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Edit"
 msgctxt "menu in a Mac's menu bar"
 msgid "Edit"
 msgstr "编辑"
@@ -15104,50 +15078,37 @@ msgid "Search mail"
 msgstr "搜索邮件"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Normal"
 msgctxt "menu in a Mac's menu bar"
 msgid "Format"
-msgstr "正常"
+msgstr "格式"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "View"
-msgstr ""
+msgstr "显示"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Hide folder"
 msgid "Hide sidebar"
-msgstr "隐藏文件夹"
+msgstr "隐藏侧边栏"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Show in sidebar"
 msgid "Show sidebar"
-msgstr "在侧边栏中显示"
+msgstr "显示侧边栏"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Text size"
 msgid "Actual size"
-msgstr "文字大小"
+msgstr "实际大小"
 
 #: ui/menu-bar.slint
 msgid "Enter full screen"
-msgstr ""
+msgstr "进入全屏幕"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Mail"
 msgctxt "menu in a Mac's menu bar"
 msgid "Mailbox"
-msgstr "邮件"
+msgstr "邮箱"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Messages"
 msgctxt "menu in a Mac's menu bar"
 msgid "Message"
 msgstr "邮件"
@@ -15167,22 +15128,18 @@ msgid "Show message source"
 msgstr "显示邮件源码"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Copied the message source"
 msgid "Hide message source"
-msgstr "已复制邮件源码"
+msgstr "隐藏邮件源码"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Window"
-msgstr ""
+msgstr "窗口"
 
 #: ui/menu-bar.slint
-#, fuzzy
-#| msgid "Zoom in"
 msgctxt "make a Mac's window as large as its content needs"
 msgid "Zoom"
-msgstr "放大"
+msgstr "缩放"
 
 #: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Previous tab"
@@ -15194,12 +15151,12 @@ msgstr "下一个标签页"
 
 #: ui/menu-bar.slint
 msgid "Bring all to front"
-msgstr ""
+msgstr "前置全部窗口"
 
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
-msgstr ""
+msgstr "帮助"
 
 #: ui/network.slint
 msgid "Kind of proxy"
@@ -15589,10 +15546,8 @@ msgid "Remove all…"
 msgstr "全部移除…"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid "Email address or DOMAIN\\name"
 msgid "Email address or name"
-msgstr "电子邮件地址或 DOMAIN\\name"
+msgstr "电子邮件地址或名称"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -15609,17 +15564,13 @@ msgstr ""
 "限最多可能需要一小时才能生效。"
 
 #: ui/shared-mailboxes.slint
-#, fuzzy
-#| msgid ""
-#| "Type the address your server shares the mailbox under, such as a team's. "
-#| "The server must let this account change it and send from it."
 msgid ""
 "Type the address or name your server shares the mailbox under, such as a "
 "team's. The server decides what you can change in it and whether you can "
 "send from it."
 msgstr ""
-"请输入服务器共享邮箱所用的地址，例如团队邮箱地址。服务器必须允许此账户更改该"
-"邮箱并从中发送邮件。"
+"请输入服务器共享邮箱所用的地址或名称，例如团队邮箱地址。您可以在其中更改哪些"
+"内容，以及能否从中发送邮件，均由服务器决定。"
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
