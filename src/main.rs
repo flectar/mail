@@ -2556,6 +2556,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     theme::register_theme_utilities(&app.global::<ThemeUtilities>());
     app.set_print_supported(!cfg!(mobile));
+    app.set_browser_supported(!cfg!(mobile));
     // Every host provides a document provider now: desktop dialogs on desktop,
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.

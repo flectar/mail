@@ -30,6 +30,7 @@ export component ReaderWindow inherits Window {
     // The main window's interface text size (src/text_size.rs).
     in property <length> interface-text-size: 0px;
     in property <bool> print-supported: true;
+    in property <bool> browser-supported: true;
     // The conversation is in Trash, where deleting it is for good.
     in property <bool> trash-view: false;
     // Minimized: the reader keeps no pixels until it is shown again.
@@ -112,6 +113,7 @@ export component ReaderWindow inherits Window {
             window-width: root.width;
             list-navigation: false;
             print_supported: root.print-supported;
+            browser_supported: root.browser-supported;
             trash_view: root.trash-view;
             accent: AppTheme.accent;
             accent-soft: AppTheme.accent-soft;

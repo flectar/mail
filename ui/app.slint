@@ -2117,6 +2117,8 @@ export component AppWindow inherits Window {
     // Android/iOS must use their native print frameworks; until those hosts
     // provide one, do not expose the desktop file:// printing fallback.
     in property <bool> print_supported: true;
+    // Phones' browsers can't read the file the message would open from.
+    in property <bool> browser_supported: true;
     in property <bool> document_apis_supported: true;
     in property <string> app-version: "";
     // The host switches this to the UI language's translation of the policy.
@@ -2899,6 +2901,7 @@ export component AppWindow inherits Window {
             next-email-id: root.next_email_id;
             monochrome_sidebar_icons: root.monochrome_sidebar_icons;
             print_supported: root.print_supported;
+            browser_supported: root.browser_supported;
             mail_sidebar_collapsed <=> root.mail_sidebar_collapsed;
             open-settings(page) => {
                 root.settings_tab = page;
