@@ -274,6 +274,21 @@ pub(crate) fn quit_key(
     quits
 }
 
+/// Undo's key, pressed in `window`, takes back what the notice tells of (see
+/// [`crate::undo::key_pressed`]). Returns whether it was that key.
+#[cfg(desktop)]
+pub(crate) fn undo_key(
+    app: &AppWindow,
+    window: &slint::Window,
+    event: &winit::event::KeyEvent,
+    modifiers: winit::keyboard::ModifiersState,
+) -> bool {
+    event.state.is_pressed()
+        && !event.repeat
+        && crate::shortcuts::winit_press(&event.logical_key, modifiers)
+            .is_some_and(|press| crate::undo::key_pressed(app, window, &press))
+}
+
 #[cfg(desktop)]
 fn register_desktop_events(app: &AppWindow) {
     let chrome = app.global::<WindowChrome>();
@@ -317,6 +332,11 @@ fn register_desktop_events(app: &AppWindow) {
         #[cfg(linux_desktop)]
         if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
             && quit_key(&app, event, modifiers.get())
+        {
+            return EventResult::PreventDefault;
+        }
+        if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
+            && undo_key(&app, app.window(), event, modifiers.get())
         {
             return EventResult::PreventDefault;
         }

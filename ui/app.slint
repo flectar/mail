@@ -2096,6 +2096,9 @@ export component AppWindow inherits Window {
     // This content-driven breakpoint is the smallest width that can hold the
     // rail, folders, message list, and a useful reading pane simultaneously.
     out property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
+    // A narrow window's composer covers it, so no notice shows then.
+    private property <bool> notice-covered: root.compact-layout && ComposerUi.open;
+    changed notice-covered => { Notice.covered = root.notice-covered; }
     // In the integrated frame the window controls sit over the top corners
     // and toolbars reserve room for them, so content keeps the full window.
     // Desktop windows with accounts show a top bar above the product rail,
@@ -3577,7 +3580,7 @@ export component AppWindow inherits Window {
 
         // A message on its way out, with a way to take it back. A phone's
         // composer covers the window, so it waits for that to close.
-        if Notice.shown && !(root.compact-layout && ComposerUi.open) : NoticeToast {
+        if Notice.shown && !root.notice-covered : NoticeToast {
             // While a view's dialog is open, the notice centers on the
             // dialog's area, so the window backdrop never cuts across it.
             private property <bool> over-view-dialog: root.view-dialog.open && !root.window-dialog-open;

@@ -904,11 +904,11 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
 
 /// The window's own events: it returns the memory input leaves behind
 /// once it goes still, keeps no pixels while minimized, hands its help to
-/// the keyboard on a key press, and quits the app for Control+Q, as the
-/// main window does.
+/// the keyboard on a key press, takes back what the main window's notice
+/// tells of for Undo's key, and quits the app for Control+Q, as the main
+/// window does.
 fn watch(window: &ReaderWindow, id: u64) {
     let help = window.as_weak();
-    #[cfg(linux_desktop)]
     let modifiers = Cell::new(winit::keyboard::ModifiersState::empty());
     window.window().on_winit_window_event(move |native, event| {
         use winit::event::WindowEvent;
@@ -921,14 +921,25 @@ fn watch(window: &ReaderWindow, id: u64) {
         {
             window.global::<ActionTooltip>().set_keyboard(true);
         }
-        #[cfg(linux_desktop)]
         match event {
             WindowEvent::ModifiersChanged(state) => modifiers.set(state.state()),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(app) = registry().and_then(|windows| windows.app.upgrade())
-                    && crate::window_chrome::quit_key(&app, event, modifiers.get())
-                {
-                    return EventResult::PreventDefault;
+                if let Some(app) = registry().and_then(|windows| windows.app.upgrade()) {
+                    #[cfg(linux_desktop)]
+                    if crate::window_chrome::quit_key(&app, event, modifiers.get()) {
+                        return EventResult::PreventDefault;
+                    }
+                    if let Some(window) = help.upgrade()
+                        && !window.get_dialog_open()
+                        && crate::window_chrome::undo_key(
+                            &app,
+                            window.window(),
+                            event,
+                            modifiers.get(),
+                        )
+                    {
+                        return EventResult::PreventDefault;
+                    }
                 }
             }
             _ => {}

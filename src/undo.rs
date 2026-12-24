@@ -5,6 +5,8 @@
 //! (src/composer.rs).
 
 mod permission;
+#[cfg(all(test, desktop))]
+mod tests;
 
 use permission::Request;
 pub(super) use permission::set_permissions;
@@ -12,6 +14,7 @@ pub(super) use permission::set_permissions;
 use super::*;
 use crate::mail_work::UndoableBatch;
 use flectar_mail_core::models::QueueSendResult;
+use i_slint_core::window::WindowInner;
 
 /// How long "Message sent." stays.
 const SENT_NOTICE_FOR: Duration = Duration::from_secs(4);
@@ -137,6 +140,30 @@ pub(super) fn install(
     let notice = app.global::<Notice>();
     notice.on_act(|| with_undo(|undo| undo.act()));
     notice.on_dismiss(|| with_undo(|undo| undo.dismiss()));
+}
+
+/// While the notice offers Undo, its key does what its button does, wherever
+/// the focus in `window` is. A text field keeps the key for its own undo, and
+/// a dialog waits for its answer. Returns whether `press` was that key.
+#[cfg(desktop)]
+pub(super) fn key_pressed(
+    app: &AppWindow,
+    window: &slint::Window,
+    press: &crate::shortcuts::Press,
+) -> bool {
+    let notice = app.global::<Notice>();
+    let single_keys = app.global::<Shortcuts>().get_single_keys();
+    let undoes = notice.get_can_undo()
+        && !app.get_dialog_open()
+        && !app.global::<ComposerUi>().get_modal()
+        && !app.get_calendar_editor_shown()
+        && !crate::shortcuts::recording()
+        && !WindowInner::from_pub(window).text_input_focused()
+        && crate::shortcuts::runs(press, "undo", single_keys);
+    if undoes {
+        notice.invoke_act();
+    }
+    undoes
 }
 
 /// Say so when the folders of the mail kept a change from some or all of it.
@@ -338,6 +365,25 @@ pub(super) fn handed_over_finished(action_id: i64, result: Result<(), String>) {
     with_undo(|undo| undo.finished(action_id, result));
 }
 
+/// A question that was answered takes the focus with it when it closes, and
+/// then no key reaches the mail view, Undo's neither. The view takes the keys
+/// back once the question is gone, unless something else has them.
+fn give_keys_back(app: &AppWindow) {
+    let app = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        let window = WindowInner::from_pub(app.window());
+        window.ensure_tree_instantiated();
+        let nothing_focused = window.focus_item.borrow().upgrade().is_none();
+        if nothing_focused {
+            let notice = app.global::<Notice>();
+            notice.set_keys_back(notice.get_keys_back().wrapping_add(1));
+        }
+    });
+}
+
 impl Undo {
     /// Follow the send `action_id` of draft `draft_id` to its end. False
     /// without a mail store.
@@ -396,6 +442,9 @@ impl Undo {
                     });
             }
             None => self.hide.stop(),
+        }
+        if action == "undo" {
+            give_keys_back(app);
         }
     }
 

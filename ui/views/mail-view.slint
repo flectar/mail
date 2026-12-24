@@ -215,12 +215,20 @@ export component MailView inherits FocusScope {
         if root.has_selected { reading-pane.focus-content(); }
     }
 
-    // The list follows the layout behind a message as well.
-    function follow-layout() {
-        list-pane.follow-layout();
+    // The page that shows takes the keys.
+    function focus-page() {
         if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
+
+    // The list follows the layout behind a message as well.
+    function follow-layout() {
+        list-pane.follow-layout();
+        root.focus-page();
+    }
+
+    private property <int> keys-back: Notice.keys-back;
+    changed keys-back => { root.focus-page(); }
 
     // A single pane shows the message instead of the list.
     function show-message-page() {
