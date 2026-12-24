@@ -8,7 +8,7 @@ use flectar_mail_core::models::MissingFile;
 use std::sync::Arc;
 
 /// [`setup`] with a core of its own, whose account 1 is the one composers send from.
-fn setup_with_core() -> (Setup, CoreMailSource) {
+pub(super) fn setup_with_core() -> (Setup, CoreMailSource) {
     with_core(setup())
 }
 
@@ -53,7 +53,7 @@ fn with_core(setup: Setup) -> (Setup, CoreMailSource) {
     (setup, core)
 }
 
-fn drafts(setup: &Setup, core: &CoreMailSource) -> Vec<i64> {
+pub(super) fn drafts(setup: &Setup, core: &CoreMailSource) -> Vec<i64> {
     setup
         ._runtime
         .block_on(core.file_core().db.read(|conn| {
@@ -919,7 +919,7 @@ fn a_draft_opens_once_its_text_came_from_the_server() {
 }
 
 /// Puts a message the user sent in the store, with a file that isn't here, and shows it.
-fn a_sent_message(setup: &Setup, core: &CoreMailSource) {
+pub(super) fn a_sent_message(setup: &Setup, core: &CoreMailSource) {
     setup
         ._runtime
         .block_on(core.file_core().db.write(|conn| {

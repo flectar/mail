@@ -1638,12 +1638,43 @@ pub(super) fn security_state(policy: &MailSecurity) -> &'static str {
     }
 }
 
+/// Where `block`, the signature the composer knows a message has, is in the message's `text`.
+/// A line someone wrote on is edited. An original in the text can end with the same signature,
+/// and the message's own is the one right above it. `None` when it can't be told.
+pub(super) fn managed_signature(text: &str, block: &str) -> Option<usize> {
+    if block.is_empty() {
+        return None;
+    }
+    let mut places = text
+        .match_indices(block)
+        .map(|(start, _)| start)
+        .filter(|start| {
+            let rest = &text[start + block.len()..];
+            rest.lines().next().unwrap_or_default().trim().is_empty()
+        });
+    let first = places.next()?;
+    if places.next().is_none() {
+        return Some(first);
+    }
+    let original = flectar_mail_core::signatures::insertion_point(text);
+    if original == text.len() {
+        return None;
+    }
+    let above = &text[..original];
+    above
+        .trim_end()
+        .strip_suffix(block)
+        .map(|message| message.len())
+}
+
 pub(super) fn remove_managed_signature(body: &str, managed: Option<&str>) -> Result<String, ()> {
-    match managed {
-        None => Ok(body.to_owned()),
-        Some(block) if body.matches(block).count() == 1 => Ok(body.replacen(block, "", 1)),
-        Some(_) if body.is_empty() => Ok(String::new()),
-        Some(_) => Err(()),
+    let Some(block) = managed else {
+        return Ok(body.to_owned());
+    };
+    match managed_signature(body, block) {
+        Some(start) => Ok([&body[..start], &body[start + block.len()..]].concat()),
+        None if body.is_empty() => Ok(String::new()),
+        None => Err(()),
     }
 }
 #[cfg(test)]
@@ -1952,5 +1983,17 @@ mod tests {
         );
         assert!(remove_managed_signature("Reply\n\n-- \nEdited", Some(block)).is_err());
         assert!(remove_managed_signature(&format!("{block}{block}"), Some(block)).is_err());
+        // Written on, it is edited.
+        assert!(remove_managed_signature(&format!("Reply{block}, CEO"), Some(block)).is_err());
+        // The one right above the original is the message's own.
+        let original = format!("\n\n---------- Forwarded message ----------\nHi{block}");
+        assert_eq!(
+            remove_managed_signature(&format!("Reply{block}{original}"), Some(block)),
+            Ok(format!("Reply{original}"))
+        );
+        // Of two that are alike without an original, neither can be told to be it.
+        assert!(
+            remove_managed_signature(&format!("Reply{block}\n\nHi{block}"), Some(block)).is_err()
+        );
     }
 }
