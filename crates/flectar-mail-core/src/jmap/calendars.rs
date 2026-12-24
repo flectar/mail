@@ -91,18 +91,10 @@ const JMAP_MEMBERS: [&str; 11] = [
     "debugBlobId",
 ];
 
-/// The session account that holds the user's calendars, when the server
-/// offers them.
+/// The session account that holds the calendars of the user, or of the
+/// shared mailbox the connection is for, when the server offers them.
 pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
-    let session = connected.client.session();
-    if !session.has_capability(CAPABILITY) {
-        return None;
-    }
-    let (_, id) = session
-        .primary_accounts()
-        .find(|(capability, _)| capability.as_str() == CAPABILITY)?;
-    session.account(id)?.capability(CAPABILITY)?;
-    Some(id.clone())
+    connected.account_for(CAPABILITY)
 }
 
 /// What the server of a session said of its calendars: the account on it

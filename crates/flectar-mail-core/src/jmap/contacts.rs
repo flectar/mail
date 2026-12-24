@@ -58,19 +58,11 @@ const CARDS: Kind = Kind {
     properties: None,
 };
 
-/// The session account that holds the user's contacts, when the server
-/// offers them. Cyrus leaves the capability out of an account that has no
-/// address book.
+/// The session account that holds the contacts of the user, or of the
+/// shared mailbox the connection is for, when the server offers them. Cyrus
+/// leaves the capability out of an account that has no address book.
 pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
-    let session = connected.client.session();
-    if !session.has_capability(CAPABILITY) {
-        return None;
-    }
-    let (_, id) = session
-        .primary_accounts()
-        .find(|(capability, _)| capability.as_str() == CAPABILITY)?;
-    session.account(id)?.capability(CAPABILITY)?;
-    Some(id.clone())
+    connected.account_for(CAPABILITY)
 }
 
 /// Brings the account's contacts up to date with its server, unless CardDAV

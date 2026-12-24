@@ -559,6 +559,28 @@ impl ConnectedClient {
         self.session_changed.load(Ordering::Relaxed)
     }
 
+    /// The account of the Session that holds what `capability` names, such
+    /// as calendars, of whom the connection is for, when the server offers
+    /// it: the user's primary one (RFC 8620 section 2), or for a mail
+    /// account shared with them, that account.
+    pub(super) fn account_for(&self, capability: &str) -> Option<String> {
+        let session = self.client.session();
+        if !session.has_capability(capability) {
+            return None;
+        }
+        let id = if self.shared {
+            &self.account_id
+        } else {
+            session
+                .primary_accounts()
+                .find(|(primary, _)| primary.as_str() == capability)?
+                .1
+        };
+        session.account(id)?.capability(capability)?;
+        Some(id.clone())
+    }
+
+    /// What the server calls the open account (RFC 8620 section 2), if
     /// Reads the Session again over this session's connection, and tells
     /// whether anything in it changed since it was read. A server names
     /// another state whenever anything in its Session does (RFC 8620 section
