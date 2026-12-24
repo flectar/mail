@@ -114,10 +114,22 @@ pub(super) fn signature_saved(app: &AppWindow, saved: &Signature, settings: &Set
     project(app, settings, saved.account_id);
     let index = choices(settings, saved.account_id)
         .iter()
-        .position(|signature| signature.id == saved.id)
-        .unwrap_or(0);
-    ui.invoke_edit_signature(index as i32);
+        .position(|signature| signature.id == saved.id);
+    if let Some(index) = index {
+        choose_signature(&ui, index as i32);
+    }
     ui.set_status("Signature saved.".into());
+}
+
+/// Choose the signature at `index` of the account's to edit, or none for -1.
+fn choose_signature(ui: &AccountMailPreferences<'_>, index: i32) {
+    let signature = usize::try_from(index)
+        .ok()
+        .and_then(|index| ui.get_signatures().row_data(index))
+        .unwrap_or_default();
+    ui.set_editing_index(index);
+    ui.set_editing_id(signature.id);
+    ui.set_signature_text(signature.text);
 }
 
 pub(super) fn choices(settings: &Settings, account_id: i64) -> Vec<Signature> {
@@ -128,6 +140,8 @@ pub(super) fn choices(settings: &Settings, account_id: i64) -> Vec<Signature> {
         .cloned()
         .collect()
 }
+/// Show the account's signatures and which mail starts with them. The one new
+/// messages use is chosen to edit, else the first, if there is any (#1507).
 fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
     let ui = app.global::<AccountMailPreferences>();
     let signatures = choices(settings, account_id);
@@ -163,6 +177,8 @@ fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
     };
     ui.set_new_index(index(defaults.new_id));
     ui.set_reply_index(index(defaults.reply_id));
+    let first = if signatures.is_empty() { -1 } else { 0 };
+    choose_signature(&ui, first.max(ui.get_new_index() - 1));
 }
 
 pub(super) fn identity_label(identity: &SenderIdentity) -> String {
@@ -486,7 +502,7 @@ pub(super) fn register(
         ui.set_sender_identity_rows(ModelRc::default());
         ui.set_sender_identity_policy("never".into());
         clear_sender_form(&ui);
-        ui.invoke_edit_signature(-1);
+        choose_signature(&ui, -1);
         ui.set_fingerprint("".into());
         ui.set_recipient_keys("".into());
         ui.set_key_inventory("".into());
@@ -537,7 +553,6 @@ pub(super) fn register(
                                 warning.as_deref(),
                             );
                             project_copies(&ui, &config.settings.copies);
-                            ui.invoke_edit_signature(-1);
                             ui.set_message_format_index(i32::from(
                                 config.settings.message_format == MessageFormat::PlainText,
                             ));
@@ -1018,13 +1033,7 @@ pub(super) fn register(
     let weak = app.as_weak();
     ui.on_edit_signature(move |index| {
         let Some(app) = weak.upgrade() else { return };
-        let ui = app.global::<AccountMailPreferences>();
-        let signature = usize::try_from(index)
-            .ok()
-            .and_then(|i| ui.get_signatures().row_data(i));
-        ui.set_editing_index(index);
-        ui.set_editing_id(signature.as_ref().map(|s| s.id.clone()).unwrap_or_default());
-        ui.set_signature_text(signature.map(|s| s.text).unwrap_or_default());
+        choose_signature(&app.global::<AccountMailPreferences>(), index);
     });
     let weak = app.as_weak();
     let state_open = state.clone();
@@ -1087,8 +1096,6 @@ pub(super) fn register(
             move |app, result| match result {
                 Ok(settings) => {
                     project(&app, &settings, id);
-                    app.global::<AccountMailPreferences>()
-                        .invoke_edit_signature(-1);
                     status(
                         &app,
                         Ok(()),
@@ -1712,6 +1719,147 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap()();
         }
+    }
+
+    /// Settings starts with the signature new messages use, else the first,
+    /// ready to edit, and so it does once the chosen one is deleted (#1507).
+    #[test]
+    fn the_signature_picker_starts_with_a_saved_signature() {
+        use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+        use i_slint_core::item_tree::ItemRc;
+        use i_slint_core::items::AccessibleRole;
+        use slint::platform::{
+            Key, Platform, WindowAdapter, WindowEvent,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        use std::ops::ControlFlow;
+
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        fn shown(app: &AppWindow, role: AccessibleRole, label: &str) -> ItemRc {
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            ItemRc::new_root(window.component())
+                .visit_descendants(|item| {
+                    let named = item.accessible_string_property(AccessibleStringProperty::Label);
+                    // The page may have to be scrolled to a button.
+                    if item.accessible_role() == role
+                        && (role == AccessibleRole::Button || item.is_visible())
+                        && named.as_deref() == Some(label)
+                    {
+                        ControlFlow::Break(item.clone())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
+                .unwrap_or_else(|| panic!("no {label}"))
+        }
+        // The signature the picker shows, and the one Edit signature opens.
+        fn picked(app: &AppWindow) -> (String, Option<String>) {
+            slint::platform::update_timers_and_animations();
+            let picker = shown(app, AccessibleRole::Combobox, "Signature")
+                .accessible_string_property(AccessibleStringProperty::Value)
+                .unwrap_or_default();
+            let opened = Rc::new(RefCell::new(None));
+            let ui = app.global::<AccountMailPreferences>();
+            let (weak, open) = (app.as_weak(), Rc::clone(&opened));
+            ui.on_open_signature(move |_| {
+                let app = weak.upgrade().unwrap();
+                let id = app.global::<AccountMailPreferences>().get_editing_id();
+                open.replace(Some(id.to_string()));
+            });
+            shown(app, AccessibleRole::Button, "Edit signature")
+                .accessible_action(&AccessibilityAction::Default);
+            (picker.to_string(), opened.take())
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 2400));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            ..Default::default()
+        }])));
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+        app.set_settings_open_account(1);
+        let ui = app.global::<AccountMailPreferences>();
+        ui.set_account_id(1);
+        let weak = app.as_weak();
+        ui.on_edit_signature(move |index| {
+            let app = weak.upgrade().unwrap();
+            choose_signature(&app.global::<AccountMailPreferences>(), index);
+        });
+        app.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        shown(&app, AccessibleRole::Tab, "Signatures")
+            .accessible_action(&AccessibilityAction::Default);
+
+        let signature = |id: &str, account_id| Signature {
+            id: id.into(),
+            account_id,
+            name: format!("My {id}"),
+            html: format!("<p>{id}</p>"),
+        };
+        let mut settings = Settings {
+            signature_list: vec![signature("other", 2)],
+            ..Settings::default()
+        };
+        let use_for_new = |settings: &mut Settings, id: Option<&str>| {
+            settings.signature_defaults.insert(
+                "1".into(),
+                SignatureDefaults {
+                    new_id: id.map(str::to_owned),
+                    reply_id: None,
+                },
+            );
+        };
+        let result = |name: &str, id: Option<&str>| (name.to_owned(), id.map(str::to_owned));
+
+        // The account has none.
+        project(&app, &settings, 1);
+        assert_eq!(picked(&app), result("", None));
+        // One, which new messages don't use.
+        settings.signature_list.push(signature("short", 1));
+        project(&app, &settings, 1);
+        assert_eq!(picked(&app), result("My short", Some("short")));
+        // Several, of which new messages use the second.
+        settings.signature_list.push(signature("long", 1));
+        settings.signature_list.push(signature("plain", 1));
+        use_for_new(&mut settings, Some("long"));
+        project(&app, &settings, 1);
+        assert_eq!(picked(&app), result("My long", Some("long")));
+
+        // The user picks another in the list, and deletes it.
+        shown(&app, AccessibleRole::Combobox, "Signature")
+            .accessible_action(&AccessibilityAction::Default);
+        slint::platform::update_timers_and_animations();
+        for key in [Key::DownArrow, Key::Return] {
+            let text = SharedString::from(key);
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        assert_eq!(picked(&app), result("My plain", Some("plain")));
+        settings.signature_list.retain(|kept| kept.id != "plain");
+        project(&app, &settings, 1);
+        assert_eq!(picked(&app), result("My long", Some("long")));
+        // Then the one new messages use, and the last.
+        settings.signature_list.retain(|kept| kept.id != "long");
+        use_for_new(&mut settings, None);
+        project(&app, &settings, 1);
+        assert_eq!(picked(&app), result("My short", Some("short")));
+        settings.signature_list.retain(|kept| kept.account_id != 1);
+        project(&app, &settings, 1);
+        assert_eq!(picked(&app), result("", None));
     }
 
     #[test]
