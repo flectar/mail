@@ -6879,7 +6879,8 @@ impl Core {
                     [message_id],
                     |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
                 )?;
-                let own = repo::sender_identities::own_addresses_of_all(conn)?;
+                let own =
+                    repo::sender_identities::own_addresses_in_mail_of(conn, detail.account_id)?;
                 Ok(event_from(&detail, header_id.as_deref(), automated, &own))
             })
             .await
