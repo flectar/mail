@@ -53,6 +53,52 @@ macro_rules! file_rows {
 /// Every row of it, for a store that is rebuilt.
 pub(crate) const FILE_ROWS: &str = file_rows!();
 
+/// Whether message `id`, a file of it or the text of one has text that
+/// `search_text` cuts up, and how much text that is.
+pub(crate) fn indexed_another_way(conn: &Connection, id: i64) -> Result<(bool, i64)> {
+    // Whatever of it is cut up, it is indexed again whole.
+    Ok(conn
+        .prepare_cached(
+            "WITH parts(text) AS (
+               SELECT COALESCE(subject,'') || ' ' || COALESCE(from_name,'') || ' '
+                      || COALESCE(from_addr,'') || ' ' || to_json || ' ' || cc_json || ' ' || COALESCE(snippet,'')
+               FROM messages WHERE id = ?1
+               UNION ALL
+               SELECT text_body FROM message_bodies WHERE message_id = ?1
+               UNION ALL
+               SELECT am.text FROM attachments a
+               JOIN attachment_messages am ON am.attachment_id = a.id WHERE a.message_id = ?1
+               UNION ALL
+               SELECT filename FROM attachments WHERE message_id = ?1
+               UNION ALL
+               SELECT content FROM attachment_text_fts
+               WHERE rowid IN (SELECT id FROM attachments WHERE message_id = ?1))
+             SELECT COALESCE(MAX(search_text(text) IS NOT text), 0),
+                    COALESCE(SUM(LENGTH(text)), 0)
+             FROM parts",
+        )?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
+
+/// Index (or re-index) the names of message `message_id`'s files, and what
+/// the index has of their text. That stays as it is when it was cut up.
+pub(crate) fn index_files(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "DELETE FROM attachment_files_fts
+         WHERE rowid IN (SELECT id FROM attachments WHERE message_id = ?1)",
+    )?
+    .execute([message_id])?;
+    conn.prepare_cached(concat!(file_rows!(), " WHERE a.message_id = ?1"))?
+        .execute([message_id])?;
+    conn.prepare_cached(
+        "UPDATE attachment_text_fts SET content = search_text(content)
+         WHERE rowid IN (SELECT id FROM attachments WHERE message_id = ?1)
+           AND search_text(content) IS NOT content",
+    )?
+    .execute([message_id])?;
+    Ok(())
+}
+
 /// Index (or re-index) a message into the contentless FTS table.
 pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
     // Migration 013 enables contentless-delete mode, so this removes all old

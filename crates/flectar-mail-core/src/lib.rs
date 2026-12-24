@@ -35,6 +35,7 @@ pub mod graphcal;
 mod html_bodies;
 mod http_body;
 pub mod imap;
+mod index_again;
 mod invitation_card;
 pub mod jmap;
 pub mod jscalendar;
@@ -2101,6 +2102,12 @@ impl Core {
         {
             let c = core.clone();
             tokio::spawn(async move { c.html_bodies_loop().await });
+        }
+
+        // Mail indexed again for search after the upgrade to step 120.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.index_again_loop().await });
         }
 
         Ok(core)

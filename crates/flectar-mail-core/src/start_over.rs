@@ -109,6 +109,7 @@ const LEFT: &[&str] = &[
     "message_refs",
     "message_translations",
     "messages",
+    "messages_to_index_again",
     // A new store numbers its messages from the start, and the numbers the
     // calendar store still names are cleared: see `Aftermath::mail_links`.
     "message_id_floor",

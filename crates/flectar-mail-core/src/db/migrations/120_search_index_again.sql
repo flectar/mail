@@ -25,3 +25,13 @@ CREATE TRIGGER attachment_files_message_update AFTER UPDATE OF from_name,from_ad
         subject = search_text(new.subject)
     WHERE rowid IN (SELECT id FROM attachments WHERE message_id = new.id);
 END;
+
+-- A large mailbox takes a while to index again, so the app does it in the
+-- background (`index_again`), from the latest message down. This notes where
+-- it starts, above every message kept now.
+CREATE TABLE messages_to_index_again (
+  below INTEGER NOT NULL
+);
+
+INSERT INTO messages_to_index_again (below)
+SELECT id + 1 FROM messages ORDER BY id DESC LIMIT 1;
