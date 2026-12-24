@@ -875,6 +875,10 @@ impl Core {
 }
 
 #[cfg(test)]
+#[path = "shared_mailbox_live_tests.rs"]
+mod live_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::accounts::credentials::{self, DevelopmentFileCredentialStore, Slot};
@@ -1850,7 +1854,7 @@ mod tests {
 
     /// A core with the JMAP account `user`, with its password, on the server
     /// at `origin`, opening the server's account `account_id` if named.
-    async fn jmap_account(
+    pub(super) async fn jmap_account(
         directory: &tempfile::TempDir,
         origin: &str,
         (user, password): (&str, &str),
@@ -2130,7 +2134,7 @@ mod tests {
         )
     }
 
-    async fn shared_ids(core: &Core, owner: i64) -> Vec<(String, Option<String>)> {
+    pub(super) async fn shared_ids(core: &Core, owner: i64) -> Vec<(String, Option<String>)> {
         let owner = config_of(core, owner).await;
         core.db
             .read(move |conn| repo::accounts::shared_mailboxes_of(conn, &owner))
