@@ -379,7 +379,7 @@ pub async fn put_partstat(
         .request("PUT", &url, None, &headers, Some(body.clone()))
         .await?;
     if !resp.ok() {
-        return Err(super::err(format!("PUT {url}: HTTP {}", resp.status)));
+        return Err(super::err(format!("PUT: HTTP {}", resp.status)));
     }
     if resp.etag.is_none()
         && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
@@ -432,7 +432,7 @@ pub async fn put_reminders(
         .request("PUT", &url, None, &headers, Some(body.clone()))
         .await?;
     if !resp.ok() {
-        return Err(super::err(format!("PUT {url}: HTTP {}", resp.status)));
+        return Err(super::err(format!("PUT: HTTP {}", resp.status)));
     }
     if resp.etag.is_none()
         && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
@@ -481,7 +481,7 @@ pub(crate) async fn put_occurrence(
     match resp.status {
         200..=299 => {}
         404 | 410 => return Ok(false),
-        _ => return Err(super::err(format!("PUT {url}: HTTP {}", resp.status))),
+        _ => return Err(super::err(format!("PUT: HTTP {}", resp.status))),
     }
     if resp.etag.is_none()
         && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
@@ -605,16 +605,16 @@ pub(crate) async fn put_acknowledgement(
         404 | 410 => return Ok(false),
         // Changed meanwhile, or asked to wait.
         408 | 412 | 423 | 425 | 429 => {
-            return Err(super::err(format!("PUT {url}: HTTP {}", resp.status)));
+            return Err(super::err(format!("PUT: HTTP {}", resp.status)));
         }
         400..=499 => {
             tracing::info!(
-                "PUT {url}: HTTP {}; the reminder stays dismissed on this device only",
+                "PUT: HTTP {}; the reminder stays dismissed on this device only",
                 resp.status
             );
             return Ok(false);
         }
-        _ => return Err(super::err(format!("PUT {url}: HTTP {}", resp.status))),
+        _ => return Err(super::err(format!("PUT: HTTP {}", resp.status))),
     }
     if resp.etag.is_none()
         && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
@@ -643,7 +643,7 @@ pub async fn reread_copy(
     let url = super::discovery::resolve(&calendar.url, &href)?;
     let mut resp = t.request("GET", &url, None, &[], None).await?;
     if !resp.ok() {
-        return Err(super::err(format!("GET {url}: HTTP {}", resp.status)));
+        return Err(super::err(format!("GET: HTTP {}", resp.status)));
     }
     if resp.etag.is_none()
         && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
@@ -651,7 +651,7 @@ pub async fn reread_copy(
         resp.etag = head.etag;
     }
     let Some(etag) = resp.etag else {
-        return Err(super::err(format!("GET {url}: no ETag")));
+        return Err(super::err("GET: no ETag"));
     };
     let (account_id, calendar_id, event_id) = (row.event.account_id, calendar.id, row.event.id);
     let raw = resp.body;
@@ -3083,6 +3083,12 @@ mod tests {
         }]);
         reread_copy(&db, &t, &row, &calendar).await.unwrap();
         assert_eq!(t.seen.lock().unwrap()[0].0, "GET");
+        let failing = MockTransport::new(vec![put_answer(503)]);
+        let failed = reread_copy(&db, &failing, &row, &calendar).await;
+        assert_eq!(
+            failed.unwrap_err().to_string(),
+            "caldav error: GET: HTTP 503"
+        );
         let row = db
             .read(move |c| repo::calendar::sync_row_for(c, id))
             .await
@@ -3454,7 +3460,9 @@ mod tests {
         for status in [412, 429, 503] {
             let t = MockTransport::new(vec![put_answer(status)]);
             let told = put_acknowledgement(&db, &t, &row, &calendar, &dismissal).await;
-            assert!(told.is_err(), "{status}");
+            // The text leaves the event's address out.
+            let expected = format!("caldav error: PUT: HTTP {status}");
+            assert_eq!(told.unwrap_err().to_string(), expected);
         }
         // Gone, or turned down: it stays on this device.
         for status in [403, 404, 410] {

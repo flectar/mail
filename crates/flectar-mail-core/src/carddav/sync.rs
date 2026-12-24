@@ -61,7 +61,7 @@ async fn accept_server_version(
     }
     if !response.ok() {
         return Err(super::err(format!(
-            "GET {target} after an ETag conflict: HTTP {}",
+            "GET after an ETag conflict: HTTP {}",
             response.status
         )));
     }
@@ -161,7 +161,7 @@ async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Resu
                         "CardDAV address book rejected DELETE; marking it read-only"
                     );
                 }
-                status => return Err(super::err(format!("DELETE {target}: HTTP {status}"))),
+                status => return Err(super::err(format!("DELETE: HTTP {status}"))),
             }
             continue;
         }
@@ -219,10 +219,7 @@ async fn push_dirty(db: &Db, transport: &dyn Transport, account_id: i64) -> Resu
             continue;
         }
         if !response.ok() {
-            return Err(super::err(format!(
-                "PUT {target}: HTTP {}",
-                response.status
-            )));
+            return Err(super::err(format!("PUT: HTTP {}", response.status)));
         }
         let mut saved_body = body.clone();
         if response
@@ -357,10 +354,7 @@ async fn post_new_contact(
         return Ok(());
     }
     if !response.ok() {
-        return Err(super::err(format!(
-            "POST {member_url}: HTTP {}",
-            response.status
-        )));
+        return Err(super::err(format!("POST: HTTP {}", response.status)));
     }
     let Some(location) = response
         .location
@@ -524,7 +518,7 @@ async fn sync_addressbook(
                     removed.push(href);
                 } else if !(200..300).contains(&item.status) {
                     return Err(super::err(format!(
-                        "sync-collection {href}: HTTP {}",
+                        "sync-collection: HTTP {} for a contact",
                         item.status
                     )));
                 } else if href.trim_end_matches('/') != collection_href.trim_end_matches('/') {
@@ -584,7 +578,7 @@ async fn sync_addressbook(
             }
             if !(200..300).contains(&item.status) {
                 return Err(super::err(format!(
-                    "{listing} {href}: HTTP {}",
+                    "{listing}: HTTP {} for a contact",
                     item.status
                 )));
             }
@@ -1148,11 +1142,10 @@ END:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></resp
         let state = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/books/me/default/</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
         let failed = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/books/me/default/ada.vcf</d:href><d:status>HTTP/1.1 500 Server Error</d:status></d:response></d:multistatus>"#;
         let transport = MockTransport::new(vec![dav(state), dav(failed)]);
-        assert!(
-            sync_account(&db, &EventBus::new(), &transport, 1)
-                .await
-                .is_err()
-        );
+        let synced = sync_account(&db, &EventBus::new(), &transport, 1).await;
+        let error = synced.err().unwrap().to_string();
+        assert!(error.contains("HTTP 500"), "{error}");
+        assert!(!error.contains("/books/"), "{error}");
         let contacts = db
             .read(|conn| repo::contacts::list_records(conn, "", 10))
             .await

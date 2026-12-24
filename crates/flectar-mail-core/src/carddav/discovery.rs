@@ -72,10 +72,7 @@ async fn propfind(
         )
         .await?;
     if response.status != 207 {
-        return Err(super::err(format!(
-            "PROPFIND {url}: HTTP {}",
-            response.status
-        )));
+        return Err(super::err(format!("PROPFIND: HTTP {}", response.status)));
     }
     xml::parse(&response.body)
 }

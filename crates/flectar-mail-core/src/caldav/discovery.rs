@@ -96,7 +96,7 @@ fn propfind_error_message(url: &str, status: u16, body: &str) -> String {
             _ => format!("Google CalDAV PROPFIND failed with HTTP {status}.{suffix}"),
         };
     }
-    format!("PROPFIND {url}: HTTP {status}.{suffix}")
+    format!("PROPFIND: HTTP {status}.{suffix}")
 }
 
 fn response_excerpt(body: &str) -> String {
@@ -528,6 +528,20 @@ mod tests {
         // Without a principal from anywhere, nothing is the user's.
         let t = MockTransport::new(vec![answer(&owner("/principals/me/"))]);
         assert!(!access(&t, calendar, None).await.unwrap().private);
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_keeps_its_address_out_of_the_error() {
+        let t = MockTransport::new(vec![DavResponse {
+            status: 500,
+            ..Default::default()
+        }]);
+        let calendar = "https://dav.example.com/cal/me/work/?sync=hidden";
+        let refused = propfind(&t, calendar, "0", String::new()).await;
+        assert_eq!(
+            refused.err().unwrap().to_string(),
+            "caldav error: PROPFIND: HTTP 500."
+        );
     }
 
     #[tokio::test]
