@@ -2189,6 +2189,7 @@ impl Core {
         // after a body was claimed for it, a claim nothing would release.
         let _swap = self.worker_swap_lock.lock().await;
         let released = self.stop_actor_locked(cfg.id).await;
+        self.recover_sends(cfg.id).await;
         events::sync_diagnostic("spawn_worker", Some(cfg.id), "starting");
         let handle = spawn_account(self.sync_ctx(), cfg);
         if let Some(previous) = self.handles.write().await.insert(handle.account_id, handle) {
@@ -2198,12 +2199,69 @@ impl Core {
         self.announce_released(released);
     }
 
+    /// Let the account's new worker send what the one before it was sending,
+    /// or tell that it may have gone out (#1443). Only while no worker runs,
+    /// so nothing sends the same message beside it.
+    async fn recover_sends(&self, account_id: i64) {
+        let recover = || {
+            self.db.write(move |conn| {
+                let tx = conn.transaction()?;
+                let uncertain = repo::actions::recover_sends(&tx, account_id)?;
+                tx.commit()?;
+                Ok(uncertain)
+            })
+        };
+        // A full disk can refuse the first try, as when the app starts.
+        let recovered = match recover().await {
+            Err(_) => recover().await,
+            recovered => recovered,
+        };
+        match recovered {
+            Ok(uncertain) => self.tell_uncertain(uncertain, repo::actions::STOPPED_AFTER_END),
+            Err(error) => {
+                tracing::warn!(account_id, %error, "could not recover what a stopped worker was sending");
+            }
+        }
+    }
+
     /// Tell an open reader to ask the account's new worker for the bodies
     /// it waits for, released from the one stopped.
     fn announce_released(&self, thread_ids: Vec<i64>) {
         if !thread_ids.is_empty() {
             self.bus.emit(CoreEvent::MailUpdated { thread_ids });
         }
+    }
+
+    /// Tell that these sends may have gone out.
+    fn tell_uncertain(&self, sends: Vec<i64>, reason: &str) {
+        for action_id in sends {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id,
+                state: "uncertain".into(),
+                error: Some(reason.into()),
+            });
+        }
+    }
+
+    /// Stop the account's worker, whose user name or server another device
+    /// changed, and end what it was sending as sends that may have gone out,
+    /// as when the change is made here (#1443). The worker that starts next
+    /// asks the new server, which knows nothing of them.
+    pub(crate) async fn end_sends_elsewhere(&self, account_id: i64) {
+        let _swap = self.worker_swap_lock.lock().await;
+        // Ended first, so it can't write after this how a send went.
+        let released = self.stop_actor_locked(account_id).await;
+        let ended = self
+            .db
+            .write(move |conn| repo::actions::end_sends_elsewhere(conn, account_id))
+            .await;
+        match ended {
+            Ok(uncertain) => self.tell_uncertain(uncertain, repo::actions::SERVER_CHANGED),
+            Err(error) => {
+                tracing::warn!(account_id, %error, "could not end what was sent through the previous server");
+            }
+        }
+        self.announce_released(released);
     }
 
     /// Stop the account's mail worker, if one runs, and release the changes
@@ -3711,7 +3769,7 @@ impl Core {
                 .db
                 .write(move |conn| {
                     let transaction = conn.transaction()?;
-                    repo::accounts::update_password(
+                    let uncertain = repo::accounts::update_password(
                         &transaction,
                         id,
                         &repo::accounts::NewAccount {
@@ -3740,19 +3798,24 @@ impl Core {
                         record_pop3_probe(&transaction, id, probe)?;
                     }
                     transaction.commit()?;
-                    Ok(())
+                    Ok(uncertain)
                 })
                 .await;
-            if let Err(error) = update_result {
-                if let Ok(Some(cfg)) = self
-                    .db
-                    .read(move |conn| repo::accounts::get_config(conn, id))
-                    .await
-                {
-                    self.spawn_actor(cfg).await;
-                    self.announce_released(released);
+            match update_result {
+                Ok(uncertain) => {
+                    self.tell_uncertain(uncertain, repo::actions::SERVER_CHANGED);
                 }
-                return Err(error);
+                Err(error) => {
+                    if let Ok(Some(cfg)) = self
+                        .db
+                        .read(move |conn| repo::accounts::get_config(conn, id))
+                        .await
+                    {
+                        self.spawn_actor(cfg).await;
+                        self.announce_released(released);
+                    }
+                    return Err(error);
+                }
             }
             // A JMAP server's calendars go with it when the account reads its
             // mail another way. Those of a new JMAP server or account take

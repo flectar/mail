@@ -1297,6 +1297,7 @@ impl Core {
 
         for follow_up in applied.follow_ups {
             match follow_up {
+                FollowUp::EndSends(account_id) => self.end_sends_elsewhere(account_id).await,
                 FollowUp::RestartAccount(account_id) => self.restart_actor(account_id).await,
             }
         }

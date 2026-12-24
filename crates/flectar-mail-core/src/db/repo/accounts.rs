@@ -382,7 +382,9 @@ pub fn set_name(conn: &Connection, id: i64, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()> {
+/// Store how a password account connects from now on. Returns its sends that
+/// were under way and may have gone out.
+pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<Vec<i64>> {
     let (old_protocol, old_jmap_url, old_jmap_account_id, old_outgoing, old_incoming_host): (
         MailProtocol,
         String,
@@ -441,13 +443,7 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
     // submission that was interrupted at that instant is inherently
     // uncertain and must never be replayed automatically. Other same-account
     // operations are safe to release back to the durable queue.
-    conn.execute(
-        "UPDATE pending_actions
-         SET state='failed',finished_at=?2,
-             last_error='account connection changed during submission; check Sent before retrying'
-         WHERE account_id=?1 AND kind='send' AND state='inflight'",
-        params![id, now_ms()],
-    )?;
+    let uncertain = super::actions::end_sends_elsewhere(conn, id)?;
     conn.execute(
         "UPDATE pending_actions SET state='pending',not_before=?2
          WHERE account_id=?1 AND kind<>'send' AND state='inflight'",
@@ -589,7 +585,7 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
         // The old server's contacts stay on this device.
         super::jmap_contacts::keep_contacts(conn, id)?;
     }
-    Ok(())
+    Ok(uncertain)
 }
 
 pub fn update_oauth_identity(
