@@ -794,7 +794,7 @@ impl FilesService {
         }
         Ok(())
     }
-    async fn destination(&mut self, path: &str) -> Result<Option<String>> {
+    async fn destination(&self, path: &str) -> Result<Option<String>> {
         if path.is_empty() {
             return Ok(self.parent());
         }
@@ -811,7 +811,7 @@ impl FilesService {
         if segments.len() > 64 {
             return Err("Destination path is too deep.".into());
         }
-        match self.client.as_mut().ok_or("Storage is disconnected.")? {
+        match self.client.as_ref().ok_or("Storage is disconnected.")? {
             FileClient::Dav(client) => {
                 let mut url = client.root.clone();
                 for segment in segments {
@@ -826,6 +826,9 @@ impl FilesService {
                 Ok(Some(url))
             }
             FileClient::Jmap(client) => {
+                // Every list takes its client on to the newest state, and the
+                // view's own has to stay at that of the list on the screen.
+                let mut client = client.clone();
                 let mut parent = None;
                 for segment in segments {
                     let mut position = 0;
@@ -1321,7 +1324,6 @@ async fn perform(
                 let Some(FileClient::Jmap(client)) = dir.client.as_mut() else {
                     unreachable!()
                 };
-                client.state = Some(source_state);
                 client
                     .copy(&node.id, parent.as_deref(), a)
                     .await
@@ -1377,12 +1379,6 @@ async fn perform(
                 }
                 _ => {}
             }
-            // Resolving the destination must not replace the optimistic state
-            // from the displayed source list with a newer state.
-            let old_state = match dir.client.as_ref() {
-                Some(FileClient::Jmap(c)) => c.state.clone(),
-                _ => None,
-            };
             let parent = if matches!(action, "move" | "copy") {
                 dir.destination(b).await?
             } else {
@@ -1390,7 +1386,6 @@ async fn perform(
             };
             match dir.client.as_mut().ok_or("Storage is disconnected.")? {
                 FileClient::Jmap(c) => {
-                    c.state = old_state;
                     match action {
                         "metadata"=> {
                             let dates=a.split('|').collect::<Vec<_>>();

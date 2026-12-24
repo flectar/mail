@@ -650,3 +650,19 @@ async fn nothing_follows_an_answer_that_leaves_the_change_unclear() {
     assert_eq!(profile.state(first).await, "uncertain");
     profile.assert_refused(second).await;
 }
+
+#[tokio::test]
+async fn a_folder_that_is_not_there_leaves_the_list_as_old_as_it_was() {
+    for (action, target) in [("move", "/Missing"), ("copy-space", "0|/Missing")] {
+        let mut profile = Profile::offline().await;
+        profile.files.offline = false;
+        // Somebody else changes something after the list was loaded.
+        profile.storage.lock().unwrap().state += 1;
+        let error = profile.run(action, "notes.txt", target).await;
+        assert!(error.err().unwrap().contains("was not found"));
+
+        let error = profile.run("delete", "", "").await.err().unwrap();
+        assert!(error.contains("Storage changed"), "{error}");
+        assert!(profile.storage.lock().unwrap().changes.is_empty());
+    }
+}
