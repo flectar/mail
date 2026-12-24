@@ -79,6 +79,10 @@ export component EmailComposer inherits Rectangle {
     in property <bool> notice-is-error: false;
     in property <int> selection-start: 0;
     in property <int> selection-end: 0;
+    in property <int> cursor-moves: 0;
+    in property <bool> view-stays: false;
+    in property <float> view-stays-at: 0;
+    in property <float> view-shift: 0;
     in property <[ComposeEditorTile]> editor-tiles: [];
     in property <float> editor-content-height: 18;
     in property <float> editor-caret-x: 0;
@@ -510,12 +514,39 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
+    private property <length> kept-view;
+    private property <int> views-kept;
+    // The text changed from outside the field, as when a picked picture went in.
+    changed cursor-moves => {
+        let view = body-scroll.content-y;
+        body-input.set-selection-offsets(root.selection-start, root.selection-end);
+        if (root.view-stays) {
+            // What is on the screen stays there, also as text above it changes.
+            let before = (root.editor-caret-y - root.view-shift) * 1px + view;
+            let seen = before >= 0px && before < body-scroll.visible-height;
+            root.kept-view = min(0px, max(
+                body-scroll.visible-height - body-scroll.content-height,
+                seen ? view - root.view-shift * 1px : view));
+            root.views-kept += 1;
+        }
+    }
+    // Once the field has taken the new text too, as it scrolls to its cursor again then. The
+    // app may have heard of that place meanwhile, and `editor-scroll-y` is as it was.
+    changed views-kept => {
+        body-scroll.content-y = root.kept-view;
+        root.editor-layout-changed();
+    }
+
     // Brings the cursor's line into view with the page's margin around it, as far as there
     // is room. A line higher than the view, as one with a picture in it can be, shows from
     // its top. Without `keep-margin`, a line that is whole in view stays where it is, under
     // the pointer that chose it. `ensure-visible` wouldn't scroll while a hardware keyboard
     // makes Android report the whole window as the place of the one on the screen.
     function reveal-editor-caret(keep-margin: bool) {
+        // A change that came by itself doesn't scroll to the caret.
+        if (!keep-margin && root.view-stays && root.editor-caret-y == root.view-stays-at) {
+            return;
+        }
         let view = body-scroll.visible-height;
         let margin = clamp((view - caret.height) / 2, 0px, 14px);
         let edge = keep-margin ? margin : 0px;
@@ -889,7 +920,12 @@ export component EmailComposer inherits Rectangle {
             link-active: root.active-link-url != "";
             can-link: root.toolbar-has-selection && !root.active-layout;
             apply-format(kind) => { root.apply-format(kind); }
-            insert-image => { root.insert-images(); }
+            insert-image => {
+                root.insert-images();
+                // The button took the focus. What is typed next goes after the picture.
+                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                body-input.focus();
+            }
             open-templates => { root.templates-open = true; }
             choose-installed-font => { root.open-font-picker(); }
             translate-shown: root.translate-shown && !root.signature-mode;
