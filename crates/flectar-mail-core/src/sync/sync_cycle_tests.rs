@@ -2898,7 +2898,7 @@ async fn list_status_opens_only_the_folders_that_changed() {
     let mut session = connect(&ctx, &config).await.unwrap();
     let offered = imap::capabilities(&mut session).await.unwrap();
     assert!(offered.list_status);
-    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    let (hist_tx, mut hist_rx) = mpsc::channel(1);
     let remaining = run_cycle(
         &ctx,
         &config,
@@ -2923,6 +2923,10 @@ async fn list_status_opens_only_the_folders_that_changed() {
 
     let commands = commands.lock().unwrap().clone();
     assert!(
+        hist_rx.try_recv().is_err(),
+        "folders whose older mail is all downloaded do not wake the history worker"
+    );
+    assert!(
         !commands.iter().any(|command| command.contains(" STATUS ")),
         "LIST-STATUS answered for every folder: {commands:?}"
     );
@@ -2941,6 +2945,104 @@ async fn list_status_opens_only_the_folders_that_changed() {
         })
         .await
         .unwrap();
+}
+
+/// A folder that reports what it did at its last sync, but with older mail
+/// still on the server, is not opened. The cycle wakes the history worker,
+/// which does not otherwise get a wake-up for that folder.
+#[tokio::test]
+async fn an_unchanged_folder_with_older_mail_to_download_wakes_the_history_worker() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+        stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+        loop {
+            let command = read_line(&mut stream).await;
+            if command.is_empty() {
+                break;
+            }
+            let fields: Vec<_> = command.split_whitespace().collect();
+            let tag = fields[0];
+            let response = match fields[1] {
+                "LOGIN" => format!("{tag} OK logged in\r\n"),
+                "CAPABILITY" => {
+                    format!("* CAPABILITY IMAP4rev1 IDLE LIST-STATUS\r\n{tag} OK capability\r\n")
+                }
+                "LIST" => format!(
+                    "* LIST () \"/\" INBOX\r\n\
+                     * STATUS INBOX (MESSAGES 3 UIDNEXT 10 UNSEEN 1 UIDVALIDITY 7)\r\n\
+                     * LIST () \"/\" Archive\r\n\
+                     * STATUS Archive (MESSAGES 20 UIDNEXT 21 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                     {tag} OK list completed\r\n"
+                ),
+                "SELECT" => {
+                    assert!(!command.contains("Archive"), "unchanged folder opened");
+                    format!(
+                        "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                         * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                    )
+                }
+                "LOGOUT" => {
+                    stream
+                        .write_all(format!("* BYE closing\r\n{tag} OK logout\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                }
+                other => panic!("unexpected command {other}: {command:?}"),
+            };
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let (_dir, ctx, config, inbox) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    let inbox_id = inbox.id;
+    ctx.db
+        .write(move |conn| {
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
+            repo::folders::set_server_counts(conn, inbox_id, Some(3), Some(1))?;
+            // The Archive has its new mail, and its older mail is still to
+            // download below UID 5.
+            let archive_id = synced_folder(conn, account_id, "Archive", 21, 20, 0)?;
+            repo::folders::set_backfill(conn, archive_id, Some(5), false)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let offered = imap::capabilities(&mut session).await.unwrap();
+    let (hist_tx, mut hist_rx) = mpsc::channel(1);
+    let remaining = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut None,
+        &mut listed_now(),
+        CycleMode {
+            cycle: 1,
+            foreground_only: false,
+            immediate_follow_up: false,
+            list_status: offered.list_status,
+            inbox_pushed: PushedChanges::default(),
+            folders: FolderSync::default(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!remaining);
+    imap::logout(session).await;
+    server.await.unwrap();
+
+    assert!(
+        hist_rx.try_recv().is_ok(),
+        "the history worker gets a wake-up for the older mail of the Archive"
+    );
 }
 
 /// A folder list read just now, so a cycle doesn't read it again.

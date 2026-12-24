@@ -1919,7 +1919,7 @@ impl Core {
                     }
                 };
                 for cfg in configs {
-                    core.spawn_actor(cfg).await;
+                    core.spawn_actor_unless_running(cfg).await;
                 }
                 match core.db.read(|conn| repo::local::id(conn)).await {
                     Ok(Some(account_id)) => core.spawn_local_actor(account_id).await,
@@ -2234,6 +2234,18 @@ impl Core {
             tracing::warn!(account_id, %error, "could not release what a stopped worker was doing");
             Vec::new()
         })
+    }
+
+    /// Starts the account's worker unless it runs already, as for an account
+    /// that was added before the start. A second worker would replace the
+    /// first one while it works, and stop its download of older mail.
+    async fn spawn_actor_unless_running(&self, cfg: AccountConfig) {
+        let _swap = self.worker_swap_lock.lock().await;
+        let mut handles = self.handles.write().await;
+        if let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(cfg.id) {
+            events::sync_diagnostic("spawn_worker", Some(cfg.id), "starting");
+            entry.insert(spawn_account(self.sync_ctx(), cfg));
+        }
     }
 
     /// Starts local mail's worker unless it runs already.
@@ -20130,6 +20142,47 @@ mod notification_dispatch_tests {
         )
         .await
         .expect("the account workers started");
+    }
+
+    /// An account added before the start keeps its worker: a second one
+    /// would replace it while it works and stop its download of older mail.
+    #[tokio::test]
+    async fn the_start_keeps_the_worker_of_an_account_added_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                tmp.path().join("passwords.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        core.db
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                // A local port with no server, so the worker connects nowhere.
+                conn.execute(
+                    "UPDATE accounts SET incoming_host = '127.0.0.1', incoming_port = 9",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let cfg = core
+            .db
+            .read(|conn| repo::accounts::get_config(conn, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        core.spawn_actor(cfg).await;
+        let added = core.handles.read().await[&1].clone();
+
+        core.start_accounts_now().await;
+        assert!(
+            core.handles.read().await[&1].same_worker(&added),
+            "the start replaced the worker of the account"
+        );
     }
 
     #[tokio::test]

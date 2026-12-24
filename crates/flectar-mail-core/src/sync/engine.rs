@@ -470,6 +470,11 @@ impl AccountHandle {
             ..Self::for_test(account_id, tx)
         }
     }
+
+    /// Whether `other` is a handle of this same worker.
+    pub(crate) fn same_worker(&self, other: &AccountHandle) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
 }
 
 #[cfg(test)]
@@ -2417,6 +2422,12 @@ async fn run_cycle(
         let opened = folder_sync.checks.contains(&folder.id);
         let folder_check = check(folder, full_pass || opened);
         if !full_pass && !opened && folder_check.unchanged() {
+            // The older mail of the folder can still be on the server, for
+            // example after a new worker starts. The history worker waits
+            // only for a wake-up or its next tick.
+            if !folder.backfill_done {
+                let _ = hist_tx.try_send(());
+            }
             continue;
         }
         match sync_folder(
