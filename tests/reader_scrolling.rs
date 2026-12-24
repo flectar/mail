@@ -11,7 +11,12 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
-use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+    time::Duration,
+};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -33,6 +38,8 @@ slint::slint! {
             available-width: parent.width;
             mail-sidebar-collapsed: true;
             has-selected: true;
+            compact: root.width < 980px;
+            compact-page: "message";
         }
     }
 }
@@ -159,10 +166,14 @@ impl Harness {
     }
 
     fn touch(&self, x: f32, y: f32, phase: TouchPhase) {
+        self.touch_by(0, x, y, phase);
+    }
+
+    fn touch_by(&self, finger: i32, x: f32, y: f32, phase: TouchPhase) {
         self.ui
             .window()
             .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
-                id: 0,
+                id: finger,
                 position: LogicalPoint::new(x, y),
                 phase,
                 event_time: None,
@@ -441,6 +452,48 @@ fn a_finger_on_a_link_shows_no_address() {
     ] {
         h.touch(x, 380.0, phase);
         assert_eq!(email.get_destination(), "");
+    }
+}
+
+/// As when two fingers move apart to make the message larger (#1491).
+#[test]
+fn two_fingers_on_a_link_do_not_open_it() {
+    let h = Harness::new();
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let log = clicks.clone();
+    h.ui.global::<ReaderUi>()
+        .on_email_pointer_event(move |_, _, kind, _, _, _, _| {
+            // A link opens where a press on it ends.
+            if kind != "move" && kind != "cancel" {
+                log.borrow_mut().push(kind.to_string());
+            }
+        });
+    // Next to the list of messages, and on a phone.
+    for width in [1200, 390] {
+        h.ui.window().set_size(slint::PhysicalSize::new(width, 600));
+        h.settle();
+        let y = 380.0;
+        let [left, right] = [width as f32 - 250.0, width as f32 - 150.0];
+        h.touch(right, y, TouchPhase::Started);
+        h.touch(right, y, TouchPhase::Ended);
+        assert_eq!(clicks.take(), ["down", "up"], "one finger, {width}");
+
+        for last in [0, 1] {
+            let mut at = [left, right];
+            h.touch_by(0, at[0], y, TouchPhase::Started);
+            h.touch_by(1, at[1], y, TouchPhase::Started);
+            for _ in 0..5 {
+                at = [at[0] - 6.0, at[1] + 6.0];
+                h.touch_by(0, at[0], y, TouchPhase::Moved);
+                h.touch_by(1, at[1], y, TouchPhase::Moved);
+            }
+            for finger in [1 - last, last] {
+                h.touch_by(finger as i32, at[finger], y, TouchPhase::Ended);
+                // Longer than it takes to select a word.
+                h.advance(700);
+            }
+            assert_eq!(clicks.take(), [""; 0], "{last} lifts last, {width}");
+        }
     }
 }
 

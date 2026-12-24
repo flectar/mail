@@ -3,7 +3,8 @@
 //! opens, and a composer window has its own from the start, so both are
 //! checked, on a desktop and on a phone. A message opened in place of a
 //! minimized one starts there too (#1134). Cc and Bcc open ready to type in
-//! as well (#1506).
+//! as well (#1506). While a message is open, nothing behind it can be pressed,
+//! and a narrow window still moves.
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
@@ -12,8 +13,8 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Rgb8Pixel, SharedString};
-use std::{ops::ControlFlow, rc::Rc};
+use slint::{ComponentHandle, LogicalPosition, Rgb8Pixel, SharedString};
+use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 #[path = "../crates/i-slint-backend-android-activity/ime.rs"]
 mod android_ime;
@@ -31,13 +32,22 @@ slint::slint! {
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
     import { RecipientChip, RecipientChips } from "../ui/models.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+    export { WindowChrome } from "../ui/window-chrome.slint";
     export { ComposerUi, RecipientChip, RecipientChips }
 
-    // The composer as the main window shows it, created as it opens.
+    // The composer as the main window shows it, created as it opens, and the
+    // app behind it.
     export component MainWindowComposer inherits Window {
         in property <bool> compact;
+        out property <int> presses-behind;
         preferred-width: 1320px;
         preferred-height: 800px;
+
+        TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { root.presses-behind += 1; }
+            }
+        }
 
         if ComposerUi.open : ComposeDialog {
             compact: root.compact;
@@ -296,6 +306,59 @@ fn a_message_in_its_own_window_starts_where_it_is_written() {
     for (message, goes_to, expected) in opened_twice(own_window) {
         assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
     }
+}
+
+/// Next to its fields too, where a swipe would archive a message in the list.
+#[test]
+fn a_message_on_a_phone_lets_no_press_through() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    draw();
+    let press = |x: usize, y: usize| {
+        let position = LogicalPosition::new(x as f32, y as f32);
+        let button = PointerEventButton::Left;
+        let before = ui.get_presses_behind();
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerExited);
+        ui.get_presses_behind() > before
+    };
+    assert!(press(200, 400), "the app is there");
+    open(&ui.global::<ComposerUi>(), message("new", ""));
+    draw();
+    let through: Vec<_> = (5..844)
+        .step_by(10)
+        .flat_map(|y| (5..390).step_by(10).map(move |x| (x, y)))
+        .filter(|&(x, y)| press(x, y))
+        .collect();
+    assert!(through.is_empty(), "at {through:?}");
+}
+
+/// A narrow window on the desktop has the same layout. The composer covers the
+/// band that moves the window there, and its header takes over.
+#[test]
+fn a_message_in_a_narrow_window_has_a_title_bar() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    let chrome = ui.global::<WindowChrome>();
+    chrome.set_platform("linux".into());
+    chrome.set_integrated(true);
+    chrome.set_compact(true);
+    chrome.set_window_width(390.0);
+    let gestures = Rc::new(RefCell::new(Vec::new()));
+    let log = gestures.clone();
+    chrome.on_title_bar_gesture(move |gesture, _, _| log.borrow_mut().push(gesture.to_string()));
+    open(&ui.global::<ComposerUi>(), message("new", ""));
+    draw();
+    let position = LogicalPosition::new(60.0, 26.0);
+    let button = PointerEventButton::Left;
+    for _ in 0..2 {
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+    assert_eq!(gestures.take(), ["double"]);
+    assert_eq!(ui.get_presses_behind(), 0);
 }
 
 /// A message minimized in the main window, then replaced in one go by
