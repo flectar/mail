@@ -121,6 +121,17 @@ pub(super) fn signature_saved(app: &AppWindow, saved: &Signature, settings: &Set
     ui.set_status("Signature saved.".into());
 }
 
+/// Choose the signature new messages use to edit, else the account's first, if
+/// it has any (#1507).
+fn choose_first_signature(ui: &AccountMailPreferences<'_>) {
+    let first = if ui.get_signatures().row_count() == 0 {
+        -1
+    } else {
+        0
+    };
+    choose_signature(ui, first.max(ui.get_new_index() - 1));
+}
+
 /// Choose the signature at `index` of the account's to edit, or none for -1.
 fn choose_signature(ui: &AccountMailPreferences<'_>, index: i32) {
     let signature = usize::try_from(index)
@@ -140,8 +151,9 @@ pub(super) fn choices(settings: &Settings, account_id: i64) -> Vec<Signature> {
         .cloned()
         .collect()
 }
-/// Show the account's signatures and which mail starts with them. The one new
-/// messages use is chosen to edit, else the first, if there is any (#1507).
+/// Show the account's signatures and which mail starts with them, with none
+/// chosen to edit: after one is deleted, a second click on Delete must not
+/// reach the next.
 fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
     let ui = app.global::<AccountMailPreferences>();
     let signatures = choices(settings, account_id);
@@ -177,8 +189,7 @@ fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
     };
     ui.set_new_index(index(defaults.new_id));
     ui.set_reply_index(index(defaults.reply_id));
-    let first = if signatures.is_empty() { -1 } else { 0 };
-    choose_signature(&ui, first.max(ui.get_new_index() - 1));
+    choose_signature(&ui, -1);
 }
 
 pub(super) fn identity_label(identity: &SenderIdentity) -> String {
@@ -543,6 +554,7 @@ pub(super) fn register(
                             ui.set_status("".into());
                             ui.set_key_inventory("".into());
                             project(&app, &settings, config.id);
+                            choose_first_signature(&ui);
                             clear_sender_form(&ui);
                             ui.set_sender_identity_query("".into());
                             project_identities(
@@ -1721,41 +1733,46 @@ mod tests {
         }
     }
 
-    /// Settings starts with the signature new messages use, else the first,
-    /// ready to edit, and so it does once the chosen one is deleted (#1507).
+    /// An account's page starts with the signature new messages use, else the
+    /// first, ready to edit (#1507). After a deletion none is chosen, so a
+    /// double click on Delete removes one.
     #[test]
     fn the_signature_picker_starts_with_a_saved_signature() {
+        use crate::mail_window_tests::{Headless, WithEvents};
+        use flectar_mail_core::db::repo;
         use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
         use i_slint_core::item_tree::ItemRc;
         use i_slint_core::items::AccessibleRole;
         use slint::platform::{
-            Key, Platform, WindowAdapter, WindowEvent,
+            Key, WindowEvent,
             software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
         };
         use std::ops::ControlFlow;
 
-        struct Headless(Rc<MinimalSoftwareWindow>);
-        impl Platform for Headless {
-            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-                Ok(self.0.clone())
-            }
+        fn within(part: &ItemRc, role: AccessibleRole, label: &str) -> ItemRc {
+            part.visit_descendants(|item| {
+                let named = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == role && named.as_deref() == Some(label) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no {label}"))
         }
-        fn shown(app: &AppWindow, role: AccessibleRole, label: &str) -> ItemRc {
+        fn window(app: &AppWindow) -> ItemRc {
             let window = i_slint_core::window::WindowInner::from_pub(app.window());
             ItemRc::new_root(window.component())
-                .visit_descendants(|item| {
-                    let named = item.accessible_string_property(AccessibleStringProperty::Label);
-                    // The page may have to be scrolled to a button.
-                    if item.accessible_role() == role
-                        && (role == AccessibleRole::Button || item.is_visible())
-                        && named.as_deref() == Some(label)
-                    {
-                        ControlFlow::Break(item.clone())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                })
-                .unwrap_or_else(|| panic!("no {label}"))
+        }
+        // On the Signatures tab, which may have to be scrolled to it.
+        fn shown(app: &AppWindow, role: AccessibleRole, label: &str) -> ItemRc {
+            let tab = within(&window(app), AccessibleRole::TabPanel, "Signatures");
+            within(&tab, role, label)
+        }
+        fn press(app: &AppWindow, button: &str) {
+            slint::platform::update_timers_and_animations();
+            shown(app, AccessibleRole::Button, button)
+                .accessible_action(&AccessibilityAction::Default);
         }
         // The signature the picker shows, and the one Edit signature opens.
         fn picked(app: &AppWindow) -> (String, Option<String>) {
@@ -1771,13 +1788,13 @@ mod tests {
                 let id = app.global::<AccountMailPreferences>().get_editing_id();
                 open.replace(Some(id.to_string()));
             });
-            shown(app, AccessibleRole::Button, "Edit signature")
-                .accessible_action(&AccessibilityAction::Default);
+            press(app, "Edit signature");
             (picker.to_string(), opened.take())
         }
 
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let headless = Headless(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
+        let (events, waiting) = std::sync::mpsc::channel();
+        slint::platform::set_platform(Box::new(WithEvents(headless, events))).unwrap();
         let app = AppWindow::new().unwrap();
         app.window().set_size(slint::PhysicalSize::new(1320, 2400));
         app.set_startup_ready(true);
@@ -1787,57 +1804,125 @@ mod tests {
             email: "person@example.com".into(),
             ..Default::default()
         }])));
+
+        // A POP3 account's page asks no server for anything.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let credentials =
+            flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            );
+        let source = runtime
+            .block_on(crate::mail::CoreMailSource::start(
+                flectar_mail_core::config::Paths::for_tests(dir.path()),
+                Arc::new(credentials),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let core = source.file_core();
+        runtime
+            .block_on(core.db.write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json)
+                     VALUES (1,'person@example.com','generic','password','person','pop.example.test',995,'smtp.example.test',465,0,'pop3','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let mut state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        );
+        state.core = Some(source.clone());
+        state.using_core = true;
+        register(&app, &Rc::new(RefCell::new(state)), runtime.handle());
+
         app.set_settings_tab("Accounts".into());
         app.invoke_open_settings();
         app.set_settings_open_account(1);
-        let ui = app.global::<AccountMailPreferences>();
-        ui.set_account_id(1);
-        let weak = app.as_weak();
-        ui.on_edit_signature(move |index| {
-            let app = weak.upgrade().unwrap();
-            choose_signature(&app.global::<AccountMailPreferences>(), index);
-        });
         app.show().unwrap();
         slint::platform::update_timers_and_animations();
-        shown(&app, AccessibleRole::Tab, "Signatures")
+        within(&window(&app), AccessibleRole::Tab, "Signatures")
             .accessible_action(&AccessibilityAction::Default);
 
+        let ui = app.global::<AccountMailPreferences>();
+        // Runs what the core hands back, until the page is at rest.
+        let settle = || {
+            for _ in 0..1_000 {
+                slint::platform::update_timers_and_animations();
+                while let Ok(event) = waiting.try_recv() {
+                    event();
+                }
+                if !ui.get_busy() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the page never came to rest");
+        };
         let signature = |id: &str, account_id| Signature {
             id: id.into(),
             account_id,
             name: format!("My {id}"),
             html: format!("<p>{id}</p>"),
         };
-        let mut settings = Settings {
-            signature_list: vec![signature("other", 2)],
-            ..Settings::default()
-        };
-        let use_for_new = |settings: &mut Settings, id: Option<&str>| {
+        // Opens the page of the account with these signatures, of which new
+        // messages use `for_new`.
+        let open = |ids: &[&str], for_new: Option<&str>| {
+            let mut settings = Settings {
+                signature_list: vec![signature("other", 2)],
+                ..Settings::default()
+            };
+            settings
+                .signature_list
+                .extend(ids.iter().map(|id| signature(id, 1)));
             settings.signature_defaults.insert(
                 "1".into(),
                 SignatureDefaults {
-                    new_id: id.map(str::to_owned),
+                    new_id: for_new.map(str::to_owned),
                     reply_id: None,
                 },
             );
+            runtime
+                .block_on(
+                    core.db
+                        .write(move |conn| repo::settings::set(conn, &settings)),
+                )
+                .unwrap();
+            settle();
+            ui.invoke_load(1);
+            settle();
+            assert_eq!(ui.get_account_id(), 1, "{}", ui.get_status());
+        };
+        let kept = || {
+            let settings = runtime.block_on(core.get_settings()).unwrap();
+            let kept = settings.signature_list.into_iter();
+            kept.map(|signature| signature.id).collect::<Vec<_>>()
         };
         let result = |name: &str, id: Option<&str>| (name.to_owned(), id.map(str::to_owned));
 
-        // The account has none.
-        project(&app, &settings, 1);
+        // The account has none, then one, which new messages don't use, then
+        // several, of which they use the second.
+        open(&[], None);
         assert_eq!(picked(&app), result("", None));
-        // One, which new messages don't use.
-        settings.signature_list.push(signature("short", 1));
-        project(&app, &settings, 1);
+        open(&["short"], None);
         assert_eq!(picked(&app), result("My short", Some("short")));
-        // Several, of which new messages use the second.
-        settings.signature_list.push(signature("long", 1));
-        settings.signature_list.push(signature("plain", 1));
-        use_for_new(&mut settings, Some("long"));
-        project(&app, &settings, 1);
+        open(&["short", "long", "plain"], Some("long"));
         assert_eq!(picked(&app), result("My long", Some("long")));
 
-        // The user picks another in the list, and deletes it.
+        // The user picks another in the list, and clicks Delete twice. The
+        // second click comes once the first has deleted it.
         shown(&app, AccessibleRole::Combobox, "Signature")
             .accessible_action(&AccessibilityAction::Default);
         slint::platform::update_timers_and_animations();
@@ -1849,17 +1934,12 @@ mod tests {
                 .dispatch_event(WindowEvent::KeyReleased { text });
         }
         assert_eq!(picked(&app), result("My plain", Some("plain")));
-        settings.signature_list.retain(|kept| kept.id != "plain");
-        project(&app, &settings, 1);
-        assert_eq!(picked(&app), result("My long", Some("long")));
-        // Then the one new messages use, and the last.
-        settings.signature_list.retain(|kept| kept.id != "long");
-        use_for_new(&mut settings, None);
-        project(&app, &settings, 1);
-        assert_eq!(picked(&app), result("My short", Some("short")));
-        settings.signature_list.retain(|kept| kept.account_id != 1);
-        project(&app, &settings, 1);
-        assert_eq!(picked(&app), result("", None));
+        for _ in 0..2 {
+            press(&app, "Delete");
+            settle();
+            assert_eq!(kept(), ["other", "short", "long"]);
+            assert_eq!(picked(&app), result("", None));
+        }
     }
 
     #[test]
