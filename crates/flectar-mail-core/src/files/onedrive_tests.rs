@@ -1461,11 +1461,7 @@ async fn declining_leaves_the_account_as_it_was() {
     let drive = drive(|_| {}).await;
     let profile = profile(&drive).await;
     grant(&profile.refresh, MS_FILES_SCOPE, None);
-    crate::oauth::providers::set_configured(
-        Provider::Microsoft,
-        "22222222-3333-4444-8555-666666666666",
-        "",
-    );
+    let _registration = crate::oauth::providers::TestRegistration::new();
     let error = profile
         .core
         .authorize_onedrive_files(profile.account, |page| {
@@ -1515,11 +1511,7 @@ async fn a_cancelled_sign_in_connects_nothing() {
     let drive = drive(|_| {}).await;
     let profile = profile(&drive).await;
     grant(&profile.refresh, MS_FILES_SCOPE, None);
-    crate::oauth::providers::set_configured(
-        Provider::Microsoft,
-        "22222222-3333-4444-8555-666666666666",
-        "",
-    );
+    let _registration = crate::oauth::providers::TestRegistration::new();
     let core = profile.core.clone();
     let error = profile
         .core
