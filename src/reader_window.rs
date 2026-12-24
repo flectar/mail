@@ -494,7 +494,7 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
     let id = reader.id;
     let task = windows
         .runtime
-        .spawn(async move { core.load_conversation(&row, shown).await });
+        .spawn(async move { core.load_window(&row, shown).await });
     let spawned = slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
@@ -505,18 +505,8 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
         }
         reader.loading.set(None);
         match result {
-            Ok(conversation) if !conversation.messages.is_empty() => {
-                let index = shown
-                    .and_then(|shown| {
-                        conversation
-                            .messages
-                            .iter()
-                            .position(|message| i64::from(message.id) == shown)
-                    })
-                    .unwrap_or(conversation.messages.len() - 1);
-                *reader.messages.borrow_mut() = conversation.messages;
-                reader.selected.set(index);
-                render(&windows, &reader);
+            Ok((row, conversation)) if !conversation.messages.is_empty() => {
+                show_loaded(&windows, &reader, row, conversation.messages, shown);
             }
             // The conversation is gone from the mail.
             Ok(_) => close(id),
@@ -537,14 +527,55 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
     }
 }
 
+/// Show the conversation a load read, and the message `shown` of it, else its
+/// last. Its row is newer than the list's, which is read later, or only once
+/// the main window shows mail again.
+fn show_loaded(
+    windows: &Windows,
+    reader: &WindowReader,
+    row: MailMessage,
+    messages: Vec<MailMessage>,
+    shown: Option<i64>,
+) {
+    let index = shown
+        .and_then(|shown| {
+            messages
+                .iter()
+                .position(|message| i64::from(message.id) == shown)
+        })
+        .unwrap_or(messages.len().saturating_sub(1));
+    *reader.row.borrow_mut() = row;
+    *reader.messages.borrow_mut() = messages;
+    reader.selected.set(index);
+    render_row(windows, reader);
+}
+
+/// Load window `id`'s conversation again and wait for it, as no event loop
+/// runs in a test. `runtime` itself runs the loads begun before, which this
+/// one may wait for.
+#[cfg(test)]
+pub(crate) fn load_now(id: u64, runtime: &tokio::runtime::Runtime) {
+    let (windows, reader) = (registry().unwrap(), find(id).unwrap());
+    let core = windows.state.borrow().core.clone().unwrap();
+    let row = reader.row.borrow().clone();
+    let shown = shown_conversation_message(id);
+    let (row, conversation) = runtime.block_on(core.load_window(&row, shown)).unwrap();
+    show_loaded(&windows, &reader, row, conversation.messages, shown);
+}
+
+/// Show what the window's reader shows, with its row as the list has it now.
+fn render(windows: &Windows, reader: &WindowReader) {
+    refresh_row(windows, reader);
+    render_row(windows, reader);
+}
+
 /// Show what the window's reader shows, as the main window's does for its
 /// selection.
-fn render(windows: &Windows, reader: &WindowReader) {
+fn render_row(windows: &Windows, reader: &WindowReader) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
     let host = reader.reader(&app);
-    refresh_row(windows, reader);
     let row = reader.row.borrow().clone();
     let (shown, sent_here, allow_remote) = {
         let state = windows.state.borrow();
@@ -620,6 +651,8 @@ fn render(windows: &Windows, reader: &WindowReader) {
 }
 
 /// The window's row as the list has it now: labels and flags change there.
+/// When its draft goes out, and whether it still is one, stay as the window
+/// last loaded them, as only the Scheduled list says.
 fn refresh_row(windows: &Windows, reader: &WindowReader) {
     let state = windows.state.borrow();
     let current = state
@@ -627,7 +660,17 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         .iter()
         .find(|row| row.id == reader.row.borrow().id && reader.shows(row));
     if let Some(current) = current {
-        *reader.row.borrow_mut() = current.clone();
+        let mut row = reader.row.borrow_mut();
+        let mut current = current.clone();
+        current.folder = std::mem::take(&mut row.folder);
+        current.send_at = row.send_at;
+        current.send_error = row.send_error.take();
+        current.send_uncertain = row.send_uncertain;
+        current.send_waiting = row.send_waiting;
+        if row.label == "DRAFT" {
+            current.label = std::mem::take(&mut row.label);
+        }
+        *row = current;
     }
 }
 
@@ -672,6 +715,19 @@ pub(super) fn mail_changed(changed_threads: &HashSet<i64>, all_mail: bool) {
     for reader in all() {
         let thread = reader.row.borrow().thread_id;
         if all_mail || thread.is_some_and(|thread| changed_threads.contains(&thread)) {
+            load(&windows, &reader, None);
+        }
+    }
+}
+
+/// A send was tried: windows whose draft waits to go out say how it went.
+pub(super) fn send_tried() {
+    let Some(windows) = registry() else {
+        return;
+    };
+    for reader in all() {
+        let waits = reader.row.borrow().send_at.is_some();
+        if waits {
             load(&windows, &reader, None);
         }
     }

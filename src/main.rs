@@ -5584,6 +5584,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if pending.all_mail_changed || !pending.changed_threads.is_empty() {
             reader_window::mail_changed(&pending.changed_threads, pending.all_mail_changed);
         }
+        #[cfg(desktop)]
+        if pending.send_tried {
+            reader_window::send_tried();
+        }
         let selected_thread = {
             let state = mail_update_state.borrow();
             let selected = state.selected_id.and_then(|selected_id| {

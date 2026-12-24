@@ -9238,7 +9238,7 @@ impl Core {
                 let Some(send) = repo::synced_sends::by_action(conn, action_id)?.filter(|send| {
                     send.state == repo::synced_sends::SCHEDULED && send.origin != me
                 }) else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 repo::synced_sends::reschedule(conn, &send.sync_id, send_at, now_ms())?;
                 conn.execute(
@@ -9246,13 +9246,28 @@ impl Core {
                      WHERE id = ?1 AND state = 'pending'",
                     rusqlite::params![action_id, send_at],
                 )?;
-                Ok(true)
+                let thread: Option<i64> = conn
+                    .query_row(
+                        "SELECT m.thread_id FROM pending_actions pa
+                         JOIN messages m ON m.id = pa.message_id WHERE pa.id = ?1",
+                        [action_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                Ok(Some(thread))
             })
             .await?;
-        if changed {
-            self.device_sync_now();
+        let Some(thread) = changed else {
+            return Ok(false);
+        };
+        if let Some(thread) = thread {
+            self.bus.emit(CoreEvent::MailUpdated {
+                thread_ids: vec![thread],
+            });
         }
-        Ok(changed)
+        self.device_sync_now();
+        Ok(true)
     }
 
     /// "Send now": make a queued send due immediately (skip the remaining undo

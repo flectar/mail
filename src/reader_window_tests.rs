@@ -376,6 +376,120 @@ fn the_star_above_a_message_does_not_wait_for_the_list() {
     }
 }
 
+/// A scheduled message's window follows its send, whatever the list shows: it
+/// tells a new time, why the message hasn't gone out, that the send was
+/// cancelled, and that the message was sent (#1397). It follows labels too.
+#[test]
+fn a_scheduled_messages_window_follows_its_send() {
+    follows_its_send(MailGrouping::Messages);
+}
+
+#[test]
+fn a_scheduled_conversations_window_follows_its_send() {
+    follows_its_send(MailGrouping::Conversations);
+}
+
+fn follows_its_send(grouping: MailGrouping) {
+    use flectar_mail_core::models::QueueSendArgs;
+    let inbox = inbox();
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    let write = |sql: &'static str| {
+        runtime
+            .block_on(core.file_core().db.write(move |conn| {
+                conn.execute_batch(sql)?;
+                Ok(())
+            }))
+            .unwrap();
+    };
+    write(
+        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count)
+         VALUES (3,1,'Plans',3,1);
+         INSERT INTO messages (id,account_id,thread_id,folder_id,message_id,subject,from_addr,to_json,date,is_read,is_draft,is_outgoing,body_state)
+         VALUES (3,1,3,1,'plans@example.test','Plans','fixture@example.test','[{\"name\":null,\"email\":\"ann@example.test\"}]',3,1,1,1,'cached');
+         INSERT OR REPLACE INTO sender_identities (account_id,email,is_primary,verification_status)
+         VALUES (1,'fixture@example.test',1,'accepted');
+         INSERT INTO labels (id,name,color,keyword,position,is_auto,scope,owner_account_id,origin)
+         VALUES (7,'Work','#000000','work',0,0,'account',1,'user');",
+    );
+    let schedule = |days: i64| {
+        let at = Local::now().timestamp_millis() + days * 86_400_000;
+        runtime
+            .block_on(core.file_core().queue_send(QueueSendArgs {
+                draft_id: 3,
+                send_at: Some(at),
+                remind_at: None,
+            }))
+            .unwrap();
+        at
+    };
+    let first = schedule(1);
+    core.set_grouping(grouping);
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.grouping = grouping;
+        state.scope = Scope::Scheduled;
+    }
+    mail_work::refresh(&inbox.app, &inbox.state, runtime.handle(), false, &[]).unwrap();
+    settle(&inbox.app, runtime, &inbox.state);
+    let row = inbox.state.borrow().messages[0].clone();
+    assert_eq!((row.thread_id, row.send_at), (Some(3), Some(first)));
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let id = 1;
+    // What the window shows, and what its buttons act on.
+    let shown = || {
+        reader_window::load_now(id, runtime);
+        let window = window(id);
+        let send = window.global::<SendLaterUi>();
+        assert_eq!(
+            window.global::<ReaderUi>().get_selected_is_draft(),
+            reader_window::row(id).unwrap().opens_as_draft()
+        );
+        (
+            reader_window::row(id).unwrap().send_at,
+            send.get_open_send_time().to_string(),
+            send.get_open_send_error().to_string(),
+            window.global::<ReaderUi>().get_selected_is_draft(),
+        )
+    };
+    let time = |at| mail_view_model::upcoming_time(at, &Local::now());
+    assert_eq!(shown(), (Some(first), time(first), String::new(), true));
+
+    // The list isn't read again, as while the main window shows Settings.
+    let second = schedule(3);
+    assert_ne!(time(first), time(second));
+    assert_eq!(shown(), (Some(second), time(second), String::new(), true));
+    // A list that doesn't say when it goes out leaves the window as it is.
+    inbox.state.borrow_mut().messages[0].send_at = None;
+    reader_window::list_changed();
+    assert_eq!(reader_window::row(id).unwrap().send_at, Some(second));
+
+    write("INSERT INTO message_labels (message_id,label_id) VALUES (3,7)");
+    shown();
+    assert_eq!(reader_window::row(id).unwrap().labels, [7]);
+
+    write("UPDATE pending_actions SET last_error='no answer', attempts=1 WHERE message_id=3");
+    assert_eq!(
+        shown(),
+        (Some(second), time(second), "no answer".into(), true)
+    );
+
+    // Cancelled, it is a draft to edit.
+    runtime
+        .block_on(core.file_core().cancel_scheduled_send(3))
+        .unwrap();
+    assert_eq!(shown(), (None, String::new(), String::new(), true));
+
+    // Sent, it isn't one.
+    let third = schedule(2);
+    assert_eq!(shown().0, Some(third));
+    write(
+        "UPDATE pending_actions SET state='done' WHERE message_id=3;
+         UPDATE messages SET is_draft=0 WHERE id=3;",
+    );
+    assert_eq!(shown(), (None, String::new(), String::new(), false));
+    reader_window::close_all();
+}
+
 /// The rows of a mail database that starts over (#948) are other rows' in
 /// the new one, so no window names a conversation by a number from before:
 /// none opens from the rows that show before the launch has the mail open,

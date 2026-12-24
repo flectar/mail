@@ -202,7 +202,8 @@ pub(super) fn mailbox_text(name: &str, address: &str) -> String {
     }
 }
 
-/// In the Scheduled view: when the open draft goes out, or why it hasn't.
+/// In the Scheduled view and in a conversation's own window: when the open
+/// draft goes out, or why it hasn't.
 pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
     let send_later = host.send_later();
     send_later.set_open_send_time(

@@ -1706,6 +1706,63 @@ impl CoreMailSource {
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
 
+    /// The conversation of a window of its own, and the window's row as the
+    /// core has it now. No list may show the row, or only later, so its
+    /// labels and when its draft goes out can't wait for one (#1397).
+    #[cfg(desktop)]
+    pub async fn load_window(
+        &self,
+        row: &MailMessage,
+        selected_message_id: Option<i64>,
+    ) -> Result<(MailMessage, MailConversation), String> {
+        let mut row = self.current_row(row).await?.unwrap_or_else(|| row.clone());
+        let mut conversation = self.load_conversation(&row, selected_message_id).await?;
+        if conversation
+            .messages
+            .iter()
+            .any(|message| message.label == "DRAFT")
+        {
+            // A conversation's row doesn't say that it has a draft to edit.
+            row.label = "DRAFT".to_owned();
+        } else if row.folder == StandardMailbox::Drafts.label() {
+            // Its draft was sent meanwhile.
+            for message in conversation.messages.iter_mut().chain([&mut row]) {
+                message.folder = StandardMailbox::Sent.label().to_owned();
+            }
+        }
+        Ok((row, conversation))
+    }
+
+    /// `row` as the core has it now, or None when its mail is gone.
+    #[cfg(desktop)]
+    async fn current_row(&self, row: &MailMessage) -> Result<Option<MailMessage>, String> {
+        let text = |error: CoreError| error.to_string();
+        let accounts = self.core.list_accounts().await.map_err(text)?;
+        let current = match (row.message_id, row.thread_id) {
+            (Some(message), _) => self
+                .core
+                .get_message_summary(message)
+                .await
+                .map_err(text)?
+                .and_then(|message| message_summary_to_message(message, &accounts, &row.folder)),
+            (None, Some(thread)) => self
+                .core
+                .get_thread_summary(thread)
+                .await
+                .map_err(text)?
+                .and_then(|thread| summary_to_message(thread, &accounts, &row.folder)),
+            (None, None) => None,
+        };
+        let Some(current) = current else {
+            return Ok(None);
+        };
+        let sends = self.core.scheduled_sends().await.map_err(text)?;
+        Ok(Some(MailMessage {
+            snoozed_until: row.snoozed_until,
+            ..shown_times(current, View::Scheduled, &sends)
+        }))
+    }
+
     /// The conversation of a row about to be opened, as `load_conversation`
     /// loads it, but only from what is stored on this device: `None` when the
     /// body it would show isn't stored yet. Nothing is asked of the server
