@@ -89,6 +89,10 @@ const MAX_GPU_EMAIL_NODES: usize = 4_096;
 const EMAIL_USER_AGENT_STYLE: &str = r#"
   a:any-link { color: #0969da; cursor: pointer; }
   html, body { overflow-wrap: break-word; word-break: normal; }
+  /* A message shows whole and nothing in it scrolls by itself. With the root's
+     overflow visible, the body's applies to the view instead of cutting the
+     message off after its first screen. */
+  html { overflow: visible !important; }
   table { max-width: 100%; }
   /* Senders often put plain text in <pre>, one paragraph per line. Wrap it
      like the plain text view does; authored white-space still wins. */
