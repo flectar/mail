@@ -2,14 +2,16 @@
 //! (#1377, #1524).
 //!
 //! A moment after the last change, and every few seconds while someone types on, the core
-//! notes the message on this device. The window's thread only copies the text and hands it
-//! over. The rest, from telling whether anything was written to the HTML and the disk, runs
-//! off it. Pictures, attached files and the original below a reply go to disk once. A note that
-//! fails is tried again for as long as the message is open.
+//! notes the message on this device. A change starts the wait, so nothing runs while nothing
+//! changes. The window's thread only copies the text and hands it over. The rest, from telling
+//! whether anything was written to the HTML and the disk, runs off it. Pictures, attached files
+//! and the original below a reply go to disk once. A note that fails is tried again for as long
+//! as the message is open.
 //!
 //! An account that keeps its drafts on its server also gets a real draft there now and then,
-//! and when a phone's app is hidden. It is the message's own draft from then on, which later
-//! saves update and discarding the message takes back.
+//! and when a phone's app is hidden. Where it isn't time for the next upload yet, the core's
+//! queue does it later, as this composer may not get to it. It is the message's own draft from
+//! then on, which later saves update and discarding the message takes back.
 
 use super::*;
 use base64::Engine;
@@ -21,9 +23,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-/// How often a composer looks for changes. A message that was the same the last time is
-/// written then.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// How long a message rests before it is written.
+const PAUSE: Duration = Duration::from_millis(1500);
 /// The longest that typing without a pause goes unwritten.
 const WRITE_AT_LEAST_EVERY: Duration = Duration::from_secs(10);
 /// How often a message that changes goes to the account's Drafts on its server.
@@ -40,18 +41,23 @@ const FAILURES_TOLD: u32 = 3;
 /// What a composer keeps of its message, and what for.
 #[derive(Default)]
 pub(super) struct Kept {
+    /// Goes off when the next thing may be due, and rests when nothing is.
     timer: Timer,
+    /// The message is looked after: its composer is open, and on a phone the app on the
+    /// screen.
+    awake: Cell<bool>,
     /// Names the message to the core, from the first time it's written.
     key: RefCell<Option<String>>,
-    /// The message as it was when last looked at, when last handed over, and when last handed
-    /// over for the server.
-    seen: RefCell<Option<Stamp>>,
+    /// The message as it was when last handed over, and when last handed over for the server.
     written: RefCell<Option<Stamp>>,
     uploaded: RefCell<Option<Stamp>>,
-    written_at: Cell<Option<Instant>>,
+    /// The last change, and the first one since the message was last handed over.
+    changed_at: Cell<Option<Instant>>,
+    unwritten_since: Cell<Option<Instant>>,
     /// The last note was a passing one, which a power cut may take. Once the message rests,
     /// it is written again to stay.
     passing: Cell<bool>,
+    /// When it last went to the server, or will by the queue.
     uploaded_at: Cell<Option<Instant>>,
     /// Counts the originals the message had below it, and the current one for the writer.
     quotes: Cell<u64>,
@@ -67,9 +73,6 @@ pub(super) struct Kept {
     /// The kinds of the notes so far.
     #[cfg(all(test, desktop))]
     notes: RefCell<Vec<OpenNote>>,
-    /// A phone's app isn't on the screen.
-    #[cfg(background_checks)]
-    hidden: Cell<bool>,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -88,6 +91,15 @@ struct Shared {
     not_uploaded: bool,
     /// What discarding the message takes back.
     draft: Option<OwnSave>,
+}
+
+/// Whether a note also goes to the account's Drafts on its server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Upload {
+    No,
+    Now,
+    /// By the core's queue, this long from now.
+    In(Duration),
 }
 
 enum SavedAs {
@@ -179,7 +191,7 @@ struct Moment {
     missing_files: Vec<MissingFile>,
     intent: ComposeIntent,
     account_id: i64,
-    upload: bool,
+    upload: Upload,
     note: OpenNote,
 }
 
@@ -190,26 +202,72 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 impl ComposeSession {
     /// Looks after the message from now on.
     pub(super) fn start_keeping(self: &Rc<Self>) {
-        self.kept.written_at.set(Some(Instant::now()));
         self.kept.uploaded_at.set(Some(Instant::now()));
-        self.look_from_now_on();
+        self.kept.awake.set(true);
+        // It may open with something to keep, as from another app.
+        self.message_changed();
     }
 
-    fn look_from_now_on(self: &Rc<Self>) {
+    /// Something in the message may have changed: it is looked at once it rests.
+    pub(super) fn message_changed(self: &Rc<Self>) {
+        let kept = &self.kept;
+        if !kept.awake.get() {
+            return;
+        }
+        let now = Instant::now();
+        kept.changed_at.set(Some(now));
+        if kept.unwritten_since.get().is_none() {
+            kept.unwritten_since.set(Some(now));
+        }
+        // The end of a note that is being written looks for itself.
+        if !self.is_writing() {
+            self.look_when_due();
+        }
+    }
+
+    /// Looks at the message when it rested, or was typed in long enough, and not before a note
+    /// that failed may be tried again.
+    fn look_when_due(self: &Rc<Self>) {
+        let kept = &self.kept;
+        let rested = kept.changed_at.get().map(|at| at + PAUSE);
+        let long_enough = kept
+            .unwritten_since
+            .get()
+            .map(|since| since + WRITE_AT_LEAST_EVERY);
+        if let Some(due) = rested.into_iter().chain(long_enough).min() {
+            self.look_at(kept.retry_at.get().map_or(due, |retry| due.max(retry)));
+        }
+    }
+
+    fn look_at(self: &Rc<Self>, due: Instant) {
         let weak = Rc::downgrade(self);
+        let wait = due.saturating_duration_since(Instant::now());
         self.kept
             .timer
-            .start(slint::TimerMode::Repeated, LOOK_EVERY, move || {
+            .start(slint::TimerMode::SingleShot, wait, move || {
                 if let Some(session) = weak.upgrade() {
                     session.look_for_changes();
                 }
             });
     }
 
+    /// Whether a note is on its way. One that said how it went is done.
+    fn is_writing(&self) -> bool {
+        self.kept
+            .job
+            .borrow()
+            .as_ref()
+            .is_some_and(|job| !job.is_finished())
+            && lock(&self.kept.shared).ended.is_none()
+    }
+
     /// The message below the text changed.
     pub(super) fn quote_changed(&self) {
         self.kept.quotes.set(self.kept.quotes.get() + 1);
         *self.kept.quote.borrow_mut() = None;
+        if let Some(session) = self.this.upgrade() {
+            session.message_changed();
+        }
     }
 
     /// The composer opened a saved draft, which is as it was until something differs.
@@ -239,44 +297,65 @@ impl ComposeSession {
             && !host.ui().get_sending()
     }
 
+    /// Writes what is due, and waits for what is due next. With nothing left to do, nothing
+    /// runs until the next change.
     pub(super) fn look_for_changes(self: &Rc<Self>) {
         let kept = &self.kept;
-        // A job that ends after this is taken note of the next time.
-        if kept
-            .job
-            .borrow()
-            .as_ref()
-            .is_some_and(|job| !job.is_finished())
-        {
+        // The end of a note looks again, and takes note of how it went.
+        if !kept.awake.get() || self.is_writing() {
             return;
         }
         self.take_note_of_saves();
+        kept.timer.stop();
         let Some(host) = self.host().filter(|host| self.keeps(host)) else {
             return;
         };
-        let now = Some(self.stamp(&host));
-        let settled = *kept.seen.borrow() == now;
-        kept.seen.borrow_mut().clone_from(&now);
-        let waited = |since: &Cell<Option<Instant>>, limit| {
-            since.get().is_none_or(|since| since.elapsed() >= limit)
-        };
-        let written = *kept.written.borrow() == now;
-        if !written {
-            let waits = kept.retry_at.get().is_some_and(|at| Instant::now() < at);
-            if !waits && settled {
-                self.keep(&host, false, OpenNote::Settled);
-            } else if !waits && waited(&kept.written_at, WRITE_AT_LEAST_EVERY) {
-                self.keep(&host, false, OpenNote::Passing);
+        let stamp = Some(self.stamp(&host));
+        let now = Instant::now();
+        let rests = kept.changed_at.get().is_none_or(|at| now >= at + PAUSE);
+        if *kept.written.borrow() != stamp {
+            let since = kept.unwritten_since.get().unwrap_or(now);
+            kept.unwritten_since.set(Some(since));
+            if let Some(retry) = kept.retry_at.get().filter(|&at| now < at) {
+                self.look_at(retry);
+            } else if rests {
+                self.keep(&host, Upload::No, OpenNote::Settled);
+            } else if now >= since + WRITE_AT_LEAST_EVERY {
+                self.keep(&host, Upload::No, OpenNote::Passing);
+            } else {
+                self.look_when_due();
             }
-        } else if kept.passing.get() {
-            self.keep(&host, false, OpenNote::Settled);
+            return;
+        }
+        // Whatever changed was changed back, or is written.
+        kept.unwritten_since.set(None);
+        if kept.passing.get() {
+            if rests {
+                self.keep(&host, Upload::No, OpenNote::Settled);
+            } else {
+                self.look_when_due();
+            }
         } else if self.may_upload()
-            && *kept.uploaded.borrow() != now
-            && waited(&kept.uploaded_at, UPLOAD_EVERY)
+            && *kept.uploaded.borrow() != stamp
+            && lock(&kept.shared).noted
             && self.size() <= LARGEST_UPLOADED_OFTEN
         {
-            self.keep(&host, true, OpenNote::Settled);
+            match self.next_upload() {
+                Some(due) if now < due => self.look_at(due),
+                _ => self.keep(&host, Upload::Now, OpenNote::Settled),
+            }
         }
+    }
+
+    /// When the account's server may get the message again. One that waits in the core's queue
+    /// takes the latest along until it goes.
+    fn next_upload(&self) -> Option<Instant> {
+        let last = self.kept.uploaded_at.get()?;
+        Some(if last > Instant::now() {
+            last
+        } else {
+            last + UPLOAD_EVERY
+        })
     }
 
     /// Whether the message may be saved as a draft without being asked. One an agent asked to
@@ -297,23 +376,28 @@ impl ComposeSession {
             .saturating_add(files)
     }
 
-    /// Whether the account's server may get the message as a phone's app is hidden: at most
-    /// as often as at other times once it has a version, and large files only where data
-    /// isn't paid for.
+    /// How the account's server gets the message as a phone's app is hidden: at most as often
+    /// as at other times once it has a version, for which the queue waits, and large files only
+    /// where data isn't paid for and at once, as nobody knows what the connection is later.
     #[cfg_attr(not(any(test, mobile)), allow(dead_code))]
-    pub(super) fn goes_up_when_hidden(&self, metered: bool) -> bool {
+    pub(super) fn upload_when_hidden(&self, metered: bool) -> Upload {
         let kept = &self.kept;
-        let due = kept.uploaded.borrow().is_none()
-            || kept
-                .uploaded_at
-                .get()
-                .is_none_or(|at| at.elapsed() >= UPLOAD_EVERY);
-        due && (!metered || self.size() <= LARGEST_UPLOADED_OFTEN)
+        let small = self.size() <= LARGEST_UPLOADED_OFTEN;
+        let wait = self
+            .next_upload()
+            .filter(|_| kept.uploaded.borrow().is_some())
+            .map(|due| due.saturating_duration_since(Instant::now()))
+            .filter(|wait| !wait.is_zero());
+        match wait {
+            None if small || !metered => Upload::Now,
+            Some(wait) if small => Upload::In(wait),
+            _ => Upload::No,
+        }
     }
 
     /// Keeps the message as it is now, and with `upload` saves it as a draft where the
     /// account's drafts are on its server too.
-    pub(super) fn keep_now(self: &Rc<Self>, upload: bool) {
+    pub(super) fn keep_now(self: &Rc<Self>, upload: Upload) {
         self.settle_kept();
         let Some(host) = self.host().filter(|host| self.keeps(host)) else {
             return;
@@ -321,12 +405,12 @@ impl ComposeSession {
         let now = Some(self.stamp(&host));
         let written = *self.kept.written.borrow() == now && !self.kept.passing.get();
         let uploaded = *self.kept.uploaded.borrow() == now;
-        if !written || upload && !uploaded {
+        if !written || upload != Upload::No && !uploaded {
             self.keep(&host, upload, OpenNote::Settled);
         }
     }
 
-    fn keep(self: &Rc<Self>, host: &HostRef, upload: bool, note: OpenNote) {
+    fn keep(self: &Rc<Self>, host: &HostRef, upload: Upload, note: OpenNote) {
         let Some(composers) = self.composers() else {
             return;
         };
@@ -335,23 +419,28 @@ impl ComposeSession {
         };
         let kept = &self.kept;
         let stamp = self.stamp(host);
-        let upload = upload && self.may_upload();
+        let upload = if self.may_upload() {
+            upload
+        } else {
+            Upload::No
+        };
         let key = kept
             .key
             .borrow_mut()
             .get_or_insert_with(|| core.file_core().open_message())
             .clone();
         let moment = self.moment(&composers, host, key, upload, note);
-        *kept.seen.borrow_mut() = Some(stamp.clone());
-        // The same message written again to stay doesn't put off the next change.
-        if kept.written.borrow().as_ref() != Some(&stamp) {
-            kept.written_at.set(Some(Instant::now()));
-        }
+        kept.unwritten_since.set(None);
         kept.passing.set(note == OpenNote::Passing);
         #[cfg(all(test, desktop))]
         kept.notes.borrow_mut().push(note);
-        if upload {
-            kept.uploaded_at.set(Some(Instant::now()));
+        let uploaded_at = match upload {
+            Upload::No => None,
+            Upload::Now => Some(Instant::now()),
+            Upload::In(wait) => Some(Instant::now() + wait),
+        };
+        if uploaded_at.is_some() {
+            kept.uploaded_at.set(uploaded_at);
             *kept.uploaded.borrow_mut() = Some(stamp.clone());
         }
         *kept.written.borrow_mut() = Some(stamp);
@@ -359,7 +448,7 @@ impl ComposeSession {
         let runtime = composers.runtime.clone();
         // A phone's app that isn't on the screen is given the time for this.
         #[cfg(background_checks)]
-        let awake = (upload || kept.hidden.get()).then(crate::platform::stay_awake);
+        let awake = (upload != Upload::No || !kept.awake.get()).then(crate::platform::stay_awake);
         let job = composers.runtime.spawn_blocking(move || {
             let ended = moment.write(&core, &runtime, &shared);
             if let Err(error) = &ended {
@@ -372,6 +461,10 @@ impl ComposeSession {
                 shared.parts.clear();
             }
             shared.ended = Some(ended.map_err(|error| error.to_string()));
+            drop(shared);
+            // Something may be due since then, or again. Without an event loop, as when the app
+            // ends, nobody waits for that.
+            let _ = slint::invoke_from_event_loop(look_again);
             #[cfg(background_checks)]
             drop(awake);
         });
@@ -384,16 +477,42 @@ impl ComposeSession {
         assert!(self.kept.retry_at.take().is_some());
     }
 
-    /// As if the last note were long ago.
+    /// As if someone had been typing on for long.
     #[cfg(all(test, desktop))]
-    pub(super) fn long_since_noted(&self) {
-        self.kept.written_at.set(None);
+    pub(super) fn typed_for_long(self: &Rc<Self>) {
+        self.message_changed();
+        let long_ago = Instant::now().checked_sub(WRITE_AT_LEAST_EVERY).unwrap();
+        self.kept.unwritten_since.set(Some(long_ago));
+        self.look_for_changes();
     }
 
-    /// When the message was last written because it changed.
+    /// As if the message had rested since the last change.
     #[cfg(all(test, desktop))]
-    pub(super) fn noted_at(&self) -> Option<Instant> {
-        self.kept.written_at.get()
+    pub(super) fn rests(self: &Rc<Self>) {
+        self.kept.changed_at.set(None);
+        self.look_for_changes();
+    }
+
+    /// As if nothing had changed for long.
+    #[cfg(all(test, desktop))]
+    pub(super) fn kept_is_quiet(&self) {
+        self.kept.timer.stop();
+        self.kept.changed_at.set(None);
+        self.kept.unwritten_since.set(None);
+    }
+
+    /// As if the last upload were long ago.
+    #[cfg(all(test, desktop))]
+    pub(super) fn uploaded_long_ago(&self) {
+        let long_ago = Instant::now().checked_sub(UPLOAD_EVERY).unwrap();
+        self.kept.uploaded_at.set(Some(long_ago));
+    }
+
+    /// Whether something is due later, and when.
+    #[cfg(all(test, desktop))]
+    pub(super) fn next_look(&self) -> Option<Duration> {
+        let timer = &self.kept.timer;
+        timer.running().then(|| timer.interval())
     }
 
     /// The kinds of the notes since this was last asked.
@@ -405,7 +524,7 @@ impl ComposeSession {
     /// Whether the message is looked after.
     #[cfg(all(test, desktop))]
     pub(super) fn is_looked_after(&self) -> bool {
-        self.kept.timer.running()
+        self.kept.awake.get()
     }
 
     /// Waits for what is being written of the message, so that a save or a discard comes
@@ -442,6 +561,10 @@ impl ComposeSession {
         }
         if not_uploaded {
             *self.kept.uploaded.borrow_mut() = None;
+        }
+        if ended.is_some() {
+            // It is done, so that a change from now on starts the wait.
+            self.kept.job.take();
         }
         match ended {
             Some(Ok(())) => {
@@ -506,9 +629,15 @@ impl ComposeSession {
     /// The composer closes. A message neither saved nor sent leaves nothing behind, and a
     /// draft it changed without being asked is as it was before.
     pub(super) fn stop_keeping(&self) {
-        self.kept.timer.stop();
+        self.rest_kept();
         self.settle_kept();
         self.take_back();
+    }
+
+    /// Nothing is looked for until the message is looked after again.
+    fn rest_kept(&self) {
+        self.kept.awake.set(false);
+        self.kept.timer.stop();
     }
 
     /// Lets go of all that was kept of the message.
@@ -556,9 +685,19 @@ impl ComposeSession {
                 (None, None) => Ok(()),
             }
         });
-        if let Err(error) = undone {
-            let error = without_names(&error);
-            tracing::warn!(%error, "could not take back all of a discarded message");
+        match undone {
+            // A draft deleted from Drafts meanwhile is gone as well.
+            Ok(()) | Err(CoreError::NotFound(_)) => {}
+            Err(error) => {
+                let named = without_names(&error);
+                tracing::warn!(error = %named, "could not take back all of a discarded message");
+                if let Some(app) = composers.app.upgrade() {
+                    crate::undo::warn(
+                        &app,
+                        UiMessage::detail("Could not discard the draft: {}", error),
+                    );
+                }
+            }
         }
     }
 
@@ -616,7 +755,7 @@ impl ComposeSession {
         composers: &Composers,
         host: &HostRef,
         key: String,
-        upload: bool,
+        upload: Upload,
         note: OpenNote,
     ) -> Moment {
         let ui = host.ui();
@@ -696,7 +835,7 @@ impl Moment {
         lock(shared).noted = true;
         runtime.block_on(store.keep_open_message(&self.key, Some(message?), parts, self.note))?;
         lock(shared).parts.extend(names);
-        if self.upload
+        if self.upload != Upload::No
             && let Err(error) = self.save(&store, runtime, shared)
         {
             // It is safe here, and goes up the next time.
@@ -823,8 +962,11 @@ impl Moment {
         let quote = self.quote.as_ref().map(|(_, quote)| &**quote);
         let (text, html) = self.parts(None, quote, |image| self.shrunk.get(&image.id).cloned());
         let message = self.message(&text, html.as_deref())?;
-        let draft_id =
-            runtime.block_on(store.save_open_message(&self.key, message, OpenSave::StaysOpen))?;
+        let what_for = match self.upload {
+            Upload::In(wait) => OpenSave::StaysOpenFor(wait),
+            _ => OpenSave::StaysOpen,
+        };
+        let draft_id = runtime.block_on(store.save_open_message(&self.key, message, what_for))?;
         let mut shared = lock(shared);
         shared.noted = false;
         shared.draft = Some(match (shared.draft.take(), before) {
@@ -943,11 +1085,21 @@ pub(crate) fn tell_what_came_back(app: &AppWindow) {
     });
 }
 
+/// A note ended, which may leave something to do.
+fn look_again() {
+    with_composers(|composers| {
+        let sessions = composers.sessions.borrow().clone();
+        for session in sessions {
+            session.look_for_changes();
+        }
+    });
+}
+
 /// A phone's app left the front, as for another window beside it or a question of the
 /// system's: the messages being written are kept on this device as they are now.
 #[cfg_attr(not(any(test, mobile)), allow(dead_code))]
 pub(crate) fn app_left_the_front() {
-    each_session(|session| session.keep_now(false));
+    each_session(|session| session.keep_now(Upload::No));
 }
 
 /// A phone's app isn't on the screen any more, where the system may end it without a word. The
@@ -961,10 +1113,8 @@ pub(crate) fn app_was_hidden() {
             .is_some_and(|core| core.file_core().connection_metered());
     });
     each_session(|session| {
-        #[cfg(background_checks)]
-        session.kept.hidden.set(true);
-        session.kept.timer.stop();
-        session.keep_now(session.goes_up_when_hidden(metered));
+        session.rest_kept();
+        session.keep_now(session.upload_when_hidden(metered));
     });
 }
 
@@ -973,10 +1123,8 @@ pub(crate) fn app_was_hidden() {
 pub(crate) fn app_came_back() {
     with_composers(|composers| {
         for session in composers.sessions.borrow().iter() {
-            #[cfg(background_checks)]
-            session.kept.hidden.set(false);
-            if !session.disposed.get() && !session.kept.timer.running() {
-                session.look_from_now_on();
+            if !session.disposed.get() && !session.kept.awake.replace(true) {
+                session.look_for_changes();
             }
         }
         if let Some(app) = composers.app.upgrade() {

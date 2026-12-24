@@ -529,6 +529,8 @@ pub(super) fn apply_rich_compose_state(
     selection: ComposeSelection,
 ) {
     let active = document.active_marks();
+    // Only whether it is another one counts, so a cut one does.
+    ui.set_text_revision(document.revision() as i32);
     ui.set_selection_start(selection.start);
     ui.set_selection_end(selection.end);
     ui.set_bold_active(active.bold);

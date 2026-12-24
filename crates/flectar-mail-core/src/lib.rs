@@ -240,6 +240,9 @@ struct DraftSave {
     any_sender: bool,
     /// The open message it saves, and whether that closes with it.
     open: Option<(String, bool)>,
+    /// How long the copy on the account's server waits, rather than going
+    /// at once.
+    upload_in: Option<std::time::Duration>,
 }
 
 /// Forgets the files staged for messages that are no longer drafts and
@@ -9557,6 +9560,7 @@ impl Core {
             missing_files,
             any_sender,
             open,
+            upload_in,
         } = save;
         // Resolve the visible From address independently of the authenticated
         // account identity. Only provider-discovered, verified identities can
@@ -9958,12 +9962,21 @@ impl Core {
                     | MailProtocol::Exchange | MailProtocol::Graph => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
-                    tx.execute(
-                        "UPDATE pending_actions SET state='cancelled',finished_at=?2
-                         WHERE message_id=?1 AND kind='save_draft' AND state='pending'",
-                        rusqlite::params![draft_id, now_ms()],
-                    )?;
-                    if whole {
+                    // One that waits uploads the draft as it is by then.
+                    let takes_it_along = whole
+                        && upload_in.is_some()
+                        && repo::actions::draft_upload_queued(tx, draft_id)?;
+                    if !takes_it_along {
+                        tx.execute(
+                            "UPDATE pending_actions SET state='cancelled',finished_at=?2
+                             WHERE message_id=?1 AND kind='save_draft' AND state='pending'",
+                            rusqlite::params![draft_id, now_ms()],
+                        )?;
+                    }
+                    let not_before = upload_in.map(|wait| {
+                        now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX))
+                    });
+                    if whole && !takes_it_along {
                         repo::actions::enqueue(
                             tx,
                             args.account_id,
@@ -9971,10 +9984,10 @@ impl Core {
                             Some(draft_id),
                             thread_id,
                             &serde_json::json!({ "draftId": draft_id }),
-                            None,
+                            not_before,
                         )?;
                     }
-                    whole.then_some(args.account_id)
+                    (whole && not_before.is_none()).then_some(args.account_id)
                 } else {
                     None
                 };

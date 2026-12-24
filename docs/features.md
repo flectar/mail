@@ -1311,13 +1311,14 @@ pause and every ten seconds while you type on. If the app or the computer stops
 without warning, the message waits in **Drafts** at the next start, with its
 attachments and the recipients you hadn't finished, and a notice says so. Gmail
 and JMAP accounts without mail security also get it as a draft on the server
-every few minutes. Leaving the app on a phone does that too, but no sooner than
-a few minutes after the last time. A message with more than 2 MB of files goes
-there only when you save it, or when you leave the app on a phone whose
-connection isn't metered. A new message or reply you haven't written in isn't
-kept, and one you discard is gone from both places. A forward saved before its
-files have arrived fetches them when you open it again, and can't be sent
-without them unless you remove them.
+every few minutes. Leaving the app on a phone does that too. If the server got
+the message only a moment ago, the newer version waits a few minutes, and then
+goes at the next check for mail in the background or when you open the app
+again. A message with more than 2 MB of files goes there only when you save it,
+or when you leave the app on a phone whose connection isn't metered. A new
+message or reply you haven't written in isn't kept, and one you discard is gone
+from both places. A forward saved before its files have arrived fetches them
+when you open it again, and can't be sent without them unless you remove them.
 
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the

@@ -717,7 +717,7 @@ pub(super) fn save_open_messages() {
             );
             // One that couldn't be saved is at the next start.
             if !session.disposed.get() {
-                session.keep_now(false);
+                session.keep_now(kept::Upload::No);
                 session.settle_kept();
             }
         }
@@ -2617,6 +2617,12 @@ impl ComposeSession {
             return;
         };
         let ui = host.ui();
+        let weak = self.reference();
+        ui.on_changed(move || {
+            if let Some(session) = weak.upgrade() {
+                session.message_changed();
+            }
+        });
         let weak = self.reference();
         ui.on_pop_out(move || {
             if let Some(session) = weak.upgrade() {
@@ -5143,6 +5149,9 @@ impl ComposeSession {
         preferences.set_composer_sender_index(index);
         preferences.set_composer_sender_email(identity.email.clone());
         self.apply_copies(&identity.email);
+        if let Some(session) = self.this.upgrade() {
+            session.message_changed();
+        }
     }
 
     /// List the sender addresses matching `query` in the From picker, for an

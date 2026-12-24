@@ -1,5 +1,6 @@
 //! What a message being written keeps when it's saved half done.
 
+use super::kept::Upload;
 use super::tests::{Setup, setup};
 use super::*;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
@@ -171,10 +172,9 @@ fn on_a_server(setup: &Setup, core: &CoreMailSource) {
         .unwrap();
 }
 
-/// The person paused: the message is the same twice in a row.
+/// The person paused.
 fn pause(session: &Rc<ComposeSession>) {
-    session.look_for_changes();
-    session.look_for_changes();
+    session.rests();
     session.settle_kept();
 }
 
@@ -204,11 +204,11 @@ fn a_message_is_kept_a_moment_after_it_changes() {
     let picture = crate::rich_compose::InlineImage::from_file_bytes(png.into_inner(), "a plan");
     session.edit(|document| document.insert_image(picture.unwrap()));
     // Still being typed.
+    session.message_changed();
     session.look_for_changes();
     session.settle_kept();
     assert_eq!(kept(&setup, &core), 0);
-    session.look_for_changes();
-    session.settle_kept();
+    pause(&session);
     assert_eq!(kept(&setup, &core), 1);
     assert!(drafts(&setup, &core).is_empty());
 
@@ -258,7 +258,7 @@ fn each_open_message_keeps_to_one_draft_of_its_own() {
     for round in ["One. ", "Two. ", "Three. "] {
         for session in &sessions {
             write(session, round);
-            session.keep_now(true);
+            session.keep_now(Upload::Now);
             session.settle_kept();
         }
     }
@@ -286,7 +286,7 @@ fn a_discarded_message_takes_its_draft_along_and_gives_an_older_one_back() {
     setup.app.invoke_open_compose("ben@example.test".into());
     let session = setup.composers.in_app().unwrap();
     write(&session, "Never mind");
-    session.keep_now(true);
+    session.keep_now(Upload::Now);
     session.settle_kept();
     assert_eq!(drafts(&setup, &core).len(), 1);
     session.close();
@@ -312,11 +312,11 @@ fn a_discarded_message_takes_its_draft_along_and_gives_an_older_one_back() {
     };
     let session = open();
     // Only looked at, it isn't touched.
-    session.keep_now(true);
+    session.keep_now(Upload::Now);
     session.settle_kept();
     assert_eq!(kept(&setup, &core), 0);
     write(&session, "Changed. ");
-    session.keep_now(true);
+    session.keep_now(Upload::Now);
     session.settle_kept();
     assert_ne!(html_of(&setup, &core, saved[0]), before);
     session.close();
@@ -583,38 +583,149 @@ fn a_message_that_rests_is_noted_to_stay() {
     session.set_quote(&host.ui(), Some(quote));
     session.record_opened(&host.ui());
 
-    // A change after a quiet while is written at the first look, and once more at the next.
-    session.long_since_noted();
-    write(&session, "A pasted paragraph. ");
-    look(&session);
+    // Typed in for long, it is written as it is, and once more when it rests.
+    write(&session, "A long paragraph. ");
+    session.typed_for_long();
+    session.settle_kept();
     assert_eq!(session.take_notes(), [Passing]);
-    let noted_at = session.noted_at();
     look(&session);
+    assert!(
+        session.take_notes().is_empty(),
+        "it was typed in a moment ago"
+    );
+    assert!(session.next_look().unwrap() <= Duration::from_secs(2));
+    session.rests();
+    session.settle_kept();
     assert_eq!(session.take_notes(), [Settled]);
-    assert_eq!(session.noted_at(), noted_at, "the ten seconds go on");
     assert_eq!(parts_given(), 2, "the original's text and HTML, once");
-    look(&session);
+    session.rests();
+    session.settle_kept();
     assert!(session.take_notes().is_empty());
     assert_eq!(kept(&setup, &core), 1);
 
     // So it is when the app closes or leaves the front in between.
-    session.long_since_noted();
     write(&session, "Another. ");
-    look(&session);
-    session.keep_now(false);
-    session.settle_kept();
-    session.keep_now(false);
-    session.settle_kept();
+    session.typed_for_long();
+    for _ in 0..2 {
+        session.keep_now(Upload::No);
+        session.settle_kept();
+    }
     assert_eq!(session.take_notes(), [Passing, Settled]);
 
     // And when all of it is taken out again.
-    session.long_since_noted();
     session.edit(|document| document.load("", 0, 0));
-    for _ in 0..3 {
-        look(&session);
+    session.typed_for_long();
+    session.settle_kept();
+    assert_eq!(kept(&setup, &core), 0);
+    for _ in 0..2 {
+        session.rests();
+        session.settle_kept();
     }
     assert_eq!(session.take_notes(), [Passing, Settled]);
-    assert_eq!(kept(&setup, &core), 0);
+    // With nothing left to do, nothing runs.
+    assert_eq!(session.next_look(), None);
+}
+
+/// Each change starts the wait by itself, wherever it is made.
+#[test]
+fn every_change_in_a_composer_is_looked_at() {
+    let (setup, _core) = setup_with_core();
+    setup.app.set_compose_in_window(true);
+    setup.app.invoke_open_compose("".into());
+    let session = setup.composers.sessions.borrow()[0].clone();
+    let host = session.host().unwrap();
+    host.window().set_size(slint::PhysicalSize::new(1400, 900));
+    host.window().take_snapshot().unwrap();
+    slint::platform::update_timers_and_animations();
+    session.edit(|document| document.insert_text("Hello"));
+    let text = |document: &mut RichComposeDocument| document.format("bold", "Hello", 0, 5);
+    type Change<'a> = &'a dyn Fn(&ComposerUi);
+    host.preferences()
+        .set_composer_sender_identities(ModelRc::new(VecModel::from(vec![SenderIdentityChoice {
+            email: "sales@example.test".into(),
+            label: "Sales".into(),
+        }])));
+    let changes: [(&str, Change); 10] = [
+        ("to", &|ui| ui.set_to("ben@example.test".into())),
+        ("cc", &|ui| ui.set_cc("ana@example.test".into())),
+        ("bcc", &|ui| ui.set_bcc("eve@example.test".into())),
+        ("subject", &|ui| ui.set_subject("Plans".into())),
+        ("sender", &|_| session.choose_sender(0)),
+        ("receipt", &|ui| ui.set_request_receipt(true)),
+        ("importance", &|ui| ui.set_importance(1)),
+        ("format", &|_| session.edit(text)),
+        ("body", &|ui| ui.set_body("Hello, Ben".into())),
+        ("sending", &|ui| ui.set_sending(!ui.get_sending())),
+    ];
+    for (what, change) in changes {
+        slint::platform::update_timers_and_animations();
+        session.settle_kept();
+        session.kept_is_quiet();
+        assert_eq!(session.next_look(), None);
+        change(&host.ui());
+        slint::platform::update_timers_and_animations();
+        assert!(session.next_look().is_some(), "{what}");
+    }
+}
+
+/// Saved without being asked, it would no longer be the agent's.
+#[test]
+fn a_message_an_agent_asked_to_send_has_no_upload_due() {
+    use flectar_mail_core::open_messages::OpenNote::Settled;
+
+    let (setup, core) = setup_with_core();
+    on_a_server(&setup, &core);
+    setup.app.invoke_open_compose("ben@example.test".into());
+    let session = setup.composers.in_app().unwrap();
+    session.save(1, "ben@example.test", "", "", "Plans", "Thursday", false);
+    let saved = drafts(&setup, &core);
+    let (draft, _hold) = setup
+        ._runtime
+        .block_on(core.draft_to_edit(saved[0]))
+        .unwrap();
+    assert!(setup.composers.show_review(draft, "Claude"));
+    let session = setup.composers.holding_draft(saved[0]).unwrap();
+    write(&session, "Changed. ");
+    pause(&session);
+    assert_eq!(session.take_notes(), [Settled]);
+    session.uploaded_long_ago();
+    session.look_for_changes();
+    session.settle_kept();
+    assert!(session.take_notes().is_empty());
+    assert_eq!(session.next_look(), None);
+}
+
+#[test]
+fn a_discard_that_fails_is_told() {
+    let (setup, core) = setup_with_core();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        ExternalUrlOpener::default(),
+    );
+    on_a_server(&setup, &core);
+    setup.app.invoke_open_compose("ben@example.test".into());
+    let session = setup.composers.in_app().unwrap();
+    write(&session, "Never mind");
+    session.keep_now(Upload::Now);
+    session.settle_kept();
+    let saved = drafts(&setup, &core);
+    assert_eq!(saved.len(), 1);
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TRIGGER refuse BEFORE DELETE ON messages
+                 BEGIN SELECT RAISE(ABORT, 'full'); END",
+            )?)
+        }))
+        .unwrap();
+    session.close();
+    assert_eq!(drafts(&setup, &core), saved);
+    let notice = setup.app.global::<Notice>();
+    assert!(notice.get_shown());
+    assert_eq!(notice.get_message().key, "Could not discard the draft: {}");
 }
 
 #[test]
@@ -624,7 +735,7 @@ fn an_emptied_message_takes_the_draft_it_was_saved_to_along() {
     setup.app.invoke_open_compose("".into());
     let session = setup.composers.in_app().unwrap();
     write(&session, "Never mind");
-    session.keep_now(true);
+    session.keep_now(Upload::Now);
     session.settle_kept();
     assert_eq!(drafts(&setup, &core).len(), 1);
     session.edit(|document| document.load("", 0, 0));
@@ -633,7 +744,7 @@ fn an_emptied_message_takes_the_draft_it_was_saved_to_along() {
     assert_eq!(session.intent.borrow().draft_id, None);
     // Written again, it is a new one.
     write(&session, "After all");
-    session.keep_now(true);
+    session.keep_now(Upload::Now);
     session.settle_kept();
     assert_eq!(drafts(&setup, &core).len(), 1);
 }
@@ -662,15 +773,37 @@ fn a_phone_keeps_messages_at_once_and_uploads_them_when_it_is_hidden() {
     super::kept::app_came_back();
     assert!(session.is_looked_after());
 
-    // A moment later the server has a version, and this device the newer one.
+    // A moment later the newer version waits for its time in the queue, where the app may be
+    // gone by then.
     let before = html_of(&setup, &core, saved[0]);
     write(&session, "Two. ");
     super::kept::app_was_hidden();
     session.settle_kept();
-    assert_eq!(html_of(&setup, &core, saved[0]), before);
+    assert_eq!(drafts(&setup, &core), saved);
+    assert_ne!(html_of(&setup, &core, saved[0]), before);
+    let waiting: i64 = setup
+        ._runtime
+        .block_on(core.file_core().db.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM pending_actions
+                 WHERE kind = 'save_draft' AND state = 'pending'",
+                [],
+                |row| row.get(0),
+            )?)
+        }))
+        .unwrap();
+    assert_eq!(waiting, 1);
+    // Hidden once more, the time stays the same.
+    let Upload::In(wait) = session.upload_when_hidden(false) else {
+        panic!("it waits");
+    };
+    super::kept::app_came_back();
+    write(&session, "Three. ");
+    super::kept::app_was_hidden();
+    session.settle_kept();
+    assert!(matches!(session.upload_when_hidden(false), Upload::In(again) if again <= wait));
     let next = next_start(&setup);
     assert_eq!(drafts(&setup, &next), saved);
-    assert_ne!(html_of(&setup, &next, saved[0]), before);
 
     // Large files wait for a connection that isn't paid for by the byte.
     session.close();
@@ -684,6 +817,6 @@ fn a_phone_keeps_messages_at_once_and_uploads_them_when_it_is_hidden() {
         shrinkable: false,
         original: None,
     });
-    assert!(session.goes_up_when_hidden(false));
-    assert!(!session.goes_up_when_hidden(true));
+    assert_eq!(session.upload_when_hidden(false), Upload::Now);
+    assert_eq!(session.upload_when_hidden(true), Upload::No);
 }

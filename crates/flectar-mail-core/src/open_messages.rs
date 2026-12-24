@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,9 @@ pub struct OpenMessage {
 pub enum OpenSave {
     /// The composer goes on with it.
     StaysOpen,
+    /// As well, and the copy on the account's server waits this long. One
+    /// that waits already takes the message as it is now along, at its time.
+    StaysOpenFor(Duration),
     /// The composer closes.
     Closes,
     /// It is sent next, which needs a sender of the account.
@@ -394,15 +397,21 @@ impl Core {
             .collect();
         let files = std::mem::take(&mut message.draft.attachments);
         message.draft.attachments = self.stage_open_files(key, files, true).await?.0;
+        let (closes, upload_in) = match what_for {
+            OpenSave::StaysOpen => (false, None),
+            OpenSave::StaysOpenFor(wait) => (false, Some(wait)),
+            OpenSave::Closes | OpenSave::ToSend => (true, None),
+        };
         let save = DraftSave {
             agent: None,
             unfinished: message.unfinished,
             missing_files: message.missing_files,
             any_sender: what_for != OpenSave::ToSend,
-            open: Some((key.to_owned(), what_for != OpenSave::StaysOpen)),
+            open: Some((key.to_owned(), closes)),
+            upload_in,
         };
         let draft_id = self.save_draft_with(message.draft, save).await?;
-        if what_for == OpenSave::StaysOpen {
+        if !closes {
             // The draft has copies of its own when it moved to another account.
             let saved = self
                 .db
@@ -1282,6 +1291,110 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued, ["save_draft"]);
+    }
+
+    /// The uploads of draft `id` that wait, each with when it is due.
+    async fn waiting_uploads(core: &Core, id: i64) -> Vec<(i64, Option<i64>)> {
+        core.db
+            .read(move |conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT id, not_before FROM pending_actions
+                         WHERE kind = 'save_draft' AND state = 'pending' AND message_id = ?1",
+                    )?
+                    .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_waits_takes_the_latest_along_and_ends_with_its_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = first_start(temp.path()).await;
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let wait = OpenSave::StaysOpenFor(Duration::from_secs(120));
+        let key = core.open_message();
+        let started = crate::models::now_ms();
+        let id = core
+            .save_open_message(&key, message("One", &[]), wait)
+            .await
+            .unwrap();
+        let first = waiting_uploads(&core, id).await;
+        assert_eq!(first.len(), 1);
+        assert!(first[0].1.unwrap() >= started + 120_000);
+
+        // Changed once more, it is the same upload at the same time.
+        let later = OpenSave::StaysOpenFor(Duration::from_secs(170));
+        core.save_open_message(&key, edit(id, "Two"), later)
+            .await
+            .unwrap();
+        assert_eq!(waiting_uploads(&core, id).await, first);
+        assert_eq!(drafts(&core).await, [(id, "Two".to_owned())]);
+
+        // It is there after the app ended.
+        drop(core);
+        let core = start(temp.path()).await;
+        assert_eq!(waiting_uploads(&core, id).await, first);
+
+        // A save by hand takes its place, and goes at once.
+        let key = core.open_message();
+        core.save_open_message(&key, edit(id, "Three"), OpenSave::Closes)
+            .await
+            .unwrap();
+        let by_hand = waiting_uploads(&core, id).await;
+        assert_eq!(by_hand.len(), 1);
+        assert_ne!(by_hand[0].0, first[0].0);
+        assert_eq!(by_hand[0].1, None);
+
+        // Sent, none is left.
+        let key = core.open_message();
+        let sent = core
+            .save_open_message(&key, message("Hello", &[]), wait)
+            .await
+            .unwrap();
+        assert_eq!(waiting_uploads(&core, sent).await.len(), 1);
+        core.save_open_message(&key, edit(sent, "Hello, Ben"), OpenSave::ToSend)
+            .await
+            .unwrap();
+        core.queue_send(crate::models::QueueSendArgs {
+            draft_id: sent,
+            send_at: Some(started + 3_600_000),
+            remind_at: None,
+        })
+        .await
+        .unwrap();
+        assert!(waiting_uploads(&core, sent).await.is_empty());
+
+        // Discarded, none is left either.
+        let key = core.open_message();
+        let discarded = core
+            .save_open_message(&key, message("Never mind", &[]), wait)
+            .await
+            .unwrap();
+        assert_eq!(waiting_uploads(&core, discarded).await.len(), 1);
+        core.discard_open_draft(&key, discarded).await.unwrap();
+        assert!(waiting_uploads(&core, discarded).await.is_empty());
+
+        // And none with its account.
+        let key = core.open_message();
+        let left = core
+            .save_open_message(&key, message("Bye", &[]), wait)
+            .await
+            .unwrap();
+        assert_eq!(waiting_uploads(&core, left).await.len(), 1);
+        core.remove_account(1).await.unwrap();
+        assert!(waiting_uploads(&core, left).await.is_empty());
     }
 
     /// A crash finds the draft and the note both there or both gone.
