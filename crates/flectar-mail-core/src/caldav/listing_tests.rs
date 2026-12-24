@@ -1,0 +1,1087 @@
+//! Checks of a connection's calendars against a server scripted by address.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::caldav::http::DavResponse;
+use crate::caldav::route::PendingPush;
+use crate::caldav::sync::{Synced, sync_connection};
+use crate::db::repo::caldav::{connection_calendars, list_calendars, upsert_calendar};
+use crate::db::repo::sender_identities::OwnAddresses;
+use crate::models::CalendarConnectionKind;
+
+const MINUTE: i64 = 60_000;
+const PRINCIPAL: &str = "/principal/";
+const HOME: &str = "/home/";
+
+/// A server with a principal, a home set and calendars in it, each with one
+/// event.
+#[derive(Default)]
+pub(crate) struct Server {
+    /// The paths of the calendars it has, and their names.
+    calendars: Mutex<Vec<(String, String)>>,
+    /// What it answers instead to a PROPFIND, by path. A calendar that isn't
+    /// found has no events either.
+    instead: Mutex<HashMap<String, (u16, String)>>,
+    /// Properties its list leaves out.
+    unlisted: Mutex<Vec<&'static str>>,
+    /// Properties it doesn't have at all.
+    unknown: Mutex<Vec<&'static str>>,
+    seen: Mutex<Vec<String>>,
+}
+
+impl Server {
+    pub(crate) fn with(calendars: &[&str]) -> Self {
+        let server = Self::default();
+        calendars.iter().for_each(|name| server.add(name));
+        server
+    }
+
+    pub(crate) fn add(&self, name: &str) {
+        self.calendars
+            .lock()
+            .unwrap()
+            .push((format!("{HOME}{name}/"), name.to_owned()));
+    }
+
+    pub(crate) fn remove(&self, name: &str) {
+        self.calendars
+            .lock()
+            .unwrap()
+            .retain(|(_, there)| there != name);
+    }
+
+    /// Its calendar `name` moves to the address `to`.
+    fn moves(&self, name: &str, to: &str) {
+        let mut calendars = self.calendars.lock().unwrap();
+        let calendar = calendars.iter_mut().find(|(_, there)| there == name);
+        calendar.unwrap().0 = format!("{HOME}{to}/");
+    }
+
+    pub(crate) fn answer_instead(&self, path: &str, status: u16, body: &str) {
+        self.instead
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), (status, body.to_owned()));
+    }
+
+    pub(crate) fn answer_again(&self) {
+        self.instead.lock().unwrap().clear();
+    }
+
+    /// The requests since the last look, as method and path.
+    pub(crate) fn seen(&self) -> Vec<String> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+
+    /// The home set's list.
+    fn list(&self) -> String {
+        let calendars = self.calendars.lock().unwrap();
+        let entries: String = calendars
+            .iter()
+            .filter(|(path, _)| path.starts_with(HOME))
+            .map(|(path, name)| self.calendar(path, name, true))
+            .collect();
+        multistatus(&format!("{}{entries}", collection(HOME, "")))
+    }
+
+    fn calendar(&self, path: &str, name: &str, listed: bool) -> String {
+        let left_out = |tag: &str| {
+            self.unknown.lock().unwrap().contains(&tag)
+                || (listed && self.unlisted.lock().unwrap().contains(&tag))
+        };
+        let props: String = [
+            ("ctag", format!("<cs:getctag>c-{name}</cs:getctag>")),
+            ("token", format!("<d:sync-token>t-{name}</d:sync-token>")),
+            (
+                "rights",
+                "<d:current-user-privilege-set><d:privilege><d:read/></d:privilege>\
+                 <d:privilege><d:write/></d:privilege></d:current-user-privilege-set>"
+                    .to_owned(),
+            ),
+            (
+                "owner",
+                format!("<d:owner><d:href>{PRINCIPAL}</d:href></d:owner>"),
+            ),
+        ]
+        .into_iter()
+        .filter(|(tag, _)| !left_out(tag))
+        .map(|(_, prop)| prop)
+        .collect();
+        collection(
+            path,
+            &format!(
+                "<c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname>{props}<d:resourcetype>"
+            ),
+        )
+    }
+
+    pub(crate) fn answer(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        self.seen.lock().unwrap().push(format!("{method} {path}"));
+        if method == "PROPFIND" {
+            if let Some(instead) = self.instead.lock().unwrap().get(path) {
+                return instead.clone();
+            }
+            if path == PRINCIPAL {
+                return (207, multistatus(&homes(&[HOME])));
+            }
+            if path == HOME {
+                return (207, self.list());
+            }
+        }
+        let calendars = self.calendars.lock().unwrap().clone();
+        let Some((calendar, name)) = calendars
+            .iter()
+            .find(|(calendar, _)| path.starts_with(calendar.as_str()))
+        else {
+            return (404, String::new());
+        };
+        let event = |data: &str| {
+            multistatus(&format!(
+                "<d:response><d:href>{calendar}a.ics</d:href><d:propstat><d:prop>\
+                 <d:getetag>\"1\"</d:getetag>{data}</d:prop>\
+                 <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            ))
+        };
+        match method {
+            "PROPFIND" => (207, multistatus(&self.calendar(calendar, name, false))),
+            "REPORT" if body.contains("calendar-multiget") => (
+                207,
+                event(&format!(
+                    "<c:calendar-data>{}</c:calendar-data>",
+                    ics(&format!("{name}@server"))
+                )),
+            ),
+            "REPORT" => (207, event("")),
+            "PUT" | "DELETE" => {
+                let instead = self.instead.lock().unwrap();
+                let away = instead
+                    .get(calendar)
+                    .is_some_and(|(status, _)| *status == 404);
+                (if away { 404 } else { 204 }, String::new())
+            }
+            _ => (200, String::new()),
+        }
+    }
+}
+
+fn ics(uid: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:From the server\r\n\
+         DTSTART:20270801T090000Z\r\nDTEND:20270801T100000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+fn multistatus(responses: &str) -> String {
+    format!(
+        "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" \
+         xmlns:cs=\"http://calendarserver.org/ns/\">{responses}</d:multistatus>"
+    )
+}
+
+/// A collection whose resourcetype goes on with `more`.
+fn collection(path: &str, more: &str) -> String {
+    format!(
+        "<d:response><d:href>{path}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/>\
+         {more}</d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+    )
+}
+
+fn homes(paths: &[&str]) -> String {
+    let hrefs: String = paths
+        .iter()
+        .map(|path| format!("<d:href>{path}</d:href>"))
+        .collect();
+    format!(
+        "<d:response><d:href>{PRINCIPAL}</d:href><d:propstat><d:prop>\
+         <c:calendar-home-set>{hrefs}</c:calendar-home-set></d:prop>\
+         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+    )
+}
+
+#[async_trait::async_trait]
+impl Transport for Server {
+    async fn request(
+        &self,
+        method: &str,
+        url: &str,
+        _depth: Option<&str>,
+        _extra: &[(&str, &str)],
+        body: Option<String>,
+    ) -> Result<DavResponse> {
+        let url = url::Url::parse(url).unwrap();
+        let path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
+        let (status, body) = self.answer(method, &path, &body.unwrap_or_default());
+        match status {
+            401 => Err(CoreError::NeedsReauth),
+            0 => Err(CoreError::Offline),
+            status => Ok(DavResponse {
+                status,
+                body,
+                ..DavResponse::default()
+            }),
+        }
+    }
+}
+
+/// Makes `known` look as it will `ms` later.
+pub(crate) fn later(known: &mut Known, ms: i64) {
+    known.missing.values_mut().for_each(|at| *at -= ms);
+    if let Some(last) = &mut known.last {
+        last.at -= ms;
+    }
+}
+
+/// An account whose connection, 1, keeps the home set at `base`.
+pub(crate) async fn connected(db: &Db, base: &str) {
+    let base = base.trim_end_matches('/').to_owned();
+    db.write(move |conn| {
+        repo::caldav::insert_connection(
+            conn,
+            &ConnectionConfig {
+                id: 0,
+                account_id: 1,
+                kind: CalendarConnectionKind::Generic,
+                base_url: format!("{base}/"),
+                username: "me".into(),
+                principal_url: Some(format!("{base}{PRINCIPAL}")),
+                home_set_url: Some(format!("{base}{HOME}")),
+                enabled: true,
+                last_error: None,
+            },
+        )
+    })
+    .await
+    .unwrap();
+}
+
+struct Device {
+    db: Db,
+    bus: EventBus,
+    known: Known,
+    metered: bool,
+    further: bool,
+    _dir: tempfile::TempDir,
+}
+
+impl Device {
+    /// One that synced the calendars of `server` before.
+    async fn synced(server: &Server) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("t.db")).unwrap();
+        connected(&db, "https://dav.example.com").await;
+        let mut device = Self {
+            db,
+            bus: EventBus::new(),
+            known: Known::default(),
+            metered: false,
+            further: false,
+            _dir: dir,
+        };
+        assert_eq!(device.check(server).await.calendar_error, None);
+        server.seen();
+        device
+    }
+
+    async fn try_check(&mut self, server: &Server) -> Result<Synced> {
+        let pushes: Vec<PendingPush> = self
+            .db
+            .read(|conn| crate::caldav::route::pending(conn, 1, &[], &OwnAddresses::default()))
+            .await
+            .unwrap()
+            .pushes
+            .into_values()
+            .flatten()
+            .collect();
+        let check = ListCheck {
+            known: &mut self.known,
+            metered: self.metered,
+            further: self.further,
+        };
+        sync_connection(
+            &self.db,
+            &self.bus,
+            server,
+            1,
+            1,
+            "me@test.dev",
+            &pushes,
+            Some(check),
+        )
+        .await
+    }
+
+    async fn check(&mut self, server: &Server) -> Synced {
+        self.try_check(server).await.unwrap()
+    }
+
+    async fn check_later(&mut self, server: &Server, minutes: i64) -> Synced {
+        later(&mut self.known, minutes * MINUTE);
+        self.check(server).await
+    }
+
+    async fn calendars(&self) -> Vec<Calendar> {
+        let mut calendars = self
+            .db
+            .read(|conn| connection_calendars(conn, 1))
+            .await
+            .unwrap();
+        calendars.sort_by_key(|calendar| calendar.id);
+        calendars
+    }
+
+    async fn names(&self) -> Vec<String> {
+        self.calendars()
+            .await
+            .into_iter()
+            .map(|calendar| calendar.display_name.unwrap_or_default())
+            .collect()
+    }
+
+    async fn run(&self, sql: &'static str) {
+        self.db
+            .write(move |conn| Ok(conn.execute_batch(sql)?))
+            .await
+            .unwrap();
+    }
+
+    /// The events by UID, whether each is only here, and its title.
+    async fn events(&self) -> Vec<(String, bool, String)> {
+        self.db
+            .read(|conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT ical_uid, calendar_id IS NULL AND is_local = 1, summary
+                         FROM calendar_events WHERE deleted = 0 ORDER BY ical_uid",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_new_calendar_shows_with_its_events_at_the_check_that_finds_it() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    let mut told = device.bus.subscribe();
+    server.add("family");
+
+    let synced = device.check(&server).await;
+
+    assert!(synced.changed);
+    assert_eq!(device.names().await, ["work", "family"]);
+    let family = &device.calendars().await[1];
+    assert!(family.enabled && !family.read_only && !family.shared_in);
+    assert_eq!(device.events().await.len(), 2);
+    assert!(matches!(
+        told.try_recv(),
+        Ok(CoreEvent::CalendarUpdated { account_id: 1 })
+    ));
+    // The list said how each calendar stands: only the new one was read.
+    assert_eq!(
+        server.seen(),
+        [
+            "PROPFIND /home/",
+            "REPORT /home/family/",
+            "REPORT /home/family/"
+        ]
+    );
+    // Nothing changed since.
+    assert!(!device.check(&server).await.changed);
+    assert_eq!(server.seen(), ["PROPFIND /home/"]);
+    assert!(told.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn windows_hear_of_a_new_calendar_though_the_check_fails_after() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    let mut told = device.bus.subscribe();
+    server.add("family");
+    server.unlisted.lock().unwrap().push("ctag");
+    server.answer_instead("/home/family/", 0, "");
+    server.answer_instead("/home/work/", 0, "");
+    assert!(matches!(
+        device.try_check(&server).await,
+        Err(CoreError::Offline)
+    ));
+    assert_eq!(device.names().await, ["work", "family"]);
+    assert!(told.try_recv().is_ok());
+}
+
+#[tokio::test]
+async fn a_deleted_calendar_goes_at_a_second_check_without_an_error() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendars SET is_default = (display_name = 'family')")
+        .await;
+    server.remove("family");
+
+    for minutes in [0, 5, 4] {
+        let synced = device.check_later(&server, minutes).await;
+        assert_eq!(synced.calendar_error, None);
+        assert_eq!(device.names().await, ["work", "family"]);
+    }
+    let mut told = device.bus.subscribe();
+    let synced = device.check_later(&server, 2).await;
+    assert!(synced.changed && synced.calendar_error.is_none());
+    assert_eq!(device.names().await, ["work"]);
+    assert!(told.try_recv().is_ok());
+    // New events have a calendar to go to.
+    assert!(device.calendars().await[0].is_default);
+    assert_eq!(device.events().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_calendar_lost_for_a_moment_keeps_what_was_chosen_for_it() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run(
+            "UPDATE calendars SET color = '#112233', enabled = 0, is_default = 0
+             WHERE display_name = 'family'",
+        )
+        .await;
+    let before = device.calendars().await;
+    server.remove("family");
+    device.check(&server).await;
+    server.add("family");
+    device.check_later(&server, 20).await;
+    // Missing again later is found for the first time.
+    server.remove("family");
+    device.check_later(&server, 20).await;
+    let after = device.calendars().await;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1].id, before[1].id);
+    assert_eq!(after[1].color.as_deref(), Some("#112233"));
+    assert!(!after[1].enabled);
+    // It is hidden, and goes all the same once it stays away.
+    device.check_later(&server, 20).await;
+    assert_eq!(device.names().await, ["work"]);
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_whole_list_removes_nothing() {
+    let whole = Server::with(&["work"]).list();
+    let cut = whole.replace("</d:multistatus>", "");
+    let failed = |status: &str| {
+        whole.replace(
+            "</d:multistatus>",
+            &format!(
+                "<d:response><d:href>/home/other/</d:href>\
+                 <d:status>HTTP/1.1 {status}</d:status></d:response></d:multistatus>"
+            ),
+        )
+    };
+    let without_home = whole.replace(&collection(HOME, ""), "");
+    assert_ne!(whole, without_home);
+    let sign_in = "<html><body><form>Sign in</form></body></html>";
+    for (case, status, body) in [
+        ("an error", 500, String::new()),
+        ("not allowed", 403, String::new()),
+        ("moved", 404, String::new()),
+        ("moved for good", 410, String::new()),
+        ("a sign-in page", 200, sign_in.to_owned()),
+        ("a sign-in page as a list", 207, sign_in.to_owned()),
+        ("half a list", 207, cut),
+        ("too much to list", 207, failed("507 Insufficient Storage")),
+        (
+            "an entry that failed",
+            207,
+            failed("503 Service Unavailable"),
+        ),
+        ("no home set in it", 207, without_home),
+        ("an empty list", 207, multistatus(&collection(HOME, ""))),
+        ("nothing", 207, multistatus("")),
+        ("an unreachable list", 0, String::new()),
+    ] {
+        let server = Server::with(&["work", "family"]);
+        let mut device = Device::synced(&server).await;
+        server.remove("family");
+        server.answer_instead(HOME, status, &body);
+        for _ in 0..3 {
+            let synced = device.check_later(&server, 90).await;
+            assert_eq!(
+                synced.calendar_error.as_deref(),
+                Some("family: caldav error: calendar-query: HTTP 404"),
+                "{case}"
+            );
+        }
+        assert_eq!(device.names().await, ["work", "family"], "{case}");
+        assert_eq!(device.events().await.len(), 2, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_calendar_goes_only_when_its_own_address_says_so() {
+    for (status, error) in [
+        (403, Some("family: caldav error: calendar-query: HTTP 404")),
+        (503, Some("family: caldav error: calendar-query: HTTP 404")),
+        (401, None),
+    ] {
+        let server = Server::with(&["work", "family"]);
+        let mut device = Device::synced(&server).await;
+        server.remove("family");
+        server.answer_instead("/home/family/", status, "");
+        for _ in 0..3 {
+            later(&mut device.known, 20 * MINUTE);
+            match device.try_check(&server).await {
+                Ok(synced) => assert_eq!(synced.calendar_error.as_deref(), error),
+                Err(error) => assert!(matches!(error, CoreError::NeedsReauth) && status == 401),
+            }
+        }
+        assert_eq!(device.names().await, ["work", "family"], "{status}");
+    }
+    // Still there, though the list doesn't have it.
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    server.answer_instead(HOME, 207, &Server::with(&["work"]).list());
+    for _ in 0..3 {
+        assert_eq!(device.check_later(&server, 20).await.calendar_error, None);
+    }
+    assert_eq!(device.names().await, ["work", "family"]);
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_removes_nothing() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    server.answer_instead(HOME, 401, "");
+    assert!(matches!(
+        device.try_check(&server).await,
+        Err(CoreError::NeedsReauth)
+    ));
+    assert_eq!(device.names().await, ["work", "family"]);
+}
+
+#[tokio::test]
+async fn the_last_calendar_stays_with_its_error() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    server.remove("work");
+    for _ in 0..3 {
+        let synced = device.check_later(&server, 20).await;
+        assert!(synced.calendar_error.unwrap().contains("HTTP 404"));
+    }
+    assert_eq!(device.names().await, ["work"]);
+}
+
+#[tokio::test]
+async fn unsent_changes_outlive_their_calendar() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run(
+            "UPDATE calendar_events SET summary = 'Mine', dirty = 1
+             WHERE ical_uid = 'family@server';
+             INSERT INTO calendar_events
+                 (account_id, ical_uid, summary, starts_at, calendar_id, dirty, is_local)
+             SELECT 1, 'new', 'New', 1000, id, 1, 1 FROM calendars WHERE display_name = 'family';
+             INSERT INTO calendar_events
+                 (account_id, ical_uid, summary, starts_at, calendar_id, caldav_href, deleted)
+             SELECT 1, 'deleted', 'Deleted', 1000, id, '/home/family/d.ics', 1
+             FROM calendars WHERE display_name = 'family';
+             INSERT INTO calendar_events (account_id, ical_uid, summary, starts_at, is_local)
+             VALUES (1, 'here', 'Only here', 1000, 1);",
+        )
+        .await;
+    server.remove("family");
+    device.check(&server).await;
+    // Nothing went up to a calendar that may be back, where the deletion
+    // would have counted as done.
+    assert!(
+        server
+            .seen()
+            .iter()
+            .all(|request| request.starts_with("PROPFIND"))
+    );
+    let waiting = device
+        .db
+        .read(|conn| repo::calendar::dirty_rows(conn, 1))
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 3);
+
+    device.check_later(&server, 20).await;
+
+    let only_here = |uid: &str, title: &str| (uid.to_owned(), true, title.to_owned());
+    assert_eq!(
+        device.events().await,
+        [
+            only_here("family@server", "Mine"),
+            only_here("here", "Only here"),
+            only_here("new", "New"),
+            (
+                "work@server".to_owned(),
+                false,
+                "From the server".to_owned()
+            ),
+        ]
+    );
+    // They don't turn up in another calendar.
+    server.seen();
+    device.check(&server).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/"]);
+
+    // Back after all, it brings the server's copy, and the change stays.
+    server.add("family");
+    device.check(&server).await;
+    let mut titles: Vec<(bool, String)> = device
+        .events()
+        .await
+        .into_iter()
+        .filter(|(uid, ..)| uid.starts_with("family@server"))
+        .map(|(_, here, title)| (here, title))
+        .collect();
+    titles.sort();
+    let theirs = "From the server".to_owned();
+    let mine = "Mine (conflict copy)".to_owned();
+    assert_eq!(titles, [(false, theirs), (true, mine)]);
+}
+
+/// Nothing goes up while the server finds nothing at all, as during an
+/// update: it would take a deletion as done.
+#[tokio::test]
+async fn a_deletion_waits_while_nothing_is_found() {
+    for one_calendar in [false, true] {
+        let server = Server::with(&["work"]);
+        let mut device = Device::synced(&server).await;
+        if one_calendar {
+            device
+                .run("UPDATE calendar_connections SET principal_url = NULL")
+                .await;
+        }
+        device.run("UPDATE calendar_events SET deleted = 1").await;
+        server.remove("work");
+        server.answer_instead(HOME, 404, "");
+        for _ in 0..3 {
+            let synced = device.check_later(&server, 20).await;
+            assert!(synced.calendar_error.unwrap().contains("HTTP 404"));
+        }
+        assert!(
+            !server
+                .seen()
+                .iter()
+                .any(|request| request.starts_with("DELETE"))
+        );
+        server.answer_again();
+        server.add("work");
+        device.check(&server).await;
+        let deletion = "DELETE /home/work/a.ics".to_owned();
+        assert!(server.seen().contains(&deletion), "{one_calendar}");
+    }
+}
+
+/// The list may have a calendar that isn't found itself.
+#[tokio::test]
+async fn a_deletion_waits_while_a_listed_calendar_is_not_found() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    device.run("UPDATE calendar_events SET deleted = 1").await;
+    server.answer_instead("/home/work/", 404, "");
+    let deletion = "DELETE /home/work/a.ics".to_owned();
+    for _ in 0..2 {
+        let synced = device.check(&server).await;
+        assert!(synced.calendar_error.unwrap().contains("HTTP 404"));
+        assert!(server.seen().contains(&deletion));
+    }
+    server.answer_again();
+    assert_eq!(device.check(&server).await.calendar_error, None);
+    assert!(server.seen().contains(&deletion));
+    device.check(&server).await;
+    assert!(!server.seen().contains(&deletion));
+}
+
+#[tokio::test]
+async fn a_hidden_calendar_that_refuses_is_no_error() {
+    for status in [401, 0, 500] {
+        let server = Server::with(&["work", "family"]);
+        let mut device = Device::synced(&server).await;
+        device
+            .run("UPDATE calendars SET enabled = 0 WHERE display_name = 'family'")
+            .await;
+        server.remove("family");
+        server.answer_instead("/home/family/", status, "");
+        server.add("new");
+        let synced = device.check(&server).await;
+        assert!(
+            synced.changed && synced.calendar_error.is_none(),
+            "{status}"
+        );
+        assert_eq!(device.names().await, ["work", "family", "new"], "{status}");
+    }
+}
+
+/// As when a provider moves an account to another host: the event an
+/// invitation left isn't kept beside the one at the new address.
+#[tokio::test]
+async fn an_invitation_moves_along_with_its_calendar() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run(
+            "UPDATE calendar_events
+             SET message_id = 5, rsvp_status = 'ACCEPTED', chosen_reminders = '[10]'",
+        )
+        .await;
+    server.moves("work", "moved");
+    device.check(&server).await;
+    assert_eq!(device.events().await.len(), 2);
+    device.check_later(&server, 20).await;
+    let left: Vec<(String, i64, String, String, bool)> = device
+        .db
+        .read(|conn| {
+            Ok(conn
+                .prepare(
+                    "SELECT c.url, e.message_id, e.rsvp_status, e.chosen_reminders,
+                            EXISTS (SELECT 1 FROM pending_actions
+                                    WHERE kind = 'cal_reminders'
+                                      AND json_extract(payload, '$.eventId') = e.id)
+                     FROM calendar_events e LEFT JOIN calendars c ON c.id = e.calendar_id",
+                )?
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    let moved = "https://dav.example.com/home/moved/".to_owned();
+    let (answer, reminders) = ("ACCEPTED".to_owned(), "[10]".to_owned());
+    assert_eq!(left, [(moved, 5, answer, reminders, true)]);
+}
+
+#[tokio::test]
+async fn an_unsent_change_stays_apart_from_its_event_at_the_new_address() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendar_events SET summary = 'Mine', dirty = 1, edited_fields = 1")
+        .await;
+    server.moves("work", "moved");
+    device.check(&server).await;
+    device.check_later(&server, 20).await;
+    let events = device.events().await;
+    let (uid, here, title) = &events[0];
+    assert_eq!(
+        (uid.as_str(), *here, title.as_str()),
+        ("work@server", false, "From the server")
+    );
+    let (uid, here, title) = &events[1];
+    assert!(uid.starts_with("work@server-conflict-") && *here, "{uid}");
+    assert_eq!((title.as_str(), events.len()), ("Mine (conflict copy)", 2));
+
+    // Edited again, it goes nowhere.
+    device
+        .run("UPDATE calendar_events SET dirty = 1 WHERE calendar_id IS NULL")
+        .await;
+    server.seen();
+    device.check(&server).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/"]);
+}
+
+#[tokio::test]
+async fn changes_wait_for_a_calendar_that_is_back_soon() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendar_events SET deleted = 1 WHERE ical_uid = 'family@server'")
+        .await;
+    server.remove("family");
+    device.check(&server).await;
+    server.add("family");
+    server.seen();
+    device.check(&server).await;
+    assert_eq!(
+        server.seen(),
+        [
+            "PROPFIND /home/",
+            "DELETE /home/family/a.ics",
+            // Asked itself, as the list is older than the deletion.
+            "PROPFIND /home/family/"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_calendar_the_list_says_less_of_is_asked_itself() {
+    for property in ["ctag", "token", "rights", "owner"] {
+        let server = Server::with(&["work"]);
+        server.unlisted.lock().unwrap().push(property);
+        let mut device = Device::synced(&server).await;
+        device.check(&server).await;
+        assert_eq!(
+            server.seen(),
+            ["PROPFIND /home/", "PROPFIND /home/work/"],
+            "{property}"
+        );
+        // One the calendar doesn't have either is no reason to ask it.
+        let server = Server::with(&["work"]);
+        server.unknown.lock().unwrap().push(property);
+        let mut device = Device::synced(&server).await;
+        device.check(&server).await;
+        let seen = server.seen();
+        assert_eq!(seen[0], "PROPFIND /home/", "{property}");
+        assert!(
+            !seen.contains(&"PROPFIND /home/work/".to_owned()),
+            "{property}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_large_list_is_read_once_an_hour() {
+    let server = Server::with(&["work"]);
+    for shared in 0..200 {
+        server.add(&format!("shared-{shared}"));
+    }
+    assert!(server.list().len() > LARGE_LIST);
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendars SET enabled = (display_name = 'work')")
+        .await;
+    server.add("another");
+    device.check_later(&server, 30).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/work/"]);
+    device.check_later(&server, 31).await;
+    assert_eq!(server.seen()[0], "PROPFIND /home/");
+    assert!(device.names().await.contains(&"another".to_owned()));
+    // A calendar that isn't found has it read at once.
+    server.remove("work");
+    let synced = device.check(&server).await;
+    assert_eq!(synced.calendar_error, None);
+    assert!(server.seen().contains(&"PROPFIND /home/".to_owned()));
+}
+
+#[tokio::test]
+async fn a_metered_connection_reads_a_list_that_saves_requests() {
+    for (calendars, every_check) in [(&["work"][..], false), (&["work", "family"][..], true)] {
+        let server = Server::with(calendars);
+        let mut device = Device::synced(&server).await;
+        device.metered = true;
+        // What the list saves is known from the last one.
+        device.check_later(&server, 61).await;
+        server.seen();
+        device.check(&server).await;
+        let listed = server.seen() == ["PROPFIND /home/"];
+        assert_eq!(listed, every_check, "{calendars:?}");
+        device.check_later(&server, 61).await;
+        assert_eq!(server.seen(), ["PROPFIND /home/"], "{calendars:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_fails_leaves_the_calendars_syncing() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    server.answer_instead(HOME, 500, "");
+    let asked = ["PROPFIND /home/work/", "PROPFIND /home/family/"];
+    device.check(&server).await;
+    assert_eq!(server.seen()[1..], asked);
+    device.check(&server).await;
+    assert_eq!(server.seen(), asked);
+    server.answer_again();
+    device.check_later(&server, 61).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/"]);
+}
+
+#[tokio::test]
+async fn further_home_sets_add_their_calendars() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    let elsewhere = "https://calendars.example.net/me/";
+    server.answer_instead(
+        PRINCIPAL,
+        207,
+        &multistatus(&homes(&[HOME, "/team/", elsewhere])),
+    );
+    let team = "/team/plans/";
+    server
+        .calendars
+        .lock()
+        .unwrap()
+        .push((team.into(), "plans".into()));
+    server.answer_instead(
+        "/team/",
+        207,
+        &multistatus(&format!(
+            "{}{}",
+            collection("/team/", ""),
+            server.calendar(team, "plans", true)
+        )),
+    );
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["work", "plans"]);
+    assert_eq!(device.events().await.len(), 2);
+    // The list of the first doesn't have it, which is no reason to go.
+    device.further = false;
+    for _ in 0..3 {
+        device.check_later(&server, 20).await;
+    }
+    assert_eq!(device.names().await, ["work", "plans"]);
+    assert!(
+        !server
+            .seen()
+            .iter()
+            .any(|request| request.ends_with("/me/"))
+    );
+}
+
+#[tokio::test]
+async fn a_home_set_that_moved_changes_nothing() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    server.answer_instead(PRINCIPAL, 207, &multistatus(&homes(&["/moved/"])));
+    server.answer_instead(HOME, 404, "");
+    server.calendars.lock().unwrap().clear();
+    for _ in 0..3 {
+        device.check_later(&server, 20).await;
+    }
+    assert_eq!(device.names().await, ["work", "family"]);
+    assert!(!server.seen().contains(&"PROPFIND /moved/".to_owned()));
+}
+
+#[tokio::test]
+async fn only_calendars_for_events_are_added_and_each_once() {
+    let server = Server::with(&["my work"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendars SET display_name = 'Renamed there', color = '#112233'")
+        .await;
+    device
+        .db
+        .write(|conn| {
+            let other =
+                repo::caldav::tests::add_connection(conn, 1, CalendarConnectionKind::Generic);
+            let taken = "https://dav.example.com/home/taken/";
+            upsert_calendar(conn, &other, taken, None, None, false)
+        })
+        .await
+        .unwrap();
+    server.add("taken");
+    let tasks = "<c:calendar/></d:resourcetype><c:supported-calendar-component-set>\
+                 <c:comp name=\"VTODO\"/></c:supported-calendar-component-set><d:resourcetype>";
+    let list = server
+        .list()
+        // The same address, spelled in another way.
+        .replace("/home/my work/", "/home/my%20work")
+        .replace(
+            "</d:multistatus>",
+            &format!(
+                "{}{}</d:multistatus>",
+                collection("/home/tasks/", tasks),
+                collection("/home/feed/", "<cs:subscribed/>")
+            ),
+        );
+    server.answer_instead(HOME, 207, &list);
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["my work"]);
+    let calendar = &device.calendars().await[0];
+    assert_eq!(calendar.color.as_deref(), Some("#112233"));
+    let all = device
+        .db
+        .read(|conn| list_calendars(conn, Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 2);
+}
+
+#[tokio::test]
+async fn the_address_of_one_calendar_is_never_listed() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendar_connections SET principal_url = NULL")
+        .await;
+    server.add("family");
+    server.remove("work");
+    for _ in 0..3 {
+        let synced = device.check_later(&server, 20).await;
+        assert!(synced.calendar_error.unwrap().contains("HTTP 404"));
+    }
+    assert_eq!(device.names().await, ["work"]);
+    assert!(!server.seen().contains(&"PROPFIND /home/".to_owned()));
+}
+
+#[tokio::test]
+async fn a_connection_edited_meanwhile_keeps_its_new_calendars() {
+    let server = Server::with(&["work", "family"]);
+    let device = Device::synced(&server).await;
+    let changed = device
+        .db
+        .write(|conn| {
+            let before = repo::caldav::get_connection(conn, 1)?.unwrap();
+            let gone: Vec<i64> = connection_calendars(conn, 1)?
+                .into_iter()
+                .map(|calendar| calendar.id)
+                .collect();
+            conn.execute(
+                "UPDATE calendar_connections SET home_set_url = 'https://dav.example.com/new/'",
+                [],
+            )?;
+            repo::caldav::forget_gone_calendars(conn, &before, &gone)
+        })
+        .await
+        .unwrap();
+    assert!(!changed);
+    assert_eq!(device.names().await.len(), 2);
+}
+
+/// `server` over HTTP, and its address.
+pub(crate) async fn serve(server: Arc<Server>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let (head, body, length) = loop {
+                let mut chunk = [0; 4096];
+                let read = stream.read(&mut chunk).await.unwrap();
+                request.extend_from_slice(&chunk[..read]);
+                let Some(end) = request.windows(4).position(|end| end == b"\r\n\r\n") else {
+                    assert!(read > 0, "the request ended early");
+                    continue;
+                };
+                let head = String::from_utf8(request[..end].to_vec()).unwrap();
+                let length = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map_or(0, |(_, length)| length.trim().parse().unwrap());
+                break (head, end + 4, end + 4 + length);
+            };
+            while request.len() < length {
+                let mut chunk = [0; 4096];
+                let read = stream.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the body ended early");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let mut words = head.split(' ');
+            let (method, path) = (words.next().unwrap(), words.next().unwrap());
+            let sent = String::from_utf8_lossy(&request[body..]);
+            let (status, body) = server.answer(method, path, &sent);
+            let answer = format!(
+                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    base
+}

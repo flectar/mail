@@ -1771,13 +1771,15 @@ impl Core {
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
         let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone())
             .with_accounts(db.clone());
+        let metered: Arc<net::metered::Metered> = Arc::default();
         let cal_tasks = caldav::task::CalTasks::new(
             calendar_db.clone(),
             db.clone(),
             bus.clone(),
             tokens.clone(),
             credentials.clone(),
-        );
+        )
+        .with_metered(metered.clone());
         let core = Core {
             db,
             calendar_db,
@@ -1803,7 +1805,7 @@ impl Core {
             worker_swap_lock: Arc::new(tokio::sync::Mutex::new(())),
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
-            metered: Arc::default(),
+            metered,
             body_failures: Arc::default(),
             device_sync: Arc::new(device_sync::Service::new()),
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),

@@ -7,6 +7,7 @@ use super::origins::may_hold_home_set;
 use super::xml;
 use super::{Transport, err};
 use crate::error::Result;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredCalendar {
@@ -302,32 +303,24 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     }
     let principal = principal.ok_or_else(|| err("no current-user-principal found"))?;
 
-    // Principal -> calendar home set.
-    let ms = propfind(t, &principal, "0", xml::propfind_home_set()).await?;
-    let home = ms
-        .items
-        .iter()
-        .find_map(|i| i.calendar_home_set.clone())
+    // Principal -> calendar home sets -> collections.
+    let homes = home_sets(t, &principal).await?;
+    let home = homes
+        .first()
+        .cloned()
         .ok_or_else(|| err("no calendar-home-set on principal"))?;
-    let home = resolve_home_set(&principal, &home)?;
     t.follow_home_set(&home)?;
-
-    // Home set -> collections.
-    let ms = propfind(t, &home, "1", xml::propfind_collections()).await?;
-    let calendars: Vec<DiscoveredCalendar> = ms
-        .items
-        .iter()
-        .filter(|i| i.is_vevent_calendar() && !i.href.is_empty())
-        .map(|i| {
-            let url = resolve(&home, &i.href)?;
-            Ok(DiscoveredCalendar {
-                rights: Rights::of(i, &url, Some(principal.as_str())),
-                url,
-                display_name: i.displayname.clone(),
-                color: i.color.clone(),
-            })
-        })
-        .collect::<Result<_>>()?;
+    let mut found = HashSet::new();
+    let mut calendars = Vec::new();
+    for home in &homes {
+        let listing = list_home_set(t, home, &principal).await?;
+        calendars.extend(
+            listing
+                .calendars
+                .into_iter()
+                .filter(|calendar| found.insert(super::collection_identity(&calendar.url))),
+        );
+    }
 
     if calendars.is_empty() {
         return Err(err("no calendars found on the server"));
@@ -337,6 +330,120 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         home_set_url: home,
         calendars,
     })
+}
+
+/// The home sets the principal at `principal` names (RFC 4791 §6.2.1), the
+/// first one first. Others count only on the principal's host or the first
+/// one's, as the password goes to no more than those two.
+pub async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>> {
+    let resp = t
+        .request(
+            "PROPFIND",
+            principal,
+            Some("0"),
+            &[],
+            Some(xml::propfind_home_set()),
+        )
+        .await?;
+    if resp.status != 207 {
+        return Err(err(format!("PROPFIND principal: HTTP {}", resp.status)));
+    }
+    let ms = xml::parse_multistatus(&resp.body)?;
+    let mut homes: Vec<String> = Vec::new();
+    for href in ms.items.iter().flat_map(|item| &item.calendar_home_sets) {
+        let Some(first) = homes.first() else {
+            homes.push(resolve_home_set(principal, href)?);
+            continue;
+        };
+        let (principal, home) = join(principal, href)?;
+        if home.origin() == principal.origin()
+            || url::Url::parse(first).is_ok_and(|first| first.origin() == home.origin())
+        {
+            homes.push(home.to_string());
+        }
+    }
+    Ok(homes)
+}
+
+/// What a home set's server lists in it.
+#[derive(Debug, Clone, Default)]
+pub struct Listing {
+    /// The calendars that hold events.
+    pub calendars: Vec<DiscoveredCalendar>,
+    /// Everything listed, by [`super::collection_identity`].
+    items: HashMap<String, xml::DavItem>,
+    /// Nothing says that something is left out: the answer came to its end,
+    /// has the home set itself as RFC 4918 §10.2 asks for, no entry failed,
+    /// and there is a calendar. A server that lost its data lists none.
+    pub whole: bool,
+    /// How many bytes the answer took.
+    pub size: usize,
+}
+
+impl Listing {
+    /// Whether the list has the collection at `url`, as whatever it is.
+    pub fn names(&self, url: &str) -> bool {
+        self.items.contains_key(&super::collection_identity(url))
+    }
+
+    /// What the server says of the collection at `url`.
+    pub fn item(&self, url: &str) -> Option<&xml::DavItem> {
+        self.items
+            .get(&super::collection_identity(url))
+            .filter(|item| (200..300).contains(&item.status))
+    }
+}
+
+/// List what the home set at `home` of the principal at `principal` has. A
+/// calendar on another host fails the list, as the password must not go
+/// there.
+pub async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Result<Listing> {
+    let resp = t
+        .request(
+            "PROPFIND",
+            home,
+            Some("1"),
+            &[],
+            Some(xml::propfind_collections()),
+        )
+        .await?;
+    if resp.status != 207 {
+        return Err(err(format!("PROPFIND home set: HTTP {}", resp.status)));
+    }
+    let ms = xml::parse_multistatus(&resp.body)?;
+    let mut listing = Listing {
+        whole: ms.complete,
+        size: resp.body.len(),
+        ..Listing::default()
+    };
+    let mut has_home = false;
+    for item in ms.items {
+        if item.href.is_empty() {
+            listing.whole = false;
+            continue;
+        }
+        listing.whole &= (200..300).contains(&item.status);
+        has_home |= same_resource(home, &item.href, home);
+        let url = match resolve(home, &item.href) {
+            Ok(url) => url,
+            Err(error) if item.is_vevent_calendar() => return Err(error),
+            Err(_) => {
+                listing.whole = false;
+                continue;
+            }
+        };
+        if item.is_vevent_calendar() {
+            listing.calendars.push(DiscoveredCalendar {
+                rights: Rights::of(&item, &url, Some(principal)),
+                url: url.clone(),
+                display_name: item.displayname.clone(),
+                color: item.color.clone(),
+            });
+        }
+        listing.items.insert(super::collection_identity(&url), item);
+    }
+    listing.whole &= has_home && !listing.calendars.is_empty();
+    Ok(listing)
 }
 
 /// Validate and describe a calendar collection whose URL is already known.
@@ -592,6 +699,58 @@ mod tests {
             let d = discover(&t, "https://dav.example.com/").await.unwrap();
             assert_eq!(d.calendars[0].rights, rights);
         }
+    }
+
+    #[tokio::test]
+    async fn every_home_set_within_reach_is_listed() {
+        let homes = HOME.replace(
+            "<d:href>/cal/me/</d:href>",
+            "<d:href>/cal/me/</d:href><d:href>/cal/team/</d:href>\
+             <d:href>https://calendars.example.net/me/</d:href>",
+        );
+        assert_ne!(homes, HOME);
+        let t = MockTransport::new(vec![
+            ms(NOT_A_CALENDAR),
+            ms(PRINCIPAL),
+            ms(&homes),
+            ms(COLLECTIONS),
+            ms(&COLLECTIONS
+                .replace("/cal/me/work/", "/cal/team/plans/")
+                .replace("Work", "Plans")),
+        ]);
+        let d = discover(&t, "https://dav.example.com/").await.unwrap();
+        assert_eq!(d.home_set_url, "https://dav.example.com/cal/me/");
+        let names: Vec<_> = d
+            .calendars
+            .iter()
+            .filter_map(|calendar| calendar.display_name.as_deref())
+            .collect();
+        assert_eq!(names, ["Work", "Plans"]);
+        assert_eq!(t.seen.lock().unwrap().len(), 5);
+    }
+
+    /// Only a calendar on another host fails the list.
+    #[tokio::test]
+    async fn an_odd_entry_that_is_no_calendar_leaves_the_calendars() {
+        let inbox = "<d:response><d:href>https://other.example.net/inbox/</d:href>\
+                     <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
+                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>\
+                     </d:multistatus>";
+        let list = COLLECTIONS.replace("</d:multistatus>", inbox);
+        let listed = |list: String| async move {
+            let t = MockTransport::new(vec![ms(&list)]);
+            let (home, principal) = (
+                "https://dav.example.com/cal/me/",
+                "https://dav.example.com/me/",
+            );
+            list_home_set(&t, home, principal).await
+        };
+        let listing = listed(list.clone()).await.unwrap();
+        assert_eq!(listing.calendars.len(), 1);
+        assert!(!listing.whole);
+        let calendar = "<d:collection/><c:calendar/></d:resourcetype></d:prop>";
+        let list = list.replace("<d:collection/></d:resourcetype></d:prop>", calendar);
+        assert!(listed(list).await.is_err());
     }
 
     #[tokio::test]

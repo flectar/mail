@@ -420,6 +420,150 @@ pub fn set_calendar_rights(
     Ok(changed > 0)
 }
 
+/// Take up what `connection`'s server lists now: the calendars it didn't
+/// have, and the names the others have there. What the user chose for those
+/// stays, and so do calendars the list doesn't have. One that another
+/// connection of the account syncs stays with that one. Nothing is stored
+/// for a connection that was changed or removed meanwhile. Whether that
+/// changed anything.
+pub fn take_up_listed(
+    conn: &Connection,
+    connection: &ConnectionConfig,
+    listed: &[crate::caldav::discovery::DiscoveredCalendar],
+) -> Result<bool> {
+    if !is_current(conn, connection)? {
+        return Ok(false);
+    }
+    // Servers may spell one address in several ways.
+    let mut known: HashMap<String, Calendar> = list_calendars(conn, Some(connection.account_id))?
+        .into_iter()
+        .map(|calendar| (crate::caldav::collection_identity(&calendar.url), calendar))
+        .collect();
+    let mut changed = false;
+    for found in listed {
+        let identity = crate::caldav::collection_identity(&found.url);
+        if let Some(calendar) = known.get(&identity) {
+            if calendar.connection_id == connection.id
+                && found.display_name.is_some()
+                && found.display_name != calendar.display_name
+            {
+                conn.execute(
+                    "UPDATE calendars SET display_name = ?2 WHERE id = ?1",
+                    params![calendar.id, found.display_name],
+                )?;
+                changed = true;
+            }
+            continue;
+        }
+        let id = upsert_calendar(
+            conn,
+            connection,
+            &found.url,
+            found.display_name.as_deref(),
+            found.color.as_deref(),
+            found.rights.writable == Some(false),
+        )?;
+        set_calendar_rights(conn, id, found.rights)?;
+        if let Some(calendar) = get_calendar(conn, id)? {
+            known.insert(identity, calendar);
+        }
+        changed = true;
+    }
+    if changed {
+        ensure_default_calendar(conn, connection.account_id, None)?;
+    }
+    Ok(changed)
+}
+
+/// Whether `connection` still reads the same home set of the same server.
+fn is_current(conn: &Connection, connection: &ConnectionConfig) -> Result<bool> {
+    Ok(get_connection(conn, connection.id)?.is_some_and(|now| {
+        now.base_url == connection.base_url && now.home_set_url == connection.home_set_url
+    }))
+}
+
+/// The events of the calendars `calendars`.
+pub fn events_in(conn: &Connection, calendars: &[i64]) -> Result<HashSet<i64>> {
+    let mut statement = conn.prepare("SELECT id FROM calendar_events WHERE calendar_id = ?1")?;
+    let mut events = HashSet::new();
+    for id in calendars {
+        for event in statement.query_map(params![id], |row| row.get(0))? {
+            events.insert(event?);
+        }
+    }
+    Ok(events)
+}
+
+/// Forget the calendars `gone` of `connection`, which its server no longer
+/// has (see [`forget_calendar`]). The account's default moves on when it was
+/// one of them. An event of another calendar takes the place of a copy that
+/// an invitation in the mail would keep here, as after all the calendars
+/// moved to new addresses. Returns whether any went.
+pub fn forget_gone_calendars(
+    conn: &Connection,
+    connection: &ConnectionConfig,
+    gone: &[i64],
+) -> Result<bool> {
+    if !is_current(conn, connection)? {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for &id in gone {
+        if get_calendar(conn, id)?.is_some_and(|calendar| calendar.connection_id == connection.id) {
+            let from_mail = conn
+                .prepare(
+                    "SELECT id FROM calendar_events
+                     WHERE calendar_id = ?1 AND message_id IS NOT NULL",
+                )?
+                .query_map(params![id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            forget_calendar(conn, id)?;
+            for event in from_mail {
+                leave_to_other_copy(conn, connection, event)?;
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        ensure_default_calendar(conn, connection.account_id, None)?;
+    }
+    Ok(changed)
+}
+
+/// Let the event `id`, which an invitation in the mail keeps here without a
+/// calendar, go when a shown calendar of its account has it too: the event
+/// there, one of `connection` first, is the message's from now on, with the
+/// answer and the reminders chosen here.
+fn leave_to_other_copy(conn: &Connection, connection: &ConnectionConfig, id: i64) -> Result<()> {
+    let copy: Option<(i64, i64, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT copy.id, kept.message_id, kept.rsvp_status, kept.chosen_reminders
+             FROM calendar_events kept
+             JOIN calendar_events copy ON copy.account_id = kept.account_id
+               AND copy.ical_uid = kept.ical_uid AND copy.deleted = 0
+             JOIN calendars c ON c.id = copy.calendar_id AND c.enabled = 1
+             WHERE kept.id = ?1 AND kept.message_id IS NOT NULL
+             ORDER BY c.connection_id = ?2 DESC, copy.id LIMIT 1",
+            params![id, connection.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    if let Some((copy, message_id, answer, reminders)) = copy {
+        conn.execute("DELETE FROM calendar_events WHERE id = ?1", params![id])?;
+        conn.execute(
+            "UPDATE calendar_events
+             SET message_id = ?2, rsvp_status = COALESCE(rsvp_status, ?3),
+                 chosen_reminders = COALESCE(chosen_reminders, ?4)
+             WHERE id = ?1",
+            params![copy, message_id, answer, reminders],
+        )?;
+        if reminders.is_some() {
+            super::event_reminders::send_choice(conn, connection.account_id, copy)?;
+        }
+    }
+    Ok(())
+}
+
 /// Forget the connection's collections that are no longer advertised.
 pub fn retain_calendars(
     conn: &Connection,

@@ -114,6 +114,14 @@ enum Put {
     Answered(Box<SyncRow>),
 }
 
+/// Whether the server, which doesn't find an event of `calendar`, doesn't
+/// find the calendar either, as during an update. Nothing is known of the
+/// event then, so its change waits.
+async fn is_away(t: &dyn Transport, calendar: &Calendar) -> Result<bool> {
+    let (status, _) = super::listing::ask(t, &calendar.url).await?;
+    Ok(matches!(status, 404 | 410))
+}
+
 /// PUT the edit of `row` (see [`push_row`]).
 async fn put_row(
     db: &Db,
@@ -183,6 +191,7 @@ async fn put_row(
         if answers_alone(push, row)
             && (400..500).contains(&resp.status)
             && !matches!(resp.status, 408 | 425 | 429)
+            && !(matches!(resp.status, 404 | 410) && is_away(t, calendar).await?)
         {
             let refused = Refused::Status(resp.status);
             return answers_refused(db, account_id, push, row, &href_path, refused).await;
@@ -480,6 +489,7 @@ pub(crate) async fn put_occurrence(
         .await?;
     match resp.status {
         200..=299 => {}
+        404 | 410 if is_away(t, calendar).await? => return Err(CoreError::Offline),
         404 | 410 => return Ok(false),
         _ => return Err(super::err(format!("PUT {url}: HTTP {}", resp.status))),
     }
@@ -602,6 +612,7 @@ pub(crate) async fn put_acknowledgement(
         .await?;
     match resp.status {
         200..=299 => {}
+        404 | 410 if is_away(t, calendar).await? => return Err(CoreError::Offline),
         404 | 410 => return Ok(false),
         // Changed meanwhile, or asked to wait.
         408 | 412 | 423 | 425 | 429 => {
@@ -705,7 +716,8 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     }
     let resp = t.request("DELETE", &abs_url, None, &headers, None).await?;
     match resp.status {
-        s if (200..300).contains(&s) || s == 404 => {
+        s @ (404 | 410) if is_away(t, calendar).await? => Err(super::err(format!("HTTP {s}"))),
+        200..=299 | 404 | 410 => {
             db.write(move |conn| repo::calendar::hard_delete(conn, event_id))
                 .await?;
             Ok(())
@@ -2299,10 +2311,18 @@ mod tests {
             put_answer(503),
             put_answer(503),
         ]);
-        let synced =
-            crate::caldav::sync::sync_connection(&db, &bus, &t, 1, 1, "me@example.com", pushes)
-                .await
-                .unwrap();
+        let synced = crate::caldav::sync::sync_connection(
+            &db,
+            &bus,
+            &t,
+            1,
+            1,
+            "me@example.com",
+            pushes,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(methods(&t), ["DELETE", "PUT", "PROPFIND", "REPORT"]);
         assert!(synced.changed);
         assert_eq!(
@@ -2968,13 +2988,22 @@ mod tests {
 
         // Changed on the server meanwhile: tried again once the pull brings
         // that version. Gone from it: nothing to change.
-        for (status, changed) in [(412, None), (404, Some(false))] {
-            let t = MockTransport::new(vec![DavResponse {
-                status,
-                ..Default::default()
-            }]);
+        // While its calendar isn't found either, it waits.
+        for (answers, changed) in [
+            (vec![412], None),
+            (vec![404, 403], Some(false)),
+            (vec![404, 404], None),
+            (vec![410, 410], None),
+        ] {
+            let t = MockTransport::new(answers.iter().copied().map(put_answer).collect());
             let outcome = put_occurrence(&db, &t, &kept, &calendar, &moved).await;
-            assert_eq!(outcome.ok(), changed, "{status}");
+            let waits = matches!(outcome, Err(CoreError::Offline));
+            assert_eq!(
+                waits,
+                answers.len() == 2 && changed.is_none(),
+                "{answers:?}"
+            );
+            assert_eq!(outcome.ok(), changed, "{answers:?}");
         }
         assert_eq!(
             db.read(move |c| repo::calendar::sync_row_for(c, id))
@@ -3498,10 +3527,14 @@ mod tests {
         }
         // Gone, or turned down: it stays on this device.
         for status in [403, 404, 410] {
-            let t = MockTransport::new(vec![put_answer(status)]);
+            let t = MockTransport::new(vec![put_answer(status), put_answer(403)]);
             let told = put_acknowledgement(&db, &t, &row, &calendar, &dismissal).await;
             assert!(!told.unwrap(), "{status}");
         }
+        // While its calendar isn't found either, it waits.
+        let t = MockTransport::new(vec![put_answer(404), put_answer(404)]);
+        let told = put_acknowledgement(&db, &t, &row, &calendar, &dismissal).await;
+        assert!(matches!(told, Err(CoreError::Offline)));
         assert_eq!(row_of(&db, id).await.ical_raw, row.ical_raw);
         // Never over a version it doesn't know.
         let mut unknown = row.clone();
