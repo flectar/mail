@@ -9986,7 +9986,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let app = app.as_weak();
         closing::stay_open_while(move || {
             app.upgrade().is_some_and(|app| {
-                window_controller::ask_about_unsaved_changes(&app, window_controller::quit)
+                window_controller::ask_about_unsaved_changes(&app, window_controller::Ending::App)
             })
         });
     }

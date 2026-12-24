@@ -1129,7 +1129,10 @@ mod tests {
         app.set_contacts(Rc::clone(&state.borrow().rows).into());
         install_name_form(&app, &state);
         install_editor(&app, &state);
-        crate::window_controller::end_once_changes_are_discarded(&app);
+        crate::window_controller::follow_answers(
+            &app.global::<crate::UnsavedChanges>(),
+            app.as_weak(),
+        );
         let (weak, directory) = (app.as_weak(), Rc::clone(&state));
         app.on_select_contact(move |id| {
             directory.borrow_mut().close_form();
@@ -1246,6 +1249,32 @@ mod tests {
         discard_changes(&app, &state);
         assert_eq!(app.get_contact_name(), "Bob");
         assert!(!has_unsaved_edits(&app, &state.borrow()));
+    }
+
+    #[test]
+    fn another_contact_opens_once_changes_may_go() {
+        let (app, state, _stored, draw) = shown_contacts();
+        app.set_contact_notes("Met in Turin".into());
+        click(&app, "Open Ann");
+        draw();
+        assert!(shown(&app, "Keep editing").is_none(), "it is open already");
+        click(&app, "Open Bob");
+        draw();
+        click(&app, "Keep editing");
+        draw();
+        assert_eq!(app.get_contact_notes(), "Met in Turin");
+        click(&app, "Open Bob");
+        draw();
+        click(&app, "Discard changes");
+        draw();
+        assert_eq!(
+            (app.get_contact_id(), app.get_contact_notes()),
+            (2, "".into())
+        );
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+        click(&app, "Open Ann");
+        draw();
+        assert_eq!(app.get_contact_id(), 1);
     }
 
     #[test]
@@ -1421,28 +1450,48 @@ mod tests {
     }
 
     #[test]
-    fn another_contact_opens_once_changes_may_go() {
-        let (app, state, _stored, draw) = shown_contacts();
+    fn the_app_asks_about_each_form_before_it_ends() {
+        use crate::{ProfileEditor, window_controller::ask_to_quit};
+        let (app, _state, _stored, draw) = shown_contacts();
         app.set_contact_notes("Met in Turin".into());
-        click(&app, "Open Ann");
-        draw();
-        assert!(shown(&app, "Keep editing").is_none(), "it is open already");
-        click(&app, "Open Bob");
-        draw();
-        click(&app, "Keep editing");
-        draw();
-        assert_eq!(app.get_contact_notes(), "Met in Turin");
-        click(&app, "Open Bob");
+        let profile = app.global::<ProfileEditor>();
+        profile.invoke_start(
+            "".into(),
+            "".into(),
+            slint::Color::from_rgb_u8(1, 2, 3),
+            false,
+        );
+        assert!(!profile.invoke_unsaved());
+        profile.set_name("Work".into());
+
+        ask_to_quit(&app);
         draw();
         click(&app, "Discard changes");
         draw();
-        assert_eq!(
-            (app.get_contact_id(), app.get_contact_notes()),
-            (2, "".into())
-        );
-        assert!(!has_unsaved_edits(&app, &state.borrow()));
-        click(&app, "Open Ann");
+        assert!(app.window().is_visible());
+        assert_eq!(app.get_active_view(), "settings");
+        click(&app, "Keep editing");
         draw();
-        assert_eq!(app.get_contact_id(), 1);
+        assert!(app.window().is_visible() && profile.get_open());
+
+        // Its own question ends nothing.
+        profile.invoke_leave();
+        draw();
+        click(&app, "Discard changes");
+        draw();
+        assert!(app.window().is_visible() && !profile.get_open());
+
+        profile.invoke_start(
+            "".into(),
+            "".into(),
+            slint::Color::from_rgb_u8(1, 2, 3),
+            false,
+        );
+        profile.set_name("Work".into());
+        ask_to_quit(&app);
+        draw();
+        click(&app, "Discard changes");
+        draw();
+        assert!(!app.window().is_visible());
     }
 }

@@ -7534,16 +7534,7 @@ msgid "Attach files…"
 msgstr ""
 
 #: ui/components/email-composer.slint
-msgid "Discard changes to this signature?"
-msgstr ""
-
-#: ui/components/email-composer.slint
 msgid "Discard this draft?"
-msgstr ""
-
-#: ui/components/email-composer.slint
-#: ui/dialogs/discard-question.slint
-msgid "What you changed since it was last saved won't be kept."
 msgstr ""
 
 #: ui/components/email-composer.slint
@@ -10530,7 +10521,27 @@ msgid "Discard changes to this contact?"
 msgstr ""
 
 #: ui/dialogs/discard-question.slint
+msgid "Discard changes to this template?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this profile?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this rule?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this signature?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
 msgid "The event has not been saved."
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "What you changed since it was last saved won't be kept."
 msgstr ""
 
 #: ui/dialogs/discard-question.slint

@@ -724,6 +724,20 @@ pub(super) fn save_open_messages() {
     });
 }
 
+/// Before the app ends: ask about the first template or signature with
+/// unsaved changes in the main window's composer, and with `windows` in the
+/// composers' own windows too. Messages have Drafts and aren't asked about.
+pub(super) fn ask_about_unsaved_form(app: &AppWindow, windows: bool) -> Option<UnsavedForm> {
+    with_composers(|composers| {
+        let sessions = composers.sessions.borrow().clone();
+        sessions
+            .into_iter()
+            .filter(|session| !session.disposed.get() && (windows || session.is_in_app()))
+            .find_map(|session| session.ask_about_unsaved_form(app))
+    })
+    .flatten()
+}
+
 /// The message colors changed, with the theme or the reader's choice: an
 /// original already drawn below a composer takes them on too, as do layout
 /// blocks in the text.
@@ -828,6 +842,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
+    crate::window_controller::follow_answers(&window.global::<UnsavedChanges>(), app.as_weak());
     let weak = window.as_weak();
     window.window().on_close_requested(move || {
         if let Some(window) = weak.upgrade() {
@@ -1889,6 +1904,37 @@ impl Composers {
 impl ComposeSession {
     pub(super) fn host(&self) -> Option<HostRef> {
         self.host.borrow().get()
+    }
+
+    fn ask_about_unsaved_form(&self, app: &AppWindow) -> Option<UnsavedForm> {
+        let host = self.host()?;
+        let ui = host.ui();
+        let template = host.global::<TemplateForm>();
+        let writes_template = ui.get_open() && template.get_editing();
+        let writes_signature = self.signature_target.borrow().is_some();
+        if !writes_template && !writes_signature {
+            return None;
+        }
+        crate::input_method::finish_word(host.window());
+        let form = if writes_template && template.invoke_unsaved() {
+            UnsavedForm::Template
+        } else if writes_signature
+            && (ui.get_signature_edited() || ui.get_subject() != ui.get_signature_saved_name())
+        {
+            UnsavedForm::Signature
+        } else {
+            return None;
+        };
+        if self.is_in_app() {
+            crate::window_controller::activate(app, None);
+        }
+        self.bring_forward();
+        if form == UnsavedForm::Template {
+            template.invoke_ask(TemplateExit::Editor);
+        } else {
+            ui.set_discard_asks(ui.get_discard_asks().wrapping_add(1));
+        }
+        Some(form)
     }
 
     fn is_in_app(&self) -> bool {
@@ -7646,5 +7692,158 @@ mod tests {
 
         ui.set_to("friend@example.test".into());
         assert!(session.should_save_on_quit(&ui, &ui.get_body()));
+    }
+
+    fn labelled(window: &slint::Window, label: &str) -> Option<i_slint_core::item_tree::ItemRc> {
+        use i_slint_core::{
+            accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
+        };
+        use std::ops::ControlFlow;
+        let inner = WindowInner::from_pub(window);
+        let popups = inner.active_popups();
+        popups
+            .iter()
+            .map(|popup| popup.component.clone())
+            .chain([inner.component()])
+            .find_map(|tree| {
+                ItemRc::new_root(tree).visit_descendants(|item| {
+                    let text = item.accessible_string_property(AccessibleStringProperty::Label);
+                    if item.is_visible() && text.as_deref() == Some(label) {
+                        ControlFlow::Break(item.clone())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
+            })
+    }
+
+    fn settle(window: &slint::Window) {
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+            window.take_snapshot().unwrap();
+        }
+    }
+
+    /// Presses what has this label, as a screen reader does.
+    fn press(window: &slint::Window, label: &str) {
+        labelled(window, label)
+            .unwrap_or_else(|| panic!("nothing says {label}"))
+            .accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);
+        settle(window);
+    }
+
+    /// The main window on screen, as the app shows it.
+    fn on_screen(app: &AppWindow) {
+        crate::window_controller::follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
+        app.global::<crate::MotionSettings>().set_enabled(false);
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![crate::AccountRow {
+            id: 1,
+            email: "me@example.test".into(),
+            ..Default::default()
+        }])));
+        app.show().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1280, 900));
+        settle(app.window());
+    }
+
+    /// Asks to end the app with a form open that has changes: kept, both
+    /// stay, and once they may go the app ends.
+    fn ends_once_changes_may_go(
+        app: &AppWindow,
+        window: &slint::Window,
+        question: &str,
+        is_open: impl Fn() -> bool,
+    ) {
+        for answer in ["Keep editing", "Discard changes"] {
+            assert!(app.window().is_visible() && is_open());
+            crate::window_controller::ask_to_quit(app);
+            settle(window);
+            assert!(app.window().is_visible());
+            assert!(labelled(window, question).is_some(), "{question}");
+            press(window, answer);
+        }
+        settle(app.window());
+        assert!(!is_open());
+        assert!(!app.window().is_visible());
+    }
+
+    #[test]
+    fn the_app_asks_about_a_template_before_it_ends() {
+        let Setup {
+            app,
+            _runtime,
+            _dir,
+            ..
+        } = setup();
+        on_screen(&app);
+        app.invoke_open_compose("friend@example.com".into());
+        settle(app.window());
+        // The toolbar has a button for them where there is room.
+        if labelled(app.window(), "Email templates").is_some() {
+            press(app.window(), "Email templates");
+        } else {
+            press(app.window(), "Insert");
+            press(app.window(), "Email template…");
+        }
+        press(app.window(), "New template");
+        let template = app.global::<TemplateForm>();
+        assert!(template.get_editing() && !template.invoke_unsaved());
+        template.set_name("Thanks".into());
+        ends_once_changes_may_go(
+            &app,
+            app.window(),
+            "Discard changes to this template?",
+            || template.get_editing(),
+        );
+    }
+
+    #[test]
+    fn the_app_asks_about_a_signature_before_it_ends() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_screen(&app);
+        edit_signature(&app, 1, None);
+        let session = composers.sessions.borrow()[0].clone();
+        let host = session.host().unwrap();
+        host.window().set_size(slint::PhysicalSize::new(900, 700));
+        settle(host.window());
+        host.ui().set_subject("Work".into());
+        ends_once_changes_may_go(
+            &app,
+            host.window(),
+            "Discard changes to this signature?",
+            || !session.disposed.get(),
+        );
+    }
+
+    #[test]
+    fn the_app_asks_about_a_rule_before_it_ends() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_screen(&app);
+        crate::mail_rules::install(
+            &app,
+            &composers.state,
+            &composers.runtime,
+            crate::ExternalUrlOpener::default(),
+        );
+        app.invoke_open_settings();
+        crate::mail_rules::show_new_rule(&app);
+        let rules = app.global::<MailRules>();
+        assert!(!rules.invoke_unsaved());
+        rules.set_name("Newsletters".into());
+        ends_once_changes_may_go(&app, app.window(), "Discard changes to this rule?", || {
+            rules.get_editing()
+        });
     }
 }

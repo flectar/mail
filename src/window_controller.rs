@@ -44,7 +44,7 @@ struct Lifecycle {
     quit_after_composers: Cell<bool>,
     /// The form whose unsaved changes are asked about before the app ends,
     /// and what ends it once they are discarded.
-    ends_after: Cell<Option<(UnsavedForm, fn(&AppWindow))>>,
+    ends_after: Cell<Option<(UnsavedForm, Ending)>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -135,7 +135,7 @@ pub(super) fn create_and_register_window_lifecycle(
             ask_to_quit(&app);
         }
     });
-    end_once_changes_are_discarded(app);
+    follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
 
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
@@ -170,7 +170,7 @@ pub(super) fn create_and_register_window_lifecycle(
             #[cfg(feature = "flatpak")]
             describe_background(&app, &runtime);
             slint::CloseRequestResponse::HideWindow
-        } else if ask_about_unsaved_changes(&app, close) {
+        } else if ask_about_unsaved_changes(&app, Ending::MainWindow) {
             slint::CloseRequestResponse::KeepWindowShown
         } else if other_windows() > 0 {
             quit_after_last_window();
@@ -195,15 +195,29 @@ pub(super) fn quit(app: &AppWindow) {
 /// End the app from Settings, the tray menu, the keyboard or the desktop, once
 /// the unsaved changes in its forms may go.
 pub(super) fn ask_to_quit(app: &AppWindow) {
-    if !ask_about_unsaved_changes(app, quit) {
+    if !ask_about_unsaved_changes(app, Ending::App) {
         quit(app);
     }
 }
 
-/// What the window's close button does.
-fn close(app: &AppWindow) {
-    app.window()
-        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+/// What the app asks about unsaved changes before.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Ending {
+    /// The main window's close button, which leaves the composers and
+    /// conversations in windows of their own open.
+    MainWindow,
+    App,
+}
+
+impl Ending {
+    fn go_on(self, app: &AppWindow) {
+        match self {
+            Self::MainWindow => app
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested),
+            Self::App => quit(app),
+        }
+    }
 }
 
 /// Before the app ends: show a form with unsaved changes, and ask whether to
@@ -211,15 +225,15 @@ fn close(app: &AppWindow) {
 /// the last one `end` goes on, as an app does that asks about its documents.
 /// Returns whether there is such a form. Messages being written go to Drafts
 /// instead.
-pub(super) fn ask_about_unsaved_changes(app: &AppWindow, end: fn(&AppWindow)) -> bool {
-    let asked = ask_about_first_form(app);
+pub(super) fn ask_about_unsaved_changes(app: &AppWindow, end: Ending) -> bool {
+    let asked = ask_about_first_form(app, end);
     if let Some(form) = asked {
         LIFECYCLE.with(|lifecycle| lifecycle.ends_after.set(Some((form, end))));
     }
     asked.is_some()
 }
 
-fn ask_about_first_form(app: &AppWindow) -> Option<UnsavedForm> {
+fn ask_about_first_form(app: &AppWindow, end: Ending) -> Option<UnsavedForm> {
     if crate::calendar_form::unsaved(app) {
         activate(app, None);
         app.set_active_view("calendar".into());
@@ -235,37 +249,42 @@ fn ask_about_first_form(app: &AppWindow) -> Option<UnsavedForm> {
         contact.invoke_ask();
         return Some(UnsavedForm::Contact);
     }
-    None
+    let profile = app.global::<ProfileEditor>();
+    let rules = app.global::<MailRules>();
+    let form = if profile.invoke_unsaved() {
+        UnsavedForm::Profile
+    } else if rules.invoke_unsaved() {
+        UnsavedForm::Rule
+    } else {
+        return composer::ask_about_unsaved_form(app, end == Ending::App);
+    };
+    activate(app, None);
+    app.invoke_open_settings();
+    app.global::<UnsavedChanges>().invoke_ask(form);
+    Some(form)
 }
 
-/// Follow the answers to those questions. Changes that are kept keep the app
-/// open too.
-pub(super) fn end_once_changes_are_discarded(app: &AppWindow) {
-    let weak = app.as_weak();
-    app.global::<UnsavedChanges>()
-        .on_answered(move |form, discarded| {
-            let end = LIFECYCLE.with(|lifecycle| {
-                let waiting = lifecycle.ends_after.get();
-                let answered = waiting.filter(|(asked, _)| *asked == form);
-                if answered.is_some() {
-                    lifecycle.ends_after.set(None);
+/// Follow the answers to those questions, in the main window and in each
+/// composer's own. Changes that are kept keep the app open too.
+pub(super) fn follow_answers(changes: &UnsavedChanges<'_>, app: slint::Weak<AppWindow>) {
+    changes.on_answered(move |form, discarded| {
+        let waiting = LIFECYCLE.with(|lifecycle| lifecycle.ends_after.get());
+        let Some((_, end)) = waiting.filter(|(asked, _)| *asked == form) else {
+            return;
+        };
+        LIFECYCLE.with(|lifecycle| lifecycle.ends_after.set(None));
+        if discarded {
+            let app = app.clone();
+            // Once the question itself is done with its answer.
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(app) = app.upgrade()
+                    && !ask_about_unsaved_changes(&app, end)
+                {
+                    end.go_on(&app);
                 }
-                answered.map(|(_, end)| end)
             });
-            if let Some(end) = end
-                && discarded
-            {
-                let weak = weak.clone();
-                // Once the question itself is done with its answer.
-                slint::Timer::single_shot(Duration::ZERO, move || {
-                    if let Some(app) = weak.upgrade()
-                        && !ask_about_unsaved_changes(&app, end)
-                    {
-                        end(&app);
-                    }
-                });
-            }
-        });
+        }
+    });
 }
 
 /// Tell the desktop, in the current language, what the Flatpak does while

@@ -1,10 +1,10 @@
 // The forms that closing them, or ending the app, would take changes from.
 // Each asks first, with the same question (ui/dialogs/discard-question.slint).
-export enum UnsavedForm { event, contact }
+export enum UnsavedForm { event, contact, template, profile, rule, signature }
 
 export global UnsavedChanges {
     // The question the main window asks about a form in one of its views.
-    // The event editor asks in its own place.
+    // The event editor and the composer ask in their own place.
     in-out property <bool> asking;
     in-out property <UnsavedForm> form;
     // The question about a form was answered. The app that asked before it

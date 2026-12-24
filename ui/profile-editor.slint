@@ -1,0 +1,52 @@
+import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+
+// The profile being created or edited in Settings. It stays while another
+// view shows, as a rule does. Its accounts are the app's `profile_members`.
+export global ProfileEditor {
+    in-out property <bool> open;
+    // Empty for a new profile.
+    in-out property <string> id;
+    in-out property <string> name;
+    in-out property <color> color: #3b82f6;
+    in-out property <bool> custom-color;
+    in-out property <string> error;
+    private property <string> started-name;
+    private property <color> started-color;
+    // Whether other accounts are checked than when it opened
+    // (src/settings_controller.rs).
+    pure callback members-changed() -> bool;
+
+    public function start(id: string, name: string, color: color, custom-color: bool) {
+        root.id = id;
+        root.name = name;
+        root.color = color;
+        root.custom-color = custom-color;
+        root.error = "";
+        root.started-name = name;
+        root.started-color = color;
+        root.open = true;
+    }
+
+    public pure function unsaved() -> bool {
+        return root.open && (root.name != root.started-name
+            || root.color != root.started-color
+            || root.members-changed());
+    }
+
+    public function close() {
+        root.open = false;
+        root.id = "";
+        root.name = "";
+        root.custom-color = false;
+        root.error = "";
+    }
+
+    // Closes it, once changes may go.
+    public function leave() {
+        if root.unsaved() {
+            UnsavedChanges.ask(UnsavedForm.profile);
+        } else {
+            root.close();
+        }
+    }
+}

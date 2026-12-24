@@ -46,6 +46,9 @@ import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slin
 export { ContactEditor, ContactNameForm }
 import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
 export { UnsavedChanges }
+import { ProfileEditor } from "profile-editor.slint";
+export { ProfileEditor }
+export { TemplateForm } from "template-form.slint";
 export { ContactImport } from "contact-import.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
@@ -1884,6 +1887,10 @@ export component AppWindow inherits Window {
         if form == UnsavedForm.contact {
             ContactEditor.discard();
             root.go-from-contact(ContactEditor.exit, ContactEditor.to-contact, ContactEditor.to-scope);
+        } else if form == UnsavedForm.profile {
+            ProfileEditor.close();
+        } else if form == UnsavedForm.rule {
+            MailRules.close();
         }
         UnsavedChanges.answered(form, true);
     }
