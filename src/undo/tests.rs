@@ -133,3 +133,58 @@ fn the_key_undoes_wherever_the_focus_is() {
     app.global::<Shortcuts>().set_single_keys(true);
     assert!(press("u", false));
 }
+
+/// A rule tells of the mail it changed, not of all it matched.
+#[test]
+fn a_rule_tells_what_it_changed() {
+    use flectar_mail_core::rules::RuleRun;
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let ran = |action_ids, changed, refused, failure| {
+        let run = RuleRun {
+            action_ids,
+            changed,
+            refused,
+            failure,
+        };
+        ruled(app, run);
+        let message = notice.get_message();
+        (
+            message.key.to_string(),
+            message.argument.to_string(),
+            notice.get_note_message().key.to_string(),
+            offers(app),
+        )
+    };
+    let told = |action_ids, changed, refused| ran(action_ids, changed, refused, None);
+    let says = |key: &str, count: &str, note: &str, undo| {
+        (key.to_owned(), count.to_owned(), note.to_owned(), undo)
+    };
+    let applied = "Rule applied to {} messages.";
+    assert_eq!(told(vec![7, 8], 2, 0), says(applied, "2", "", true));
+    assert_eq!(
+        told(vec![7], 1, 1),
+        says(
+            applied,
+            "1",
+            "You don't have permission to change some of this mail.",
+            true
+        )
+    );
+    assert_eq!(
+        told(Vec::new(), 0, 2),
+        says(
+            "You don't have permission to change this mail.",
+            "",
+            "",
+            false
+        )
+    );
+    assert_eq!(told(Vec::new(), 1, 0), says(applied, "1", "", false));
+    let gone = flectar_mail_core::error::CoreError::NotFound("the folder".into());
+    assert_eq!(
+        ran(vec![7], 1, 0, Some(gone)),
+        says(applied, "1", "Message action failed: {}", true)
+    );
+}

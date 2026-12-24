@@ -3645,8 +3645,11 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Run `rule` on the Inbox mail it matches now: the actions, for Undo.
-    pub async fn run_mail_rule(&self, rule: MailRule) -> Result<Vec<i64>, String> {
+    /// Run `rule` on the Inbox mail it matches now.
+    pub async fn run_mail_rule(
+        &self,
+        rule: MailRule,
+    ) -> Result<flectar_mail_core::rules::RuleRun, String> {
         self.core
             .run_mail_rule(rule)
             .await

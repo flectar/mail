@@ -235,16 +235,34 @@ pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
     });
 }
 
-/// A rule just ran on `count` messages in the Inbox: tell of it, with Undo.
-pub(super) fn ruled(app: &AppWindow, count: i32, action_ids: Vec<i64>) {
+/// A rule just ran on mail in the Inbox: tell how much of it changed, with
+/// Undo, and whether folders kept some or all of it as it was.
+pub(super) fn ruled(app: &AppWindow, run: flectar_mail_core::rules::RuleRun) {
+    if run.changed == 0 && run.refused > 0 {
+        return not_allowed(app);
+    }
     with_undo(|undo| {
+        // Nothing changed, or only labels that no action is kept for.
+        let action = if run.action_ids.is_empty() {
+            ""
+        } else {
+            "undo"
+        };
         undo.show(
             app,
-            Shown::Gesture { action_ids },
-            UiMessage::detail("Rule applied to {} messages.", count),
-            "undo",
+            Shown::Gesture {
+                action_ids: run.action_ids,
+            },
+            UiMessage::detail("Rule applied to {} messages.", run.changed),
+            action,
             Some(GESTURE_NOTICE_FOR),
         );
+        if run.refused > 0 {
+            app.global::<Notice>().set_note(partly_allowed_message());
+        } else if let Some(error) = &run.failure {
+            let failed = UiMessage::detail("Message action failed: {}", error);
+            app.global::<Notice>().set_note(failed);
+        }
     });
 }
 
