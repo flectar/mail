@@ -408,7 +408,7 @@ impl Core {
                         owner_id,
                         "the server no longer shares a mailbox; removing it"
                     );
-                    match self.remove_one_account(config.id).await {
+                    match self.remove_unshared_mailbox(config.id).await {
                         Ok(()) => changed = true,
                         Err(error) => {
                             tracing::warn!(account_id = config.id, %error, "an unshared mailbox stayed");
@@ -464,6 +464,31 @@ impl Core {
             });
         }
         Ok(changed)
+    }
+
+    /// Removes a mailbox that its server no longer shares, and its events and
+    /// contacts with it. Events that exist only here, and edits that never
+    /// reached the server, as far as [`repo::caldav::forget_calendar`] keeps
+    /// them, stay as events of the user's own on this device. So do such
+    /// edits of its contacts (see [`repo::accounts::delete`]).
+    async fn remove_unshared_mailbox(&self, account_id: i64) -> Result<()> {
+        self.cal_tasks.stop(account_id).await;
+        self.calendar_db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::jmap_calendars::withdraw(&tx, account_id)?;
+                repo::calendar::keep_on_device(&tx, account_id)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        self.remove_one_account(account_id).await?;
+        // The calendar shows them no longer, nor do reminders of them come.
+        self.bus
+            .emit(crate::events::CoreEvent::CalendarUpdated { account_id });
+        self.bus
+            .emit(crate::events::CoreEvent::ContactsUpdated { account_id });
+        Ok(())
     }
 
     /// Keep whether the user can send from the shared mailbox `shared`: from
@@ -2399,6 +2424,74 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         core.remove_account(owner).await.unwrap();
+    }
+
+    /// The events of a mailbox that is no longer shared go with it, but for
+    /// those its server never had, which stay on this device alone.
+    #[tokio::test]
+    async fn unsent_events_of_an_unshared_mailbox_stay_on_this_device() {
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute_batch(&format!(
+                    "INSERT INTO calendar_connections
+                         (id, account_id, kind, base_url, remote_account_id)
+                     VALUES (7, {mailbox}, 'jmap', 'https://jmap.test', 't1');
+                     INSERT INTO calendars (id, account_id, connection_id, url, shared_in)
+                     VALUES (7, {mailbox}, 7, 'b', 1);
+                     INSERT INTO calendar_events
+                         (account_id, message_id, calendar_id, caldav_href, ical_uid, summary,
+                          starts_at, is_local, dirty, deleted)
+                     VALUES ({mailbox}, NULL, 7, 'e1', 'u1', 'Standup', 1000, 0, 0, 0),
+                            ({mailbox}, NULL, 7, 'e2', 'u2', 'Renamed here', 1000, 0, 1, 0),
+                            ({mailbox}, NULL, 7, 'e3', 'u3', 'Deleted here', 1000, 0, 0, 1),
+                            ({mailbox}, NULL, 7, NULL, 'u4', 'Made here', 1000, 1, 1, 0),
+                            ({mailbox}, 40, NULL, NULL, 'u5', 'Invited', 1000, 0, 0, 0);"
+                ))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut events = core.bus.subscribe();
+        core.follow_jmap_shared_accounts(owner, &[]).await.unwrap();
+        assert!(shared_ids(&core, owner).await.is_empty());
+        // What shows its events and contacts hears that they went.
+        let (mut calendar, mut contacts) = (false, false);
+        while let Ok(event) = events.try_recv() {
+            use crate::events::CoreEvent;
+            match event {
+                CoreEvent::CalendarUpdated { account_id } => calendar |= account_id == mailbox,
+                CoreEvent::ContactsUpdated { account_id } => contacts |= account_id == mailbox,
+                _ => {}
+            }
+        }
+        assert!(calendar && contacts);
+        let left: Vec<(i64, Option<i64>, bool, String)> = core
+            .calendar_db
+            .read(|conn| {
+                let events = conn
+                    .prepare(
+                        "SELECT account_id, calendar_id, is_local, summary
+                         FROM calendar_events ORDER BY summary",
+                    )?
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(events)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            left,
+            [
+                (0, None, true, "Made here".to_owned()),
+                (0, None, true, "Renamed here".to_owned())
+            ]
+        );
     }
 
     /// A shared mailbox stays when the server lets the user send from it, or

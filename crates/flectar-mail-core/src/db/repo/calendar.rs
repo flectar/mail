@@ -1934,6 +1934,17 @@ pub fn unsent_edits(conn: &Connection, calendar_id: i64) -> Result<Vec<SyncRow>>
     Ok(rows)
 }
 
+/// Makes the account's events that are on this device alone no account's, as
+/// one made without an account is, so that they stay when the account goes.
+pub fn keep_on_device(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET account_id = 0, message_id = NULL
+         WHERE account_id = ?1 AND calendar_id IS NULL AND is_local = 1 AND deleted = 0",
+        [account_id],
+    )?;
+    Ok(())
+}
+
 /// Notes whether the JMAP server of the event `event_id` is to tell the
 /// meeting's people of the change to it about to wait to go up, `server`
 /// (see [`crate::event_edit::server_schedules`]), until it went up (see
