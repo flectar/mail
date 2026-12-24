@@ -14,6 +14,7 @@ use slint::SharedString;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
+mod autosave;
 mod forward;
 mod link_block;
 mod links;
@@ -22,6 +23,9 @@ mod photos;
 mod placeholders;
 mod plain_text;
 mod suggestions;
+#[cfg(background_checks)]
+pub(crate) use autosave::app_left_the_front;
+use autosave::Autosave;
 pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
 use photos::MessagePhotos;
@@ -159,6 +163,7 @@ pub(super) struct ComposeSession {
     /// Snapshot of a reply or forward as it opened, so quitting leaves
     /// untouched replies and forwards unsaved (#1450).
     opened_draft: RefCell<Option<OpenedDraft>>,
+    autosave: Autosave,
     /// Until the sending account's preference chooses how the message starts: whether it
     /// answers or forwards a plain-text message.
     format_pending: Cell<Option<bool>>,
@@ -689,6 +694,7 @@ pub(super) fn save_open_messages() {
             let ui = host.ui();
             let body = ui.get_body();
             if !session.should_save_on_quit(&ui, &body) {
+                session.discard_autosaved();
                 continue;
             }
             session.save(
@@ -1008,6 +1014,9 @@ impl Composers {
                     return None;
                 }
             }
+            if previous.is_blank() {
+                previous.discard_autosaved();
+            }
             previous.dispose();
         }
         self.start_session(app, Host::Main(app.as_weak()))
@@ -1094,6 +1103,7 @@ impl Composers {
             attachment_confirmed: Cell::new(false),
             opened_subject: RefCell::default(),
             opened_draft: RefCell::default(),
+            autosave: Autosave::default(),
             format_pending: Cell::new(Some(false)),
             disposed: Cell::new(false),
             send_at: Cell::new(None),
@@ -2091,6 +2101,7 @@ impl ComposeSession {
         // Opening last focuses the first field and lays the editor out.
         open_composer(&ui);
         self.apply_document(&host);
+        self.autosave_starts(&ui, mode);
     }
 
     /// Move this message from the main window into a window of its own.
@@ -2342,6 +2353,7 @@ impl ComposeSession {
         self.templated.set(false);
         self.placeholder_warning.borrow_mut().clear();
         self.photos.clear();
+        self.autosave.close();
         // A picker still open for this composer must not attach to another.
         self.generation.set(self.generation.get().wrapping_add(1));
         self.preferences_generation
@@ -2534,6 +2546,12 @@ impl ComposeSession {
         };
         let ui = host.ui();
         let weak = self.reference();
+        ui.on_changed(move || {
+            if let Some(session) = weak.upgrade() {
+                session.autosave_soon();
+            }
+        });
+        let weak = self.reference();
         ui.on_pop_out(move || {
             if let Some(session) = weak.upgrade() {
                 session.pop_out();
@@ -2669,6 +2687,7 @@ impl ComposeSession {
         ui.on_plain_text_chosen(move |plain| {
             if let Some(session) = weak.upgrade() {
                 session.set_plain_text(plain);
+                session.autosave_touched();
             }
         });
         let weak = self.reference();
@@ -2875,6 +2894,7 @@ impl ComposeSession {
             .borrow()
             .as_ref()
             .is_some_and(|target| target.return_to_settings);
+        self.discard_autosaved();
         self.dispose();
         if back_to_settings
             && let Some(app) = self
@@ -3012,11 +3032,21 @@ impl ComposeSession {
 
     /// Start the message with `text`, as a mail link's body.
     pub(super) fn load_text(&self, text: &str) {
-        self.edit(|document| document.load(text, 0, 0));
+        self.show_edit(|document| document.load(text, 0, 0));
+        if let Some(host) = self.host() {
+            let ui = host.ui();
+            self.autosave_starts(&ui, &ui.get_mode());
+        }
+    }
+
+    /// Apply an edit the user makes to the document and show the result.
+    fn edit(&self, change: impl FnOnce(&mut RichComposeDocument) -> ComposeSelection) {
+        self.show_edit(change);
+        self.autosave_touched();
     }
 
     /// Apply an edit to the document and show the result.
-    fn edit(&self, change: impl FnOnce(&mut RichComposeDocument) -> ComposeSelection) {
+    fn show_edit(&self, change: impl FnOnce(&mut RichComposeDocument) -> ComposeSelection) {
         let Some(host) = self.host() else {
             return;
         };
@@ -3657,6 +3687,7 @@ impl ComposeSession {
                 .map(|edited| document.edit_state(edited.mark))
         };
         self.follow_plain_edit(&self.document.borrow());
+        self.autosave_touched();
         self.check_spelling_soon();
         self.refresh_photos();
         // Undoing Edit puts the drawn original back, and redoing it moves the
@@ -4360,6 +4391,7 @@ impl ComposeSession {
             }
             let ui = host.ui();
             apply_compose_files(&ui, &files);
+            session.autosave.opened_with_files(&added_originals);
             if !added_originals.is_empty()
                 && let Some(opened) = session.opened_draft.borrow_mut().as_mut()
             {
@@ -4550,6 +4582,8 @@ impl ComposeSession {
             app.set_sync_status(message);
             return;
         };
+        // A save made while the message was written goes on with its draft.
+        self.finish_autosave();
         let attachments = self
             .files
             .borrow()
@@ -4641,6 +4675,7 @@ impl ComposeSession {
                     self.intent.borrow_mut().draft_id = Some(queued.draft_id);
                     *self.draft_hold.borrow_mut() =
                         Some(core.file_core().hold_draft(queued.draft_id));
+                    self.keep_autosaved();
                     self.send_action.set(Some(queued.action_id));
                     ui.set_sending(true);
                     ui.set_notice(UiMessage::plain("Sending message…"), false);
@@ -5066,6 +5101,8 @@ impl ComposeSession {
         // A draft, and a message edited as new, keep their own request.
         if !matches!(ui.get_mode().as_str(), "draft" | "edit_as_new") {
             ui.set_request_receipt(config.settings.request_read_receipts);
+            self.autosave
+                .opened_with_receipt(config.settings.request_read_receipts);
         }
         let requested = preferences.get_composer_sender_email().to_string();
         let identities = account_mail_preferences::selectable_identities(identities, &requested);
@@ -5407,7 +5444,7 @@ impl ComposeSession {
         // they quote this message.
         let separator = self.signature_separator.get() && !self.original_follows(&body[place..]);
         let mut inserted = None;
-        self.edit(|document| {
+        self.show_edit(|document| {
             let (selection, block) = document.replace_signature(
                 old.as_deref(),
                 at,
@@ -5529,13 +5566,20 @@ mod tests {
     }
 
     pub(super) fn setup() -> Setup {
-        slint::platform::set_platform(Box::new(Windows)).unwrap();
-        let app = AppWindow::new().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        setup_with(runtime, tempfile::tempdir().unwrap(), None)
+    }
+
+    pub(super) fn setup_with(
+        runtime: tokio::runtime::Runtime,
+        dir: tempfile::TempDir,
+        core: Option<CoreMailSource>,
+    ) -> Setup {
+        slint::platform::set_platform(Box::new(Windows)).unwrap();
+        let app = AppWindow::new().unwrap();
         let (favicons, _) = bounded_ui_channel();
         let (avatars, _) = bounded_ui_channel();
         let mut state = InboxState::empty(
@@ -5565,6 +5609,8 @@ mod tests {
             shared: false,
             read_only: false,
         }];
+        state.using_core = core.is_some();
+        state.core = core;
         let state = Rc::new(RefCell::new(state));
         app.set_compose_account_id(1);
         let composers = install(

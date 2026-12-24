@@ -753,6 +753,7 @@ pub(crate) fn app_became_active() {
 pub(crate) fn app_left_the_front() {
     flectar_mail_core::foreground::set_in_front(false);
     crate::system_look::left_the_front();
+    crate::composer::app_left_the_front();
 }
 
 /// The app came to the front before the window's store opened.

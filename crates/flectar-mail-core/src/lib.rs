@@ -117,6 +117,15 @@ fn unverified_raw_path(
     Ok(repo::messages::get_row(conn, detail.id)?.and_then(|row| row.raw_path))
 }
 
+/// When a saved draft's copy on the mail server follows the one on this device.
+#[derive(Clone, Copy)]
+pub(crate) enum DraftUpload {
+    /// At once, for a draft that the user or an agent saved.
+    Now,
+    /// After a while, for a message saved while it is being written.
+    Later,
+}
+
 /// How much of a message's inline images go into its HTML at most, and
 /// whether each image names its attachment for the reader's menu.
 #[derive(Clone, Copy)]
@@ -210,6 +219,9 @@ fn mark_shown_attachments(detail: &mut MessageDetail, mut shown: HashSet<i64>, m
 pub const MAX_DRAFT_ATTACHMENTS: usize = 32;
 /// The most a draft's files and images take in all.
 pub const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+/// How long the copy on the mail server waits for a message saved while it is
+/// being written.
+const AUTOSAVED_DRAFT_UPLOAD_DELAY_MS: i64 = 5 * 60_000;
 const MAX_DRAFT_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHED_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 /// The most bytes of winmail.dat and Outlook message files opening mail
@@ -9473,7 +9485,16 @@ impl Core {
     }
 
     pub async fn save_draft(&self, args: SaveDraftArgs) -> Result<i64> {
-        self.save_draft_as(args, None).await
+        self.save_draft_as(args, None, DraftUpload::Now)
+            .await
+            .map(|saved| saved.draft_id)
+    }
+
+    /// Saves a message while the user is still writing it (#1377). It is on
+    /// this device at once, and the copy on the mail server follows after a
+    /// while, so that writing doesn't upload it again and again.
+    pub async fn autosave_draft(&self, args: SaveDraftArgs) -> Result<SavedDraft> {
+        self.save_draft_as(args, None, DraftUpload::Later).await
     }
 
     /// Saves a draft the user wrote, or with `agent`, one an AI agent wrote
@@ -9484,7 +9505,8 @@ impl Core {
         &self,
         args: SaveDraftArgs,
         agent: Option<String>,
-    ) -> Result<i64> {
+        upload: DraftUpload,
+    ) -> Result<SavedDraft> {
         // Resolve the visible From address independently of the authenticated
         // account identity. Only provider-discovered, verified identities can
         // cross this boundary; the canonical provider display name is stored.
@@ -9615,10 +9637,11 @@ impl Core {
                 mime_type: att.mime_type.clone(),
             });
         }
-        let retained_paths: HashSet<String> = staged
+        let staged_files: Vec<String> = staged
             .iter()
             .map(|attachment| attachment.file_path.clone())
             .collect();
+        let retained_paths: HashSet<String> = staged_files.iter().cloned().collect();
         let save_result = self
             .db
             .write(move |conn| {
@@ -9873,21 +9896,33 @@ impl Core {
                     | MailProtocol::Exchange | MailProtocol::Graph => false,
                 };
                 let sync_remote_account = if !security.enabled() && uploads_drafts {
-                    tx.execute(
-                        "UPDATE pending_actions SET state='cancelled',finished_at=?2
-                         WHERE message_id=?1 AND kind='save_draft' AND state='pending'",
-                        rusqlite::params![draft_id, now_ms()],
-                    )?;
-                    repo::actions::enqueue(
-                        &tx,
-                        args.account_id,
-                        "save_draft",
-                        Some(draft_id),
-                        thread_id,
-                        &serde_json::json!({ "draftId": draft_id }),
-                        None,
-                    )?;
-                    Some(args.account_id)
+                    let not_before = match upload {
+                        DraftUpload::Now => {
+                            tx.execute(
+                                "UPDATE pending_actions SET state='cancelled',finished_at=?2
+                                 WHERE message_id=?1 AND kind='save_draft' AND state='pending'",
+                                rusqlite::params![draft_id, now_ms()],
+                            )?;
+                            None
+                        }
+                        DraftUpload::Later => Some(now_ms() + AUTOSAVED_DRAFT_UPLOAD_DELAY_MS),
+                    };
+                    // One that waits uploads the draft as it is by then, so
+                    // it isn't put off by what is written meanwhile.
+                    if not_before.is_none()
+                        || !repo::actions::draft_upload_queued(&tx, draft_id)?
+                    {
+                        repo::actions::enqueue(
+                            &tx,
+                            args.account_id,
+                            "save_draft",
+                            Some(draft_id),
+                            thread_id,
+                            &serde_json::json!({ "draftId": draft_id }),
+                            not_before,
+                        )?;
+                    }
+                    not_before.is_none().then_some(args.account_id)
                 } else {
                     None
                 };
@@ -9940,7 +9975,10 @@ impl Core {
                 tracing::warn!(%error, draft = previous, "kept a moved draft's previous copy");
             }
         }
-        Ok(draft_id)
+        Ok(SavedDraft {
+            draft_id,
+            files: staged_files,
+        })
     }
 
     /// Load the complete editable state for a saved draft. Message detail omits
@@ -22264,6 +22302,82 @@ mod draft_action_race_tests {
             })
             .await
             .unwrap();
+    }
+
+    /// The draft's uploads that wait, with when each is due.
+    async fn waiting_uploads(core: &Core, draft_id: i64) -> Vec<(i64, Option<i64>)> {
+        core.db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT id, not_before FROM pending_actions
+                     WHERE kind = 'save_draft' AND state = 'pending' AND message_id = ?1",
+                )?;
+                Ok(statement
+                    .query_map([draft_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// A message saved while it is being written stays one draft, whose copy
+    /// on the server follows once in a while. Saving it by hand uploads it at
+    /// once (#1377).
+    #[tokio::test]
+    async fn issue_1377_a_message_being_written_is_uploaded_once_in_a_while() {
+        let (core, temp, _, _) = jmap_draft_with_send("cancelled").await;
+        let source = temp.path().join("plan.txt");
+        std::fs::write(&source, b"plan").unwrap();
+        let args = |draft_id, file_path: String, subject: &str| SaveDraftArgs {
+            draft_id,
+            account_id: 1,
+            from: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: subject.into(),
+            body_text: "body".into(),
+            body_html: None,
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: vec![DraftAttachmentIn {
+                file_path,
+                filename: "plan.txt".into(),
+                mime_type: None,
+            }],
+            request_read_receipt: false,
+            importance: Default::default(),
+        };
+        let started = now_ms();
+        let first = core
+            .autosave_draft(args(None, source.to_string_lossy().into_owned(), "One"))
+            .await
+            .unwrap();
+        let uploads = waiting_uploads(&core, first.draft_id).await;
+        assert_eq!(uploads.len(), 1);
+        assert!(uploads[0].1.unwrap() >= started + AUTOSAVED_DRAFT_UPLOAD_DELAY_MS);
+
+        // The next one names the draft's own copy of the file, which stays,
+        // and doesn't put the upload off.
+        let second = core
+            .autosave_draft(args(Some(first.draft_id), first.files[0].clone(), "Two"))
+            .await
+            .unwrap();
+        assert_eq!(second, first);
+        assert!(std::path::Path::new(&second.files[0]).exists());
+        assert_eq!(waiting_uploads(&core, first.draft_id).await, uploads);
+        assert_eq!(core.get_draft(first.draft_id).await.unwrap().subject, "Two");
+
+        let saved = core
+            .save_draft(args(Some(first.draft_id), first.files[0].clone(), "Three"))
+            .await
+            .unwrap();
+        assert_eq!(saved, first.draft_id);
+        let now = waiting_uploads(&core, saved).await;
+        assert_eq!(now.len(), 1);
+        assert_ne!(now[0].0, uploads[0].0);
+        assert_eq!(now[0].1, None);
     }
 
     #[tokio::test]

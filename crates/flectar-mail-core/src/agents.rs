@@ -3,7 +3,6 @@
 //! sync stored it, end-to-end encrypted messages recognized without
 //! decrypting them, and the activity log.
 
-use crate::Core;
 use crate::db::repo;
 use crate::db::repo::agent_activity::{NewAgentActivity, Undo};
 use crate::error::{CoreError, Result};
@@ -13,6 +12,7 @@ use crate::models::{
     MessageSearchPage, PerformActionArgs, SaveDraftArgs, now_ms, roles,
 };
 use crate::search::{Filter, ParsedQuery};
+use crate::{Core, DraftUpload};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -176,7 +176,9 @@ impl Core {
     /// that changed or went to Trash or Spam since the agent's last save,
     /// fails with `NotFound`.
     pub async fn save_agent_draft(&self, args: SaveDraftArgs, agent: String) -> Result<i64> {
-        self.save_draft_as(args, Some(agent)).await
+        self.save_draft_as(args, Some(agent), DraftUpload::Now)
+            .await
+            .map(|saved| saved.draft_id)
     }
 
     /// Whether `draft_id` is a draft an agent wrote that nobody saved or

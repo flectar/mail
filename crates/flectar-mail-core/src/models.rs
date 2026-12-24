@@ -3210,6 +3210,15 @@ pub struct DraftAttachmentIn {
     pub mime_type: Option<String>,
 }
 
+/// A draft as a save of the message being written left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedDraft {
+    pub draft_id: i64,
+    /// The draft's own copies of its attachments, in the order they were
+    /// given. The next save can name them, which copies nothing again.
+    pub files: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveDraftArgs {

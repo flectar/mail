@@ -1287,6 +1287,13 @@ there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
 is written in the font it's read in. A draft opens again as it was saved.
 
+A message you're writing is saved to Drafts by itself, a moment after your
+last change and when the app leaves the front on phones, so a crash or a
+closed app doesn't lose it. It stays one draft however often it's saved, and
+discarding the message removes it, or puts a draft you opened to edit back as
+it was. These saves are on this device at once, and for accounts that keep
+drafts on the server, the copy there follows within minutes.
+
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its

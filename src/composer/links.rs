@@ -177,6 +177,8 @@ impl ComposeSession {
                             false,
                         ));
                     }
+                    // The draft takes the link along.
+                    self.autosave_touched();
                     LinkState::Shared(link)
                 }
                 Err(error) => {

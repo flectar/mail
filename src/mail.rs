@@ -4394,14 +4394,39 @@ pub(crate) fn compose_args(
         flectar_mail_core::mime::check_addresses(recipients.iter().chain(&cc).chain(&bcc))
             .map_err(|error| error.to_string())?;
     }
-    Ok(SaveDraftArgs {
+    Ok(draft_args(message, recipients, cc, bcc))
+}
+
+/// A message being written, as a draft to save meanwhile. A recipient that
+/// isn't an address yet, as while it is being typed, is left out.
+pub(crate) fn autosave_args(message: ComposeMessage<'_>) -> SaveDraftArgs {
+    let finished = |value| {
+        recipient_entries(value)
+            .filter_map(|entry| parse_address(entry).ok())
+            .collect()
+    };
+    let (to, cc, bcc) = (
+        finished(message.to),
+        finished(message.cc),
+        finished(message.bcc),
+    );
+    draft_args(message, to, cc, bcc)
+}
+
+fn draft_args(
+    message: ComposeMessage<'_>,
+    to: Vec<Address>,
+    cc: Vec<Address>,
+    bcc: Vec<Address>,
+) -> SaveDraftArgs {
+    SaveDraftArgs {
         draft_id: message.draft_id,
         account_id: message.account_id,
         from: message.sender_email.map(|email| Address {
             name: None,
             email: email.to_owned(),
         }),
-        to: recipients,
+        to,
         cc,
         bcc,
         subject: message.subject.trim().to_owned(),
@@ -4414,7 +4439,7 @@ pub(crate) fn compose_args(
         attachments: message.attachments.to_vec(),
         request_read_receipt: message.request_read_receipt,
         importance: message.importance,
-    })
+    }
 }
 
 fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
