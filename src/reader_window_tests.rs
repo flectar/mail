@@ -823,6 +823,25 @@ fn every_reader_tells_how_a_send_went() {
     reader_window::close_all();
 }
 
+/// Showing a message takes the window's own row, which its load may have
+/// read after the list. Only a change of the list brings the list's.
+#[test]
+fn a_window_keeps_its_row_until_the_list_changes() {
+    let inbox = inbox();
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &inbox.runtime);
+    let labels = || reader_window::row(1).unwrap().labels;
+    for listed in &mut inbox.state.borrow_mut().messages {
+        listed.labels = vec![7];
+    }
+    reader_window::show_again(1);
+    assert!(labels().is_empty());
+    reader_window::list_changed();
+    assert_eq!(labels(), [7]);
+    reader_window::close_all();
+}
+
 /// The rows of a mail database that starts over (#948) are other rows' in
 /// the new one, so no window names a conversation by a number from before:
 /// none opens from the rows that show before the launch has the mail open,

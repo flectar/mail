@@ -548,7 +548,7 @@ fn show_loaded(
     *reader.row.borrow_mut() = row;
     *reader.messages.borrow_mut() = messages;
     reader.selected.set(index);
-    render_row(windows, reader);
+    render(windows, reader);
 }
 
 /// Load window `id`'s conversation again and wait for it, as no event loop
@@ -564,15 +564,9 @@ pub(crate) fn load_now(id: u64, runtime: &tokio::runtime::Runtime) {
     show_loaded(&windows, &reader, row, conversation.messages, shown);
 }
 
-/// Show what the window's reader shows, with its row as the list has it now.
-fn render(windows: &Windows, reader: &WindowReader) {
-    refresh_row(windows, reader);
-    render_row(windows, reader);
-}
-
 /// Show what the window's reader shows, as the main window's does for its
 /// selection.
-fn render_row(windows: &Windows, reader: &WindowReader) {
+fn render(windows: &Windows, reader: &WindowReader) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
