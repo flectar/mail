@@ -560,6 +560,7 @@ mod tests {
         CertificateMismatch, KeyExchangeFailure, KeyExchangeMismatch, PathAnchor,
         PresentedCertificate,
     };
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn errors_say_their_kind_and_what_is_known() {
@@ -819,5 +820,135 @@ mod tests {
         for other in ["", "ana@example.com", "a b", "mail.example.com", "42", "é"] {
             assert!(!is_identifier(other), "{other}");
         }
+    }
+
+    /// The log takes an event's sentence as it is, so nothing may be put into
+    /// one. Values go into fields, where the log can tell what they are.
+    #[test]
+    fn no_sentence_of_the_log_holds_a_value() {
+        let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut wrong = Vec::new();
+        let mut events = 0;
+        for sources in [core.join("src"), core.join("../../src")] {
+            for file in rust_files(&sources) {
+                let source = std::fs::read_to_string(&file).unwrap().replace('\r', "");
+                // The log's own tests try what is wrong.
+                let source = source.split("mod tests {").next().unwrap();
+                for (line, arguments) in logged(source) {
+                    events += 1;
+                    if holds_a_value(&arguments) {
+                        wrong.push(format!("{}:{line}", file.display()));
+                    }
+                }
+            }
+        }
+        assert!(events > 400, "only {events} events found");
+        assert!(
+            wrong.is_empty(),
+            "These log a sentence with a value in it, which could be anything of the user's:\n{}\n\
+             Write a plain sentence and put the values into fields before it, an error or a \
+             server's answer into `error`, `reason` or `reply`:\n\
+             tracing::warn!(account_id, error = %e, \"imap connect failed\");\n\
+             A field named `message` is the sentence itself, so give it another name.\n\
+             The fields in `OWN_WORDS` of src/app_log.rs are written as they are, so only the \
+             program's own words may go into them.",
+            wrong.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_value_in_a_sentence_is_found() {
+        for (source, wrong) in [
+            (r#"warn!("failed: {e}")"#, true),
+            (r#"tracing::info!(id, "failed: {}", e)"#, true),
+            (
+                "tracing::info!(\n    id = f(1, 2),\n    \"{SET}\",\n)",
+                true,
+            ),
+            (r#"warn!(id, %message, "refused")"#, true),
+            (r#"warn!(message = %e)"#, true),
+            (r#"warn!(id, error = %e, "failed")"#, false),
+            (r#"warn!(id, error = %message, "failed (again)")"#, false),
+            (r#"warn!(quote = '"', text = "{e}", "a {{brace}}")"#, false),
+        ] {
+            let found = logged(source);
+            assert_eq!(found.len(), 1, "{source}");
+            assert_eq!(holds_a_value(&found[0].1), wrong, "{source}");
+        }
+    }
+
+    fn rust_files(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(rust_files(&path));
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    /// The events in `source`, each with its line and its arguments.
+    fn logged(source: &str) -> Vec<(usize, Vec<String>)> {
+        let mut events = Vec::new();
+        for level in ["trace!(", "debug!(", "info!(", "warn!(", "error!("] {
+            for (start, _) in source.match_indices(level) {
+                let before = source[..start].chars().next_back();
+                if before.is_none_or(|c| !c.is_alphanumeric() && c != '_') {
+                    let line = source[..start].matches('\n').count() + 1;
+                    events.push((line, arguments(&source[start + level.len()..])));
+                }
+            }
+        }
+        events
+    }
+
+    /// What stands between the commas up to the closing parenthesis.
+    fn arguments(source: &str) -> Vec<String> {
+        let mut arguments = vec![String::new()];
+        let mut depth = 0;
+        let mut quoted = false;
+        let mut chars = source.chars();
+        while let Some(c) = chars.next() {
+            let argument = arguments.last_mut().unwrap();
+            match c {
+                '\\' if quoted => {
+                    argument.push(c);
+                    argument.extend(chars.next());
+                    continue;
+                }
+                '"' => quoted = !quoted,
+                '\'' if !quoted && chars.as_str().chars().nth(1) == Some('\'') => {
+                    argument.push(c);
+                    argument.extend(chars.by_ref().take(2));
+                    continue;
+                }
+                '(' | '[' | '{' if !quoted => depth += 1,
+                ')' if !quoted && depth == 0 => break,
+                ')' | ']' | '}' if !quoted => depth -= 1,
+                ',' if !quoted && depth == 0 => {
+                    arguments.push(String::new());
+                    continue;
+                }
+                _ => {}
+            }
+            argument.push(c);
+        }
+        arguments
+            .iter()
+            .map(|argument| argument.trim().to_owned())
+            .filter(|argument| !argument.is_empty())
+            .collect()
+    }
+
+    fn holds_a_value(arguments: &[String]) -> bool {
+        arguments.iter().any(|argument| {
+            let field = argument.split('=').next().unwrap_or_default();
+            field.trim().trim_start_matches(['%', '?']) == "message"
+                || argument.starts_with('"')
+                    && argument.replace("{{", "").replace("}}", "").contains('{')
+        })
     }
 }

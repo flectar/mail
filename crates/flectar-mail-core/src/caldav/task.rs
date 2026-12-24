@@ -369,7 +369,7 @@ impl CalTasks {
                     self.start(account_id).await;
                 }
             }
-            Err(error) => tracing::warn!(account_id, "reading calendar connections: {error}"),
+            Err(error) => tracing::warn!(account_id, %error, "reading calendar connections failed"),
         }
     }
 
@@ -463,11 +463,11 @@ pub fn spawn(
                 account_id,
             };
             if let Err(e) = large_step(cycle.run(&mut lists_refreshed)).await {
-                tracing::warn!("calendar cycle for account {account_id} failed: {e}");
+                tracing::warn!(account_id, error = %e, "calendar cycle failed");
             }
             cycles.send_modify(|cycles| cycles.finished += 1);
         }
-        tracing::debug!("calendar task for account {account_id} stopped");
+        tracing::debug!(account_id, "calendar task stopped");
     });
     handle
 }
@@ -749,7 +749,11 @@ impl Cycle<'_> {
                 Ok(session) => sessions.push((cfg, session)),
                 Err(error) => {
                     all_synced = false;
-                    tracing::warn!("calendar connection {} cannot sign in: {error}", cfg.id);
+                    tracing::warn!(
+                        connection_id = cfg.id,
+                        %error,
+                        "calendar connection cannot sign in"
+                    );
                     states_changed |= self.record(cfg.id, Some(error_text(&error))).await?;
                 }
             }
@@ -763,7 +767,11 @@ impl Cycle<'_> {
         for action in &answers {
             let outcome = self.answer(&sessions, action).await;
             if let Err(error) = &outcome {
-                tracing::warn!("answer {} to an invitation failed: {error}", action.id);
+                tracing::warn!(
+                    action_id = action.id,
+                    %error,
+                    "answer to an invitation failed"
+                );
             }
             answered.push((action.id, action.attempts, Outcome::of(&outcome)));
         }
@@ -818,7 +826,7 @@ impl Cycle<'_> {
                 }
                 Err(error) => {
                     all_synced = false;
-                    tracing::warn!("calendar connection {} failed: {error}", cfg.id);
+                    tracing::warn!(connection_id = cfg.id, %error, "calendar connection failed");
                     states_changed |= self.record(cfg.id, Some(error_text(&error))).await?;
                 }
             }
@@ -838,7 +846,11 @@ impl Cycle<'_> {
         for action in &occurrences {
             let outcome = self.change_occurrence(&work, action).await;
             if let Err(error) = &outcome {
-                tracing::warn!("change {} to an occurrence failed: {error}", action.id);
+                tracing::warn!(
+                    action_id = action.id,
+                    %error,
+                    "change to an occurrence failed"
+                );
             }
             changed |= outcome.as_ref().is_ok_and(|&changed| changed);
             changed_occurrences.push((action.id, action.attempts, Outcome::of(&outcome)));
@@ -851,7 +863,11 @@ impl Cycle<'_> {
         for action in &reminders {
             let outcome = self.remind(&work, action).await;
             if let Err(error) = &outcome {
-                tracing::warn!("reminders {} of an event failed: {error}", action.id);
+                tracing::warn!(
+                    action_id = action.id,
+                    %error,
+                    "reminders of an event failed"
+                );
             }
             changed |= outcome.as_ref().is_ok_and(|&reminded| reminded);
             reminded.push((action.id, action.attempts, Outcome::of(&outcome)));
@@ -868,7 +884,11 @@ impl Cycle<'_> {
                 .acknowledge(&work, action, &self_email, &mut access, &mut owned)
                 .await;
             if let Err(error) = &outcome {
-                tracing::warn!("dismissal {} of a reminder failed: {error}", action.id);
+                tracing::warn!(
+                    action_id = action.id,
+                    %error,
+                    "dismissal of a reminder failed"
+                );
             }
             changed |= outcome.as_ref().is_ok_and(|&told| told);
             acknowledged.push((action.id, action.attempts, Outcome::of(&outcome)));
@@ -889,7 +909,7 @@ impl Cycle<'_> {
             {
                 Ok(true) => self.bus.emit(CoreEvent::RemindersChanged),
                 Ok(false) => {}
-                Err(error) => tracing::warn!("reminders could not follow Outlook: {error}"),
+                Err(error) => tracing::warn!(%error, "reminders could not follow Outlook"),
             }
         }
 
@@ -977,11 +997,17 @@ impl Cycle<'_> {
                     })
                     .await;
                 if let Err(error) = stored {
-                    tracing::warn!("calendar connection {connection_id}: {error}");
+                    tracing::warn!(
+                        connection_id,
+                        %error,
+                        "storing whether a calendar connection schedules failed"
+                    );
                 }
             }
             Err(error) => tracing::debug!(
-                "calendar connection {connection_id} did not say whether it schedules: {error}"
+                connection_id,
+                %error,
+                "calendar connection did not say whether it schedules"
             ),
         }
     }

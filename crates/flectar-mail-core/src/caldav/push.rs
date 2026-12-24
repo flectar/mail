@@ -39,7 +39,11 @@ pub async fn push_routed(
             Ok(()) => synced.changed = true,
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(error) => {
-                tracing::warn!("caldav push of event {} failed: {error}", push.row.event.id);
+                tracing::warn!(
+                    event_id = push.row.event.id,
+                    %error,
+                    "caldav push of an event failed"
+                );
                 synced
                     .calendar_error
                     .get_or_insert_with(|| push_error(push, error));
@@ -313,8 +317,9 @@ async fn answers_refused(
     };
     if let Then::Keep(status) = &then {
         tracing::warn!(
-            "the server refused the answers to event {}: HTTP {status}",
-            row.event.id
+            event_id = row.event.id,
+            status,
+            "the server refused the answers to an event"
         );
     }
     let (calendar_id, href) = (push.calendar.id, href.to_owned());
@@ -618,9 +623,9 @@ pub(crate) async fn put_acknowledgement(
         }
         400..=499 => {
             tracing::info!(
-                "PUT of event {}: HTTP {}; the reminder stays dismissed on this device only",
-                row.event.id,
-                resp.status
+                event_id = row.event.id,
+                status = resp.status,
+                "the reminder stays dismissed on this device only"
             );
             return Ok(false);
         }

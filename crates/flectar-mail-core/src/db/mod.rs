@@ -290,7 +290,7 @@ impl StatisticsKeeper {
             Ok(false) => {}
             Err(error) => {
                 let error = self.damage.named(error);
-                tracing::debug!("refreshing the planner's statistics: {error}");
+                tracing::debug!(%error, "refreshing the planner's statistics failed");
             }
         }
     }

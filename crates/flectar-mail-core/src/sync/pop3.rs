@@ -118,7 +118,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     Some(Instant::now() + UNEXPLAINED_RETRY)
                 }
                 Err(Failure::Credentials(message) | Failure::Unexplained(message)) => {
-                    tracing::warn!(account_id, %message, "POP3 sign-in refused");
+                    tracing::warn!(account_id, error = %message, "POP3 sign-in refused");
                     refused = true;
                     set_state(&ctx, account_id, "needs_reauth").await;
                     finish(&mut waiters, Err(message));

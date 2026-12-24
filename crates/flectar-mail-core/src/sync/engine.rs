@@ -1413,12 +1413,7 @@ async fn run_actor(
                         account_id,
                         idle = offered.idle,
                         list_status = offered.list_status,
-                        "receive: connected; IDLE push {}",
-                        if offered.idle {
-                            "enabled"
-                        } else {
-                            "unavailable, polling"
-                        },
+                        "receive: connected"
                     );
                     session = Some(s);
                     ctx.bus.emit(CoreEvent::NetworkState { online: true });
@@ -1458,7 +1453,7 @@ async fn run_actor(
                 }
                 Err(e) => {
                     crate::events::sync_diagnostic("imap_connect", Some(account_id), e.code());
-                    tracing::warn!(account_id, "imap connect failed: {e}");
+                    tracing::warn!(account_id, error = %e, "imap connect failed");
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                     let message = crate::shared_mailboxes::sync_failure(&config, &e);
                     set_state_error(&ctx, account_id, "offline", &message).await;
@@ -1620,7 +1615,7 @@ async fn run_actor(
                 continue;
             }
             Err(e) => {
-                tracing::warn!(account_id, "sync cycle error: {e}");
+                tracing::warn!(account_id, error = %e, "sync cycle failed");
                 imap::logout(s).await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: false });
                 let message = crate::shared_mailboxes::sync_failure(&config, &e);
@@ -1730,7 +1725,11 @@ async fn run_actor(
                                             )
                                             .await
                                             {
-                                                tracing::warn!("priority body fetch failed: {e}");
+                                                tracing::warn!(
+                                                    account_id,
+                                                    error = %e,
+                                                    "priority body fetch failed"
+                                                );
                                             }
                                         }
                                         imap::IdleOutcome::Command(SyncCmd::Shutdown)
@@ -1745,14 +1744,14 @@ async fn run_actor(
                                 Err(e) => {
                                     // Session was consumed by idle_wait; drop
                                     // IDLE state and reconnect next iteration.
-                                    tracing::warn!(account_id, "idle failed: {e}");
+                                    tracing::warn!(account_id, error = %e, "idle failed");
                                     capabilities = None;
                                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                                 }
                             }
                         }
                         Err(e) => {
-                            tracing::warn!(account_id, "select inbox for idle failed: {e}");
+                            tracing::warn!(account_id, error = %e, "select inbox for idle failed");
                             imap::logout(s).await;
                             capabilities = None;
                         }
@@ -1825,7 +1824,11 @@ async fn run_actor(
                             if let Err(e) =
                                 fetch_one_body(&ctx, &config, &mut session, message_id).await
                             {
-                                tracing::warn!("priority body fetch failed: {e}");
+                                tracing::warn!(
+                                    account_id,
+                                    error = %e,
+                                    "priority body fetch failed"
+                                );
                                 deadline = Some(tokio::time::Instant::now());
                             }
                         } else {
@@ -2460,11 +2463,16 @@ async fn run_cycle(
             // or deleted since the folder list was read. The connection still
             // serves the others (RFC 9051 7.1).
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id, folder = %folder.path, "folder sync refused: {reply}");
+                tracing::warn!(
+                    account_id,
+                    folder = %folder.path,
+                    %reply,
+                    "folder sync refused"
+                );
                 refused.push((folder.id, reply));
             }
             Err(e) => {
-                tracing::warn!(folder = %folder.path, "folder sync failed: {e}");
+                tracing::warn!(folder = %folder.path, error = %e, "folder sync failed");
                 return Err(e); // connection likely broken; reconnect
             }
         }
@@ -2569,7 +2577,7 @@ async fn fetch_moved_mail(
         let selected = match imap::select(session, &folder.path).await {
             Ok(selected) => selected,
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id, folder = %folder.path, "folder refused: {reply}");
+                tracing::warn!(account_id, folder = %folder.path, %reply, "folder refused");
                 continue;
             }
             Err(error) => return Err(error),
@@ -2659,7 +2667,7 @@ async fn count_inbox(ctx: &SyncCtx, session: &mut Session, inbox: &Folder) -> Re
     let status = match imap::status(session, &inbox.path).await {
         Ok(status) => status,
         Err(error) => {
-            tracing::debug!(folder = %inbox.path, "Inbox STATUS failed: {error}");
+            tracing::debug!(folder = %inbox.path, %error, "Inbox STATUS failed");
             return Ok(());
         }
     };
@@ -2709,7 +2717,7 @@ async fn report_folders(
         });
         match imap::list_status(session, paths.as_deref()).await {
             Ok(reported) => return reported,
-            Err(error) => tracing::warn!("LIST-STATUS failed; asking each folder: {error}"),
+            Err(error) => tracing::warn!(%error, "LIST-STATUS failed; asking each folder"),
         }
     }
     let mut reported = HashMap::new();
@@ -2722,7 +2730,7 @@ async fn report_folders(
                 reported.insert(folder.path.clone(), status);
             }
             // The folder's own sync reports a broken connection.
-            Err(error) => tracing::debug!(folder = %folder.path, "STATUS failed: {error}"),
+            Err(error) => tracing::debug!(folder = %folder.path, %error, "STATUS failed"),
         }
     }
     reported
@@ -2849,7 +2857,7 @@ pub(crate) async fn discover_folders(
             Ok(subscribed) => Some(subscribed),
             // A server that keeps no subscriptions has every folder listed.
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id, "folder subscriptions unavailable: {reply}");
+                tracing::warn!(account_id, %reply, "folder subscriptions unavailable");
                 None
             }
             Err(error) => return Err(error),
@@ -3435,7 +3443,8 @@ async fn run_history_backfill(
                         tracing::warn!(
                             account_id,
                             folder = %folder.path,
-                            "history backfill: folder refused: {reply}",
+                            %reply,
+                            "history backfill: folder refused"
                         );
                         refused.insert(folder.id);
                     }
@@ -5782,7 +5791,8 @@ async fn fetch_body_chunk(
                 tracing::warn!(
                     folder_id = chunk.folder_id,
                     folder = %chunk.folder_name,
-                    "body backfill: folder refused; skipping queued rows: {reply}"
+                    %reply,
+                    "body backfill: folder refused; skipping queued rows"
                 );
                 return Ok(0);
             }

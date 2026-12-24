@@ -506,7 +506,10 @@ pub(crate) async fn sync(
     while !pushes.is_empty() && source.reload().await? {
         if uploads == MAX_UPLOADS {
             // The rest goes up with the next sync.
-            tracing::warn!("{SET} kept finding the events of connection {connection_id} changed");
+            tracing::warn!(
+                connection_id,
+                "the events of a connection kept changing during the upload"
+            );
             synced.calendar_error.get_or_insert_with(|| {
                 "Could not upload events (the server's events kept changing)".into()
             });
@@ -872,7 +875,12 @@ async fn read_back(
             .await
         }
         Err(error) => {
-            tracing::warn!("reading back {what} failed: {error}");
+            tracing::warn!(
+                account_id,
+                what,
+                %error,
+                "reading a changed event back failed"
+            );
             Ok(())
         }
     }
@@ -1197,7 +1205,11 @@ async fn set_per_user(
         return match error["type"].as_str() {
             Some("notFound") => Ok(false),
             Some("forbidden") => {
-                tracing::info!("{what} stay on this device: {}", reason(error));
+                tracing::info!(
+                    what,
+                    reason = %reason(error),
+                    "a change of an event stays on this device"
+                );
                 Ok(false)
             }
             _ => Err(CoreError::Jmap(reason(error))),
@@ -1499,7 +1511,10 @@ fn sending_of(
             })
         }
         Ok(Edit::Patch(_)) => {
-            tracing::warn!(event = row.event.id, "{NOT_ORIGIN}");
+            tracing::warn!(
+                event_id = row.event.id,
+                "the server lets only the organizer change this meeting"
+            );
             Plan::Record(Outcome::Conflict(push))
         }
         Ok(Edit::Conflict) => Plan::Record(Outcome::Conflict(push)),
@@ -1963,8 +1978,9 @@ impl Source<'_> {
             match outcome {
                 Outcome::Refused(push, reason) => {
                     tracing::warn!(
-                        event = push.row.event.id,
-                        "{SET} refused a change: {reason}"
+                        event_id = push.row.event.id,
+                        %reason,
+                        "the server refused a change of an event"
                     );
                     synced
                         .calendar_error

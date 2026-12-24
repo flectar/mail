@@ -68,7 +68,11 @@ pub async fn sync_connection(
             }
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(e) => {
-                tracing::warn!("graph calendar {} sync failed: {e}", cal.id);
+                tracing::warn!(
+                    calendar_id = cal.id,
+                    error = %e,
+                    "graph calendar sync failed"
+                );
                 let name = cal.display_name.as_deref();
                 synced
                     .calendar_error
@@ -97,7 +101,11 @@ async fn push_routed(
             Ok(()) => any = true,
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(e) => {
-                tracing::warn!("graph push of event {} failed: {e}", push.row.event.id);
+                tracing::warn!(
+                    event_id = push.row.event.id,
+                    error = %e,
+                    "graph push of an event failed"
+                );
                 error.get_or_insert_with(|| push_failure(push, &e.to_string()));
             }
         }
@@ -1221,7 +1229,7 @@ pub async fn follow_reminders(
                         return Err(error);
                     }
                     Err(error) => {
-                        tracing::info!("the reminder of an Outlook event is unknown: {error}");
+                        tracing::info!(%error, "the reminder of an Outlook event is unknown");
                         ReminderSignal::Unknown
                     }
                 };
@@ -1267,7 +1275,7 @@ async fn owns(
         Ok(mine) => mine,
         Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => return Err(error),
         Err(error) => {
-            tracing::info!("whose an Outlook calendar is remains unknown: {error}");
+            tracing::info!(%error, "whose an Outlook calendar is remains unknown");
             false
         }
     };

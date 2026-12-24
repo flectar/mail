@@ -160,7 +160,7 @@ impl Core {
                     Err(error) => Err(error.into()),
                 };
                 let failure = sent.err().map(|error| {
-                    tracing::warn!(%error, "calendar mail owed {id} could not be sent");
+                    tracing::warn!(id, %error, "calendar mail owed could not be sent");
                     error.to_string()
                 });
                 let attempts = action.attempts;
