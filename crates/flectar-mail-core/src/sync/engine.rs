@@ -300,6 +300,11 @@ impl AccountHandle {
         primary_woken || sender_woken
     }
 
+    /// The queue of requests to the worker that reads for the user.
+    pub(crate) fn reads(&self) -> mpsc::Sender<PriorityFetchCmd> {
+        self.body_tx.clone()
+    }
+
     /// Stop every worker owned by this account immediately. This is used when
     /// credentials or the remote account identity change, so an old in-flight
     /// worker cannot commit data from the previous server after replacement.

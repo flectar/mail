@@ -1386,6 +1386,108 @@ async fn a_missing_original_is_downloaded_again_while_the_server_has_it() {
     assert!(error.to_string().contains("no longer has it"), "{error}");
 }
 
+/// A message stored without its body is read from its original when the
+/// reader opens it, and the original is downloaded again when it is gone. To
+/// the account it stays the message it was (#1181).
+#[tokio::test]
+async fn an_opened_message_without_a_body_gets_it() {
+    let fixture = fixture(vec![recent("a", "Keep")]).await;
+    fixture.sync().await.unwrap();
+    let mut events = fixture.ctx.bus.subscribe();
+    let (_commands, commands) = mpsc::channel(4);
+    let (reads_tx, reads) = mpsc::channel(4);
+    let (_restores, restores) = mpsc::channel(4);
+    let (_settings, settings) = watch::channel(fixture.config.settings.clone());
+    let worker = tokio::spawn(run(
+        fixture.ctx.clone(),
+        fixture.config.clone(),
+        Inputs {
+            commands,
+            reads,
+            restores,
+            settings,
+        },
+    ));
+    let account_id = fixture.config.id;
+    // Everything the account keeps about the message but where its original is.
+    let kept = async || {
+        let kept = fixture.ctx.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT m.id, m.raw_path, m.body_state, json_array(m.is_read, m.is_starred,
+                        m.folder_id, m.date, t.unread_count, p.uidl, p.state, p.size, p.sent_at,
+                        p.stored_at, p.missing_since, p.attempts, p.retry_at,
+                        (SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM pop3_uidls),
+                        (SELECT COUNT(*) FROM notification_outbox))
+                 FROM messages m JOIN threads t ON t.id = m.thread_id
+                 JOIN pop3_uidls p ON p.message_id = m.id WHERE m.account_id = ?1",
+                [account_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )?)
+        });
+        kept.await.unwrap()
+    };
+    let (message_id, path, _, before) = kept().await;
+    // Opens the message, which has no body, and says how that ended.
+    let open = async || {
+        let failures = fixture.ctx.body_failures.clone();
+        let asked = fixture.ctx.db.write(move |conn| {
+            conn.execute("DELETE FROM message_bodies", [])?;
+            repo::messages::set_body_state(conn, message_id, "none")?;
+            failures.asked(conn, account_id, message_id)?;
+            repo::messages::begin_body_fetch(conn, message_id)
+        });
+        assert!(asked.await.unwrap());
+        reads_tx
+            .send(PriorityFetchCmd::Body(message_id))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let (_, _, state, _) = kept().await;
+                if state != "fetching" {
+                    return state;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the reader keeps loading")
+    };
+
+    assert_eq!(open().await, "cached");
+    let (_, same_path, _, after) = kept().await;
+    assert_eq!((same_path, &after), (path.clone(), &before));
+
+    tokio::fs::remove_file(&path).await.unwrap();
+    assert_eq!(open().await, "cached");
+    let (_, new_path, _, after) = kept().await;
+    assert_ne!(new_path, path);
+    assert_eq!(after, before);
+    let mut told = false;
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, CoreEvent::MailNew { .. }), "{event:?}");
+        told |= matches!(event, CoreEvent::MailUpdated { .. });
+    }
+    assert!(told);
+
+    // The server doesn't have it any more either: the reader says so.
+    tokio::fs::remove_file(&new_path).await.unwrap();
+    fixture.server.lock().unwrap().maildrop.clear();
+    assert_eq!(open().await, "none");
+    assert_eq!(
+        fixture.ctx.body_failures.recorded(message_id),
+        Some(BodyFailure::Failed)
+    );
+    worker.abort();
+}
+
 #[test]
 fn plans_list_the_newest_first_and_skip_what_is_settled() {
     let listed = |number: u32, uidl: &str| Listed {

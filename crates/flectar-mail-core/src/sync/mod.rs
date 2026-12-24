@@ -8,6 +8,7 @@ pub(crate) mod ingest;
 pub(crate) mod local;
 pub mod pacing;
 pub(crate) mod pop3;
+pub(crate) mod stored_body;
 pub mod threading;
 
 use crate::{

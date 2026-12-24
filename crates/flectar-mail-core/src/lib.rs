@@ -7,6 +7,7 @@ pub mod agents;
 pub mod ai;
 mod auto_replies;
 pub mod autolabel;
+mod body_requests;
 pub mod caldav;
 pub mod calendar;
 mod calendar_mail;
@@ -1552,6 +1553,9 @@ pub struct Core {
     metered: Arc<net::metered::Metered>,
     /// The bodies the reader asked for that couldn't be downloaded (#1116).
     body_failures: Arc<sync::body_failures::BodyFailures>,
+    /// The bodies the reader asked for that wait until their account's worker
+    /// is through with others (#1181).
+    waiting_bodies: Arc<body_requests::WaitingBodies>,
     /// Flectar Mail Sync: this device's setup kept the same on the user's other
     /// devices.
     device_sync: Arc<device_sync::Service>,
@@ -1805,6 +1809,7 @@ impl Core {
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered: Arc::default(),
             body_failures: Arc::default(),
+            waiting_bodies: Arc::default(),
             device_sync: Arc::new(device_sync::Service::new()),
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
@@ -2188,15 +2193,16 @@ impl Core {
         // to stop, and the second would then put its worker over the first
         // after a body was claimed for it, a claim nothing would release.
         let _swap = self.worker_swap_lock.lock().await;
-        let released = self.stop_actor_locked(cfg.id).await;
-        self.recover_sends(cfg.id).await;
-        events::sync_diagnostic("spawn_worker", Some(cfg.id), "starting");
+        self.stop_actor_locked(cfg.id).await;
+        let account_id = cfg.id;
+        self.recover_sends(account_id).await;
+        events::sync_diagnostic("spawn_worker", Some(account_id), "starting");
         let handle = spawn_account(self.sync_ctx(), cfg);
         if let Some(previous) = self.handles.write().await.insert(handle.account_id, handle) {
             // Not reached while every start holds the lock.
             previous.abort();
         }
-        self.announce_released(released);
+        self.announce_asked(account_id).await;
     }
 
     /// Let the account's new worker send what the one before it was sending,
@@ -2224,14 +2230,6 @@ impl Core {
         }
     }
 
-    /// Tell an open reader to ask the account's new worker for the bodies
-    /// it waits for, released from the one stopped.
-    fn announce_released(&self, thread_ids: Vec<i64>) {
-        if !thread_ids.is_empty() {
-            self.bus.emit(CoreEvent::MailUpdated { thread_ids });
-        }
-    }
-
     /// Tell that these sends may have gone out.
     fn tell_uncertain(&self, sends: Vec<i64>, reason: &str) {
         for action_id in sends {
@@ -2250,7 +2248,7 @@ impl Core {
     pub(crate) async fn end_sends_elsewhere(&self, account_id: i64) {
         let _swap = self.worker_swap_lock.lock().await;
         // Ended first, so it can't write after this how a send went.
-        let released = self.stop_actor_locked(account_id).await;
+        self.stop_actor_locked(account_id).await;
         let ended = self
             .db
             .write(move |conn| repo::actions::end_sends_elsewhere(conn, account_id))
@@ -2261,42 +2259,40 @@ impl Core {
                 tracing::warn!(account_id, %error, "could not end what was sent through the previous server");
             }
         }
-        self.announce_released(released);
     }
 
     /// Stop the account's mail worker, if one runs, and release the changes
     /// it was making and the bodies it was to fetch, which its requests,
-    /// dropped with it, would never store. Returns the threads of the
-    /// messages whose bodies it released.
-    async fn stop_actor(&self, account_id: i64) -> Vec<i64> {
+    /// dropped with it, would never store. A reader that waits for one hears
+    /// of the next worker once it starts.
+    async fn stop_actor(&self, account_id: i64) {
         let _swap = self.worker_swap_lock.lock().await;
-        self.stop_actor_locked(account_id).await
+        self.stop_actor_locked(account_id).await;
     }
 
     /// `stop_actor` for a caller that holds `worker_swap_lock`. The release
     /// covers the whole account, so no worker of it may start meanwhile.
-    async fn stop_actor_locked(&self, account_id: i64) -> Vec<i64> {
+    async fn stop_actor_locked(&self, account_id: i64) {
         let Some(handle) = self.handles.write().await.remove(&account_id) else {
-            return Vec::new();
+            return;
         };
         // Wait for the old worker to end before releasing: an aborted task
         // runs until its next await, and could still claim a body or store
         // one after the release. Only claims are released, so a body it
         // stored stays.
         handle.stop().await;
-        // The new worker may well download what the old one couldn't.
-        self.body_failures.forget_account(account_id);
+        self.body_failures.forget_failures(account_id);
+        self.waiting_bodies.forget_account(account_id);
         let released = self.db.write(move |conn| {
             let tx = conn.transaction()?;
             repo::actions::release_account_changes(&tx, account_id)?;
-            let thread_ids = repo::messages::release_account_body_fetches(&tx, account_id)?;
+            repo::messages::release_account_body_fetches(&tx, account_id)?;
             tx.commit()?;
-            Ok(thread_ids)
+            Ok(())
         });
-        released.await.unwrap_or_else(|error| {
+        if let Err(error) = released.await {
             tracing::warn!(account_id, %error, "could not release what a stopped worker was doing");
-            Vec::new()
-        })
+        }
     }
 
     /// Starts the account's worker unless it runs already, as for an account
@@ -2304,20 +2300,29 @@ impl Core {
     /// first one while it works, and stop its download of older mail.
     async fn spawn_actor_unless_running(&self, cfg: AccountConfig) {
         let _swap = self.worker_swap_lock.lock().await;
-        let mut handles = self.handles.write().await;
-        if let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(cfg.id) {
-            events::sync_diagnostic("spawn_worker", Some(cfg.id), "starting");
+        let account_id = cfg.id;
+        {
+            let mut handles = self.handles.write().await;
+            let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(account_id) else {
+                return;
+            };
+            events::sync_diagnostic("spawn_worker", Some(account_id), "starting");
             entry.insert(spawn_account(self.sync_ctx(), cfg));
         }
+        self.announce_asked(account_id).await;
     }
 
     /// Starts local mail's worker unless it runs already.
     async fn spawn_local_actor(&self, account_id: i64) {
         let _swap = self.worker_swap_lock.lock().await;
-        let mut handles = self.handles.write().await;
-        if let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(account_id) {
+        {
+            let mut handles = self.handles.write().await;
+            let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(account_id) else {
+                return;
+            };
             entry.insert(sync::engine::spawn_local(self.sync_ctx(), account_id));
         }
+        self.announce_asked(account_id).await;
     }
 
     /// Replace the account's mail worker with one that uses its stored
@@ -3736,7 +3741,6 @@ impl Core {
         };
         let is_new_account = existing.is_none();
 
-        let mut released = Vec::new();
         let id = if let Some(existing) = existing {
             // An Exchange account that signed in with the computer's
             // Kerberos sign-in signs in with the password from now on, as
@@ -3758,7 +3762,7 @@ impl Core {
             // could commit its result after the reset transaction below.
             // Bodies it was to fetch are asked for again once the new one
             // runs.
-            released = self.stop_actor(existing.id).await;
+            self.stop_actor(existing.id).await;
             // What the old server asked of sync doesn't hold for the new one.
             self.pace.forget(existing.id);
 
@@ -3812,7 +3816,6 @@ impl Core {
                         .await
                     {
                         self.spawn_actor(cfg).await;
-                        self.announce_released(released);
                     }
                     return Err(error);
                 }
@@ -3928,7 +3931,6 @@ impl Core {
                 // authentication error state instead of remaining inert until
                 // the next app restart.
                 self.spawn_actor(cfg).await;
-                self.announce_released(released);
             }
             return Err(error);
         }
@@ -3951,7 +3953,6 @@ impl Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
-        self.announce_released(released);
         // The JMAP shared mailboxes that open with its password, waiting for
         // it, go on with it.
         if let Err(error) = self.wake_shared_mailboxes().await {
@@ -6568,19 +6569,32 @@ impl Core {
             Ok(false) => return Ok(has_worker),
             Err(failure) => return Err(failure),
         }
-        let sent = self
-            .handles
-            .read()
-            .await
-            .get(&account_id)
-            .is_some_and(|handle| handle.send(SyncCmd::FetchBody { message_id }));
-        if !sent {
-            let _ = self
-                .db
-                .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
-                .await;
+        let handle = self.handles.read().await.get(&account_id).cloned();
+        let has_room = !for_reader || self.has_room_ahead(account_id).await;
+        if has_room
+            && handle
+                .as_ref()
+                .is_some_and(|handle| handle.send(SyncCmd::FetchBody { message_id }))
+        {
+            if for_reader {
+                self.waiting_bodies.asked_worker(account_id, message_id);
+            }
+            return Ok(true);
         }
-        Ok(sent)
+        if let Some(reads) = handle.map(|handle| handle.reads()).filter(|_| for_reader) {
+            if reads.is_closed() {
+                // No worker answers any more, until the account's next one.
+                self.fail_bodies(account_id, vec![message_id]).await;
+                return Err(sync::body_failures::BodyFailure::Failed);
+            }
+            self.wait_for_room(account_id, message_id, reads).await;
+            return Ok(true);
+        }
+        let _ = self
+            .db
+            .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
+            .await;
+        Ok(false)
     }
 
     /// Ask again for a body that couldn't be downloaded, as the user asked,
@@ -19576,7 +19590,7 @@ mod replaced_worker_tests {
 
     #[tokio::test]
     async fn replacing_the_worker_releases_its_body_fetches() {
-        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let (_tmp, core, _, message_id) = core_with_message().await;
         let (taken_tx, taken) = oneshot::channel();
         // The fetch is in flight when the worker goes.
         worker(&core, move |_| async move {
@@ -19587,7 +19601,7 @@ mod replaced_worker_tests {
         taken.await.unwrap();
         assert_eq!(body_state(&core, message_id).await, "fetching");
 
-        assert_eq!(core.stop_actor(1).await, [thread_id]);
+        core.stop_actor(1).await;
         assert_eq!(body_state(&core, message_id).await, "none");
 
         // Opening the message asks the new worker for it.
@@ -19652,6 +19666,172 @@ mod replaced_worker_tests {
         assert!(announced.is_ok());
     }
 
+    /// The next event that has a reader look at a conversation again.
+    async fn next_told(events: &mut tokio::sync::broadcast::Receiver<CoreEvent>) -> Vec<i64> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                // Without conversations it is about the views as a whole.
+                if let Ok(CoreEvent::MailUpdated { thread_ids }) = events.recv().await
+                    && !thread_ids.is_empty()
+                {
+                    return thread_ids;
+                }
+            }
+        })
+        .await
+        .expect("no reader is told")
+    }
+
+    /// A message opened while its account has no worker, as between two of
+    /// them, is downloaded once there is one (#1181).
+    #[tokio::test]
+    async fn a_body_asked_for_between_two_workers_goes_to_the_new_one() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        worker(&core, |_| async {}).await;
+        core.stop_actor(1).await;
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        let mut events = core.bus.subscribe();
+        core.restart_actor(1).await;
+        assert_eq!(next_told(&mut events).await, [thread_id]);
+        // The reader then loads it again, which asks the new worker.
+        core.get_thread(thread_id).await.unwrap();
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+    }
+
+    /// A worker for account 1 whose full queue the receiver empties.
+    async fn busy_worker(core: &Core) -> mpsc::Receiver<PriorityFetchCmd> {
+        let (body_tx, bodies) = mpsc::channel(1);
+        body_tx.try_send(PriorityFetchCmd::Body(-1)).unwrap();
+        let task = tokio::spawn(std::future::pending());
+        core.handles
+            .write()
+            .await
+            .insert(1, AccountHandle::for_test_bodies(1, body_tx, task));
+        bodies
+    }
+
+    async fn next_body(bodies: &mut mpsc::Receiver<PriorityFetchCmd>) -> i64 {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(5), bodies.recv());
+        match next.await.expect("nothing is asked for") {
+            Some(PriorityFetchCmd::Body(message_id)) => message_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A slow server brings the bodies one at a time. The worker is asked for a
+    /// few only, so the message opened last comes next and not after all that
+    /// were opened before it (#1181).
+    #[tokio::test]
+    async fn a_slow_server_brings_the_message_on_the_screen_next() {
+        let (_tmp, core, first_thread, first) = core_with_message().await;
+        let more = core.db.write(|conn| {
+            Ok([(); 5].map(|()| db::testutil::seed_message(conn, "b@test.dev", "Lunch", false)))
+        });
+        let mut opened = vec![(first_thread, first)];
+        opened.extend(more.await.unwrap());
+        let (body_tx, mut bodies) = mpsc::channel(128);
+        let task = tokio::spawn(std::future::pending());
+        let handle = AccountHandle::for_test_bodies(1, body_tx, task);
+        core.handles.write().await.insert(1, handle);
+        for (thread_id, _) in &opened {
+            core.get_thread(*thread_id).await.unwrap();
+        }
+        for (_, message_id) in &opened[..4] {
+            assert_eq!(next_body(&mut bodies).await, *message_id);
+        }
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), bodies.recv());
+        assert!(early.await.is_err(), "more is asked for at once");
+
+        let mut events = core.bus.subscribe();
+        let brought = core
+            .db
+            .write(move |conn| repo::messages::set_body_state(conn, first, "cached"));
+        brought.await.unwrap();
+        assert_eq!(next_body(&mut bodies).await, opened[5].1);
+        assert_eq!(next_told(&mut events).await, [opened[4].0]);
+    }
+
+    /// Messages opened while the worker's queue is full wait for room there.
+    /// The one opened last goes first, and the others only if a reader still
+    /// shows them (#1181).
+    #[tokio::test]
+    async fn with_a_full_queue_the_message_on_the_screen_goes_first() {
+        let (_tmp, core, first_thread, first) = core_with_message().await;
+        let more = core.db.write(|conn| {
+            Ok([(); 3].map(|()| db::testutil::seed_message(conn, "b@test.dev", "Lunch", false)))
+        });
+        let [(second_thread, second), (third_thread, third), (_, unread)] = more.await.unwrap();
+        // The last conversation has two messages.
+        let joined = core.db.write(move |conn| {
+            let sql = "UPDATE messages SET thread_id = ?1, date = 2000 WHERE id = ?2";
+            Ok(conn.execute(sql, [third_thread, unread])?)
+        });
+        joined.await.unwrap();
+        let mut bodies = busy_worker(&core).await;
+        for thread_id in [first_thread, second_thread, third_thread] {
+            let opened = core.get_thread(thread_id).await.unwrap();
+            assert!(opened.messages.iter().all(|m| m.body_failure.is_none()));
+        }
+        // A download of older mail can still bring them.
+        assert_eq!(body_state(&core, first).await, "none");
+
+        let mut events = core.bus.subscribe();
+        assert_eq!(next_body(&mut bodies).await, -1);
+        assert_eq!(next_body(&mut bodies).await, unread);
+        assert_eq!(body_state(&core, unread).await, "fetching");
+        assert_eq!(next_told(&mut events).await, [first_thread, second_thread]);
+        assert_eq!(next_body(&mut bodies).await, third);
+        // A window that still shows the first asks for it again.
+        core.get_thread(first_thread).await.unwrap();
+        assert_eq!(next_body(&mut bodies).await, first);
+        let none = tokio::time::timeout(std::time::Duration::from_millis(300), bodies.recv());
+        assert!(none.await.is_err());
+        assert_eq!(body_state(&core, second).await, "none");
+    }
+
+    /// The bodies that wait for room in a worker's queue go to the worker
+    /// that takes its place.
+    #[tokio::test]
+    async fn bodies_that_wait_for_room_go_to_the_next_worker() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let bodies = busy_worker(&core).await;
+        core.get_thread(thread_id).await.unwrap();
+        let mut events = core.bus.subscribe();
+        core.restart_actor(1).await;
+        drop(bodies);
+        assert_eq!(next_told(&mut events).await, [thread_id]);
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+    }
+
+    /// Nothing answers a request once the worker ended by itself, so the
+    /// reader says that the message couldn't be downloaded (#1181).
+    #[tokio::test]
+    async fn a_worker_that_ended_leaves_no_reader_waiting() {
+        use crate::sync::body_failures::BodyFailure;
+        // It ends before the message is opened, or while it waits for room.
+        for waits in [false, true] {
+            let (_tmp, core, thread_id, message_id) = core_with_message().await;
+            let bodies = busy_worker(&core).await;
+            let mut events = core.bus.subscribe();
+            if waits {
+                let opened = core.get_thread(thread_id).await.unwrap();
+                assert_eq!(opened.messages[0].body_failure, None);
+                drop(bodies);
+                assert_eq!(next_told(&mut events).await, [thread_id]);
+            } else {
+                drop(bodies);
+            }
+            let opened = core.get_thread(thread_id).await.unwrap();
+            assert_eq!(opened.messages[0].body_failure, Some(BodyFailure::Failed));
+            assert_eq!(body_state(&core, message_id).await, "none");
+        }
+    }
+
     #[tokio::test]
     async fn a_body_stored_before_the_worker_stops_stays() {
         let (_tmp, core, _, message_id) = core_with_message().await;
@@ -19667,7 +19847,7 @@ mod replaced_worker_tests {
         let _ = core.request_body(1, message_id, true).await;
         stored.await.unwrap();
 
-        assert!(core.stop_actor(1).await.is_empty());
+        core.stop_actor(1).await;
         assert_eq!(body_state(&core, message_id).await, "cached");
     }
 

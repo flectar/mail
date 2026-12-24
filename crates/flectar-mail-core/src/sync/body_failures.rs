@@ -229,7 +229,50 @@ impl BodyFailures {
         self.asked_map().remove(&message_id);
     }
 
-    /// Forget the failures of an account, whose worker is replaced.
+    /// Forget the failures of an account whose worker is replaced: the new
+    /// one may well download what the old one couldn't. Its readers still
+    /// wait for what they asked for (see [`Self::asked_threads`]).
+    pub fn forget_failures(&self, account_id: i64) {
+        self.map().retain(|_, entry| entry.account_id != account_id);
+    }
+
+    /// Whether a reader asked for a body of the account.
+    pub fn asked_any(&self, account_id: i64) -> bool {
+        self.asked_map()
+            .values()
+            .any(|asked| asked.account_id == account_id)
+    }
+
+    /// The conversations a reader asked for a body of that isn't stored yet
+    /// and didn't fail.
+    pub fn asked_threads(&self, conn: &Connection, account_id: i64) -> rusqlite::Result<Vec<i64>> {
+        let asked: Vec<(i64, String)> = self
+            .asked_map()
+            .iter()
+            .filter(|(_, asked)| asked.account_id == account_id)
+            .map(|(message_id, asked)| (*message_id, asked.identity.clone()))
+            .collect();
+        let mut thread_ids = Vec::new();
+        for (message_id, identity) in asked {
+            if asked_identity(conn, message_id)?.as_ref() != Some(&identity) {
+                continue;
+            }
+            let waits: Option<i64> = conn
+                .query_row(
+                    "SELECT thread_id FROM messages WHERE id = ?1 AND body_state <> 'cached'",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            thread_ids.extend(waits);
+        }
+        thread_ids.sort_unstable();
+        thread_ids.dedup();
+        Ok(thread_ids)
+    }
+
+    /// Forget all about an account, which is removed.
     pub fn forget_account(&self, account_id: i64) {
         self.map().retain(|_, entry| entry.account_id != account_id);
         self.asked_map()
