@@ -287,6 +287,29 @@ fn an_event_in_a_zone_without_a_name_keeps_its_times_in_utc() {
 }
 
 #[test]
+fn texts_keep_all_but_their_control_characters() {
+    let item = CalendarItem {
+        subject: Some("Plan\u{1f} B".into()),
+        body: Some("One\u{b}two\rthree\tfour\u{0}\r\nfive\u{c}".into()),
+        location: Some("Room\u{7} 4".into()),
+        categories: vec!["Te\u{1}am".into(), "\u{2}".into()],
+        organizer: Some(address("Ana\u{3} Silva", "ana@example.test")),
+        ..meeting()
+    };
+    let ics = ics_of(&item, Vec::new());
+    for line in [
+        "SUMMARY:Plan B",
+        "DESCRIPTION:One\\ntwo\\nthree\tfour\\nfive",
+        "LOCATION:Room 4",
+        "CATEGORIES:Team",
+    ] {
+        assert!(has_line(&ics, line), "{line} in\n{ics}");
+    }
+    let event = parsed(&ics).remove(0);
+    assert_eq!(event.organizer_name.as_deref(), Some("Ana Silva"));
+}
+
+#[test]
 fn the_uid_is_the_one_invitations_carry() {
     let from_outside = CalendarItem {
         global_object_id: Some(meeting_id(Some("abc-123@example.com"))),

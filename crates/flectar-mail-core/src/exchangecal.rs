@@ -867,39 +867,36 @@ const DETAILS: [&str; 8] = [
     "participants",
 ];
 
+/// `text` as iCalendar can carry it, which has no control characters but
+/// line feeds and tabs (RFC 5545 section 3.3.11): those that break lines
+/// as line feeds, without the others. None when that leaves nothing.
+fn plain(text: &str) -> Option<String> {
+    let mut plain = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{b}', '\u{c}'], "\n");
+    plain.retain(|character| !character.is_control() || matches!(character, '\n' | '\t'));
+    Some(plain.trim().to_owned()).filter(|plain| !plain.is_empty())
+}
+
 /// What an event says beyond its times, in the members of [`DETAILS`].
 fn details(item: &CalendarItem, uid: &str, me: &Me<'_>) -> Map<String, Value> {
     let mut details = Map::new();
-    if let Some(title) = item
-        .subject
-        .as_deref()
-        .filter(|title| !title.trim().is_empty())
-    {
+    if let Some(title) = item.subject.as_deref().and_then(plain) {
         details.insert("title".into(), title.into());
     }
-    let description = item
-        .body
-        .as_deref()
-        .map(|body| body.replace("\r\n", "\n").trim_end().to_owned())
-        .filter(|body| !body.trim().is_empty());
-    if let Some(description) = description {
+    if let Some(description) = item.body.as_deref().and_then(plain) {
         details.insert("description".into(), description.into());
     }
-    if let Some(name) = item
-        .location
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
+    if let Some(name) = item.location.as_deref().and_then(plain) {
         details.insert(
             "locations".into(),
-            json!({ uuid5(name): {"@type": "Location", "name": name} }),
+            json!({ uuid5(&name): {"@type": "Location", "name": name} }),
         );
     }
     let keywords: Map<String, Value> = item
         .categories
         .iter()
-        .map(|category| (category.clone(), Value::Bool(true)))
+        .filter_map(|category| Some((plain(category)?, Value::Bool(true))))
         .collect();
     if !keywords.is_empty() {
         details.insert("keywords".into(), Value::Object(keywords));
@@ -1014,11 +1011,7 @@ fn person<'a>(
             let mut person = Map::new();
             person.insert("@type".into(), "Participant".into());
             person.insert("calendarAddress".into(), calendar_address(address).into());
-            if let Some(name) = address
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-            {
+            if let Some(name) = address.name.as_deref().and_then(plain) {
                 person.insert("name".into(), name.into());
             }
             people.push((email, person));
