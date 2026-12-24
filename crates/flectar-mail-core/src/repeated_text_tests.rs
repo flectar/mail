@@ -206,6 +206,9 @@ fn changed_numbers_and_signs_are_new() {
         ("Yes", "Yes⁉"),
         ("Yes", "Yes…"),
         ("Yes", "\"Yes\""),
+        // Low quotation marks look like commas.
+        ("Yes", "‚Yes"),
+        ("\"Yes\"", "„Yes\""),
         ("a|b", "ab"),
         ("5", "&gt; 5"),
         ("1 23", "12 3"),

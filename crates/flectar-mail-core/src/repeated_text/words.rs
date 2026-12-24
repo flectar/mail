@@ -244,8 +244,9 @@ impl ComparedText {
     fn push(&mut self, c: char) -> usize {
         let mut buffer = [0; 4];
         let written = match c {
-            '\u{2018}'..='\u{201b}' => "'",
-            '\u{201c}'..='\u{201f}' => "\"",
+            // The low ones look like commas.
+            '\u{2018}' | '\u{2019}' | '\u{201b}' => "'",
+            '\u{201c}' | '\u{201d}' | '\u{201f}' => "\"",
             '\u{2010}'..='\u{2015}' => "-",
             '…' => "...",
             c => c.encode_utf8(&mut buffer),
