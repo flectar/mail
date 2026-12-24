@@ -98,6 +98,12 @@ impl Item for TouchArea {
             // Someone else has the grab, don't handle hover
             return InputEventFilterResult::ForwardAndIgnore;
         }
+        if matches!(event, MouseEvent::PinchGesture { .. } | MouseEvent::RotationGesture { .. })
+            && WindowInner::from_pub(window_adapter.window()).has_active_touches()
+        {
+            // Fingers don't hover, and as `input_event` ignores this, no `Exit` would end it
+            return InputEventFilterResult::ForwardAndIgnore;
+        }
         if let Some(pos) = event.position() {
             Self::FIELD_OFFSETS.mouse_x().apply_pin(self).set(pos.x_length());
             Self::FIELD_OFFSETS.mouse_y().apply_pin(self).set(pos.y_length());

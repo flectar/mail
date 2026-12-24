@@ -118,7 +118,7 @@ slint::slint! {
             y: 100px;
             width: 200px;
             height: 200px;
-            close-policy: no-auto-close;
+            close-policy: close-on-click-outside;
 
             Flickable {
                 content-height: 9000px;
@@ -1249,6 +1249,7 @@ fn a_finger_that_is_left_over_flicks_as_far_as_one_alone() {
     assert_eq!(log.take(), [""; 0]);
 }
 
+/// Its press would close the popup as well.
 #[test]
 fn a_finger_that_is_left_over_scrolls_nothing_behind_a_popup() {
     let (screen, ui, _log) = scrolling();
@@ -1266,6 +1267,9 @@ fn a_finger_that_is_left_over_scrolls_nothing_behind_a_popup() {
         screen.touch_by(1, (x, 190.0), TouchPhase::Ended);
         assert_eq!(ui.get_down(), 0.0);
     }
+    let before = ui.get_popup_down();
+    screen.drag((250.0, 250.0), (0.0, -60.0), 4);
+    assert!(ui.get_popup_down() < before, "it is still open");
 }
 
 /// Nor does it put the caret into a text field or scroll what is behind it.
@@ -1315,6 +1319,55 @@ fn a_finger_that_is_left_over_leaves_no_hover() {
     assert!(ui.get_row_hovered());
     screen.touch((204.0, 100.0), TouchPhase::Ended);
     assert!(!ui.get_row_hovered());
+}
+
+/// The row between them would see no end of it.
+#[test]
+fn two_fingers_that_move_apart_leave_no_hover() {
+    let (screen, ui, _log) = scrolling();
+    screen.touch((200.0, 100.0), TouchPhase::Started);
+    screen.touch_by(1, (200.0, 130.0), TouchPhase::Started);
+    for y in [150.0, 170.0] {
+        screen.touch_by(1, (200.0, y), TouchPhase::Moved);
+        assert!(!ui.get_row_hovered());
+    }
+    screen.touch_by(1, (200.0, 170.0), TouchPhase::Ended);
+    screen.touch((200.0, 100.0), TouchPhase::Ended);
+    assert!(!ui.get_row_hovered());
+}
+
+/// The mouse still points at what it is over.
+#[test]
+fn a_pinch_on_a_trackpad_keeps_the_hover() {
+    let (screen, ui, _log) = scrolling();
+    screen.pointer(moved(0, (200.0, 100.0)));
+    for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+        screen.pointer(BackendMouseEvent::PinchGesture {
+            position: LogicalPoint::new(200.0, 100.0),
+            delta: 0.1,
+            phase,
+        });
+    }
+    assert!(ui.get_row_hovered());
+}
+
+/// As when a click on the tray icon hides it. No event ends the touches then.
+#[test]
+fn a_window_that_was_hidden_under_fingers_takes_a_tap() {
+    let (screen, ui, log) = scrolling();
+    for (fingers, pressed) in [(1, vec!["strip"]), (2, vec![])] {
+        for finger in 0..fingers {
+            screen.touch_by(finger, (200.0, 300.0), TouchPhase::Started);
+        }
+        screen.advance(150);
+        screen.advance(150);
+        assert_eq!(log.take(), pressed);
+        ui.hide().unwrap();
+        ui.show().unwrap();
+        screen.advance(16);
+        screen.finger(&[(200.0, 100.0)]);
+        assert_eq!(log.take(), ["row"]);
+    }
 }
 
 /// The list is still moving, and the strip that would scroll sideways gives way
