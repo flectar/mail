@@ -115,7 +115,7 @@ component AccountSetupHeader inherits HorizontalLayout {
             font-size: TypeScale.heading;
             font-weight: SettingsMetrics.heading-weight;
             horizontal-alignment: UiDirection.start-alignment;
-            wrap: word-wrap;
+            overflow: elide;
         }
         Text {
             text: root.description;
