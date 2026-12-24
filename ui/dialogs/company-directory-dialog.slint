@@ -202,6 +202,8 @@ export component CompanyDirectoryDialog inherits Rectangle {
                     content-width: self.visible-width;
                     content-height: CompanyDirectory.rows.length * root.row-height;
                     if CompanyDirectory.rows.length == 0 && root.notice == "" : Text {
+                        x: 0px;
+                        y: 0px;
                         width: results.visible-width;
                         height: results.visible-height;
                         horizontal-alignment: center;
