@@ -2267,7 +2267,7 @@ static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(mail_sanitizer);
 
 /// A `<body>`'s attributes, which are cleaned as a `<div>`'s, with its text
 /// colour, background and margins kept as well, which browsers render.
-static BODY_SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
+pub(crate) static BODY_SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
     let mut b = mail_sanitizer();
     b.add_tag_attributes(
         "div",

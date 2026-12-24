@@ -300,6 +300,17 @@ fn reader_mode_lists_a_message_shown_inside_after_the_quote() {
     assert!(at("attached") > at("station"), "{names:?}");
 }
 
+/// The core decides on every CSS property that the engine here knows, so a
+/// new one can't change a quote unnoticed.
+#[test]
+fn every_property_of_the_engine_is_decided_on() {
+    let unknown: Vec<&str> = style::properties::NonCustomPropertyId::iter()
+        .map(|property| property.name())
+        .filter(|name| !flectar_mail_core::repeated_text::knows_property(name))
+        .collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
+}
+
 #[test]
 fn it_opens_and_closes_again_and_again_at_the_same_height() {
     let mut renderer = reply(&format!(

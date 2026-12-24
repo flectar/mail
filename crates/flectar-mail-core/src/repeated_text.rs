@@ -23,6 +23,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod look;
+
+use look::{
+    Color, Effect, Font, Rgb, background, color, declarations, element_effect, is_inherited,
+    is_picture, is_table_part, near, property_effect, restyles, size,
+};
+pub use look::{is_hidden, is_inline, knows_property};
+
 /// The class of a message shown inside another's body
 /// ([`crate::mime::with_messages`]). It came as a file, so it is no quote.
 pub const EMBEDDED_CLASS: &str = "flectar-embedded-message";
@@ -41,13 +49,17 @@ const LONGEST_SEARCH: Duration = Duration::from_millis(100);
 const PICTURE: char = '\u{fffc}';
 const MARKS: char = '\u{e000}';
 const MARKS_END: char = '\u{e001}';
+/// Begins the number or sign of a list's item, which [`MARKS_END`] ends.
+const ITEM: char = '\u{e002}';
+
+/// Text smaller than this, in pixels, can't be read.
+const SMALLEST_TEXT: f32 = 5.0;
 
 /// What tells a piece of text from the same words elsewhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Marks {
     struck: bool,
     inserted: bool,
-    highlighted: bool,
     bold: bool,
     underlined: bool,
     /// Above the line, or below it.
@@ -56,11 +68,58 @@ struct Marks {
     color: Option<Rgb>,
     background: Option<Arc<str>>,
     link: Option<Arc<str>>,
+    direction: Direction,
     /// It may not show, or not as it is written.
     hidden: bool,
 }
 
-type Rgb = [u8; 3];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Direction {
+    #[default]
+    LeftToRight,
+    RightToLeft,
+    /// That of its first letter.
+    OfText,
+}
+
+/// White space between two characters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Gap {
+    #[default]
+    None,
+    Blank,
+    /// With a line break as the HTML is written, which shows as a space.
+    Break,
+    /// The edge of a line that shows, or a space that stays one.
+    Edge,
+}
+
+/// An element that does something to its text that [`Marks`] doesn't tell.
+#[derive(Clone, Debug)]
+struct Oddity {
+    /// Where the text before it, and the text in it, end.
+    from: usize,
+    to: usize,
+    what: Arc<str>,
+    hides: bool,
+    /// The elements in it do the same, unless they take it back.
+    inherited: bool,
+}
+
+/// A list whose items are read.
+#[derive(Clone, Debug)]
+struct List {
+    kind: String,
+    next: i64,
+}
+
+/// Where a quote begins, and where the text before it ends, without what
+/// stands between them.
+#[derive(Clone, Copy, Debug)]
+struct QuoteStart {
+    at: usize,
+    before: usize,
+}
 
 /// An element that [`ComparedText::open`] opened, to close it with.
 pub struct Opened {
@@ -68,19 +127,26 @@ pub struct Opened {
     line: bool,
     quote: bool,
     header: bool,
+    list: bool,
     forward: Option<usize>,
+    size: f32,
+    only_left_to_right: bool,
+    /// Its place among the oddities.
+    oddity: Option<usize>,
 }
 
 /// The text of a message in the form in which a message and its quote are the
-/// same. White space is left out, but for a space between two digits, as mail
-/// programs set lines anew, and so are characters nobody sees. Typographic quotation marks, dashes and
-/// ellipses are read as the plain ones some programs turn them into. All else
-/// is kept: cells, pictures and how text is marked, too. Programs give a whole
-/// quote a color of its own, so a color counts where it changes within one.
+/// same. Any white space is one space, and so are the edges of blocks and
+/// lines, as mail programs set lines anew. Characters nobody sees are left
+/// out. Typographic quotation marks, dashes and ellipses are read as the
+/// plain ones some programs turn them into. All else is kept: cells,
+/// pictures, the numbers of lists and how text is marked, too. Programs give
+/// a whole quote a color of its own, so a color counts where it changes
+/// within one.
 ///
 /// The core reads stored HTML into it and the reader its document, element by
 /// element, so that both find the same place.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ComparedText {
     text: String,
     marks: Marks,
@@ -90,10 +156,12 @@ pub struct ComparedText {
     stretches: Vec<(usize, Marks)>,
     /// The color that the quote, or the message, began with.
     base: Rgb,
+    /// The color behind the whole message.
+    page: Rgb,
     marks_changed: bool,
     last: Option<char>,
     line_start: bool,
-    space: bool,
+    gap: Gap,
     cells: usize,
     quotes: usize,
     /// A quote opened, and has no text yet.
@@ -101,7 +169,7 @@ pub struct ComparedText {
     /// Where the first line of the quote begins, while it is read.
     first_line: Option<usize>,
     /// Where quotes begin, and where lines end.
-    quote_starts: Vec<usize>,
+    quote_starts: Vec<QuoteStart>,
     line_ends: Vec<usize>,
     /// A header that some programs put before what they quote was read.
     after_header: bool,
@@ -111,8 +179,49 @@ pub struct ComparedText {
     forwards: Vec<(usize, usize)>,
     /// The first and the last character that may not show.
     hidden: Option<(usize, usize)>,
+    oddities: Vec<Oddity>,
+    /// How many of those that are open pass on to the elements in them.
+    inherited: usize,
+    lists: Vec<List>,
+    /// The size of the text, in pixels.
+    size: f32,
+    /// An element around holds no letter that is written right to left.
+    only_left_to_right: bool,
     /// A style sheet may change what the text says.
     restyled: bool,
+}
+
+impl Default for ComparedText {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            marks: Marks::default(),
+            written: Marks::default(),
+            stretches: Vec::new(),
+            base: Rgb::default(),
+            page: [255; 3],
+            marks_changed: false,
+            last: None,
+            line_start: false,
+            gap: Gap::default(),
+            cells: 0,
+            quotes: 0,
+            quote_opened: false,
+            first_line: None,
+            quote_starts: Vec::new(),
+            line_ends: Vec::new(),
+            after_header: false,
+            unquoted_end: 0,
+            forwards: Vec::new(),
+            hidden: None,
+            oddities: Vec::new(),
+            inherited: 0,
+            lists: Vec::new(),
+            size: 16.0,
+            only_left_to_right: false,
+            restyled: false,
+        }
+    }
 }
 
 impl ComparedText {
@@ -126,7 +235,11 @@ impl ComparedText {
         let mut first = None;
         for c in text.chars() {
             if c.is_whitespace() {
-                self.space = true;
+                self.gap = self.gap.max(match c {
+                    '\n' => Gap::Break,
+                    ' ' | '\t' | '\r' | '\u{c}' => Gap::Blank,
+                    _ => Gap::Edge,
+                });
                 continue;
             }
             if !invisible(c) {
@@ -138,11 +251,26 @@ impl ComparedText {
     }
 
     fn push(&mut self, c: char) -> usize {
+        let mut buffer = [0; 4];
+        let written = match c {
+            '\u{2018}'..='\u{201b}' => "'",
+            '\u{201c}'..='\u{201f}' => "\"",
+            '\u{2010}'..='\u{2015}' => "-",
+            '…' => "...",
+            MARKS | MARKS_END | ITEM => "\u{fffd}",
+            c => c.encode_utf8(&mut buffer),
+        };
+        self.write(c, written)
+    }
+
+    /// Goes on with `c`, as it is `written`.
+    fn write(&mut self, c: char, written: &str) -> usize {
+        let before = self.text.len();
         let mut begins = std::mem::take(&mut self.quote_opened);
         let opened = begins;
         if self.line_start {
             if self.last.is_some() {
-                self.line_ends.push(self.text.len());
+                self.line_ends.push(before);
             }
             if let Some(first) = self.first_line.take() {
                 begins |= is_attribution(&self.text[first..]);
@@ -151,7 +279,9 @@ impl ComparedText {
         if let Some(last) = self.last {
             if self.cells > 0 {
                 self.text.extend(std::iter::repeat_n('\t', self.cells));
-            } else if self.space && last.is_numeric() && c.is_numeric() {
+            } else if self.gap != Gap::None
+                && !(self.gap == Gap::Break && is_wide(last) && is_wide(c))
+            {
                 self.text.push(' ');
             }
         }
@@ -160,7 +290,7 @@ impl ComparedText {
         }
         let at = self.text.len();
         if begins {
-            self.quote_starts.push(at);
+            self.quote_starts.push(QuoteStart { at, before });
         }
         if opened {
             self.first_line = Some(at);
@@ -168,18 +298,10 @@ impl ComparedText {
         if self.written.hidden {
             self.hidden = Some((self.hidden.map_or(at, |(first, _)| first), at));
         }
-        let at = self.text.len();
-        match c {
-            '\u{2018}'..='\u{201b}' => self.text.push('\''),
-            '\u{201c}'..='\u{201f}' => self.text.push('"'),
-            '\u{2010}'..='\u{2015}' => self.text.push('-'),
-            '…' => self.text.push_str("..."),
-            MARKS | MARKS_END => self.text.push(char::REPLACEMENT_CHARACTER),
-            c => self.text.push(c),
-        }
+        self.text.push_str(written);
         self.last = Some(c);
         self.line_start = false;
-        self.space = false;
+        self.gap = Gap::None;
         self.cells = 0;
         if self.quotes == 0 && !self.after_header {
             self.unquoted_end = self.text.len();
@@ -196,7 +318,7 @@ impl ComparedText {
         }
         let marks = Marks {
             color: (color != self.base).then_some(color),
-            hidden: self.marks.hidden || self.marks.are_unreadable(),
+            hidden: self.marks.hidden || self.marks.are_unreadable(self.page),
             ..self.marks.clone()
         };
         if self.last.is_none() || recolored || marks != self.written {
@@ -232,7 +354,7 @@ impl ComparedText {
         };
         let id = unprefixed(attribute("id").unwrap_or_default());
         let style = attribute("style").unwrap_or_default();
-        let opened = Opened {
+        let mut opened = Opened {
             marks: self.marks.clone(),
             line: !is_inline(name),
             quote: name == "blockquote"
@@ -248,59 +370,416 @@ impl ComparedText {
                 ),
             header: matches!(id, "divRplyFwdMsg" | "appendonsend")
                 || (top_border(style) && content().matches([':', '：']).count() >= 3),
+            list: matches!(name, "ol" | "ul" | "dir" | "menu"),
             forward: has_class(&["flectar-forward", "moz-forward-container"])
                 .then_some(self.text.len()),
+            size: self.size,
+            only_left_to_right: self.only_left_to_right,
+            oddity: None,
         };
         if opened.line {
             self.line_start = true;
-            self.space = true;
+            self.gap = Gap::Edge;
         }
         self.cells += usize::from(matches!(name, "td" | "th"));
         self.quotes += usize::from(opened.quote);
         self.quote_opened |= opened.quote;
+
+        let mut found = Found::default();
+        let style = declarations(style).unwrap_or_else(|| {
+            found.add(Effect::Hides, "style", style);
+            Vec::new()
+        });
+        self.read_element(name, &attribute, &content, &mut found);
+        self.read_style(name, &style, &opened.marks, &mut found);
+        if name == "a"
+            && let Some(address) = attribute("href")
+        {
+            self.marks.link = link(address, &content());
+        }
+        self.marks.hidden |= found.hides || self.size < SMALLEST_TEXT;
+        if !found.what.is_empty() {
+            // Programs write the same declarations in another order.
+            found.what.sort_unstable();
+            opened.oddity = Some(self.oddities.len());
+            self.inherited += usize::from(found.inherited);
+            self.oddities.push(Oddity {
+                from: self.text.len(),
+                to: usize::MAX,
+                what: Arc::from(found.what.join(";")),
+                hides: found.hides,
+                inherited: found.inherited,
+            });
+        }
+        self.marks_changed |= self.marks != opened.marks;
+        let item = self.read_list(name, &attribute, &style);
+        let shown = if is_picture(name) {
+            Some(self.push(PICTURE))
+        } else {
+            item.map(|item| {
+                let at = self.write(ITEM, &format!("{ITEM}{item}{MARKS_END}"));
+                self.gap = Gap::Edge;
+                at
+            })
+        };
+        (opened, shown)
+    }
+
+    /// What an element and its attributes do to the text in it.
+    fn read_element<'a>(
+        &mut self,
+        name: &str,
+        attribute: &impl Fn(&str) -> Option<&'a str>,
+        content: &impl Fn() -> String,
+        found: &mut Found,
+    ) {
+        found.add(element_effect(name), "element", name);
         match name {
             "s" | "strike" | "del" => self.marks.struck = true,
-            "ins" => self.marks.inserted = true,
-            "mark" => self.marks.highlighted = true,
+            "ins" => {
+                self.marks.inserted = true;
+                self.marks.underlined = true;
+            }
+            "u" => self.marks.underlined = true,
+            "mark" => self.marks.background = Some(Arc::from("yellow")),
             "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.marks.bold = true;
             }
-            "u" => self.marks.underlined = true,
             "sup" => self.marks.raised = Some(true),
             "sub" => self.marks.raised = Some(false),
-            // A closed section, and text turned around.
-            "details" => self.marks.hidden |= attribute("open").is_none(),
-            "bdo" => self.marks.hidden = true,
-            "a" => {
-                if let Some(address) = attribute("href") {
-                    self.marks.link = link(address, &content());
-                }
-            }
             _ => {}
         }
-        self.marks.hidden |= attribute("hidden").is_some();
-        self.marks.style(style, matches!(name, "html" | "body"));
-        if let Some(color) = attribute("color") {
-            self.marks.color(color);
+        self.size *= match name {
+            "sup" | "sub" | "small" | "h5" => 0.83,
+            "h6" => 0.67,
+            "rt" | "rtc" => 0.5,
+            _ => 1.0,
+        };
+        // A section that is closed.
+        if name == "details" && attribute("open").is_none() {
+            found.add(Effect::Hides, "details", "");
         }
-        if name != "body" {
-            for name in ["bgcolor", "background"] {
-                if let Some(background) = attribute(name).and_then(background) {
-                    self.marks.background = background;
+        if attribute("hidden").is_some() {
+            found.add(Effect::Hides, "hidden", "");
+        }
+        if let Some(face) = attribute("face") {
+            let effect = property_effect(name, "font-family", &face.to_ascii_lowercase());
+            self.count(found, "font-family", effect, face);
+        }
+        if name == "font" && attribute("size").is_some() {
+            // From 10 pixels up, whatever its value.
+            self.size = self.size.max(10.0);
+        }
+        if is_table_part(name) {
+            self.read_table_part(name, attribute, found);
+        }
+        if let Some(direction) = attribute("dir") {
+            self.read_direction(name, direction, content, found);
+        }
+        for color in ["color", "text"] {
+            if let Some(value) = attribute(color)
+                && (color == "color" || name == "body")
+            {
+                self.marks.color(value);
+            }
+        }
+        for name_of_value in ["bgcolor", "background"] {
+            if let Some(value) = attribute(name_of_value).and_then(background) {
+                self.set_background(name, value);
+            }
+        }
+        if name == "body" {
+            for margin in ["leftmargin", "topmargin", "marginwidth", "marginheight"] {
+                if let Some(value) = attribute(margin) {
+                    let effect = property_effect(name, "margin", value);
+                    self.count(found, margin, effect, value);
                 }
             }
         }
-        self.marks_changed |= self.marks != opened.marks;
-        let picture = is_picture(name).then(|| self.push(PICTURE));
-        (opened, picture)
+    }
+
+    /// The attributes that place the cells of a table.
+    fn read_table_part<'a>(
+        &self,
+        name: &str,
+        attribute: &impl Fn(&str) -> Option<&'a str>,
+        found: &mut Found,
+    ) {
+        for size_of in ["width", "height"] {
+            // The engine leaves out a size of zero there.
+            if let Some(value) = attribute(size_of).map(str::trim)
+                && !value
+                    .trim_end_matches(['%', 'p', 'x'])
+                    .trim_matches('0')
+                    .is_empty()
+            {
+                let effect = property_effect(name, size_of, &value.to_ascii_lowercase());
+                self.count(found, size_of, effect, value);
+            }
+        }
+        for span in ["colspan", "rowspan"] {
+            if let Some(value) = attribute(span).filter(|value| value.trim() != "1") {
+                found.add(Effect::Counts, span, value);
+            }
+        }
+        for space in ["border", "cellpadding", "cellspacing"] {
+            if let Some(value) = attribute(space) {
+                let effect = property_effect(name, "border-spacing", value);
+                // A border without a width has one of 1.
+                if space != "border" || size(value).is_some() {
+                    self.count(found, space, effect, value);
+                }
+            }
+        }
+        if name == "table"
+            && let Some(value) = attribute("align")
+            && ["left", "right"]
+                .iter()
+                .any(|side| value.trim().eq_ignore_ascii_case(side))
+        {
+            found.add(Effect::Counts, "float", value);
+        }
+    }
+
+    fn read_direction(
+        &mut self,
+        name: &str,
+        direction: &str,
+        content: &impl Fn() -> String,
+        found: &mut Found,
+    ) {
+        let direction = match direction.to_ascii_lowercase().as_str() {
+            "ltr" => Direction::LeftToRight,
+            "rtl" => Direction::RightToLeft,
+            "auto" => Direction::OfText,
+            _ => return,
+        };
+        if direction != Direction::RightToLeft && self.marks.direction == Direction::LeftToRight {
+            // It changes nothing in text that has no other direction.
+            self.only_left_to_right =
+                self.only_left_to_right || !content().contains(is_right_to_left);
+            if self.only_left_to_right {
+                return;
+            }
+        }
+        self.marks.direction = direction;
+        if is_inline(name) {
+            // The text around it is set in order without looking into it.
+            found.add(Effect::Counts, "dir", &format!("{direction:?}"));
+        }
+    }
+
+    /// What an element's `style` sets, over what the element does by itself.
+    /// `around` marks the text that the element stands in.
+    fn read_style(
+        &mut self,
+        name: &str,
+        style: &[(String, String)],
+        around: &Marks,
+        found: &mut Found,
+    ) {
+        for (property, value) in style {
+            let value = value.as_str();
+            let effect = property_effect(name, property, value);
+            self.count(found, property, effect, value);
+            match property.as_str() {
+                "text-decoration" | "text-decoration-line" => {
+                    // The lines of the text around go on through it.
+                    self.marks.struck = around.struck || value.contains("line-through");
+                    self.marks.underlined = around.underlined || value.contains("underline");
+                }
+                "font-weight" => {
+                    self.marks.bold = match value {
+                        "inherit" | "unset" => around.bold,
+                        "revert" => self.marks.bold,
+                        value => {
+                            value.starts_with("bold")
+                                || value.parse::<f32>().is_ok_and(|weight| weight >= 600.0)
+                        }
+                    };
+                }
+                "font-size" => self.size = look::font_size(value, self.around_size(name)),
+                "font" => {
+                    let font = Font::read(value);
+                    self.marks.bold = font.bold.unwrap_or(around.bold);
+                    if let Some(size) = font.size {
+                        self.size = look::font_size(size, self.around_size(name));
+                    }
+                }
+                "vertical-align" if !is_table_part(name) => {
+                    self.marks.raised = match value {
+                        "super" => Some(true),
+                        "sub" => Some(false),
+                        _ => around.raised,
+                    };
+                }
+                "color" => {
+                    self.marks.color = around.color;
+                    self.marks.color(value);
+                }
+                "background" | "background-color" => match background(value) {
+                    Some(background) => self.set_background(name, background),
+                    None if !is_page(name) => {
+                        self.marks.background.clone_from(&around.background);
+                    }
+                    None => {}
+                },
+                "background-image" => {
+                    if let Some(background) = background(value) {
+                        self.set_background(name, background);
+                    }
+                }
+                "direction" => {
+                    self.marks.direction = match value {
+                        "rtl" => Direction::RightToLeft,
+                        "ltr" | "initial" => Direction::LeftToRight,
+                        _ => around.direction,
+                    };
+                    if is_inline(name) && self.marks.direction != around.direction {
+                        found.add(Effect::Counts, "dir", value);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The size of the text around an element that made its own smaller.
+    fn around_size(&self, name: &str) -> f32 {
+        match name {
+            "sup" | "sub" | "small" | "h5" => self.size / 0.83,
+            "h6" => self.size / 0.67,
+            _ => self.size,
+        }
+    }
+
+    /// Notes what a property does. A harmless value counts as well where it
+    /// takes back what an element around it does.
+    fn count(&self, found: &mut Found, property: &str, effect: Option<Effect>, value: &str) {
+        match effect {
+            Some(Effect::Harmless) if self.inherited > 0 && is_inherited(property) => {
+                found.add(Effect::Counts, property, value);
+            }
+            Some(effect) => found.add(effect, property, value),
+            None => {}
+        }
+    }
+
+    /// What is behind the whole page marks nothing in it, but its text has to
+    /// be readable on it.
+    fn set_background(&mut self, name: &str, background: Option<Arc<str>>) {
+        if !is_page(name) {
+            self.marks.background = background;
+            return;
+        }
+        match background.as_deref().map(color) {
+            None => self.page = [255; 3],
+            Some(Color::Is(color)) => self.page = color,
+            Some(_) => self.marks.hidden = true,
+        }
+        self.marks_changed = true;
+    }
+
+    /// Reads a list or an item of one. Returns the number or the sign that
+    /// shows before the item.
+    fn read_list<'a>(
+        &mut self,
+        name: &str,
+        attribute: &impl Fn(&str) -> Option<&'a str>,
+        style: &[(String, String)],
+    ) -> Option<String> {
+        let kind = |usual: &str| {
+            let mut kind = match attribute("type").map(str::trim) {
+                Some("1") => "decimal",
+                Some("a") => "lower-alpha",
+                Some("A") => "upper-alpha",
+                Some("i") => "lower-roman",
+                Some("I") => "upper-roman",
+                Some(value)
+                    if ["disc", "circle", "square"]
+                        .iter()
+                        .any(|sign| value.eq_ignore_ascii_case(sign)) =>
+                {
+                    "disc"
+                }
+                _ => usual,
+            }
+            .to_owned();
+            for (property, value) in style {
+                if !matches!(property.as_str(), "list-style" | "list-style-type") {
+                    continue;
+                }
+                let words = || {
+                    value
+                        .split(' ')
+                        .filter(|word| !matches!(*word, "inside" | "outside"))
+                };
+                let word = words().find(|word| *word != "none").or(words().next());
+                kind = match word {
+                    Some("inherit" | "unset" | "revert") => continue,
+                    None | Some("disc" | "circle" | "square" | "initial") => "disc".to_owned(),
+                    Some("lower-latin") => "lower-alpha".to_owned(),
+                    Some("upper-latin") => "upper-alpha".to_owned(),
+                    Some(word) => word.to_owned(),
+                };
+            }
+            kind
+        };
+        match name {
+            "ol" => {
+                if attribute("reversed").is_some() {
+                    // Its numbers go down from how many items follow.
+                    self.marks.hidden = true;
+                    self.marks_changed = true;
+                }
+                let next = attribute("start").and_then(html_integer).unwrap_or(1);
+                let kind = kind("decimal");
+                self.lists.push(List { kind, next });
+                None
+            }
+            "ul" | "dir" | "menu" => {
+                let kind = kind("disc");
+                self.lists.push(List { kind, next: 1 });
+                None
+            }
+            "li" => {
+                let kind = kind(self.lists.last().map_or("disc", |list| &list.kind));
+                let value = attribute("value").and_then(html_integer);
+                let number = match self.lists.last_mut() {
+                    Some(list) => {
+                        let number = value.unwrap_or(list.next);
+                        list.next = number.saturating_add(1);
+                        number
+                    }
+                    None => value.unwrap_or(1),
+                };
+                match kind.as_str() {
+                    "none" => None,
+                    "disc" => Some("•".to_owned()),
+                    "decimal" => Some(number.to_string()),
+                    kind => Some(format!("{kind} {number}")),
+                }
+            }
+            _ => None,
+        }
     }
 
     pub fn close(&mut self, opened: Opened) {
         self.marks_changed |= self.marks != opened.marks;
         self.marks = opened.marks;
+        self.size = opened.size;
+        self.only_left_to_right = opened.only_left_to_right;
+        if let Some(oddity) = opened.oddity {
+            let oddity = &mut self.oddities[oddity];
+            oddity.to = self.text.len();
+            self.inherited -= usize::from(oddity.inherited);
+        }
+        if opened.list {
+            self.lists.pop();
+        }
         if opened.line {
             self.line_start = true;
-            self.space = true;
+            self.gap = Gap::Edge;
         }
         if opened.quote {
             self.quotes -= 1;
@@ -336,7 +815,7 @@ impl ComparedText {
             let (depth, line) = quote_marks(line);
             let blank = line.trim().is_empty();
             compared.line_start |= blank || depth != compared.quotes;
-            compared.space = true;
+            compared.gap = Gap::Edge;
             if blank && depth == 0 {
                 continue;
             }
@@ -386,8 +865,13 @@ impl ComparedText {
     /// text that doesn't show, a forward isn't a quote, and what a picture
     /// shows isn't compared.
     fn quotes_from(&self, start: usize, earlier: &Self, length: usize) -> bool {
-        self.quote_starts.binary_search(&start).is_ok()
-            && start >= self.unquoted_end
+        let Ok(quote) = self
+            .quote_starts
+            .binary_search_by_key(&start, |quote| quote.at)
+        else {
+            return false;
+        };
+        start >= self.unquoted_end
             && (length == earlier.text.len() || earlier.line_ends.binary_search(&length).is_ok())
             && self.marks_at(start) == earlier.marks_at(0)
             && self.hidden.is_none_or(|(_, last)| last < start)
@@ -398,7 +882,70 @@ impl ComparedText {
                 .iter()
                 .any(|&(from, to)| from <= start && start < to)
             && !names_forward(&self.text[..start])
+            && self.is_as_odd(self.quote_starts[quote], earlier, length)
     }
+
+    /// Whether the same elements of the quote and of what it repeats do the
+    /// same to their text, and none of them may hide any.
+    fn is_as_odd(&self, quote: QuoteStart, earlier: &Self, length: usize) -> bool {
+        // An empty one right before the quote can stand in it.
+        let own = self
+            .oddities
+            .iter()
+            .filter(|odd| odd.to > quote.before || odd.from == quote.before)
+            .map(|odd| {
+                let place = |at: usize| at.saturating_sub(quote.at);
+                (place(odd.from), place(odd.to).min(length), odd)
+            });
+        let repeated = earlier
+            .oddities
+            .iter()
+            .filter(|odd| odd.from < length || length == earlier.text.len())
+            .map(|odd| (odd.from, odd.to.min(length), odd));
+        own.map(Some)
+            .chain(std::iter::repeat(None))
+            .zip(repeated.map(Some).chain(std::iter::repeat(None)))
+            .take_while(|pair| !matches!(pair, (None, None)))
+            .all(|pair| match pair {
+                (Some((from, to, own)), Some((start, end, odd))) => {
+                    (from, to) == (start, end) && own.what == odd.what && !own.hides && !odd.hides
+                }
+                _ => false,
+            })
+    }
+}
+
+/// What an element does to its text that has to be the same elsewhere.
+#[derive(Default)]
+struct Found {
+    what: Vec<String>,
+    hides: bool,
+    inherited: bool,
+}
+
+impl Found {
+    fn add(&mut self, effect: Effect, property: &str, value: &str) {
+        if effect > Effect::Harmless {
+            self.hides |= effect == Effect::Hides;
+            self.inherited |= is_inherited(property);
+            self.what.push(format!("{property}:{value}"));
+        }
+    }
+}
+
+fn is_page(name: &str) -> bool {
+    matches!(name, "html" | "body")
+}
+
+/// A number as the engine reads it from an attribute: what follows the digits
+/// is left out.
+fn html_integer(value: &str) -> Option<i64> {
+    let value = value.trim_start();
+    let sign = usize::from(value.starts_with(['-', '+']));
+    let digits = value[sign..]
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len() - sign);
+    value[..sign + digits].parse::<i32>().ok().map(i64::from)
 }
 
 impl Marks {
@@ -407,11 +954,12 @@ impl Marks {
         for (is, word) in [
             (self.struck, 's'),
             (self.inserted, 'i'),
-            (self.highlighted, 'h'),
             (self.bold, 'b'),
             (self.underlined, 'u'),
             (self.raised == Some(true), '^'),
             (self.raised == Some(false), '_'),
+            (self.direction == Direction::RightToLeft, 'r'),
+            (self.direction == Direction::OfText, 'a'),
         ] {
             if is {
                 words.push(word);
@@ -426,39 +974,6 @@ impl Marks {
         words
     }
 
-    /// What an element's `style` sets. The background of the whole page marks
-    /// nothing in it.
-    fn style(&mut self, style: &str, page: bool) {
-        // Ways to write a property that this doesn't read.
-        self.hidden |= ["/*", "\\", "var("].iter().any(|sign| style.contains(sign));
-        for (property, value) in declarations(style) {
-            self.hidden |= hides(&property, &value);
-            match property.as_str() {
-                "text-decoration" | "text-decoration-line" => {
-                    self.struck |= value.contains("line-through");
-                    self.underlined |= value.contains("underline");
-                }
-                "font-weight" => {
-                    self.bold = value.starts_with("bold")
-                        || value.parse::<f32>().is_ok_and(|weight| weight >= 600.0);
-                }
-                "font" => self.bold = value.contains("bold"),
-                "vertical-align" => match value.as_str() {
-                    "super" => self.raised = Some(true),
-                    "sub" => self.raised = Some(false),
-                    _ => {}
-                },
-                "color" => self.color(&value),
-                "background" | "background-color" | "background-image" if !page => {
-                    if let Some(background) = background(&value) {
-                        self.background = background;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
     fn color(&mut self, value: &str) {
         match color(value) {
             Color::Same => {}
@@ -468,9 +983,9 @@ impl Marks {
     }
 
     /// Whether the text has nearly the color of what is behind it.
-    fn are_unreadable(&self) -> bool {
+    fn are_unreadable(&self, page: Rgb) -> bool {
         let behind = match self.background.as_deref() {
-            None => [255; 3],
+            None => page,
             Some(background) => {
                 let known = background.split(' ').find_map(|word| match color(word) {
                     Color::Is(color) => Some(color),
@@ -486,69 +1001,6 @@ impl Marks {
     }
 }
 
-fn near(one: Rgb, other: Rgb) -> bool {
-    let apart: u16 = one
-        .iter()
-        .zip(other)
-        .map(|(&one, other)| u16::from(one.abs_diff(other)))
-        .sum();
-    apart < 90
-}
-
-/// The declarations of a style, in lower case.
-fn declarations(style: &str) -> impl Iterator<Item = (String, String)> {
-    style.split(';').filter_map(|declaration| {
-        let (property, value) = declaration.split_once(':')?;
-        let value = value.to_ascii_lowercase().replace("!important", "");
-        Some((
-            property.trim().to_ascii_lowercase(),
-            value.trim().to_owned(),
-        ))
-    })
-}
-
-/// Whether a declaration can keep text from being seen, or turn it around.
-fn hides(property: &str, value: &str) -> bool {
-    let sizes = || {
-        value
-            .split([' ', '/', ','])
-            .filter_map(|word| {
-                let unit = word.find(|c: char| c.is_ascii_alphabetic() || c == '%');
-                let (number, unit) = word.split_at(unit.unwrap_or(word.len()));
-                number.parse::<f32>().ok().map(|number| (number, unit))
-            })
-            .collect::<Vec<_>>()
-    };
-    let is_zero = || sizes().iter().any(|&(size, _)| size == 0.0);
-    let is_tiny = || {
-        sizes().iter().any(|&(size, unit)| match unit {
-            "px" | "pt" => size < 5.0,
-            "em" | "rem" => size < 0.4,
-            "%" => size < 40.0,
-            _ => size == 0.0,
-        })
-    };
-    match property {
-        "display" => value.contains("none"),
-        "visibility" => value != "visible",
-        "opacity" => sizes()
-            .first()
-            .is_none_or(|&(opacity, unit)| opacity < if unit == "%" { 50.0 } else { 0.5 }),
-        "font-size" | "font" => value.contains('(') || is_tiny(),
-        "height" | "max-height" | "max-width" => is_zero(),
-        "line-height" => value.starts_with('0') && is_zero(),
-        "position" => matches!(value, "absolute" | "fixed"),
-        "text-indent" | "margin" | "margin-left" | "margin-top" | "left" | "top" => {
-            sizes().iter().any(|&(size, _)| size <= -100.0)
-        }
-        "clip" | "clip-path" | "transform" | "filter" | "mask" => !matches!(value, "none" | "auto"),
-        "unicode-bidi" => value.contains("override"),
-        "content" => !matches!(value, "none" | "normal"),
-        "-webkit-text-fill-color" => true,
-        _ => false,
-    }
-}
-
 /// Whether a style sheet in an element [`restyles`] text.
 fn is_restyled(element: &Element) -> bool {
     if element.name == "style" {
@@ -560,32 +1012,6 @@ fn is_restyled(element: &Element) -> bool {
     })
 }
 
-/// Whether a style sheet may hide, strike out or highlight some of the text.
-/// Which text its rules are for isn't looked at.
-fn restyles(sheet: &str) -> bool {
-    let mut css = String::with_capacity(sheet.len());
-    let mut rest = sheet;
-    while let Some((before, comment)) = rest.split_once("/*") {
-        css.push_str(before);
-        rest = comment.split_once("*/").map_or("", |(_, after)| after);
-    }
-    css.push_str(rest);
-    css.split('}').any(|rule| {
-        let Some((selector, style)) = rule.rsplit_once('{') else {
-            return false;
-        };
-        let selector = selector.rsplit(['{', ';']).next().unwrap_or_default();
-        let page = selector
-            .trim_start()
-            .trim_start_matches("<!--")
-            .split(',')
-            .all(|name| matches!(name.trim().to_ascii_lowercase().as_str(), "html" | "body"));
-        let mut marks = Marks::default();
-        marks.style(style, page);
-        marks.hidden || marks.struck || marks.background.is_some() || marks.are_unreadable()
-    })
-}
-
 /// The line that programs write above a quote, with the date and the name or
 /// address of whom they quote.
 fn is_attribution(line: &str) -> bool {
@@ -593,18 +1019,51 @@ fn is_attribution(line: &str) -> bool {
         .split(|c: char| !c.is_numeric())
         .filter(|number| !number.is_empty())
         .count();
-    line.len() < 400 && line.ends_with([':', '：']) && (numbers >= 3 || line.contains('@'))
+    line.len() < 500 && line.ends_with([':', '：']) && (numbers >= 3 || line.contains('@'))
 }
 
-/// Characters that nobody sees or types: the soft hyphen, zero-width ones,
-/// the marks that keep a direction, and the byte order mark. Those that turn
-/// the text after them around are kept, as they change what is read.
+/// Characters that nobody sees or types: the soft hyphen, places to break or
+/// not to break a line, and the byte order mark. Those that set or turn the
+/// direction of the text around them, or join letters, are kept, as they
+/// change what is read.
 fn invisible(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
-        )
+    matches!(
+        c,
+        '\u{ad}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+    )
+}
+
+/// Chinese and Japanese letters and signs, between which a line break in the
+/// HTML is no space (CSS Text Level 3, 4.1.3).
+fn is_wide(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2e80}'..='\u{312f}'
+            | '\u{3190}'..='\u{31ff}'
+            | '\u{3220}'..='\u{325f}'
+            | '\u{3280}'..='\u{a4cf}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{fe30}'..='\u{fe6f}'
+            | '\u{ff01}'..='\u{ff60}'
+            | '\u{ffe0}'..='\u{ffe6}'
+            | '\u{20000}'..='\u{3fffd}'
+    )
+}
+
+/// Letters written from right to left, and signs that turn text that way.
+fn is_right_to_left(c: char) -> bool {
+    matches!(
+        c,
+        '\u{590}'..='\u{8ff}'
+            | '\u{200f}'
+            | '\u{202b}'
+            | '\u{202e}'
+            | '\u{2067}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{fefe}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
 }
 
 /// Some servers put "x_" before the classes and ids of what is quoted.
@@ -613,11 +1072,6 @@ fn unprefixed(mut name: &str) -> &str {
         name = rest;
     }
     name
-}
-
-/// Elements whose text no message shows.
-pub fn is_hidden(name: &str) -> bool {
-    matches!(name, "head" | "style" | "script" | "title" | "template")
 }
 
 /// Whether an element with these classes shows a message that came as a file.
@@ -629,59 +1083,6 @@ pub fn is_embedded(classes: Option<&str>) -> bool {
     })
 }
 
-/// Elements that stand in a line of text.
-pub fn is_inline(name: &str) -> bool {
-    matches!(
-        name,
-        "a" | "abbr"
-            | "b"
-            | "big"
-            | "cite"
-            | "code"
-            | "del"
-            | "em"
-            | "font"
-            | "i"
-            | "img"
-            | "ins"
-            | "label"
-            | "mark"
-            | "q"
-            | "s"
-            | "small"
-            | "span"
-            | "strike"
-            | "strong"
-            | "sub"
-            | "sup"
-            | "time"
-            | "tt"
-            | "u"
-    )
-}
-
-/// Elements that show something other than their text.
-fn is_picture(name: &str) -> bool {
-    matches!(
-        name,
-        "img"
-            | "picture"
-            | "svg"
-            | "video"
-            | "audio"
-            | "canvas"
-            | "object"
-            | "embed"
-            | "iframe"
-            | "input"
-            | "button"
-            | "select"
-            | "textarea"
-            | "meter"
-            | "progress"
-    )
-}
-
 /// The line some programs draw above the header of what they quote.
 fn top_border(style: &str) -> bool {
     style
@@ -691,103 +1092,6 @@ fn top_border(style: &str) -> bool {
             property.trim().eq_ignore_ascii_case("border-top")
                 && value.to_ascii_lowercase().contains("solid")
         })
-}
-
-/// The background that a value sets: none for white, which marks nothing. A
-/// value that lets the one below through sets none at all.
-fn background(value: &str) -> Option<Option<Arc<str>>> {
-    let value = value.to_ascii_lowercase().replace(", ", ",");
-    let words: Vec<&str> = value
-        .split_whitespace()
-        .filter(|word| {
-            !matches!(
-                *word,
-                "none"
-                    | "transparent"
-                    | "rgba(0,0,0,0)"
-                    | "initial"
-                    | "inherit"
-                    | "unset"
-                    | "auto"
-                    | "repeat"
-                    | "scroll"
-                    | "0%"
-                    | "0px"
-                    | "0"
-                    | "padding-box"
-                    | "border-box"
-                    | "!important"
-            )
-        })
-        .collect();
-    match words[..] {
-        [] => None,
-        ["white" | "#fff" | "#ffffff" | "rgb(255,255,255)"] => Some(None),
-        _ => Some(Some(Arc::from(words.join(" ")))),
-    }
-}
-
-enum Color {
-    /// That of the text around.
-    Same,
-    Is(Rgb),
-    Unknown,
-}
-
-fn color(value: &str) -> Color {
-    let value = value.trim().to_ascii_lowercase();
-    let hex = |digits: &str| -> Option<Rgb> {
-        let digits: Vec<u8> = digits
-            .chars()
-            .map(|c| c.to_digit(16).map(|digit| digit as u8))
-            .collect::<Option<_>>()?;
-        match digits[..] {
-            [r, g, b] => Some([r * 17, g * 17, b * 17]),
-            [r, s, g, h, b, c] => Some([r * 16 + s, g * 16 + h, b * 16 + c]),
-            _ => None,
-        }
-    };
-    let parts = |parts: &str| -> Option<Rgb> {
-        let parts = parts.strip_suffix(')')?;
-        let parts: Vec<f32> = parts
-            .split([',', ' ', '/'])
-            .filter(|part| !part.is_empty())
-            .map(|part| part.parse().ok())
-            .collect::<Option<_>>()?;
-        match parts[..] {
-            [r, g, b] => Some([r as u8, g as u8, b as u8]),
-            [r, g, b, opacity] if opacity >= 0.5 => Some([r as u8, g as u8, b as u8]),
-            _ => None,
-        }
-    };
-    let known = match value.as_str() {
-        "inherit" | "currentcolor" | "unset" => return Color::Same,
-        "black" | "windowtext" | "initial" => Some([0, 0, 0]),
-        "white" => Some([255, 255, 255]),
-        "gray" | "grey" => Some([128, 128, 128]),
-        "silver" => Some([192, 192, 192]),
-        "red" => Some([255, 0, 0]),
-        "maroon" | "darkred" => Some([128, 0, 0]),
-        "orange" => Some([255, 165, 0]),
-        "yellow" => Some([255, 255, 0]),
-        "olive" => Some([128, 128, 0]),
-        "green" => Some([0, 128, 0]),
-        "lime" => Some([0, 255, 0]),
-        "teal" => Some([0, 128, 128]),
-        "aqua" | "cyan" => Some([0, 255, 255]),
-        "blue" => Some([0, 0, 255]),
-        "navy" | "darkblue" => Some([0, 0, 128]),
-        "purple" => Some([128, 0, 128]),
-        "fuchsia" | "magenta" => Some([255, 0, 255]),
-        value => match value.strip_prefix('#') {
-            Some(digits) => hex(digits),
-            None => value
-                .strip_prefix("rgb(")
-                .or_else(|| value.strip_prefix("rgba("))
-                .and_then(parts),
-        },
-    };
-    known.map_or(Color::Unknown, Color::Is)
 }
 
 /// Where a link leads, unless its own text says so, as when a program makes
@@ -829,7 +1133,7 @@ fn names_forward(before: &str) -> bool {
         from += 1;
     }
     let near = &before[from..];
-    near.contains("----------") || near.to_lowercase().contains("forwardedmessage")
+    near.contains("----------") || near.to_lowercase().contains("forwarded message")
 }
 
 /// The lengths of the ends of `text` that `earlier` starts with, the longest
@@ -1023,8 +1327,8 @@ fn lower(email: &str) -> String {
 }
 
 /// The earlier messages of the conversation that `recipients` may be sent the
-/// quote of, the newest first, and no more than may be read. It reads how
-/// long their bodies are, and not the bodies.
+/// quote of, the newest first, and no more than may be read. It reads how long
+/// their bodies are, and not the bodies.
 fn earlier_messages(
     conn: &Connection,
     thread_id: i64,

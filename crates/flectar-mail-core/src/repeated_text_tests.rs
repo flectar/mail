@@ -426,6 +426,381 @@ fn a_style_sheet_that_can_change_what_is_read_keeps_the_message_whole() {
     }
 }
 
+#[test]
+fn joined_and_separated_words_are_new() {
+    let message = |value: &str| format!("<p>Dear Ana,</p><p>We {value} there.</p>");
+    for (before, after) in [
+        ("may be", "maybe"),
+        ("are now here", "are nowhere"),
+        ("pay 1 000", "pay 1000"),
+        ("meet a<br>gain", "meet again"),
+        (
+            "<span>may</span> <span>be</span>",
+            "<span>may</span><span>be</span>",
+        ),
+    ] {
+        for (one, other) in [(before, after), (after, before)] {
+            assert!(!is_quote_of(&message(one), &message(other)), "{one}");
+            assert!(is_quote_of(&message(one), &message(one)), "{one}");
+        }
+    }
+    // Programs set lines anew, and put blocks in other ones.
+    let earlier = "<p>We meet at the station</p><p>at nine.</p>";
+    for quoted in [
+        "We meet at the station<br>at nine.",
+        "<div><div>We meet at\n   the\tstation</div>\n\n<div>at&nbsp;nine.</div></div>",
+        "<pre>We meet at the\nstation\nat nine.</pre>",
+        "We meet  at the station<br><br>\nat nine. ",
+    ] {
+        assert!(is_quote_of(quoted, earlier), "{quoted}");
+    }
+    let text = |quoted: &str| end_of(&plain(quoted), &plain("We meet at the station\nat nine.\n"));
+    assert!(
+        text("Yes\n\n> We meet at\n> the station at nine.\n")
+            .text
+            .is_some()
+    );
+    assert!(
+        text("Yes\n\n> We meet at the sta\n> tion at nine.\n")
+            .text
+            .is_none()
+    );
+}
+
+/// Between Chinese and Japanese letters a line break in the HTML shows
+/// nothing, while a space does.
+#[test]
+fn a_line_break_in_the_html_is_no_space_between_chinese_letters() {
+    let earlier = "<p>我们星期二在车站见面。</p>";
+    assert!(is_quote_of("<p>我们星期二\n   在车站见面。</p>", earlier));
+    assert!(is_quote_of("<p>我们星期二在车站见面。</p>\n", earlier));
+    assert!(!is_quote_of("<p>我们星期二 在车站见面。</p>", earlier));
+    assert!(!is_quote_of("<p>我们星期二<br>在车站见面。</p>", earlier));
+    // Beside other letters it is one.
+    let mixed = "<p>我们 Ana 见面。</p>";
+    assert!(is_quote_of("<p>我们\nAna\n见面。</p>", mixed));
+    assert!(!is_quote_of("<p>我们Ana见面。</p>", mixed));
+}
+
+#[test]
+fn changed_list_numbers_are_new() {
+    let list = |begin: &str, second: &str, end: &str| {
+        format!("<p>Take this:</p>{begin}<li>Bread</li>{second}Milk</li>{end}<p>Ben</p>")
+    };
+    let earlier = list("<ol>", "<li>", "</ol>");
+    assert!(is_quote_of(&earlier, &earlier));
+    for (begin, second, end) in [
+        ("<ol start=\"2\">", "<li>", "</ol>"),
+        ("<ol reversed>", "<li>", "</ol>"),
+        ("<ol type=\"a\">", "<li>", "</ol>"),
+        (
+            "<ol style=\"list-style-type:lower-roman\">",
+            "<li>",
+            "</ol>",
+        ),
+        ("<ol style=\"list-style:none\">", "<li>", "</ol>"),
+        ("<ol>", "<li value=\"4\">", "</ol>"),
+        ("<ul>", "<li>", "</ul>"),
+        ("<ol>", "</ol><ol><li>", "</ol>"),
+        ("<div>", "<div>", "</div></div>"),
+    ] {
+        let other = list(begin, second, end);
+        assert!(!is_quote_of(&other, &earlier), "{other}");
+        assert!(!is_quote_of(&earlier, &other), "{other}");
+        if !begin.contains("reversed") {
+            assert!(is_quote_of(&other, &other), "{other}");
+        }
+    }
+    // The same numbers and signs, written in another way.
+    for (begin, second) in [
+        ("<ol start=\"1\" type=\"1\">", "<li value=\"2\">"),
+        ("<ol style=\"margin:0;list-style-type:decimal\">", "<li>"),
+    ] {
+        assert!(is_quote_of(&list(begin, second, "</ol>"), &earlier));
+    }
+    let bullets = list("<ul>", "<li>", "</ul>");
+    let squares = list("<ul type=\"square\">", "<li>", "</ul>");
+    assert!(is_quote_of(&squares, &bullets));
+}
+
+#[test]
+fn changed_direction_is_new() {
+    let message = |value: &str| format!("<p>Dear Ana,</p><p>We say {value} today.</p>");
+    let earlier = message("12 - 3");
+    for value in [
+        "<span dir=\"rtl\">12 - 3</span>",
+        "<bdo dir=\"rtl\">12 - 3</bdo>",
+        "<span style=\"direction:rtl;unicode-bidi:bidi-override\">12 - 3</span>",
+        "<span style=\"unicode-bidi:bidi-override\">12 - 3</span>",
+        "&rlm;12 - 3",
+    ] {
+        assert!(!is_quote_of(&message(value), &earlier), "{value}");
+        assert!(!is_quote_of(&earlier, &message(value)), "{value}");
+    }
+    let turned = format!("<div dir=\"rtl\">{earlier}</div>");
+    assert!(!is_quote_of(&turned, &earlier));
+    assert!(is_quote_of(&turned, &turned));
+    // Programs name the usual direction, which changes nothing.
+    for dir in ["ltr", "auto"] {
+        let named = format!("<div dir=\"{dir}\">{earlier}</div>");
+        assert!(is_quote_of(&named, &earlier), "{dir}");
+        let inside = message(&format!("<span dir=\"{dir}\">12 - 3</span>"));
+        assert!(is_quote_of(&inside, &earlier), "{dir}");
+    }
+    // It does where the text has another one.
+    let hebrew = "<p>10 בסדר!</p>";
+    assert!(!is_quote_of("<p dir=\"auto\">10 בסדר!</p>", hebrew));
+}
+
+/// What isn't known to change nothing keeps a message whole, unless the
+/// earlier one has the same.
+#[test]
+fn text_that_a_style_moves_or_changes_is_new() {
+    let message = |value: &str| format!("<p>Dear Ana,</p><p>We pay {value} today.</p>");
+    let earlier = message("100 euros");
+    for style in [
+        "letter-spacing:9px",
+        "letter-spacing:-9px",
+        "word-spacing:-5px",
+        "text-transform:uppercase",
+        "float:right",
+        "position:relative;left:40px",
+        "margin-left:-20px",
+        "display:inline-block",
+        "display:block",
+        "font-family:Wingdings",
+        "font:12px Webdings",
+        "font-feature-settings:\"frac\"",
+        "text-shadow:0 0 9px black",
+        "writing-mode:vertical-rl",
+        "vertical-align:-9px",
+        "opacity:0.7",
+        "width:20px",
+        "overflow:hidden",
+        "line-height:0.5",
+        "text-decoration:line-through white",
+    ] {
+        let value = format!("<span style='{style}'>100 euros</span>");
+        assert!(!is_quote_of(&message(&value), &earlier), "{style}");
+        assert!(!is_quote_of(&earlier, &message(&value)), "{style}");
+        assert!(is_quote_of(&message(&value), &message(&value)), "{style}");
+        // Of the whole quote as well.
+        let whole = format!("<div style='{style}'>{earlier}</div>");
+        let usual = style == "display:block";
+        assert_eq!(is_quote_of(&whole, &earlier), usual, "{style}");
+    }
+    for style in [
+        "transform:scaleX(-1)",
+        "clip-path:inset(100%)",
+        "position:absolute",
+        "line-height:0",
+        "text-indent:-9999px",
+        "-webkit-text-fill-color:transparent",
+        "font-size:0.1em",
+        "color:var(--x)",
+        "colo\\72:red",
+        "width:calc(1px",
+    ] {
+        let value = message(&format!("<span style='{style}'>100 euros</span>"));
+        assert!(!is_quote_of(&value, &earlier), "{style}");
+        assert!(!is_quote_of(&value, &value), "{style}");
+    }
+    // Small by small, until nobody can read it.
+    let small = "<span style=\"font-size:60%\">";
+    let tiny = message(&format!(
+        "{}100 euros{}",
+        small.repeat(4),
+        "</span>".repeat(4)
+    ));
+    assert!(!is_quote_of(&tiny, &tiny));
+}
+
+/// Marked text whose mark a style takes away, and a style around the text
+/// that one in it takes back.
+#[test]
+fn a_mark_that_is_taken_back_is_new() {
+    let message = |value: &str| format!("<p>Dear Ana,</p><p>We pay {value} today.</p>");
+    for (before, after) in [
+        ("<s>100</s>", "<s style=\"text-decoration:none\">100</s>"),
+        ("<b>100</b>", "<b style=\"font-weight:normal\">100</b>"),
+        (
+            "10<sup>0</sup>",
+            "10<sup style=\"vertical-align:baseline\">0</sup>",
+        ),
+        (
+            "<span style=\"text-transform:uppercase\">a <i>b</i></span>",
+            "<span style=\"text-transform:uppercase\">a <i style=\"text-transform:none\">b</i></span>",
+        ),
+    ] {
+        assert!(is_quote_of(&message(before), &message(before)), "{before}");
+        assert!(!is_quote_of(&message(after), &message(before)), "{after}");
+        assert!(!is_quote_of(&message(before), &message(after)), "{after}");
+    }
+}
+
+/// Nothing to read stands in these, and yet it can lie over the text.
+#[test]
+fn an_empty_element_with_a_style_of_its_own_is_new() {
+    let earlier = "<p>Dear Ana,</p><p>We pay 100 today.</p>";
+    for empty in [
+        "<div style=\"margin-top:-20px\"></div>",
+        "<div style=\"position:absolute;background:white\"></div>",
+        "<span style=\"float:left;width:90px\"></span>",
+    ] {
+        for quoted in [
+            format!("{empty}{earlier}"),
+            earlier.replace("<p>We", &format!("{empty}<p>We")),
+            format!("{earlier}{empty}"),
+        ] {
+            assert!(!is_quote_of(&quoted, earlier), "{quoted}");
+        }
+    }
+}
+
+/// Programs write a great deal of style into what they quote.
+#[test]
+fn the_styles_that_programs_write_are_no_change() {
+    let computed = "font-family: Helvetica; font-size: 12px; font-style: normal; \
+        font-variant-caps: normal; font-weight: 400; letter-spacing: normal; orphans: auto; \
+        text-align: start; text-indent: 0px; text-transform: none; white-space: normal; \
+        widows: auto; word-spacing: 0px; -webkit-text-stroke-width: 0px; text-decoration: none; \
+        float: none; display: inline !important;";
+    let pasted = "color: rgb(34, 34, 34); font-family: Arial, sans-serif; font-size: small; \
+        font-variant-ligatures: normal; text-decoration-thickness: initial; \
+        text-decoration-style: initial; text-decoration-color: initial; background-size: initial; \
+        background-origin: initial; background-clip: initial;";
+    let earlier = "<p>Hello Ana,</p><p>would Tuesday suit you?</p><p>Ben</p>";
+    for quoted in [
+        format!("<div style=\"overflow-wrap: break-word;\">{earlier}</div>"),
+        format!(
+            "<div style=\"word-wrap: break-word; -webkit-nbsp-mode: space; line-break: \
+             after-white-space;\">{earlier}</div>"
+        ),
+        format!("<div lang=\"en-US\" link=\"#0563C1\" vlink=\"#954F72\">{earlier}</div>"),
+        earlier.replace(
+            "<p>",
+            "<p class=\"x_MsoNormal\" style=\"margin:0cm 0cm 0.0001pt; \
+            font-size:11pt; font-family:Calibri, sans-serif;\">",
+        ),
+        earlier.replace(
+            "Tuesday",
+            &format!("<span style=\"{computed}\">Tuesday</span>"),
+        ),
+        format!("<div style='{pasted}'>{earlier}</div>"),
+        earlier
+            .replace("<p>", "<div dir=\"ltr\" style=\"line-height:1.5;\">")
+            .replace("</p>", "</div>"),
+        format!(
+            "<div style=\"font-family:Verdana;color:#000000;font-size:12.0px;\"><div \
+             style=\"margin:10px 5px 5px 10px; padding: 10px 0 10px 10px; border-left:2px solid \
+             #C3D9E5; word-wrap: break-word;\">{earlier}</div></div>"
+        ),
+        format!(
+            "<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tbody><tr>\
+             <td valign=\"top\">{earlier}</td></tr></tbody></table>"
+        ),
+        format!("<div style=\"margin: 0px; padding: 0px; border: 0px none;\"><br>{earlier}</div>"),
+    ] {
+        assert!(is_quote_of(&quoted, earlier), "{quoted}");
+    }
+}
+
+/// There is a decision on everything that the cleaning of a message lets
+/// through: what is read as a mark, a list or a style, or what is on neither
+/// text nor its place.
+#[test]
+fn every_element_and_attribute_that_is_let_through_is_decided_on() {
+    const READ: [&str; 32] = [
+        "style",
+        "class",
+        "id",
+        "dir",
+        "color",
+        "bgcolor",
+        "background",
+        "text",
+        "face",
+        "size",
+        "width",
+        "height",
+        "border",
+        "cellpadding",
+        "cellspacing",
+        "colspan",
+        "rowspan",
+        "align",
+        "start",
+        "reversed",
+        "type",
+        "value",
+        "open",
+        "href",
+        "leftmargin",
+        "topmargin",
+        "marginwidth",
+        "marginheight",
+        "src",
+        "alt",
+        "hspace",
+        "vspace",
+    ];
+    const HARMLESS: [&str; 20] = [
+        // They say something about the text, and don't show.
+        "lang", "title", "hreflang", "cite", "datetime", "summary", "headers", "scope", "name",
+        "content",
+        // Where text stands in its cell or line, and lines beside it. The
+        // engine doesn't read the first four.
+        "char", "charoff", "frame", "rules", "valign", "nowrap", "noshade", "clear",
+        // Of columns, whose cells are compared one by one, and of links.
+        "span", "rel",
+    ];
+    let cleaner = &*crate::mime::BODY_SANITIZER;
+    for name in cleaner.clone_tags() {
+        assert!(look::knows_element(name), "<{name}>");
+    }
+    let of_elements = cleaner.clone_tag_attributes();
+    let attributes = of_elements.values().flatten().copied();
+    for name in attributes.chain(cleaner.clone_generic_attributes()) {
+        assert!(READ.contains(&name) != HARMLESS.contains(&name), "{name}");
+    }
+    assert!(cleaner.clone_generic_attribute_prefixes().is_none());
+}
+
+#[test]
+fn a_style_sheet_with_letters_or_rules_of_its_own_keeps_the_message_whole() {
+    let shown = |sheet: &str| {
+        format!("<style>{sheet}</style><p>Yes</p><blockquote>{QUESTION}</blockquote>")
+    };
+    for sheet in [
+        "@import url(https://example.com/a.css);",
+        "@font-face{font-family:Arial;src:url(https://example.com/a.woff)}",
+        "@counter-style x{system:cyclic;symbols:\"9\"}",
+        "p{text-transform:uppercase}",
+        "ol{list-style-type:upper-roman}",
+        "b{font-family:Wingdings}",
+        "p{direction:rtl}",
+        "p{color:var(--x)}",
+        "p{margin-top:-30px}",
+        "p{letter-spacing:9px}",
+        "p{color:\"}\"}",
+    ] {
+        assert_eq!(repeated(&shown(sheet), QUESTION), "", "{sheet}");
+    }
+    for sheet in [
+        "@font-face{font-family:Calibri;panose-1:2 15 5 2 2 2 4 3 2 4;}",
+        "@list l0{mso-list-id:1;} @list l0:level1{mso-level-text:\"%1.\";}",
+        "p{margin-top:0;margin-bottom:0;}",
+        "@media only screen{table{width:100%!important}}",
+        "a:visited{color:#954F72;text-decoration:underline} span.x{font-family:Calibri}",
+    ] {
+        assert_eq!(
+            repeated(&shown(sheet), QUESTION),
+            words(QUESTION),
+            "{sheet}"
+        );
+    }
+}
+
 /// The text beside a message's HTML can say something else, and nobody saw it.
 #[test]
 fn an_earlier_message_counts_as_it_was_shown() {
@@ -502,7 +877,7 @@ fn plain_text_repeats_through_its_quote_marks() {
     let earlier = plain("Passt dir Dienstag?\n\n> Wann sehen wir uns?\n");
     assert_eq!(
         end_of(&shown, &earlier).text.as_deref(),
-        Some("PasstdirDienstag?Wannsehenwiruns?")
+        Some("Passt dir Dienstag? Wann sehen wir uns?")
     );
 }
 
