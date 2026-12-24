@@ -160,6 +160,11 @@ impl crate::Core {
                 if key.present(tx, account_id, folder_id)? {
                     return Ok(None);
                 }
+                repo::messages::note_copied_authentication_results(
+                    tx,
+                    account_id,
+                    parsed.headers.authentication_stamp.as_ref(),
+                )?;
                 let mut importer = Importer::with_own_addresses(tx, account_id, own)?;
                 let imported = importer.insert(
                     tx,
@@ -923,6 +928,11 @@ impl Writer<'_> {
                         parsed,
                         ..
                     } = message;
+                    repo::messages::note_copied_authentication_results(
+                        tx,
+                        account_id,
+                        parsed.headers.authentication_stamp.as_ref(),
+                    )?;
                     let imported = importer.insert(
                         tx,
                         &parsed.headers,

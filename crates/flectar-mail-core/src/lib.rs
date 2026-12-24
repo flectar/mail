@@ -6738,6 +6738,7 @@ impl Core {
                     let verification = repo::messages::vouched_for_message(
                         conn,
                         message_id,
+                        headers.authentication_stamp.as_ref(),
                         headers.sender_verification,
                     )?;
                     repo::messages::set_sender_verification(conn, message_id, verification)?;
@@ -7084,15 +7085,10 @@ impl Core {
         &self,
         message_id: i64,
     ) -> Result<Option<(MessageDetail, unsubscribe::UnsubscribePlan)>> {
-        let (detail, raw_path, local, receive_only, stamped) = self
+        let (detail, raw_path, local, receive_only) = self
             .db
             .read(move |conn| {
                 let detail = repo::messages::detail(conn, message_id)?;
-                // The signature check below reads the topmost
-                // Authentication-Results, which only a server that stamps
-                // the mail it receives makes its own.
-                let stamped =
-                    repo::messages::trusts_authentication_results(conn, detail.account_id)?;
                 let raw_path =
                     repo::messages::get_row(conn, message_id)?.and_then(|row| row.raw_path);
                 let config = repo::accounts::get_config(conn, detail.account_id)?;
@@ -7101,7 +7097,7 @@ impl Core {
                     .is_some_and(|account| account.mail_protocol == MailProtocol::Local);
                 // An account that only receives can't send a request by mail.
                 let receive_only = config.filter(|config| !local && !config.sends_mail());
-                Ok((detail, raw_path, local, receive_only, stamped))
+                Ok((detail, raw_path, local, receive_only))
             })
             .await?;
         // Answering spam only tells its sender the address is read, and
@@ -7112,13 +7108,28 @@ impl Core {
         let Some(list_unsubscribe) = detail.list_unsubscribe.clone() else {
             return Ok(None);
         };
-        let one_click = match &raw_path {
-            Some(raw_path) if stamped => {
+        let signed = match &raw_path {
+            Some(raw_path) => {
                 crate::file_io::read_headers(raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
                     .await
-                    .is_ok_and(|raw| crate::mime::one_click_signed(&raw))
+                    .ok()
+                    .filter(|raw| crate::mime::one_click_signed(raw))
             }
-            _ => false,
+            None => None,
+        };
+        // The signature check reads the topmost Authentication-Results,
+        // which counts only when the account's server wrote it.
+        let one_click = match signed {
+            Some(raw) => {
+                let stamp = crate::mime::parse_header_block(&raw)
+                    .ok()
+                    .and_then(|headers| headers.authentication_stamp);
+                let account_id = detail.account_id;
+                self.db
+                    .read(move |conn| repo::messages::vouches(conn, account_id, stamp.as_ref()))
+                    .await?
+            }
+            None => false,
         };
         match unsubscribe::plan(&list_unsubscribe, one_click, receive_only.is_none()) {
             Some(plan) => Ok(Some((detail, plan))),
@@ -25064,7 +25075,7 @@ mod unsubscribe_offer_tests {
     use super::*;
 
     const SIGNED: &str = concat!(
-        "Authentication-Results: mx.test.dev; dkim=pass header.i=@news.example header.b=AbCdEfGh\r\n",
+        "Authentication-Results: mx.google.com; dkim=pass header.i=@news.example header.b=AbCdEfGh\r\n",
         "DKIM-Signature: v=1; a=rsa-sha256; d=news.example; s=s1;\r\n",
         "\th=From:To:Subject:List-Unsubscribe:List-Unsubscribe-Post; bh=x;\r\n",
         "\tb=AbCdEfGh12345\r\n",
@@ -25077,8 +25088,8 @@ mod unsubscribe_offer_tests {
         "Subject: Weekly\r\n\r\nbody\r\n",
     );
 
-    /// A list message to me@test.dev, whose original (when given) is
-    /// cached on disk as after the reader downloaded it.
+    /// A list message to me@test.dev at Gmail, whose original (when given)
+    /// is cached on disk as after the reader downloaded it.
     async fn list_message(original: Option<String>) -> (Core, tempfile::TempDir, i64) {
         let temp = tempfile::tempdir().unwrap();
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
@@ -25093,11 +25104,10 @@ mod unsubscribe_offer_tests {
             .db
             .write(move |conn| {
                 db::testutil::seed_account(conn);
-                // Its server stamps the mail it receives with its own
-                // Authentication-Results.
+                // Gmail puts its own Authentication-Results on top of the
+                // mail it receives.
                 conn.execute(
-                    "INSERT INTO account_authentication (account_id, messages, stamped)
-                     VALUES (1, 40, 40)",
+                    "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
                     [],
                 )?;
                 let (_, message_id) =
@@ -25142,23 +25152,44 @@ mod unsubscribe_offer_tests {
     }
 
     #[tokio::test]
-    async fn one_click_needs_a_server_that_stamps_its_mail() {
+    async fn one_click_needs_the_accounts_server_to_have_checked_the_signature() {
+        let one_click = |offer: Option<UnsubscribeOffer>| {
+            matches!(offer, Some(UnsubscribeOffer::OneClick { .. }))
+        };
+        // A server not known to put its own results on top may leave the
+        // sender's there.
         let (core, _temp, message_id) = list_message(Some(format!("{SIGNED}{LIST_FIELDS}"))).await;
-        // Most of its mail came without the server's own results, so the
-        // signature check's field may be the sender's.
         core.db
             .write(|conn| {
-                conn.execute(
-                    "UPDATE account_authentication SET stamped = 10 WHERE account_id = 1",
-                    [],
-                )?;
+                conn.execute("UPDATE accounts SET incoming_host = 'h' WHERE id = 1", [])?;
                 Ok(())
             })
             .await
             .unwrap();
-        assert!(!matches!(
-            core.unsubscribe_offer(message_id).await.unwrap(),
-            Some(UnsubscribeOffer::OneClick { .. })
+        assert!(!one_click(
+            core.unsubscribe_offer(message_id).await.unwrap()
+        ));
+
+        // Results under another server's name aren't Gmail's.
+        let foreign = SIGNED.replace("mx.google.com", "mx.test.dev");
+        let (core, _temp, message_id) = list_message(Some(format!("{foreign}{LIST_FIELDS}"))).await;
+        assert!(!one_click(
+            core.unsubscribe_offer(message_id).await.unwrap()
+        ));
+
+        // A copy this app put in the account carries results from elsewhere.
+        let (core, _temp, message_id) = list_message(Some(format!("{SIGNED}{LIST_FIELDS}"))).await;
+        let stamp = crate::mime::parse_header_block(format!("{SIGNED}{LIST_FIELDS}").as_bytes())
+            .unwrap()
+            .authentication_stamp;
+        core.db
+            .write(move |conn| {
+                repo::messages::note_copied_authentication_results(conn, 1, stamp.as_ref())
+            })
+            .await
+            .unwrap();
+        assert!(!one_click(
+            core.unsubscribe_offer(message_id).await.unwrap()
         ));
     }
 
@@ -26111,6 +26142,86 @@ mod invitation_tests {
         assert!(shown.cancelled && !shown.out_of_date);
         assert!(shown.event_id.is_some(), "still there to remove");
         assert!(card(&core, update).await.cancelled);
+    }
+
+    /// A message from `from` whose topmost Authentication-Results field is
+    /// `field`, delivered to the inbox as sync does.
+    async fn delivered(core: &Core, field: &str, from: &str) -> i64 {
+        let raw = format!(
+            "Authentication-Results: {field}\r\nFrom: {from}\r\nTo: me@test.dev\r\n\
+             Subject: Invitation\r\nMessage-ID: <{:x}@example.net>\r\n\r\nbody\r\n",
+            rand::random::<u64>()
+        );
+        core.db
+            .write(move |conn| {
+                let parsed = crate::mime::parse_message(raw.as_bytes())?;
+                let mut importer = sync::ingest::Importer::new(conn, 1)?;
+                let imported = importer.insert(
+                    conn,
+                    &parsed.headers,
+                    &sync::ingest::Delivery {
+                        folder_id: 1,
+                        folder_role: Some("inbox"),
+                        uid: None,
+                        received_ms: None,
+                        seen: false,
+                        flagged: false,
+                        draft: false,
+                        has_attachments: false,
+                        size: None,
+                        receipt_handled: true,
+                    },
+                )?;
+                Ok(imported.message_id)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// A sender that adds an Authentication-Results field to all its mail
+    /// can't pass a forged one off as the account's server's, and so can't
+    /// move or cancel a meeting in the organizer's name.
+    #[tokio::test]
+    async fn a_forged_update_from_the_organizer_changes_nothing() {
+        let (core, _temp, id) = invited().await;
+        let event = card(&core, id).await.event_id.unwrap();
+        let stored = || {
+            core.calendar_db
+                .read(move |conn| repo::calendar::get(conn, event))
+        };
+        let before = stored().await.unwrap().unwrap();
+        for _ in 0..40 {
+            delivered(
+                &core,
+                "mx.attacker.example; dkim=none",
+                "Junk <junk@attacker.example>",
+            )
+            .await;
+        }
+        let forged = concat!(
+            "mx.attacker.example; dkim=pass header.i=@example.com header.s=s1; ",
+            "dmarc=pass header.from=example.com"
+        );
+        let moved = INVITATION
+            .replace("SEQUENCE:0", "SEQUENCE:9")
+            .replace("20261120T090000Z", "20261121T090000Z");
+        let cancel = INVITATION
+            .replace("METHOD:REQUEST", "METHOD:CANCEL")
+            .replace("SEQUENCE:0", "SEQUENCE:10");
+        for calendar in [moved, cancel] {
+            let update = delivered(&core, forged, "Alice <alice@example.com>").await;
+            sync::ingest::store_calendar_events(
+                &core.sync_ctx(),
+                1,
+                vec![(update, vec![calendar])],
+                sync::ingest::Arrival::Received,
+            )
+            .await
+            .unwrap();
+        }
+        let after = stored().await.unwrap().unwrap();
+        assert_eq!(after.starts_at, before.starts_at);
+        assert_ne!(after.status.as_deref(), Some("CANCELLED"));
     }
 
     #[tokio::test]
@@ -28620,6 +28731,50 @@ mod winmail_tests {
 #[cfg(test)]
 mod body_read_again_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_old_logo_needs_an_aligned_signature_when_the_message_reopens() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let mut conn = rusqlite::Connection::open(paths.db_file()).unwrap();
+        db::migrations::run_to(&mut conn, 105).unwrap();
+        db::testutil::seed_account(&conn);
+        conn.execute(
+            "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let keep = |name: &str, dkim: &str| {
+            let path = temp.path().join(format!("{name}.eml"));
+            let raw = format!(
+                "Authentication-Results: mx.google.com; {dkim}; dmarc=pass header.from=brand.example; \
+                 bimi=pass header.d=brand.example policy.authority=pass\r\n\
+                 From: hello@brand.example\r\nSubject: {name}\r\n\r\nNews"
+            );
+            std::fs::write(&path, raw).unwrap();
+            let (_, id) = db::testutil::seed_message(&conn, "hello@brand.example", name, false);
+            conn.execute(
+                "UPDATE messages SET sender_verification = 'brand', body_state = 'cached',
+                     raw_path = ?2 WHERE id = ?1",
+                rusqlite::params![id, path.to_string_lossy()],
+            )
+            .unwrap();
+            id
+        };
+        let unsigned = keep("unsigned", "dkim=none");
+        let signed = keep("signed", "dkim=pass header.i=@brand.example");
+        drop(conn);
+
+        let core = Core::start_mail_ui(paths).await.unwrap();
+        assert_eq!(
+            core.get_body(unsigned).await.unwrap().sender_verification,
+            SenderVerification::None
+        );
+        assert_eq!(
+            core.get_body(signed).await.unwrap().sender_verification,
+            SenderVerification::Brand
+        );
+    }
 
     const FORWARD: &str = "From: sender@example.com\r\n\
         To: me@test.dev\r\n\
