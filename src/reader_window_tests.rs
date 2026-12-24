@@ -56,6 +56,7 @@ fn mixed_message_actions_stay_in_their_reader_window() {
         reader.invoke_command("zoom-set:125%".into());
         assert_eq!(reader.get_zoom(), 1.25);
         reader.set_reader_mode(true);
+        reader.invoke_command("reader-mode".into());
         let items = reader.get_items();
         let rows: Vec<_> = items.iter().collect();
         assert!(
@@ -69,7 +70,15 @@ fn mixed_message_actions_stay_in_their_reader_window() {
 
         // Opening Find from Reader mode returns to the selectable message.
         reader.set_reader_mode(false);
-        reader.invoke_find("ada".into(), 0);
+        let find = |direction| {
+            reader.invoke_find("ada".into(), direction);
+            // The pane tells what the match scrolled to, which paints it.
+            let ui = host.ui();
+            ui.invoke_email_scroll(-ui.get_email_scroll_y(), ui.get_email_viewport_height());
+            std::thread::sleep(Duration::from_millis(25));
+            slint::platform::update_timers_and_animations();
+        };
+        find(0);
         assert_eq!(reader.get_find_status(), "1 / 2");
         assert_eq!(host.ui().get_selected_text(), "Ada");
         let start = reader.get_selection_start();
@@ -86,7 +95,7 @@ fn mixed_message_actions_stay_in_their_reader_window() {
             *opened.lock().unwrap(),
             ["https://example.org/", "https://example.org/"]
         );
-        reader.invoke_find("ada".into(), 1);
+        find(1);
         assert_eq!(reader.get_find_status(), "2 / 2");
         assert!(reader.get_selection_start().y > start.y);
         host.ui()
