@@ -559,6 +559,12 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
         Arc::new(Paths::for_tests(dir.path())),
         credentials,
     );
+    let (config, folder) = account_with_inbox(&ctx, port).await;
+    (dir, ctx, config, folder)
+}
+
+/// An account on the server at `port`, with an Inbox whose history is here.
+async fn account_with_inbox(ctx: &SyncCtx, port: u16) -> (AccountConfig, Folder) {
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {
@@ -613,7 +619,7 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
     )
     .await
     .unwrap();
-    (dir, ctx, config, folder)
+    (config, folder)
 }
 
 fn deletion_header(uid: u32, deleted: bool) -> FetchedHeader {
@@ -1350,6 +1356,234 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
         })
         .await
         .unwrap();
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// The oldest of three messages and the newest, an invitation, are moved on
+/// another device, while the one between them stays. The older one doesn't
+/// show the event of the invitation, and no number is given twice.
+#[tokio::test]
+async fn mail_moved_with_an_invitation_does_not_show_its_event() {
+    // Both to one folder, or each to its own, of which the older one's is
+    // synced first.
+    moved_with_an_invitation(&["older", "invitation"], &[]).await;
+    moved_with_an_invitation(&["older"], &["invitation"]).await;
+}
+
+async fn moved_with_an_invitation(
+    to_archive: &'static [&'static str],
+    to_trash: &'static [&'static str],
+) {
+    // The folders, each with its mail in the order of the UIDs.
+    let all: &[&str] = &["older", "stays", "invitation"];
+    let mailboxes: [(&str, &[&str]); 3] = [("INBOX", all), ("Archive", &[]), ("Trash", &[])];
+    let mailboxes = Arc::new(Mutex::new(mailboxes));
+    let served = mailboxes.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut selected = 0;
+    let server = serve(listener, Arc::default(), move |command, fields| {
+        let tag = fields[0];
+        let mailboxes = served.lock().unwrap();
+        // Mail that leaves the Inbox doesn't change its UIDNEXT.
+        let uid_next = |index: usize| match index {
+            0 => all.len() + 1,
+            _ => mailboxes[index].1.len() + 1,
+        };
+        // Each message `set` names, as its number, UID and name. Mail that
+        // stays in the Inbox keeps its UID.
+        let held = |set: &str| {
+            let (first, last) = set.split_once(':').unwrap_or((set, set));
+            let first: usize = first.parse().unwrap();
+            let last = last.parse().unwrap_or(usize::MAX);
+            mailboxes[selected]
+                .1
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let place = match selected {
+                        0 => all.iter().position(|there| there == name).unwrap(),
+                        _ => index,
+                    };
+                    (index + 1, place + 1, *name)
+                })
+                .filter(|(_, uid, _)| (first..=last).contains(uid))
+                .collect::<Vec<_>>()
+        };
+        match (fields[1], fields.get(2).copied()) {
+            ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
+            ("CAPABILITY", _) => {
+                format!("* CAPABILITY IMAP4rev1 LIST-STATUS\r\n{tag} OK capability\r\n")
+            }
+            ("LIST", _) => {
+                let mut reply = String::new();
+                for (index, (path, mail)) in mailboxes.iter().enumerate() {
+                    let count = mail.len();
+                    reply.push_str(&format!(
+                        "* LIST () \"/\" {path}\r\n* STATUS {path} (MESSAGES {count} UIDNEXT {} \
+                         UNSEEN {count} UIDVALIDITY 7)\r\n",
+                        uid_next(index)
+                    ));
+                }
+                format!("{reply}{tag} OK listed\r\n")
+            }
+            ("SELECT", Some(path)) => {
+                selected = mailboxes
+                    .iter()
+                    .position(|(name, _)| path.contains(name))
+                    .unwrap();
+                format!(
+                    "* {} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT {}] next\r\n\
+                     {tag} OK [READ-WRITE] selected\r\n",
+                    mailboxes[selected].1.len(),
+                    uid_next(selected)
+                )
+            }
+            ("UID", Some("SEARCH")) => {
+                let found: String = held(if fields[3] == "UID" { fields[4] } else { "1:*" })
+                    .iter()
+                    .map(|(_, uid, _)| format!(" {uid}"))
+                    .collect();
+                format!("* SEARCH{found}\r\n{tag} OK searched\r\n")
+            }
+            ("UID", Some("FETCH")) => {
+                let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
+                let mut reply = String::new();
+                for (number, uid, name) in fields[3].split(',').flat_map(held) {
+                    if command.contains("HEADER.FIELDS") {
+                        let header = format!(
+                            "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
+                             To: reader@example.test\r\nSubject: {name}\r\n\r\n"
+                        );
+                        reply.push_str(&format!(
+                            "* {number} FETCH (UID {uid} FLAGS () INTERNALDATE \"{date}\" \
+                             RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] \
+                             {{{}}}\r\n{header})\r\n",
+                            header.len()
+                        ));
+                    } else {
+                        reply.push_str(&format!("* {number} FETCH (UID {uid} FLAGS ())\r\n"));
+                    }
+                }
+                format!("{reply}{tag} OK fetched\r\n")
+            }
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let core = crate::Core::start_mail_ui_with_credentials(
+        Paths::for_tests(temp.path()),
+        Arc::new(credentials::DevelopmentFileCredentialStore::new(
+            temp.path().join("credentials.json"),
+        )),
+    )
+    .await
+    .unwrap();
+    let ctx = core.sync_ctx();
+    let (config, _) = account_with_inbox(&ctx, port).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            for (path, role) in [("Archive", roles::ARCHIVE), ("Trash", roles::TRASH)] {
+                let id = repo::folders::upsert(conn, account_id, path, Some("/"), Some(role))?;
+                repo::folders::set_backfill(conn, id, Some(1), true)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let mut baseline = None;
+    let mut check = async |cycle| {
+        let (hist_tx, _hist_rx) = mpsc::channel(1);
+        let mut immediate_follow_up = false;
+        while run_cycle(
+            &ctx,
+            &config,
+            &mut session,
+            &hist_tx,
+            &mut baseline,
+            &mut listed_now(),
+            CycleMode {
+                cycle,
+                foreground_only: false,
+                immediate_follow_up,
+                list_status: true,
+                inbox_pushed: PushedChanges::default(),
+                folders: FolderSync::default(),
+            },
+        )
+        .await
+        .unwrap()
+        {
+            immediate_follow_up = true;
+        }
+    };
+    // Each message's folder, name and number, in the order of the numbers.
+    let shown = async || {
+        core.db
+            .read(|conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT f.path, m.subject, m.id FROM messages m
+                         JOIN folders f ON f.id = m.folder_id ORDER BY m.id",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, String, i64)>>>()?)
+            })
+            .await
+            .unwrap()
+    };
+
+    check(1).await;
+    let before = shown().await;
+    let names: Vec<_> = before.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(names, all);
+    let invitation = before[2].2;
+    crate::sync::ingest::store_calendar_events(
+        &ctx,
+        account_id,
+        vec![(
+            invitation,
+            vec![
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+                 UID:planning@example.test\r\nDTSTART:20270120T090000Z\r\n\
+                 DTEND:20270120T100000Z\r\nSUMMARY:Planning\r\n\
+                 ORGANIZER:mailto:sender@example.test\r\n\
+                 ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:reader@example.test\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    .into(),
+            ],
+        )],
+        crate::sync::ingest::Arrival::Received,
+    )
+    .await
+    .unwrap();
+    assert!(core.invitation_card(invitation).await.unwrap().is_some());
+
+    *mailboxes.lock().unwrap() = [
+        ("INBOX", &["stays"]),
+        ("Archive", to_archive),
+        ("Trash", to_trash),
+    ];
+    check(2).await;
+    let after = shown().await;
+    assert_eq!(after.len(), 3);
+    for (path, name, id) in after {
+        let place = match name.as_str() {
+            "stays" => "INBOX",
+            moved if to_archive.contains(&moved) => "Archive",
+            _ => "Trash",
+        };
+        assert_eq!(path, place, "{name}");
+        if name != "invitation" {
+            assert!(core.invitation_card(id).await.unwrap().is_none(), "{name}");
+        }
+        let given = before.iter().any(|row| row.2 == id);
+        assert_eq!(given, name == "stays", "{name} has the number {id}");
+    }
     imap::logout(session).await;
     server.await.unwrap();
 }

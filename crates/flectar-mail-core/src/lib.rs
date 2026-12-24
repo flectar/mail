@@ -4884,7 +4884,7 @@ impl Core {
         if let Some(h) = self.handles.write().await.remove(&account_id) {
             h.abort();
         }
-        // Its messages go, and their ids may go to another account's.
+        // Its messages go, and what is remembered of them with them.
         self.body_failures.forget_account(account_id);
         self.pace.forget(account_id);
         self.cal_tasks.stop(account_id).await;
@@ -19656,8 +19656,7 @@ mod body_failure_tests {
         assert_eq!(core.body_failures.recorded(message_id), None);
     }
 
-    /// A removed account's failures go with its messages, whose ids may go
-    /// to another account's.
+    /// A removed account's failures go with its messages.
     #[tokio::test]
     async fn removing_the_account_forgets_its_failures() {
         let (_tmp, core, _, message_id) = core_with_message().await;
@@ -24387,6 +24386,43 @@ mod local_data_reset_tests {
             .await
             .unwrap();
         assert_eq!(kept, vec![existing_message_id]);
+    }
+
+    /// A calendar kept for another account's message under this one's number
+    /// shows no card and joins no calendar.
+    #[tokio::test]
+    async fn a_calendar_kept_for_another_account_shows_no_card() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        let message_id = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(db::testutil::seed_message(conn, "sender@example.com", "Plain", false).1)
+            })
+            .await
+            .unwrap();
+        for (account_id, shown) in [(1, true), (2, false)] {
+            core.calendar_db
+                .write(move |conn| {
+                    repo::calendar::keep_message_calendar(
+                        conn,
+                        account_id,
+                        message_id,
+                        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+                         UID:planning@example.test\r\nDTSTART:20261224T100000Z\r\n\
+                         SUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                    )
+                })
+                .await
+                .unwrap();
+            let card = core.invitation_card(message_id).await.unwrap();
+            assert_eq!(card.is_some(), shown, "account {account_id}");
+        }
+        assert!(matches!(
+            core.trust_invitation(message_id).await,
+            Err(CoreError::NotFound(_))
+        ));
     }
 
     #[test]

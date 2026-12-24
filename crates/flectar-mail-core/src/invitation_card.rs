@@ -211,9 +211,9 @@ impl Core {
         if self.mail_links_are_stale() {
             return Err(CoreError::NotFound("invitation".into()));
         }
-        let text = self
+        let (cal_account_id, text) = self
             .calendar_db
-            .read(move |conn| repo::calendar::message_calendar(conn, message_id))
+            .read(move |conn| repo::calendar::message_calendar_entry(conn, message_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("invitation".into()))?;
         let mut seen = std::collections::HashSet::new();
@@ -231,6 +231,9 @@ impl Core {
             .read(move |conn| {
                 let row = repo::messages::get_row(conn, message_id)?
                     .ok_or_else(|| CoreError::NotFound("message".into()))?;
+                if row.account_id != cal_account_id {
+                    return Err(CoreError::NotFound("invitation".into()));
+                }
                 // Calendar data in Spam, in Trash or from a blocked sender
                 // stays out of the calendar (RFC 9671 section 5).
                 if repo::messages::kept_from_calendar(conn, &[message_id])?.contains(&message_id) {
@@ -380,20 +383,20 @@ impl Core {
         if self.mail_links_are_stale() {
             return Ok(None);
         }
-        let (text, recorded_uid) = self
+        let (calendar_entry, recorded_uid) = self
             .calendar_db
             .read(move |conn| {
-                let text = repo::calendar::message_calendar(conn, message_id)?;
-                let uid = match text {
+                let entry = repo::calendar::message_calendar_entry(conn, message_id)?;
+                let uid = match entry {
                     Some(_) => None,
                     None => repo::calendar::message_meeting(conn, message_id)?,
                 };
-                Ok((text, uid))
+                Ok((entry, uid))
             })
             .await?;
-        let shown = match text {
-            Some(text) => Shown::of_calendar(text),
-            None => None,
+        let (cal_account_id, shown) = match calendar_entry {
+            Some((account_id, text)) => (Some(account_id), Shown::of_calendar(text)),
+            None => (None, None),
         };
         let Some(uid) = shown
             .as_ref()
@@ -420,6 +423,9 @@ impl Core {
         let Some((account_id, own, kept_out, (from, confirmed))) = mail else {
             return Ok(None);
         };
+        if cal_account_id.is_some_and(|owner| owner != account_id) {
+            return Ok(None);
+        }
         let lookup = uid.clone();
         let mine = own.clone();
         let unconfirmed_text = shown

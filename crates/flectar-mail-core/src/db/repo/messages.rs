@@ -672,14 +672,27 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         (!m.is_outgoing && !m.is_draft && m.sender_verification != SenderVerification::None)
             .then(|| crate::verification_code::find(&m.subject, &m.snippet))
             .flatten();
+    // Never reuse a message id that was deleted before: side stores such as
+    // the calendar database may still refer to it (#1408).
+    let floor: i64 = conn
+        .prepare_cached("SELECT highest_deleted FROM message_id_floor WHERE singleton = 1")?
+        .query_row([], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0);
+    let current_max: i64 = conn
+        .prepare_cached("SELECT COALESCE(MAX(id), 0) FROM messages")?
+        .query_row([], |row| row.get(0))?;
+    let next_id: Option<i64> = (floor > 0 && floor >= current_max)
+        .then(|| floor.checked_add(1))
+        .flatten();
     conn.prepare_cached(
         "INSERT INTO messages (account_id, thread_id, folder_id, uid, message_id, gm_msgid, gm_thrid,
             subject, from_name, from_addr, to_json, cc_json, bcc_json, date, internal_date,
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
             list_unsubscribe, list_unsubscribe_post, sender_addr, sender_verification,
             verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance,
-            reply_to)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34)",
+            reply_to, id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35)",
     )?
     .execute(params![
         m.account_id,
@@ -718,6 +731,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         m.receipt_handled as i64,
         m.importance.as_i64(),
         addresses_or_null(&m.reply_to)?,
+        next_id,
     ])?;
     let id = conn.last_insert_rowid();
     insert_references(conn, id, &m.references)?;
@@ -4623,5 +4637,51 @@ mod tests {
             );
             assert!(carries_files(&c, message_id).unwrap());
         }
+    }
+
+    #[test]
+    fn deleted_newest_message_id_is_not_reused() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (thread_id, first_id) =
+            testutil::seed_message(&c, "sender@example.com", "Invite", false);
+        c.execute("DELETE FROM messages WHERE id = ?1", [first_id])
+            .unwrap();
+        let next = received("Follow-up", "hello", false);
+        let second_id = insert(&c, &next, thread_id).unwrap();
+        assert_eq!(second_id, first_id + 1);
+    }
+
+    #[test]
+    fn removing_an_account_raises_the_message_id_floor() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, deleted_id) = testutil::seed_message(&c, "sender@example.com", "Invite", false);
+        super::super::accounts::delete(&c, 1).unwrap();
+
+        c.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username,
+             incoming_host, incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             VALUES (2,'other@example.test','generic','password','other','h',993,'h',587,0,'imap','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (2,2,'INBOX','inbox')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO threads (account_id, subject_norm, unread_count, last_message_at)
+             VALUES (2, 'new', 1, 1000)",
+            [],
+        )
+        .unwrap();
+        let thread_id = c.last_insert_rowid();
+        let mut msg = received("New", "body", false);
+        msg.account_id = 2;
+        msg.folder_id = 2;
+        let next_id = insert(&c, &msg, thread_id).unwrap();
+        assert!(next_id > deleted_id, "expected {next_id} > {deleted_id}");
     }
 }

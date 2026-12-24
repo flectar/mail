@@ -515,9 +515,8 @@ mod tests {
         assert_eq!(failures.recorded(20), Some(BodyFailure::Failed));
     }
 
-    /// A deleted message's id can go to the next one stored. The new
-    /// message doesn't take the old one's failure, while the old one, as
-    /// long as it is there, keeps it.
+    /// A message stored under a deleted one's id doesn't take the old one's
+    /// failure, while the old one, as long as it is there, keeps it.
     #[tokio::test]
     async fn a_failure_stays_with_its_message_not_its_id() {
         let fixture = testing::refused("imap", true).await;

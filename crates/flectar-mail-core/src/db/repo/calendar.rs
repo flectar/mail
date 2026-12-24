@@ -2243,15 +2243,20 @@ pub fn keep_message_calendar(
     Ok(())
 }
 
-/// The calendar a message carries, if it carried one.
-pub fn message_calendar(conn: &Connection, message_id: i64) -> Result<Option<String>> {
+/// The calendar a message carries together with its owning account.
+pub fn message_calendar_entry(conn: &Connection, message_id: i64) -> Result<Option<(i64, String)>> {
     Ok(conn
         .query_row(
-            "SELECT calendar FROM message_calendars WHERE message_id = ?1",
+            "SELECT account_id, calendar FROM message_calendars WHERE message_id = ?1",
             params![message_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)
+}
+
+/// The calendar a message carries, if it carried one.
+pub fn message_calendar(conn: &Connection, message_id: i64) -> Result<Option<String>> {
+    Ok(message_calendar_entry(conn, message_id)?.map(|(_, calendar)| calendar))
 }
 
 /// The UID of the event a message's invitation left in the calendar. Mail
