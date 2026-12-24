@@ -19,6 +19,8 @@ use crate::{
     },
 };
 use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
@@ -558,6 +560,30 @@ fn open_existing(path: &Path, kind: StoreKind) -> Result<Connection> {
     configured(Connection::open_with_flags(path, there)?, kind)
 }
 
+/// Give `conn` the SQL function `search_text`, which cuts text up for the
+/// search tables ([`crate::search::unspaced`]). Triggers of the mail and files
+/// stores call it, so a connection without it can't store a file's name. It
+/// reads nothing but its argument, which the innocuous flag says: a schema
+/// that isn't trusted may call no other function.
+pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "search_text",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(text) => {
+                    let text = String::from_utf8_lossy(text);
+                    Value::Text(crate::search::unspaced::indexed(&text).into_owned())
+                }
+                other => other.try_into()?,
+            })
+        },
+    )
+}
+
 /// Set a connection to a store of `kind` up as every one of the app's is.
 fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
@@ -571,6 +597,7 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // schema objects from invoking non-innocuous application functions.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    add_search_text(&conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;

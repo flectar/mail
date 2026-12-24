@@ -2411,6 +2411,8 @@ mod tests {
                 },
             )
             .unwrap();
+        // The tests open the store by themselves, not as the app does.
+        crate::db::add_search_text(conn).unwrap();
         ingest::store_body(conn, imported.message_id, &file.to_string_lossy(), &parsed).unwrap();
         repo::threads::recompute(conn, imported.thread_id).unwrap();
         drop(importer.finish_unrouted());

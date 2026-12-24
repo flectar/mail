@@ -492,6 +492,9 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
             "mail database schema {version} requires a newer application; open this profile with a compatible version. Existing data has not been changed."
         )));
     }
+    // A connection of the app's has it; one opened by itself, as tests do,
+    // gets it with the schema whose triggers call it.
+    super::add_search_text(conn)?;
 
     for (index, migration) in MIGRATIONS
         .iter()

@@ -12,6 +12,7 @@
 //! [`Expr`] instead of the all-terms query, which keeps its relaxed any-term fallback.
 
 pub(crate) mod server;
+pub(crate) mod unspaced;
 
 use chrono::{DateTime, Months, NaiveDate, TimeZone};
 use unicode_normalization::char::is_combining_mark;
@@ -495,7 +496,7 @@ fn phrase_text(column: Option<&'static str>, phrase: &str) -> Option<Text> {
     let phrase = words.join(" ");
     Some(match column {
         Some(column) => Text {
-            fts: format!("{column}:\"{phrase}\""),
+            fts: format!("{column}:{}", unspaced::matching(&phrase, false)),
             words: phrase,
             sender: None,
             column: Some(column),
@@ -503,7 +504,7 @@ fn phrase_text(column: Option<&'static str>, phrase: &str) -> Option<Text> {
         },
         // Sender-boost only applies to unscoped free text.
         None => Text {
-            fts: format!("\"{phrase}\""),
+            fts: unspaced::matching(&phrase, false),
             sender: Some(fold(&phrase)),
             words: phrase,
             column: None,
@@ -644,6 +645,12 @@ fn words_of(typed: &str) -> Option<String> {
         .then(|| words.to_owned())
 }
 
+/// The FTS5 expression for words the last of which is only started. The words
+/// have no quote in them.
+pub(crate) fn starting(words: &str) -> String {
+    unspaced::matching(words, true)
+}
+
 /// One FTS5 prefix term for typed words. The index tokenizer
 /// (unicode61 remove_diacritics 2) folds Vietnamese vowel diacritics but not
 /// đ/Đ - a distinct letter, not a combining mark - so a leading unaccented
@@ -657,9 +664,9 @@ fn fts_term(words: &str) -> String {
 /// a column filter in front of a phrase or a parenthesized group.
 fn fts_col_term(col: Option<&str>, words: &str) -> String {
     let base = if let Some(rest) = words.strip_prefix(['d', 'D']) {
-        format!("(\"{words}\"* OR \"đ{rest}\"*)")
+        format!("({} OR {})", starting(words), starting(&format!("đ{rest}")))
     } else {
-        format!("\"{words}\"*")
+        starting(words)
     };
     match col {
         Some(c) => format!("{c}:{base}"),
