@@ -15,7 +15,7 @@ use crate::{
     error::{CoreError, Result},
     models::{
         AppIcon, BackgroundSettings, MailGrouping, StartupPresentation, normalized_window_frame,
-        normalized_workspace_list_pane_width,
+        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use rusqlite::config::DbConfig;
@@ -611,6 +611,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("workspaceListPaneWidth")
             .and_then(serde_json::Value::as_i64)
             .map(normalized_workspace_list_pane_width),
+        workspace_sidebar_width: value
+            .get("workspaceSidebarWidth")
+            .and_then(serde_json::Value::as_i64)
+            .map(normalized_workspace_sidebar_width),
         window_frame: value
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)

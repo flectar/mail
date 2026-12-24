@@ -19,8 +19,20 @@ export component MailView inherits FocusScope {
     focus-on-click: false;
     in property <bool> compact: false;
     in property <length> available-width: 0px;
+    in-out property <length> sidebar-pane-width: LayoutMetrics.sidebar-width;
+    callback sidebar-pane-width-committed(length);
+    private property <length> sidebar-pane-maximum-width: max(
+        LayoutMetrics.sidebar-pane-min-width,
+        root.available-width - LayoutMetrics.divider-width
+            - max(LayoutMetrics.list-pane-width, root.list-pane-width)
+            - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
+    );
+    private property <length> effective-sidebar-pane-width: root.sidebar-pane-width.clamp(
+        LayoutMetrics.sidebar-pane-min-width,
+        root.sidebar-pane-maximum-width
+    );
     // Keep the animated geometry outside the conditionally instantiated sidebar.
-    private property <length> desktop-sidebar-width: root.mail_sidebar_collapsed ? 0px : LayoutMetrics.sidebar-width;
+    private property <length> desktop-sidebar-width: root.mail_sidebar_collapsed ? 0px : root.effective-sidebar-pane-width;
     animate desktop-sidebar-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
     in property <string> layout-mode: "default";
     in-out property <length> list-pane-width: LayoutMetrics.list-pane-width;
@@ -113,7 +125,9 @@ export component MailView inherits FocusScope {
     changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
     private property <length> list-pane-maximum-width: max(
         LayoutMetrics.list-pane-width,
-        root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
+        root.available-width
+            - (root.mail_sidebar_collapsed ? 0px : max(LayoutMetrics.sidebar-pane-min-width, root.sidebar-pane-width))
+            - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
     );
     private property <length> effective-list-pane-width: root.list-pane-width.clamp(
         LayoutMetrics.list-pane-width,
@@ -394,7 +408,7 @@ export component MailView inherits FocusScope {
             // Minimal changes the mail content presentation, not desktop
             // navigation: the collapsible sidebar stays, and the list and the
             // message share what it leaves.
-            if root.active_view == "mail" && !root.compact : MailSidebar {
+            if root.active_view == "mail" && !root.compact : mail-sidebar := MailSidebar {
                 request-mark-all-read(scope, name) => { root.request_mark_all_read(scope, name); }
                 show-profiles: root.profiles-in-sidebar;
                 profiles: root.mail_profiles;
@@ -417,6 +431,7 @@ export component MailView inherits FocusScope {
                 filter-query <=> root.folder_filter_query;
                 monochrome-icons: root.monochrome_sidebar_icons;
                 collapsed <=> root.mail_sidebar_collapsed;
+                extent-width <=> root.sidebar-pane-width;
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
@@ -456,6 +471,23 @@ export component MailView inherits FocusScope {
                 }
                 account-settings(account-id) => { root.show-account-settings(account-id); }
                 add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
+            }
+
+            if root.active_view == "mail" && !root.compact && !root.mail_sidebar_collapsed : WorkspacePaneResizeHandle {
+                x: root.desktop-sidebar-width - LayoutMetrics.divider-width;
+                y: 0px;
+                height: parent.height;
+                leading-width: root.effective-sidebar-pane-width;
+                minimum-leading-width: LayoutMetrics.sidebar-pane-min-width;
+                maximum-leading-width: root.sidebar-pane-maximum-width;
+                divider-color: root.border;
+                active-color: root.accent;
+                accessibility-label: @tr("Folder pane width");
+                resizing(width) => { root.sidebar-pane-width = width; }
+                resize-finished(width) => {
+                    root.sidebar-pane-width = width;
+                    root.sidebar-pane-width-committed(width);
+                }
             }
 
             list-pane := MailListPane {

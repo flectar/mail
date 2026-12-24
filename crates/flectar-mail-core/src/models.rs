@@ -4546,6 +4546,9 @@ pub struct Settings {
     /// The established layout width remains the default and hard minimum.
     #[serde(default = "default_workspace_list_pane_width")]
     pub workspace_list_pane_width: i64,
+    /// Width of the mail folder sidebar on desktop, including its divider.
+    #[serde(default = "default_workspace_sidebar_width")]
+    pub workspace_sidebar_width: i64,
     /// Desktop window frame: "system" keeps the platform title bar, while
     /// "integrated" draws the title bar and window controls in the app.
     #[serde(default = "default_window_frame")]
@@ -4999,6 +5002,10 @@ fn default_workspace_layout() -> String {
 }
 pub const MIN_WORKSPACE_LIST_PANE_WIDTH: i64 = 390;
 pub const MAX_WORKSPACE_LIST_PANE_WIDTH: i64 = 8192;
+pub const MIN_WORKSPACE_SIDEBAR_WIDTH: i64 = 180;
+pub const MAX_WORKSPACE_SIDEBAR_WIDTH: i64 = 560;
+/// Default matches the Flectar look's `sidebar-width` token.
+pub const DEFAULT_WORKSPACE_SIDEBAR_WIDTH: i64 = 230;
 
 fn default_workspace_list_pane_width() -> i64 {
     MIN_WORKSPACE_LIST_PANE_WIDTH
@@ -5006,6 +5013,14 @@ fn default_workspace_list_pane_width() -> i64 {
 
 pub fn normalized_workspace_list_pane_width(width: i64) -> i64 {
     width.clamp(MIN_WORKSPACE_LIST_PANE_WIDTH, MAX_WORKSPACE_LIST_PANE_WIDTH)
+}
+
+fn default_workspace_sidebar_width() -> i64 {
+    DEFAULT_WORKSPACE_SIDEBAR_WIDTH
+}
+
+pub fn normalized_workspace_sidebar_width(width: i64) -> i64 {
+    width.clamp(MIN_WORKSPACE_SIDEBAR_WIDTH, MAX_WORKSPACE_SIDEBAR_WIDTH)
 }
 
 /// New installs draw the window frame themselves; a saved choice is kept.
@@ -5037,6 +5052,7 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 #[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
+    pub workspace_sidebar_width: Option<i64>,
     pub window_frame: Option<String>,
     /// Resolved before the tray or the main window is shown.
     pub background: BackgroundSettings,
@@ -5093,6 +5109,7 @@ impl Default for Settings {
             keep_messages_open: false,
             workspace_layout: default_workspace_layout(),
             workspace_list_pane_width: default_workspace_list_pane_width(),
+            workspace_sidebar_width: default_workspace_sidebar_width(),
             window_frame: default_window_frame(),
             monochrome_sidebar_icons: false,
             sidebar_views: SidebarViews::default(),
@@ -5812,6 +5829,10 @@ mod tests {
         assert_eq!(saved.window_frame, "system");
         assert_eq!(s.workspace_layout, "default");
         assert_eq!(s.workspace_list_pane_width, MIN_WORKSPACE_LIST_PANE_WIDTH);
+        assert_eq!(
+            s.workspace_sidebar_width,
+            DEFAULT_WORKSPACE_SIDEBAR_WIDTH
+        );
         assert_eq!(s.time_format, TimeFormat::Automatic);
         // Spelling is checked in the system's languages until the user picks theirs.
         assert!(s.spelling_enabled);
@@ -5957,6 +5978,19 @@ mod tests {
         assert_eq!(
             normalized_workspace_list_pane_width(i64::MAX),
             MAX_WORKSPACE_LIST_PANE_WIDTH
+        );
+    }
+
+    #[test]
+    fn workspace_sidebar_width_is_bounded() {
+        assert_eq!(
+            normalized_workspace_sidebar_width(120),
+            MIN_WORKSPACE_SIDEBAR_WIDTH
+        );
+        assert_eq!(normalized_workspace_sidebar_width(300), 300);
+        assert_eq!(
+            normalized_workspace_sidebar_width(i64::MAX),
+            MAX_WORKSPACE_SIDEBAR_WIDTH
         );
     }
 

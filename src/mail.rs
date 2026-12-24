@@ -19,7 +19,8 @@ use flectar_mail_core::{
         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs,
         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
         ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
-        UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
+        UnsubscribeOutcome, View, normalized_workspace_list_pane_width,
+        normalized_workspace_sidebar_width, roles,
     },
 };
 use std::pin::Pin;
@@ -2981,6 +2982,13 @@ impl CoreMailSource {
     pub async fn set_workspace_list_pane_width(&self, width: i64) -> Result<(), String> {
         self.update_settings(move |settings| {
             settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width)
+        })
+        .await
+    }
+
+    pub async fn set_workspace_sidebar_width(&self, width: i64) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            settings.workspace_sidebar_width = normalized_workspace_sidebar_width(width)
         })
         .await
     }

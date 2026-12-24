@@ -23,7 +23,7 @@ use flectar_mail_core::{
     models::{
         Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
         MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
-        normalized_workspace_list_pane_width,
+        normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -1386,6 +1386,9 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     crate::app_icon::apply(app, settings.app_icon);
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
+    ) as f32);
+    app.set_workspace_sidebar_width(normalized_workspace_sidebar_width(
+        settings.workspace_sidebar_width,
     ) as f32);
 }
 

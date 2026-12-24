@@ -1445,6 +1445,7 @@ export component AppWindow inherits Window {
     callback save_account_markers_visibility(bool);
     callback save_workspace_layout(string);
     callback save_workspace_list_pane_width(length);
+    callback save_workspace_sidebar_width(length);
     callback save_language(string);
     // The effective language selection, forwarded to a native host app language.
     callback app_language_changed(string, string);
@@ -1921,6 +1922,7 @@ export component AppWindow inherits Window {
     in-out property <bool> show_account_markers: false;
     in-out property <string> workspace_layout: "default";
     in-out property <length> workspace_list_pane_width: LayoutMetrics.list-pane-width;
+    in-out property <length> workspace_sidebar_width: LayoutMetrics.sidebar-width;
     in-out property <string> language_mode: "system";
     // Settings' Display language choices, "system" first, with their codes.
     in property <[string]> language_choices;
@@ -2805,6 +2807,8 @@ export component AppWindow inherits Window {
             layout-mode: root.workspace_layout;
             list-pane-width <=> root.workspace_list_pane_width;
             list-pane-width-committed(width) => { root.save_workspace_list_pane_width(width); }
+            sidebar-pane-width <=> root.workspace_sidebar_width;
+            sidebar-pane-width-committed(width) => { root.save_workspace_sidebar_width(width); }
             show-avatars: root.show_avatars;
             emails: root.emails;
             list_entries: root.mail_list_entries;
