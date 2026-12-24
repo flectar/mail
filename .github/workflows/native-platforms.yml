@@ -1024,7 +1024,7 @@ jobs:
   # each has a job of its own and they build at once. Intel Macs build the
   # Apple silicon app as well: they have twice the memory of GitHub's Apple
   # silicon ones, and GitHub has them free sooner. The macos job packages what
-  # these made and runs it on the kind of Mac it is for.
+  # these made, and macos-release-check runs it on the kind of Mac it is for.
   macos-build:
     needs: metadata
     if: github.event_name == 'push' || inputs.include_macos
@@ -1118,6 +1118,10 @@ jobs:
           # Long enough to run a failed packaging again.
           retention-days: 7
 
+  # Both on an Intel Mac, so that nothing on the way to the signing waits for
+  # an Apple silicon one, which GitHub often has none of. An Intel Mac can't
+  # run the Apple silicon app, so that app's tests are macos-release-check's
+  # alone.
   macos:
     needs: [metadata, macos-build]
     if: github.event_name == 'push' || inputs.include_macos
@@ -1127,12 +1131,10 @@ jobs:
       matrix:
         include:
           - name: Apple silicon
-            runner: macos-15
             architecture: arm64
           - name: Intel
-            runner: macos-15-intel
             architecture: x64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1163,10 +1165,10 @@ jobs:
           exit 1
 
       # The same steps as the Developer ID signing, on this app, with a
-      # self-signed identity that never leaves the job, then the PDF test on
-      # the app from the signed ZIP, as macos-release-check runs it. Only
-      # notarization and the Gatekeeper checks need Apple's certificate, so
-      # only they are left out.
+      # self-signed identity that never leaves the job, then for the Intel app
+      # the tests on the app from the signed ZIP, as macos-release-check runs
+      # them. Only notarization and the Gatekeeper checks need Apple's
+      # certificate, so only they are left out.
       - name: Exercise Developer ID signing with a throwaway identity
         run: |
           bash scripts/test-macos-signing.sh \
@@ -1269,13 +1271,16 @@ jobs:
           overwrite: true
 
   macos-release-check:
-    needs: macos-release
+    needs: [macos, macos-release]
     # Runs the app as people download it, after macos-release, in a job that
     # can't see the signing secrets. Under the hardened runtime's library
     # validation, the PDF worker loads PDFium only because one team signed
-    # both, and this is the test that it does. When nothing was signed, it
-    # tests the ad-hoc build again.
-    if: needs.macos-release.result == 'success'
+    # both, and this is the test that it does. In a run that signs nothing it
+    # tests the ad-hoc build, and for the Apple silicon app no job before this
+    # one does. A release publishes only when both of these pass.
+    if: >-
+      !cancelled() && needs.macos.result == 'success' &&
+      (needs.macos-release.result == 'success' || needs.macos-release.result == 'skipped')
     name: macOS signed app check (${{ matrix.name }})
     strategy:
       fail-fast: false

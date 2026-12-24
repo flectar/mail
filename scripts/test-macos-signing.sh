@@ -9,13 +9,16 @@
 # Without arguments it signs a small app built here, with a framework, a
 # library and a helper, and runs it, and runs sign-macos-release.sh on the
 # test app that the check with the real identity uses. With the ZIP from
-# package-macos.sh it runs sign-macos-release.sh on the real app instead.
+# package-macos.sh it runs sign-macos-release.sh on the real app instead, and
+# then the app itself, unless this is an Intel Mac and the app is for Apple
+# silicon.
 set -euo pipefail
 trap 'printf "macOS signing test failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 project_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 scripts="$project_dir/scripts"
 work="$(mktemp -d)"
+tested=true
 keychain="$work/test.keychain-db"
 cleanup() {
   bash "$scripts/macos-signing-keychain.sh" delete "$keychain" || true
@@ -274,11 +277,16 @@ if [[ $# -ge 2 ]]; then
   mkdir "$work/downloaded"
   ditto -x -k "$work/release/flectar-mail-macos-$2.zip" "$work/downloaded"
   codesign --verify --deep --strict "$work/downloaded/Flectar Mail.app"
-  python3 "$scripts/test-pdf-preview.py" "$work/downloaded/Flectar Mail.app/Contents/MacOS/flectar-mail"
-  printf 'The PDF preview test passed on the re-signed app from the ZIP.\n'
-  if [[ -f "$work/downloaded/Flectar Mail.app/Contents/Frameworks/libflectar-mail-look.dylib" ]]; then
-    python3 "$scripts/test-macos-look.py" "$work/downloaded/Flectar Mail.app"
-    printf 'Both looks started on the re-signed app from the ZIP.\n'
+  # As in package-macos.sh: `uname -m` can't tell Rosetta from an Intel Mac.
+  if [[ "$2" == arm64 && "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
+    tested=false
+  else
+    python3 "$scripts/test-pdf-preview.py" "$work/downloaded/Flectar Mail.app/Contents/MacOS/flectar-mail"
+    printf 'The PDF preview test passed on the re-signed app from the ZIP.\n'
+    if [[ -f "$work/downloaded/Flectar Mail.app/Contents/Frameworks/libflectar-mail-look.dylib" ]]; then
+      python3 "$scripts/test-macos-look.py" "$work/downloaded/Flectar Mail.app"
+      printf 'Both looks started on the re-signed app from the ZIP.\n'
+    fi
   fi
 else
   architecture="$(uname -m)"
@@ -290,3 +298,6 @@ else
   expect "$("$work/downloaded/Flectar Mail.app/Contents/MacOS/signing-test")" library
 fi
 printf 'The macOS signing path works with a throwaway identity.\n'
+if [[ "$tested" == false ]]; then
+  printf 'NOT TESTED: this Mac cannot run the re-signed app.\n'
+fi

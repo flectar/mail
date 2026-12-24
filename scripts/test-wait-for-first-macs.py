@@ -153,6 +153,11 @@ class Workflow(unittest.TestCase):
         minutes = int(re.search(r"^    timeout-minutes: (\d+)$", self.job("first-macs"), re.M)[1])
         self.assertGreater(minutes * 60, macs.LIMIT + macs.INTERVAL + 60)
 
+    def test_an_apple_silicon_mac_only_for_the_finished_app(self):
+        for name in ("macos-build", "macos"):
+            self.assertNotIn("macos-15\n", self.job(name))
+        self.assertIn("runner: macos-15\n", self.job("macos-release-check"))
+
 
 if __name__ == "__main__":
     unittest.main()

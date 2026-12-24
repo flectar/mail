@@ -10,11 +10,14 @@ runs build no macOS app.
 
 In `.github/workflows/native-platforms.yml`, the `macos-build` jobs build the
 app for Apple silicon and for Intel, both on Intel Macs. The `macos` job
-packages each with an ad-hoc signature and runs it, on the kind of Mac the app
-is for. It then signs that app again with a throwaway self-signed identity,
-using the same scripts as a release, so every packaging run checks the signing
-path. Apple rejects such an identity, so only notarization and the Gatekeeper
-checks are left out there.
+packages each with an ad-hoc signature, on an Intel Mac too. It then signs that
+app again with a throwaway self-signed identity, using the same scripts as a
+release, so every packaging run checks the signing path. Apple rejects such an
+identity, so only notarization and the Gatekeeper checks are left out there.
+The job runs the Intel app before and after that. It can't run the Apple
+silicon app, so nothing has run that one when the signing asks for its
+approval: `macos-release-check` is its first test, before anything is
+published. Waiting for an Apple silicon Mac here would hold up the approval.
 
 The `macos-release` job runs for release tags and for runs dispatched on
 `main` with macOS included. It uses the `macos-release` environment, which
@@ -51,8 +54,9 @@ is zipped. The two notarizations usually take a few minutes each.
 
 Then the `macos-release-check` job, which can't see any secret, unpacks each
 ZIP as people get it, checks the ticket and asks Gatekeeper again on the kind
-of Mac the app is for, and runs the PDF preview test on the app inside. No job
-that holds the secrets runs the app. A release publishes only when both
+of Mac the app is for, and runs the PDF preview and look tests on the app
+inside. In a run that signs nothing it runs them on the ad-hoc app. No job that
+holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
 
@@ -95,6 +99,8 @@ Before then:
   builds for either kind of Mac on both, so that takes a change of `runs-on`,
   and for the lints one compiler at a time again, since GitHub's Apple silicon
   Macs have half the memory.
+- The `macos` job has to package the Apple silicon app on Apple silicon again,
+  and can then test it as well.
 - The jobs that run the Intel app, `macos` and `macos-release-check`, need
   another way to test it, because GitHub will have no Intel Mac left.
 

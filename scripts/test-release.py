@@ -1624,6 +1624,8 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "assert sys.argv[1] == '-archs'\n"
                 "print(os.environ.get('FAKE_ARCHITECTURE', 'arm64'))\n"
             )
+            # An Apple silicon Mac, which can run the app it packages.
+            (tools / "sysctl").write_text("#!/bin/sh\necho 1\n")
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
