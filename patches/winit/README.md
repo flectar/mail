@@ -1,11 +1,12 @@
 # The vendored winit
 
-The vendored winit differs from the published one in six things. On macOS
+The vendored winit differs from the published one in eight things. On macOS
 these are the accent menu of a held key, where the window buttons sit, what
 the application learns when a window leaves full screen and what becomes of a
 word an input method hasn't finished, on Windows that word too and how winit
-learns whether apps are light or dark, and on Linux when it loads the compose
-tables.
+learns whether apps are light or dark, on Linux when it loads the compose
+tables, and on X11 when it tells an input method where the cursor is and which
+preedits it passes on.
 
 ## The accent menu of a held key
 
@@ -101,10 +102,45 @@ is pressed. Qt's compose support loads its table with the first key press too
 (`QComposeInputContext::ensureInitialized`), and GTK 4 loads its own on another
 thread.
 
+## The cursor's place and an input method's answer on X11
+
+With IBus on X11, the space that ends a Korean word landed before the word's
+last syllable, and so did Return and a full stop. For such a key IBus empties
+the preedit, commits the syllable and gives the key back. The emptied preedit
+moves the cursor, and winit told the input method so at once, with
+`XSetICValues`, which waits for the reply. The commit and the key arrive during
+that wait, and libX11 puts each back at the front of its queue
+(`_XimCommitRecv` and `_XimForwardEventRecv` in `imDefLkup.c`), so the key came
+out first. libX11 sends the place for this kind of preedit since 1.8.2.
+[winit#4777](https://github.com/rust-windowing/winit/issues/4777) has the same
+cause. There a Vietnamese engine of fcitx5 corrects a word with Backspace keys
+of its own, and they get mixed up with the text.
+
+winit now keeps the latest place until no event is queued and nothing has come
+from the input method for 150 ms. Someone who types without a pause never
+leaves that much, and the window with the candidates would fall behind. So the
+place also goes out right before the next key press or release, if the input
+method was quiet for 30 ms. That key is put back into the queue first.
+Otherwise a late answer to an older key would land behind it, and libX11 could
+put the new key into the text ahead of the older ones. The measured answer
+times are beside the two constants in
+`src/platform_impl/linux/x11/ime/spots.rs`.
+
+## The preedit after a commit on X11
+
+With fcitx5 on X11, only the first syllable of a Korean word showed while it was
+typed, and a click into another field lost the last one. An input method can
+commit text and draw the next preedit without ending and starting it again.
+winit took every commit for the end and dropped such a preedit, so the
+application never knew of it and couldn't keep it.
+
+[winit#4887](https://github.com/rust-windowing/winit/pull/4887) lets a preedit
+with text start the composition again, and an empty one end it.
+
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
-`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus nine patches.
+`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus eleven patches.
 
 `0001-dependency-scanner.patch` lists four dependencies that `cargo machete`
 can't see used: `cfg_aliases`, which only the build script imports, and `ndk`,
@@ -161,6 +197,15 @@ this yet.
 window loses its input context, and ignores what still comes of it. Upstream
 has no change for this yet.
 
+`0010-x11-set-the-cursor-s-place-when-the-input-method-is-quiet.patch` holds the
+place back in `ImeSpots`. The event loop wakes up once to send it. Only
+`ImeSpots` can make the `QuietSpot` that `Ime::send_xim_spot` takes, so code that
+sends a place at once doesn't compile. Upstream has no change for this yet.
+
+`0011-x11-keep-the-preedit-after-a-commit.patch` is winit#4887 for 0.30. It
+needs patch 0010, because more preedits reach the application with it, and so
+more places reach the input method in the middle of an answer.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -175,15 +220,30 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
+The unit tests of patch 0010 cover when a place may go out, but not the order in
+which libX11 hands out the events, which takes a real input method. After a
+change to it, or to winit or libX11, type in the message of a new email on X11:
+
+- with IBus and Hangul, `dkssud` and a space, `dkssud` and Return, `gks` and a
+  full stop. It has to read 안녕, a space, 안녕, a new line and 한 with the full
+  stop after it.
+- with a Chinese or Japanese engine, fast and without a pause over the end of a
+  line. The window with the candidates has to follow to the new line.
+- with either, while the input method is paused with `kill -STOP` for more than a
+  second and then goes on with `kill -CONT`. The letters have to keep their order.
+
 Patches 0002 and 0003 go together with Slint winit patch 0012 when a winit
 release that Slint uses has winit#4748, winit#4785 and winit#4903, and Slint
 gives winit the surrounding text. Patch 0004 stays until winit loads compose
 tables on demand. Patch 0005 can go once such a release has winit#3960 and both
 additions, or once `src/window_chrome/macos.rs` makes them itself on the
-window's toolbar and delegate. Patches 0006 and 0008 can go once such a release
-has winit#4453 and winit#4745, patch 0007 once winit announces a window's new
-state after the change, as winit#2334 asks, and patch 0009 once winit ends a
-composition itself when an input method is no longer allowed.
+window's toolbar and delegate. Patches 0006, 0008 and 0011 can go once such a
+release has winit#4453, winit#4745 and winit#4887, patch 0007 once winit
+announces a window's new state after the change, as winit#2334 asks, patch 0009
+once winit ends a composition itself when an input method is no longer allowed,
+and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar
+Mail runs on has
+[libX11!313](https://gitlab.freedesktop.org/xorg/lib/libx11/-/merge_requests/313).
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and

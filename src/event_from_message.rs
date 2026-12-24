@@ -265,13 +265,7 @@ impl Controller {
         };
         let rows = contacts
             .iter()
-            .map(|contact| ComposeContact {
-                name: contact.name.clone().unwrap_or_default().into(),
-                email: contact.email.clone().into(),
-                initials: crate::compose_controller::contact_initials(contact).into(),
-                avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
-                directory: false,
-            })
+            .map(|contact| crate::compose_controller::suggested_contact(contact, false))
             .collect::<Vec<_>>();
         *self.suggestions.borrow_mut() = contacts;
         app.global::<CalendarEditorForm>()

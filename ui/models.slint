@@ -763,10 +763,13 @@ export struct ComposeContact {
 }
 
 // One entry of a recipient row: its name, or its address when it has none,
-// the entry as typed, and whether sending can't read it as an address.
+// the entry as typed, which is what is sent and edited, the entry to show,
+// with its address as an open message shows it, and whether sending can't
+// read it as an address.
 export struct RecipientChip {
     label: string,
     raw: string,
+    shown: string,
     invalid: bool,
 }
 

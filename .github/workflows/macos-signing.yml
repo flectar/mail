@@ -20,6 +20,7 @@ on:
       - "scripts/macos-disk-image.sh"
       - "scripts/macos-signing-keychain.sh"
       - "scripts/macos-signing-test-app.sh"
+      - "scripts/retry-apple-service.sh"
       - "scripts/sign-macos-app.sh"
       - "scripts/sign-macos-release.sh"
       - "scripts/test-macos-signing.sh"
@@ -70,7 +71,7 @@ jobs:
     runs-on: macos-15-intel
     # Holds the certificate and the notary key, and waits for an approval.
     environment: macos-release
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

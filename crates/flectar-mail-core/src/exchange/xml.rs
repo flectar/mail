@@ -4,6 +4,7 @@
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use std::borrow::Cow;
 
 /// The deepest nesting read before an answer counts as malformed.
 pub(super) const MAX_DEPTH: usize = 64;
@@ -60,7 +61,8 @@ impl Element {
 
 /// The root element of `body`, or `None` when it isn't well-formed XML.
 pub(super) fn parse(body: &str) -> Option<Element> {
-    let mut reader = Reader::from_str(body);
+    let body = without_void_references(body);
+    let mut reader = Reader::from_str(&body);
     // The elements being read, outermost first.
     let mut open: Vec<Element> = Vec::new();
     let mut root = None;
@@ -116,6 +118,42 @@ pub(super) fn parse(body: &str) -> Option<Element> {
     if open.is_empty() { root } else { None }
 }
 
+/// `body` without its references to characters there are none of, the null
+/// character and halves of surrogate pairs. XML allows no such reference
+/// (XML 1.0 section 4.1), but Exchange writes them for what it keeps in
+/// names and texts, as the name of a time zone a phone padded with nulls.
+fn without_void_references(body: &str) -> Cow<'_, str> {
+    let mut parts = body.split("&#");
+    let start = parts.next().unwrap_or_default();
+    if parts.clone().all(|part| after_void(part).is_none()) {
+        return Cow::Borrowed(body);
+    }
+    let mut kept = String::with_capacity(body.len());
+    kept.push_str(start);
+    for part in parts {
+        match after_void(part) {
+            Some(rest) => kept.push_str(rest),
+            None => {
+                kept.push_str("&#");
+                kept.push_str(part);
+            }
+        }
+    }
+    Cow::Owned(kept)
+}
+
+/// What follows the reference whose `&#` comes right before `text`, when
+/// it is to a character there is none of.
+fn after_void(text: &str) -> Option<&str> {
+    let (number, rest) = text.split_once(';')?;
+    let code = match number.strip_prefix('x') {
+        Some(hexadecimal) => u32::from_str_radix(hexadecimal, 16),
+        None => number.parse(),
+    };
+    let void = code.is_ok_and(|code| char::from_u32(code).is_none_or(|known| known == '\0'));
+    void.then_some(rest)
+}
+
 fn element(start: &BytesStart<'_>) -> Option<Element> {
     let name = start.local_name().into_inner().to_owned();
     let mut attributes = Vec::new();
@@ -137,7 +175,7 @@ fn element(start: &BytesStart<'_>) -> Option<Element> {
 }
 
 /// `text` escaped to stand in XML text or an attribute value.
-pub(super) fn escape(text: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn escape(text: &str) -> Cow<'_, str> {
     quick_xml::escape::escape(text)
 }
 
@@ -169,6 +207,21 @@ mod tests {
         assert_eq!(answer.text_of("Empty"), None);
         assert_eq!(answer.text_of("Missing"), None);
         assert_eq!(answer.children_named("ItemId").count(), 1);
+    }
+
+    #[test]
+    fn references_to_no_character_are_left_out() {
+        let root = parse(concat!(
+            r#"<a Zone="Berlin&#x0;&#0;" Said="&amp;#x0;">"#,
+            "<b>One&#xD83D; &#x2603;&#13;two&#x0;</b></a>",
+        ))
+        .unwrap();
+        assert_eq!(root.attribute("Zone"), Some("Berlin"));
+        assert_eq!(root.attribute("Said"), Some("&#x0;"));
+        assert_eq!(root.text_of("b"), Some("One \u{2603}\rtwo"));
+        // Nothing else that isn't XML is let through.
+        assert_eq!(parse("<a>&#x;</a>"), None);
+        assert_eq!(parse("<a>&#x0</a>"), None);
     }
 
     #[test]

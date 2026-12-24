@@ -9,34 +9,21 @@ use i_slint_core::items::TextInput;
 use i_slint_core::platform::WindowEvent;
 use i_slint_core::window::WindowInner;
 
-/// Text, selection and composing region in UTF-16 offsets, as the Java side's editable holds them.
+/// Text and selection in UTF-16 offsets, as the Java side's editable holds them. Only that side
+/// knows the composing region, which belongs to the input method.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ImeEditState {
     pub(crate) text: String,
     pub(crate) cursor: i32,
     pub(crate) anchor: i32,
-    /// `(-1, -1)` without a composing region
-    pub(crate) composing: (i32, i32),
 }
 
 impl ImeEditState {
-    pub(crate) fn new(
-        text: String,
-        cursor: i32,
-        anchor: i32,
-        composing_start: i32,
-        composing_end: i32,
-    ) -> Self {
-        let composing = if composing_start >= 0 && composing_start < composing_end {
-            (composing_start, composing_end)
-        } else {
-            (-1, -1)
-        };
+    pub(crate) fn new(text: String, cursor: i32, anchor: i32) -> Self {
         Self {
             text,
             cursor,
             anchor,
-            composing,
         }
     }
 
@@ -80,7 +67,7 @@ impl ImeEditState {
         }
         let current = input.text();
         if current == self.text.as_str() {
-            // Moving the selection or finishing composition alone mustn't report an edit.
+            // Moving the selection alone mustn't report an edit.
             input.set_selection_offsets(
                 &inner.window_adapter(),
                 &item,
@@ -90,8 +77,8 @@ impl ImeEditState {
             return;
         }
 
-        // A key can reach Slint before the IME finishes composing. If Android only
-        // moved a range, its older copy of the text mustn't undo the key.
+        // A key can reach Slint before Android's copy of the text has it. If the IME
+        // only moved the selection there, that older copy mustn't undo the key.
         if !text_changed {
             return;
         }

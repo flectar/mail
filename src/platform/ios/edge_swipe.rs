@@ -12,30 +12,22 @@ use objc2_ui_kit::{
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use std::cell::Cell;
-use std::time::{Duration, Instant};
-
-/// UIKit gives the finger that closes one of its menus to the window as well, a
-/// turn of the run loop after the menu began to close. This leaves time for a
-/// slow turn, and no finger that chose something in the menu is at the edge so
-/// soon.
-const CLOSING: Duration = Duration::from_millis(300);
 
 thread_local! {
-    /// When a menu of UIKit's last began to close.
-    static MENU_CLOSED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// When a menu of UIKit's last began to close, by the clock of the touches.
+    static MENU_CLOSED: Cell<f64> = const { Cell::new(0.0) };
 }
 
 /// A menu of UIKit's begins to close.
 #[cfg(uikit_look)]
 pub(crate) fn system_menu_closes() {
-    MENU_CLOSED.set(Some(Instant::now()));
+    MENU_CLOSED.set(objc2_foundation::NSProcessInfo::processInfo().systemUptime());
 }
 
 struct Ivars {
     app: slint::Weak<AppWindow>,
-    /// The finger closed a menu, and that is all it does: a page of UIKit's
-    /// stays where it is then.
-    closed_menu: Cell<bool>,
+    /// When the swipe's finger came down.
+    came_down: Cell<f64>,
 }
 
 define_class!(
@@ -51,12 +43,12 @@ define_class!(
 
     // SAFETY: the method has the signature UIKit declares.
     unsafe impl UIGestureRecognizerDelegate for EdgeSwipe {
-        /// A finger comes down at the edge.
+        /// A finger comes down on the page.
         #[unsafe(method(gestureRecognizer:shouldReceiveTouch:))]
-        fn should_receive(&self, _swipe: &UIGestureRecognizer, _finger: &UITouch) -> bool {
-            let closed = MENU_CLOSED.get().is_some_and(|closed| closed.elapsed() < CLOSING);
-            self.ivars().closed_menu.set(closed);
-            // The swipe keeps it from the page in either case.
+        fn should_receive(&self, swipe: &UIGestureRecognizer, finger: &UITouch) -> bool {
+            if swipe.numberOfTouches() == 0 {
+                self.ivars().came_down.set(finger.timestamp());
+            }
             true
         }
     }
@@ -65,7 +57,13 @@ define_class!(
         #[unsafe(method(swiped:))]
         fn swiped(&self, swipe: &UIScreenEdgePanGestureRecognizer) {
             let ivars = self.ivars();
-            if swipe.state() != UIGestureRecognizerState::Ended || ivars.closed_menu.get() {
+            if swipe.state() != UIGestureRecognizerState::Ended {
+                return;
+            }
+            // UIKit gives the finger that closes one of its menus to the window as
+            // well. Closing the menu is all it does: a page of UIKit's stays where
+            // it is then.
+            if ivars.came_down.get() < MENU_CLOSED.get() {
                 return;
             }
             let Some(view) = swipe.view() else {
@@ -111,7 +109,7 @@ pub(crate) fn watch_edge_swipes(app: &AppWindow) {
         };
         let target = EdgeSwipe::alloc(main_thread).set_ivars(Ivars {
             app: app.as_weak(),
-            closed_menu: Cell::new(false),
+            came_down: Cell::new(0.0),
         });
         // SAFETY: the signature of NSObject's initializer.
         let target: Retained<EdgeSwipe> = unsafe { msg_send![super(target), init] };

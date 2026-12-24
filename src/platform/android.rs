@@ -285,6 +285,15 @@ pub fn configure_system_swipes(takes: impl Fn(f32) -> bool + Send + Sync + 'stat
     let _ = SYSTEM_SWIPES.set(Box::new(takes));
 }
 
+type NavigationButtons = Box<dyn Fn() -> bool + Send + Sync>;
+
+static NAVIGATION_BUTTONS: OnceLock<NavigationButtons> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.navigationHasButtons, once.
+pub fn configure_navigation_buttons(shown: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = NAVIGATION_BUTTONS.set(Box::new(shown));
+}
+
 /// Android has a Back of its own, which takes the swipes from its edges. The
 /// app can have seen all of a quick one by then, so the rows ask whose it is.
 pub(crate) fn watch_edge_swipes(app: &crate::AppWindow) {
@@ -298,6 +307,11 @@ pub(crate) fn watch_edge_swipes(app: &crate::AppWindow) {
             };
             takes(x * app.window().scale_factor())
         });
+    // Its Back can be a button too, in the bar at the end of the screen. The
+    // window asks as that bar changes its height, which it does from buttons
+    // to gestures as well.
+    app.global::<crate::WindowChrome>()
+        .on_end_has_buttons(|| NAVIGATION_BUTTONS.get().is_some_and(|shown| shown()));
 }
 
 /// The schemes Android makes from the wallpaper, a light one and a dark one.

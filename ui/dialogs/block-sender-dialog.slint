@@ -7,10 +7,12 @@ import { Icons } from "../look.slint";
 // Spam from then on, and what is in an inbox now moves there
 // (src/block_sender.rs).
 export component BlockSenderDialog inherits ConfirmationDialog {
+    private property <string> shown-address: BlockSender.shown-address(BlockSender.address);
+
     open: true;
     destructive: false;
-    title: @tr("Block {}?", BlockSender.name != "" ? BlockSender.name : BlockSender.address);
-    description: @tr("Future mail from {} will go to Spam.", BlockSender.address);
+    title: @tr("Block {}?", BlockSender.name != "" ? BlockSender.name : root.shown-address);
+    description: @tr("Future mail from {} will go to Spam.", root.shown-address);
     detail: BlockSender.inbox-count > 0
         ? @tr("Their message in your inbox moves there now." | "Their {n} messages in your inbox move there now." % BlockSender.inbox-count)
         : "";
