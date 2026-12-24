@@ -57,6 +57,15 @@ fn push_error(push: &PendingPush, error: CoreError) -> String {
     push_failure(push, &detail)
 }
 
+/// Why a calendar didn't sync, by its name. One without a name goes unnamed:
+/// its address or id says nothing to a person.
+pub(crate) fn sync_failure(name: Option<&str>, error: &CoreError) -> String {
+    match name.map(str::trim) {
+        Some(name) if !name.is_empty() => format!("{name}: {error}"),
+        _ => error.to_string(),
+    }
+}
+
 /// Settings lets users copy this diagnostic. Identify the calendar and
 /// operation without including the event title or resource URL.
 pub(crate) fn push_failure(push: &PendingPush, detail: &str) -> String {
@@ -609,7 +618,8 @@ pub(crate) async fn put_acknowledgement(
         }
         400..=499 => {
             tracing::info!(
-                "PUT: HTTP {}; the reminder stays dismissed on this device only",
+                "PUT of event {}: HTTP {}; the reminder stays dismissed on this device only",
+                row.event.id,
                 resp.status
             );
             return Ok(false);

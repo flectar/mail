@@ -75,8 +75,10 @@ pub async fn sync_connection(
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(e) => {
                 tracing::warn!("calendar {} sync failed: {e}", cal.id);
-                let name = cal.display_name.unwrap_or_else(|| "A calendar".into());
-                synced.calendar_error.get_or_insert(format!("{name}: {e}"));
+                let name = cal.display_name.as_deref();
+                synced
+                    .calendar_error
+                    .get_or_insert_with(|| push::sync_failure(name, &e));
             }
         }
     }
@@ -648,7 +650,7 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
             .unwrap();
         assert_eq!(
             synced.calendar_error.as_deref(),
-            Some("A calendar: caldav error: calendar-query: HTTP 403")
+            Some("caldav error: calendar-query: HTTP 403")
         );
     }
 }
