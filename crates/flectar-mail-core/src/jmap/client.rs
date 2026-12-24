@@ -1153,6 +1153,21 @@ async fn discover_session_url(base_url: &Url, owner: Owner) -> Result<Url> {
     resolve_session_url(start, base_url.scheme() == "http", owner).await
 }
 
+/// Why discovery failed at `host`, which the person may not have typed: it can
+/// come from the mail address or a redirect. A host such as
+/// connect.example.com is left out where its name alone would make the text
+/// read as a lost connection, which decides how the queue tries again.
+fn discovery_failure(host: &str, reason: &str) -> String {
+    let named = format!("JMAP discovery at {host} failed: {reason}");
+    let unnamed = format!("JMAP discovery failed: {reason}");
+    let lost = crate::queue::is_connection_failure;
+    if lost(&named) == lost(&unnamed) {
+        named
+    } else {
+        unnamed
+    }
+}
+
 async fn resolve_session_url(
     mut current: Url,
     allow_local_http: bool,
@@ -1165,10 +1180,8 @@ async fn resolve_session_url(
         .map_err(|error| CoreError::Network(format!("JMAP discovery client failed: {error}")))?;
     for redirect_count in 0..=MAX_DISCOVERY_REDIRECTS {
         let response = http.get(current.clone()).send().await.map_err(|error| {
-            CoreError::Network(format!(
-                "JMAP discovery failed: {}",
-                transport_failure(error)
-            ))
+            let host = current.host_str().unwrap_or_default();
+            CoreError::Network(discovery_failure(host, &transport_failure(error)))
         })?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(current);
@@ -2070,6 +2083,46 @@ pub(crate) mod tests {
         assert!(
             !error.contains("A1") && !error.contains("hidden"),
             "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_discovery_names_the_host_but_no_path() {
+        // A server that takes the request and never answers it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/me/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = read_request_head(&mut stream).await;
+            }
+        });
+        let failed = discover_session_url(&base.parse().unwrap(), Owner::App).await;
+        let error = failed.unwrap_err().to_string();
+        server.abort();
+        assert!(
+            error.contains("JMAP discovery at 127.0.0.1 failed: error sending request"),
+            "{error}"
+        );
+        assert!(!error.contains("/me"), "{error}");
+    }
+
+    /// The queue takes "connect", "closed" and "broken" in a text for a lost
+    /// connection, so a host with such a name must not bring them in.
+    #[test]
+    fn the_host_of_a_failed_discovery_decides_nothing() {
+        use crate::queue::is_connection_failure;
+        let refused = "could not connect: refused";
+        let silent = "the server did not answer in time";
+        for host in ["connect.example.com", "closed.example", "unbroken.example"] {
+            let error = discovery_failure(host, refused);
+            assert!(error.contains(host) && is_connection_failure(&error));
+            let error = discovery_failure(host, silent);
+            assert_eq!(error, format!("JMAP discovery failed: {silent}"));
+            assert!(!is_connection_failure(&error));
+        }
+        assert_eq!(
+            discovery_failure("mail.example.com", silent),
+            format!("JMAP discovery at mail.example.com failed: {silent}")
         );
     }
 
