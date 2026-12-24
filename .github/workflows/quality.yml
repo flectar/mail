@@ -155,6 +155,7 @@ jobs:
           python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
+          python3 scripts/test-earlier-play-bundle.py
           python3 scripts/test-ios-privacy-manifest.py
           python3 scripts/test-ios-look-framework.py
           python3 scripts/test-link-in-order.py
