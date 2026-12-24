@@ -196,6 +196,12 @@ class Workflows(unittest.TestCase):
         for name in set(re.findall(r"needs\.([\w-]+)\.", release)):
             self.assertIn(name, needs)
 
+    def test_the_weekly_run_is_one_of_the_schedules(self):
+        crons = re.findall(r'^    - cron: "(.*)"$', self.native, re.M)
+        named = set(re.findall(r"github\.event\.schedule == '(.*?)'", self.native))
+        self.assertEqual(len(named), 1)
+        self.assertLessEqual(named, set(crons))
+
     def test_the_gate_lets_only_the_lints_run_apart(self):
         body = self.job(self.quality, "required").split("        run: |\n")[1]
         script = textwrap.dedent(body)

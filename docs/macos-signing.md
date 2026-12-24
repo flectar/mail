@@ -3,8 +3,8 @@
 From 0.1.0-beta.2 on, release builds of the macOS app are signed with Flectar's
 Developer ID and notarized by Apple. Forks and runs dispatched on other
 branches can't see the credentials below, so their app keeps the ad-hoc
-signature that `scripts/package-macos.sh` gives it. Pull requests and nightly
-runs build no macOS app.
+signature that `scripts/package-macos.sh` gives it. Pull requests build no macOS
+app, and of the nightly runs only Sunday's does, without signing it.
 
 ## How a release is signed
 
@@ -81,7 +81,8 @@ So before tagging, let the lints of the commit's own run on `main` finish. If
 that run was cancelled, start **Actions › Apple lints › Run workflow** on `main`
 while the commit is still its newest, and tag when it has passed. A tag without
 them still works and has its Mac apps as early, but it lints after the first
-builds, where a warning costs the release. Don't tag while other runs hold Macs.
+builds, where a warning costs the release. Don't tag while other runs hold Macs,
+Sunday's packaging run included.
 
 ### The Intel Macs
 

@@ -71,10 +71,13 @@ on:
       - "scripts/test-pdf-preview.py"
       - "scripts/test-rpm.sh"
   # Packages main every night with the jobs a pull request runs, and runs the
-  # Android emulator tests. Off the hour, when GitHub is least likely to delay
-  # or drop a scheduled run.
+  # Android emulator tests. Sunday's run also builds the Mac and iPhone apps,
+  # which hold every Mac we get for hours, so a build that no longer works
+  # shows before a release does. Their jobs know that run by its cron line. Off
+  # the hour, when GitHub is least likely to delay or drop a scheduled run.
   schedule:
-    - cron: "43 2 * * *"
+    - cron: "43 2 * * 1-6"
+    - cron: "43 2 * * 0"
   push:
     tags:
       - "v*.*.*"
@@ -83,7 +86,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.ref }}
+  # The nightly runs have a group of their own, so a run started by hand on main
+  # doesn't wait for them, least of all for Sunday's Mac builds.
+  group: native-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -1027,7 +1032,7 @@ jobs:
   # these made, and macos-release-check runs it on the kind of Mac it is for.
   macos-build:
     needs: metadata
-    if: github.event_name == 'push' || inputs.include_macos
+    if: github.event_name == 'push' || github.event.schedule == '43 2 * * 0' || inputs.include_macos
     name: macOS build (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -1063,7 +1068,8 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        # Sunday's run builds from scratch, as a release does.
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-macos-${{ matrix.architecture }}
@@ -1124,7 +1130,7 @@ jobs:
   # alone.
   macos:
     needs: [metadata, macos-build]
-    if: github.event_name == 'push' || inputs.include_macos
+    if: github.event_name == 'push' || github.event.schedule == '43 2 * * 0' || inputs.include_macos
     name: macOS application (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -1452,7 +1458,7 @@ jobs:
   ios-app:
     needs: metadata
     if: >-
-      github.event_name == 'push' ||
+      github.event_name == 'push' || github.event.schedule == '43 2 * * 0' ||
       (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS app build (arm64)
     runs-on: macos-26-intel
@@ -1468,7 +1474,7 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-ios-arm64-xcode26
@@ -1515,7 +1521,7 @@ jobs:
     needs: [metadata, first-macs]
     if: >-
       !cancelled() && needs.metadata.result == 'success' &&
-      (github.event_name == 'push' ||
+      (github.event_name == 'push' || github.event.schedule == '43 2 * * 0' ||
       (inputs.include_ios && inputs.app_store_archive_run_id == ''))
     name: iOS Apple-style look (arm64)
     runs-on: macos-26-intel
@@ -1530,7 +1536,7 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-ios-look-arm64-xcode26
