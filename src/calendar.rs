@@ -317,9 +317,11 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
 
 /// Snapshot the editor's destinations so a background refresh cannot change
 /// what its selected index means. A new event may go to any enabled calendar
-/// it can write to, the default first, or stay on this device. An event
-/// edited stays where it is: in its calendar, or, saved with an account but
-/// no calendar, in the calendar an edit sends it to.
+/// it can write to, or stay on this device, and starts in a default calendar
+/// of the user's own: those of shared mailboxes come after theirs, and after
+/// this device when they have none. An event edited stays where it is: in its
+/// calendar, or, saved with an account but no calendar, in the calendar an
+/// edit sends it to.
 /// `paused` are the connections whose sync is off in Settings.
 pub(crate) fn editor_targets(
     state: &LocalCalendarState,
@@ -379,9 +381,12 @@ pub(crate) fn editor_targets(
         .iter()
         .filter(|source| source.enabled && !source.read_only)
         .collect::<Vec<_>>();
-    sources.sort_by_key(|source| !source.is_default);
+    let someone_elses = |source: &LocalCalendarSource| state.is_someone_elses(source.account_id);
+    sources.sort_by_key(|source| (someone_elses(source), !source.is_default));
+    let none_of_their_own = sources.first().is_none_or(|source| someone_elses(source));
     let mut targets = sources.into_iter().map(target).collect::<Vec<_>>();
-    targets.push(local());
+    let at = if none_of_their_own { 0 } else { targets.len() };
+    targets.insert(at, local());
     targets
 }
 
@@ -1820,6 +1825,53 @@ mod tests {
                 Err(EventTimeError::MissingLocalTime)
             );
         }
+    }
+
+    #[test]
+    fn new_events_start_in_a_calendar_of_the_users_own() {
+        let mut state = LocalCalendarState::new(date(8));
+        let account = |id, email: &str, shared| LocalCalendarAccount {
+            id,
+            name: String::new(),
+            email: email.into(),
+            provider: "generic".into(),
+            shared,
+        };
+        state.accounts = vec![
+            account(1, "team@calendar.example", true),
+            account(2, "me@calendar.example", false),
+        ];
+        let source = |id, account_id, is_default| LocalCalendarSource {
+            id,
+            account_id,
+            provider: "jmap",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only: false,
+            enabled: true,
+            is_default,
+            last_synced_at: None,
+            connection_id: account_id,
+            plain_events_only: false,
+        };
+        let order = |state: &LocalCalendarState| {
+            editor_targets(state, None, &HashSet::new(), "Calendar", "Local")
+                .iter()
+                .map(|target| target.calendar_id.to_string())
+                .collect::<Vec<_>>()
+        };
+        state.sources = vec![
+            source(10, 1, true),
+            source(11, 1, false),
+            source(20, 2, false),
+            source(21, 2, true),
+        ];
+        // This device comes last, without a calendar id.
+        assert_eq!(order(&state), ["21", "20", "10", "11", ""]);
+        // With calendars of a shared mailbox alone, an event stays here
+        // unless the user picks one of them.
+        state.sources.truncate(2);
+        assert_eq!(order(&state), ["", "10", "11"]);
     }
 
     /// The answer to one is its owner's all the same.
