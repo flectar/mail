@@ -24,6 +24,15 @@ fn dark() -> EmailAppearance {
     }
 }
 
+/// [`super::alike`] with all the time it needs, however busy the machine is.
+fn alike(reply: &str, earlier: &str, end: &str, appearance: EmailAppearance) -> bool {
+    let limit = Limit {
+        stopped: &AtomicBool::new(false),
+        until: Instant::now() + Duration::from_secs(600),
+    };
+    super::alike(reply, earlier, end, appearance, &limit)
+}
+
 fn words(html: &str) -> String {
     let html = flectar_mail_core::mime::sanitize_html(html);
     text::words(&HtmlDocument::from_html(&html, DocumentConfig::default()))
@@ -33,7 +42,7 @@ fn words(html: &str) -> String {
 fn repeats(reply: &str, earlier: &str) -> bool {
     let end = words(earlier);
     let [reply, earlier] = [reply, earlier].map(flectar_mail_core::mime::sanitize_html);
-    let read = |appearance| alike(&reply, &earlier, &end, appearance, &AtomicBool::new(false));
+    let read = |appearance| alike(&reply, &earlier, &end, appearance);
     let light = read(light());
     // The colors of the reader change nothing about these.
     assert_eq!(light, read(dark()), "{reply}");
@@ -547,6 +556,19 @@ fn a_table_counts_with_its_rows_and_columns() {
     }
 }
 
+#[test]
+fn a_caption_counts_with_its_side() {
+    let table = |caption: &str| {
+        format!(
+            "<table><caption{caption}>Prices</caption><tr><td>Bread</td><td>2</td></tr></table>"
+        )
+    };
+    let below = table(" style=\"caption-side:bottom\"");
+    assert!(is_quote_of(&table(""), &table("")));
+    assert!(!is_quote_of(&below, &table("")));
+    assert!(!is_quote_of(&table(""), &below));
+}
+
 /// Programs put what they quote into a table of one cell.
 #[test]
 fn a_table_of_one_cell_changes_nothing() {
@@ -660,7 +682,7 @@ fn what_an_earlier_message_goes_on_with_counts_only_where_it_acts_on_the_quote()
     let reply = format!("<p>Yes</p><blockquote>{quoted}</blockquote>");
     let goes_on = |rest: &str| {
         let earlier = format!("{quoted}{rest}");
-        alike(&reply, &earlier, &end, light(), &AtomicBool::new(false))
+        alike(&reply, &earlier, &end, light())
     };
     assert!(goes_on("<p>Ben</p>"));
     assert!(!goes_on("<div style=\"margin-top:-40px\">Ben</div>"));
@@ -676,8 +698,12 @@ fn rows_of_spaces_keep_the_message_whole() {
         assert!(!is_quote_of(&other, earlier), "{spaces:?}");
         assert!(!is_quote_of(&other, &other), "{spaces:?}");
     }
-    // Not at the begin of a line, and not where they show as one.
-    assert!(is_quote_of("<pre>    Bread 2\nMilk 3</pre>", earlier));
+    // At the begin of a line they set it in.
+    let set_in = "<pre>    Bread 2\nMilk 3</pre>";
+    assert!(!is_quote_of(set_in, earlier));
+    assert!(is_quote_of(set_in, set_in));
+    // Few of them don't, nor those that show as one.
+    assert!(is_quote_of("<pre>  Bread 2\nMilk 3</pre>", earlier));
     assert!(is_quote_of("<p>Bread     2</p><p>Milk 3</p>", earlier));
 }
 
@@ -691,22 +717,38 @@ fn the_colors_of_the_reader_count() {
     let reply = format!("<p>Yes</p><blockquote>{quoted}</blockquote>");
     let end = words(&earlier);
     for appearance in [light(), dark()] {
-        let read = |stopped| {
-            alike(
+        assert!(alike(&reply, &earlier, &end, appearance));
+        let ended = |stopped, until| {
+            let stopped = &AtomicBool::new(stopped);
+            !super::alike(
                 &reply,
                 &earlier,
                 &end,
                 appearance,
-                &AtomicBool::new(stopped),
+                &Limit { stopped, until },
             )
         };
-        assert!(read(false));
-        assert!(!read(true));
+        assert!(ended(true, Instant::now() + LONGEST * 600));
+        assert!(ended(false, Instant::now()));
     }
     // It shows on the sender's page and not on the reader's.
     let page = "background:#181818;color:#fff";
     let shown = format!("<div style=\"{page}\">{earlier}</div>");
     assert!(!is_quote_of(&shown, &earlier));
+    // The color of the reader's own page, which a program gives all of a quote
+    // or a link.
+    let page = "color:#18191e";
+    let whole = format!("<div style=\"{page}\">{QUESTION}</div>");
+    let linked = |style: &str| {
+        format!("<p>We pay <a href=\"https://example.com/a\"{style}>100</a> today.</p>")
+    };
+    let link = linked(&format!(" style=\"{page}\""));
+    for (quoted, earlier) in [(whole, QUESTION.to_owned()), (link, linked(""))] {
+        let reply = format!("<p>Yes</p><blockquote>{quoted}</blockquote>");
+        let read = |appearance| alike(&reply, &earlier, &words(&earlier), appearance);
+        assert!(read(light()), "{quoted}");
+        assert!(!read(dark()), "{quoted}");
+    }
 }
 
 #[test]
@@ -728,33 +770,401 @@ fn plain_text_is_compared_as_the_reader_shows_it() {
     assert!(!repeats(&reply, &struck));
 }
 
-/// Every property that the engine knows counts but for these.
+/// Every property that the engine knows counts but for these, and each of them
+/// only at some values.
 #[test]
-fn the_exceptions_are_properties_of_the_engine() {
-    let names: Vec<&str> = USUAL.iter().map(|(property, _)| property.name()).collect();
-    let usual =
-        ComputedValues::initial_values_with_font_override(style_structs::Font::initial_values());
-    let harmless: Vec<&str> = names
+fn the_exceptions_are_these_and_no_others() {
+    let mut document = HtmlDocument::from_html(
+        "<div>a</div><span>b</span><table><tr><td>c</td></tr></table>",
+        DocumentConfig {
+            ua_stylesheets: crate::renderer::email_user_agent_sheets(),
+            ..DocumentConfig::default()
+        },
+    );
+    document.resolve_stylist(0.0);
+    let styles = ["div", "span", "td"].map(|name| {
+        let id = document.query_selector(name).unwrap().unwrap();
+        document
+            .get_node(id)
+            .unwrap()
+            .primary_styles()
+            .unwrap()
+            .clone()
+    });
+    let values = [
+        "", "0px", "10px", "16px", "20px", "100%", "auto", "none", "normal", "1", "relative",
+        "isolate", "0px 0px", "solid", "red", "middle", "url(a)",
+    ];
+    let mut harmless: Vec<&str> = USUAL
         .iter()
-        .copied()
-        .filter(|name| is_harmless(name, "0px", &usual) || is_harmless(name, "auto", &usual))
+        .map(|(property, _)| property.name())
+        .filter(|name| {
+            styles
+                .iter()
+                .any(|style| values.iter().any(|value| is_harmless(name, value, style)))
+        })
         .collect();
-    assert!(harmless.len() < 60, "{harmless:?}");
-    for counts in [
-        "opacity",
-        "transform",
-        "float",
-        "clip-path",
-        "height",
-        "order",
+    harmless.sort_unstable();
+    assert_eq!(
+        harmless,
+        [
+            "-x-lang",
+            "alignment-baseline",
+            "background-color",
+            "baseline-shift",
+            "border-bottom-color",
+            "border-bottom-style",
+            "border-bottom-width",
+            "border-collapse",
+            "border-left-color",
+            "border-left-style",
+            "border-left-width",
+            "border-right-color",
+            "border-right-style",
+            "border-right-width",
+            "border-spacing",
+            "border-top-color",
+            "border-top-style",
+            "border-top-width",
+            "bottom",
+            "box-sizing",
+            "color",
+            "cursor",
+            "display",
+            "font-size",
+            "height",
+            "left",
+            "line-break",
+            "line-height",
+            "list-style-type",
+            "margin-bottom",
+            "margin-left",
+            "margin-right",
+            "margin-top",
+            "max-width",
+            "overflow-wrap",
+            "padding-bottom",
+            "padding-left",
+            "padding-right",
+            "padding-top",
+            "position",
+            "right",
+            "table-layout",
+            "text-align",
+            "text-align-last",
+            "text-decoration-color",
+            "text-decoration-line",
+            "text-decoration-style",
+            "top",
+            "unicode-bidi",
+            "white-space-collapse",
+            "width",
+            "word-break",
+        ]
+    );
+    let mut unknown: Vec<&str> = USUAL
+        .iter()
+        .map(|(property, _)| property.name())
+        .filter(|name| is_unknown(name))
+        .collect();
+    unknown.sort_unstable();
+    assert_eq!(
+        unknown,
+        [
+            "background-image",
+            "border-image-source",
+            "clip",
+            "clip-path",
+            "color-scheme",
+            "list-style-image",
+            "mask-image",
+            "position",
+            "visibility",
+        ]
+    );
+}
+
+/// The sign before an item is drawn with the style of the item.
+#[test]
+fn the_sign_of_an_item_counts_with_its_style() {
+    let list = |item: &str, text: &str| {
+        format!("<ul><li style=\"{item}\"><span style=\"{text}\">Bread</span></li></ul>")
+    };
+    let earlier = list("", "");
+    for (item, text) in [
+        ("color:red", "color:black"),
+        ("font-weight:bold", "font-weight:normal"),
+        ("font-size:3px", "font-size:16px"),
     ] {
-        assert!(
-            names.contains(&counts) && !harmless.contains(&counts),
-            "{counts}"
+        let other = list(item, text);
+        assert!(!is_quote_of(&other, &earlier), "{other}");
+        assert!(!is_quote_of(&earlier, &other), "{other}");
+    }
+    let red = list("color:red", "color:black");
+    assert!(is_quote_of(&red, &red));
+    assert!(!is_quote_of(&red, &red.replace("red", "blue")));
+    // It can't be seen.
+    let white = list("color:white", "color:black");
+    assert!(!is_quote_of(&white, &white));
+    // A list has none before it, wherever it stands.
+    let within = "<ol><li>Bread</li><ol><li>Milk</li></ol><li>Eggs</li></ol>";
+    assert!(is_quote_of(within, within));
+    assert!(!is_quote_of(
+        within,
+        "<ol><li>Bread</li><li>Milk</li><li>Eggs</li></ol>"
+    ));
+}
+
+/// What one sees behind the text is what counts, whichever element sets it.
+#[test]
+fn what_is_behind_the_text_counts() {
+    let message = |style: &str| {
+        format!("<div style=\"{style}\"><p>Dear Ana,</p><p>We pay 100 today.</p></div>")
+    };
+    let earlier = message("");
+    for style in ["background:yellow", "background:rgba(255,255,0,0.5)"] {
+        assert!(!is_quote_of(&message(style), &earlier), "{style}");
+        assert!(is_quote_of(&message(style), &message(style)), "{style}");
+    }
+    for style in ["background:white", "background:rgba(255,255,0,0)"] {
+        assert!(is_quote_of(&message(style), &earlier), "{style}");
+    }
+}
+
+/// The engine begins the lines of a text anew in each block, and a line has
+/// the color of the element that sets it.
+#[test]
+fn lines_through_text_count_as_they_are_drawn() {
+    let message = |value: &str| format!("<p>Dear Ana,</p><div>We pay {value} today.</div>");
+    let struck = message("<s>100</s>");
+    let red = message("<s style=\"text-decoration-color:red\">100</s>");
+    assert!(!is_quote_of(&red, &struck));
+    assert!(is_quote_of(&red, &red));
+    let within = message("<s style=\"color:red\"><span style=\"color:black\">100</span></s>");
+    assert!(!is_quote_of(&within, &struck));
+    assert!(is_quote_of(&within, &within));
+    // Those of a block, and those around one, aren't always drawn.
+    let line = "text-decoration:line-through";
+    for not_always in [
+        "<s><div>We pay 100 today.</div></s>".to_owned(),
+        format!("<div style=\"{line}\">We pay 100 today.</div>"),
+        format!("<div style=\"{line}\">We pay 100 today.<p></p></div>"),
+        "<s>We pay <span style=\"display:inline-block\">100</span> today.</s>".to_owned(),
+    ] {
+        assert!(!is_quote_of(&not_always, "<div>We pay 100 today.</div>"));
+        assert!(!is_quote_of(&not_always, &not_always), "{not_always}");
+    }
+}
+
+#[test]
+fn a_box_that_cuts_off_keeps_the_message_whole() {
+    let message = |style: &str| format!("<div style=\"{style}\">We pay 100 today.</div>");
+    for style in [
+        "overflow:hidden;width:50px",
+        "overflow:hidden;max-width:50px",
+        "overflow:auto;height:9px",
+        "overflow-y:scroll;max-height:9px",
+    ] {
+        assert!(!is_quote_of(&message(style), &message(style)), "{style}");
+    }
+    let hidden = message("overflow:hidden");
+    assert!(is_quote_of(&hidden, &hidden));
+    // A cell grows with its text.
+    let table =
+        |style: &str| format!("<table><tr><td style=\"{style}\">Bread</td><td>2</td></tr></table>");
+    assert!(is_quote_of(&table("height:20px"), &table("")));
+    let cut = table("height:20px;overflow:hidden");
+    assert!(is_quote_of(&cut, &cut));
+}
+
+#[test]
+fn links_that_lead_elsewhere_are_new() {
+    let message = |address: &str, text: &str| {
+        format!("<p>Dear Ana,</p><p>See <a href=\"{address}\">{text}</a> today.</p>")
+    };
+    let earlier = message("https://example.com/", "https://example.com");
+    // The same address, written in another way.
+    let same = message("https://EXAMPLE.com", "https://example.com");
+    assert!(is_quote_of(&same, &earlier));
+    for address in [
+        "http://example.com/",
+        "https://example.org/",
+        "https://example.com/a",
+    ] {
+        let other = message(address, "https://example.com");
+        assert!(!is_quote_of(&other, &earlier), "{address}");
+        assert!(!is_quote_of(&earlier, &other), "{address}");
+    }
+    // Its look alone makes no link.
+    let looks = "<p>Dear Ana,</p><p>See <span style=\"color:#06c;text-decoration:underline\">\
+                 https://example.com</span> today.</p>";
+    assert!(!is_quote_of(looks, &earlier));
+    assert!(!is_quote_of(
+        looks,
+        "<p>Dear Ana,</p><p>See https://example.com today.</p>"
+    ));
+}
+
+/// They say who wrote what.
+#[test]
+fn quotes_within_the_quote_count() {
+    let earlier = "<p>Bread</p><blockquote><p>Milk</p></blockquote><p>Eggs</p>";
+    assert!(is_quote_of(earlier, earlier));
+    for other in [
+        "<p>Bread</p><p>Milk</p><p>Eggs</p>",
+        "<blockquote><p>Bread</p><p>Milk</p></blockquote><p>Eggs</p>",
+        "<p>Bread</p><blockquote><p>Milk</p><p>Eggs</p></blockquote>",
+        "<p>Bread</p><blockquote><blockquote><p>Milk</p></blockquote></blockquote><p>Eggs</p>",
+    ] {
+        assert!(!is_quote_of(other, earlier), "{other}");
+        assert!(!is_quote_of(earlier, other), "{other}");
+    }
+    let shown = crate::plain_text_view::compared_document;
+    let text = shown("Bread\n\n> Milk\n\nEggs\n");
+    let reply = |quote: &str| shown(&format!("Yes!\n\n{quote}"));
+    let quote = "> Bread\n>\n> > Milk\n>\n> Eggs\n";
+    assert!(repeats(&reply(quote), &text));
+    for other in [
+        "> Bread\n>\n> Milk\n>\n> Eggs\n",
+        "> Bread\n>\n> > > Milk\n>\n> Eggs\n",
+        "> > Bread\n> >\n> > Milk\n>\n> Eggs\n",
+    ] {
+        assert!(!repeats(&reply(other), &text), "{other}");
+    }
+}
+
+#[test]
+fn a_color_that_the_quote_begins_with_counts_unless_all_has_it() {
+    let earlier = "<p>Monday or Tuesday?</p>";
+    let begins =
+        |style: &str| format!("<p><span style=\"color:{style}\">Monday</span> or Tuesday?</p>");
+    assert!(!is_quote_of(&begins("red"), earlier));
+    assert!(is_quote_of(&begins("red"), &begins("red")));
+    // Too faint to be seen.
+    for faint in ["rgba(0,0,0,0.1)", "#f0f0f0"] {
+        assert!(!is_quote_of(&begins(faint), &begins(faint)), "{faint}");
+    }
+    // Black in the one and gray in the other, with a marked word in both.
+    let marked = |color: &str| {
+        format!(
+            "<div style=\"color:{color}\">Monday or <span style=\"color:red\">not</span>?</div>"
+        )
+    };
+    assert!(is_quote_of(&marked("#222"), &marked("black")));
+    assert!(!is_quote_of(&marked("navy"), &marked("black")));
+}
+
+#[test]
+fn sizes_in_parts_of_the_window_keep_the_message_whole() {
+    let message = |head: &str, style: &str| {
+        format!("{head}<p>Dear Ana,</p><p style=\"{style}\">We pay 100 today.</p>")
+    };
+    for size in [
+        "font-size:3vw",
+        "margin-left:2vh",
+        "padding:calc(1px + 1vmin)",
+    ] {
+        let named = message("", size);
+        assert!(!is_quote_of(&named, &named), "{size}");
+        let sheet = message(&format!("<style>p{{{size}}}</style>"), "");
+        let reply = format!("{sheet}<blockquote>{QUESTION}</blockquote>");
+        assert!(!repeats(&reply, QUESTION), "{size}");
+    }
+}
+
+/// Each of these is little, and together they aren't.
+#[test]
+fn all_of_the_room_is_added_up() {
+    let around = |style: &str| format!("<div style=\"{style}\"><p>We pay 100 today.</p></div>");
+    for (one, both) in [
+        (
+            "padding-left:200px",
+            "padding-left:200px;border-left:200px solid",
+        ),
+        (
+            "padding-right:200px",
+            "padding-right:200px;margin-right:200px",
+        ),
+    ] {
+        assert!(is_quote_of(&around(one), &around(one)), "{one}");
+        assert!(!is_quote_of(&around(both), &around(both)), "{both}");
+    }
+    let table = |spacing: u32| {
+        format!(
+            "<table style=\"border-spacing:{spacing}px\"><tr><td style=\"padding-left:200px\">\
+             Bread</td><td>2</td></tr></table>"
+        )
+    };
+    assert!(is_quote_of(&table(20), &table(20)));
+    assert!(!is_quote_of(&table(200), &table(200)));
+    // Downwards.
+    let below = |lines: usize| format!("<p>We pay 100{}or 200 today.</p>", "<br>".repeat(lines));
+    assert!(is_quote_of(&below(5), &below(5)));
+    assert!(!is_quote_of(&below(60), &below(60)));
+    let blocks = |count: usize| {
+        let empty = "<div style=\"padding-top:90px\"></div>".repeat(count);
+        format!("<p>We pay 100</p>{empty}<p>or 200 today.</p>")
+    };
+    assert!(is_quote_of(&blocks(2), &blocks(2)));
+    assert!(!is_quote_of(&blocks(9), &blocks(9)));
+}
+
+/// A font that isn't there shows the same letters as the next one.
+#[test]
+fn only_fonts_that_are_found_count() {
+    let mut none = Fonts(Some(
+        crate::renderer::font_context_without_system_fonts().collection,
+    ));
+    assert_eq!(none.found("Wingdings, Arial, sans-serif"), None);
+    // Any can be there.
+    let mut unknown = Fonts(None);
+    assert_eq!(
+        unknown.found("\"Wingdings\", Arial"),
+        Some("wingdings".to_owned())
+    );
+    assert_eq!(unknown.found("Arial, Wingdings"), None);
+    let bullets = parley::fontique::Blob::new(std::sync::Arc::new(blitz_dom::BULLET_FONT) as _);
+    let mut fonts = crate::renderer::font_context_without_system_fonts().collection;
+    fonts.register_fonts(bullets, None);
+    let mut one = Fonts(Some(fonts));
+    assert_eq!(
+        one.found("Wingdings, Bullet, Arial"),
+        Some("bullet".to_owned())
+    );
+    assert_eq!(one.found("Wingdings, sans-serif, Bullet"), None);
+}
+
+/// Searches read quotes while the reader lays out what is on the screen.
+#[test]
+fn quotes_are_read_on_several_threads_beside_the_reader() {
+    let marked = QUESTION.replace("Wednesday", "<s style=\"color:red\">Wednesday</s>");
+    let height = || {
+        let html = format!("<style>p{{margin:9px}}</style>{marked}<ol><li>One</li></ol>");
+        let mut document = HtmlDocument::from_html(
+            &html,
+            DocumentConfig {
+                viewport: Some(Viewport::new(700, 700, 1.0, ColorScheme::Light)),
+                font_ctx: Some(crate::renderer::font_context_without_system_fonts()),
+                ..DocumentConfig::default()
+            },
         );
-    }
-    for unknown in names.iter().filter(|name| is_unknown(name)) {
-        assert!(!is_harmless(unknown, "url(a)", &usual), "{unknown}");
-    }
-    assert_eq!(names.iter().filter(|name| is_unknown(name)).count(), 7);
+        document.resolve(0.0);
+        document.root_element().final_layout().size.height
+    };
+    let expected = height();
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        assert!(is_quote_of(&marked, &marked));
+                        assert!(!is_quote_of(&marked, QUESTION));
+                    }
+                })
+            })
+            .collect();
+        while threads.iter().any(|thread| !thread.is_finished()) {
+            assert_eq!(height(), expected);
+        }
+    });
 }

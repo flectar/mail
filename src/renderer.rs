@@ -2566,6 +2566,18 @@ struct EmailFontCtx {
 }
 
 /// For working out styles alone, which takes no font.
+/// The fonts that a message can name, where the UI looked them up. None as well
+/// where the platform hands over more of them.
+fn named_fonts() -> Option<parley::fontique::Collection> {
+    let mut fonts = SYSTEM_FONTS.get()?.clone();
+    if crate::platform::email_fonts().is_some() {
+        return None;
+    }
+    let bullets = parley::fontique::Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _);
+    fonts.register_fonts(bullets, None);
+    Some(fonts)
+}
+
 fn font_context_without_system_fonts() -> parley::FontContext {
     parley::FontContext {
         source_cache: parley::fontique::SourceCache::new_shared(),

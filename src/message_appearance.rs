@@ -474,7 +474,7 @@ fn has_image(image: &Image) -> bool {
     !matches!(image, GenericImage::None | GenericImage::Gradient(_))
 }
 
-fn neutral(color: Color) -> bool {
+pub(crate) fn neutral(color: Color) -> bool {
     let [r, g, b, _] = color.components;
     r.max(g).max(b) - r.min(g).min(b) < 0.13
 }
@@ -490,7 +490,7 @@ fn luminance(color: Color) -> f32 {
     color.split().0.relative_luminance()
 }
 
-fn contrast(a: Color, b: Color) -> f32 {
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -499,7 +499,7 @@ fn mix(a: Color, b: Color, amount: f32) -> Color {
     a.lerp_rect(b.with_alpha(a.components[3]), amount)
 }
 
-fn composite(color: Color, background: Color) -> Color {
+pub(crate) fn composite(color: Color, background: Color) -> Color {
     let alpha = color.components[3];
     let mut result = mix(background, color, alpha);
     result.components[3] = 1.0;
