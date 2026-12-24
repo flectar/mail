@@ -273,13 +273,18 @@ impl FilesService {
                     }
                     let payload: serde_json::Value =
                         serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+                    // Every waiting change has the view's last choice with it.
+                    let (collision, case_insensitive) = name_choice(
+                        &kind,
+                        serde_json::from_value(payload["collision"].clone()).unwrap_or_default(),
+                        payload["caseInsensitive"].as_bool().unwrap_or(false),
+                    );
                     let mut pending = FilesService {
                         accounts: self.accounts.clone(),
                         account: self.account,
                         settings: self.settings.clone(),
-                        collision: serde_json::from_value(payload["collision"].clone())
-                            .unwrap_or_default(),
-                        case_insensitive: payload["caseInsensitive"].as_bool().unwrap_or(false),
+                        collision,
+                        case_insensitive,
                         attachments: false,
                         ..Default::default()
                     };
@@ -304,7 +309,12 @@ impl FilesService {
                             .await
                             .map_err(|e| e.to_string())?
                             .state;
-                        if payload["state"].as_str().is_some_and(|s| s != current) {
+                        // Without the state it was made in, only an upload is
+                        // safe, since it touches nothing that is there.
+                        if payload["state"]
+                            .as_str()
+                            .map_or(kind != "upload", |seen| seen != current)
+                        {
                             return Err("Storage changed since this operation was queued. Cancel it and repeat the action from a refreshed view.".into());
                         }
                     }
@@ -334,10 +344,8 @@ impl FilesService {
                         return Err("The queued upload has no complete staging data. Cancel it and select the source again.".into());
                     }
                     if let Some(FileClient::Jmap(c)) = &mut pending.client {
-                        c.collision = serde_json::from_value(payload["collision"].clone())
-                            .unwrap_or_default();
-                        c.compare_case_insensitively =
-                            payload["caseInsensitive"].as_bool().unwrap_or(false);
+                        c.collision = collision;
+                        c.compare_case_insensitively = case_insensitive;
                     }
                     super::store::finish(&core.files_db, id, "running", None)
                         .await
@@ -396,13 +404,8 @@ impl FilesService {
             ));
         }
         if let Some(FileClient::Jmap(c)) = &mut self.client {
-            c.collision = if matches!(action, "folder" | "rename" | "move" | "copy" | "copy-space")
-            {
-                self.collision
-            } else {
-                super::CollisionPolicy::Reject
-            };
-            c.compare_case_insensitively = self.case_insensitive;
+            (c.collision, c.compare_case_insensitively) =
+                name_choice(action, self.collision, self.case_insensitive);
         }
         let mutation = matches!(
             action,
@@ -837,6 +840,21 @@ impl FilesService {
                 Ok(parent)
             }
         }
+    }
+}
+
+/// What the user chose for a name that exists, and whether its case counts.
+/// Only the dialogs of these actions ask. For any other the choice is left over
+/// from one of them, and a name that exists is refused.
+fn name_choice(
+    action: &str,
+    collision: super::CollisionPolicy,
+    case_insensitive: bool,
+) -> (super::CollisionPolicy, bool) {
+    if matches!(action, "folder" | "rename" | "move" | "copy" | "copy-space") {
+        (collision, case_insensitive)
+    } else {
+        Default::default()
     }
 }
 

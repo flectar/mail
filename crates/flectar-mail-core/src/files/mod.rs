@@ -8,6 +8,8 @@ pub mod progress;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod protocol_tests;
+#[cfg(test)]
+mod resume_tests;
 pub mod service;
 #[cfg(test)]
 mod storage_tests;
