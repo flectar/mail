@@ -1885,10 +1885,10 @@ mod tests {
     // on once the event may go. The editor's own question ends nothing else.
     #[test]
     fn the_app_ends_once_an_unsaved_event_may_go() {
-        use crate::window_controller::{ask_to_quit, end_once_an_event_is_discarded};
+        use crate::window_controller::{ask_to_quit, end_once_changes_are_discarded};
         use i_slint_core::accessibility::AccessibilityAction;
         let (window, app, form) = shown_form("");
-        end_once_an_event_is_discarded(&app);
+        end_once_changes_are_discarded(&app);
         let editor = app.global::<CalendarEditorForm>();
         assert!(!unsaved(&app), "it opens as the event is");
 

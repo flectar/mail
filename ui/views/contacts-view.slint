@@ -11,7 +11,8 @@ import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, RailMetrics, ReaderMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
-import { ContactNameForm } from "../contact-editor.slint";
+import { ContactEditor, ContactNameForm } from "../contact-editor.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
@@ -164,8 +165,11 @@ export component ContactsView inherits Rectangle {
     in property <color> title-color;
 
     callback search(string);
+    // These leave the contact in the form, so the app asks first where it has
+    // unsaved changes, and then shows the list or the form.
     callback select-filter(string);
     callback select-contact(int);
+    callback close-contact;
     callback refresh;
     callback load-more;
     callback new-contact;
@@ -235,13 +239,8 @@ export component ContactsView inherits Rectangle {
     }
     changed layout-mode => {
         if (root.layout-mode == "minimal") {
-            root.detail-page-visible = false;
+            root.detail-page-visible = ContactEditor.unsaved();
         }
-    }
-
-    function open-filter(scope: string) {
-        root.detail-page-visible = false;
-        root.select-filter(scope);
     }
 
     HorizontalBox {
@@ -267,10 +266,7 @@ export component ContactsView inherits Rectangle {
                     primary: true;
                     has-icon: true;
                     icon: Icons.person-add-filled;
-                    clicked => {
-                        root.detail-page-visible = true;
-                        root.new-contact();
-                    }
+                    clicked => { root.new-contact(); }
                 }
 
                 Rectangle {
@@ -366,7 +362,7 @@ export component ContactsView inherits Rectangle {
                                         : entry.kind == ContactSidebarRowKind.suggestions ? MailIconPalette.other
                                         : SettingsIconPalette.accounts,
                                     self.selected);
-                                clicked(scope) => { root.open-filter(scope); }
+                                clicked(scope) => { root.select-filter(scope); }
                             }
                         }
                     }
@@ -438,7 +434,7 @@ export component ContactsView inherits Rectangle {
                         refresh-accessible-id: "contacts-refresh-button";
                         leading-clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                         edited(value) => { root.search(value); }
-                        filter-selected(value) => { root.open-filter(value); }
+                        filter-selected(value) => { root.select-filter(value); }
                         refresh => { root.refresh(); }
                         keyboard-entered => { bars-scroll.show(); }
 
@@ -632,10 +628,7 @@ export component ContactsView inherits Rectangle {
                                     accessible-role: button;
                                     accessible-label: @tr("Open {}", contact.name == "" ? contact.email : contact.name);
                                     accessible-id: "contact-row-" + contact.id;
-                                    clicked => {
-                                        root.detail-page-visible = true;
-                                        root.select-contact(contact.id);
-                                    }
+                                    clicked => { root.select-contact(contact.id); }
                                     mouse-cursor: ControlMetrics.press-cursor;
                                 }
                             }
@@ -721,7 +714,6 @@ export component ContactsView inherits Rectangle {
                         accessible-id: "contacts-new-button";
                         z: 100;
                         clicked => {
-                            root.detail-page-visible = true;
                             root.new-contact();
                         }
                     }
@@ -763,6 +755,15 @@ export component ContactsView inherits Rectangle {
                 private property <int> prefix-row: self.middle-row
                     + (self.stack-names ? (ContactNameForm.has-middle ? 1 : 0) + (ContactNameForm.has-second-surname ? 1 : 0)
                         : ContactNameForm.has-middle || ContactNameForm.has-second-surname ? 1 : 0);
+                // The choice between two versions is at the top of the form.
+                private property <bool> choosing: root.conflict;
+                changed choosing => { if self.choosing { detail-scroll.content-y = 0px; } }
+                // The question about the form's changes takes the focus with it as
+                // it closes. Tab goes on from the top of the form.
+                private property <bool> asked: UnsavedChanges.asking;
+                changed asked => {
+                    if !self.asked && UnsavedChanges.form == UnsavedForm.contact && ContactEditor.unsaved() { form-start.focus(); }
+                }
                 width: parent.width;
                 height: parent.height;
                 // The toolbar spans the pane, on the list's centerline.
@@ -792,7 +793,7 @@ export component ContactsView inherits Rectangle {
                             hover-background: root.muted-control-bg;
                             tooltip-text: @tr("Back to contacts");
                             accessible-id: "contact-back-button";
-                            clicked => { root.detail-page-visible = false; }
+                            clicked => { root.close-contact(); }
                         }
                         Text {
                             text: root.is-suggested ? @tr("Suggested person")
@@ -905,7 +906,13 @@ export component ContactsView inherits Rectangle {
                             }
                         }
 
-                        Rectangle { height: 8px; }
+                        Rectangle {
+                            height: 8px;
+                            form-start := FocusScope {
+                                focus-on-click: false;
+                                focus-on-tab-navigation: false;
+                            }
+                        }
                         if root.is-suggested : Rectangle {
                             height: max(root.compact ? 66px : 52px, suggested-note.preferred-height + 24px);
                             background: root.accent-soft;
