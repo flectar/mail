@@ -830,3 +830,43 @@ async fn loading_more_leaves_the_list_as_old_as_it_was() {
         assert!(profile.storage.lock().unwrap().changes.is_empty());
     }
 }
+
+#[tokio::test]
+async fn a_waiting_change_stays_in_the_list_behind_many_that_are_done() {
+    let mut profile = Profile::offline().await;
+    let waited = profile.queue_upload("waited.txt").await;
+    profile
+        .core
+        .files_db
+        .write(|c| {
+            for _ in 0..120 {
+                c.execute(
+                    "INSERT INTO operations(account_id,action,payload_json,state,created_at,updated_at) VALUES(1,'folder','{}','completed',0,0)",
+                    [],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let listed = store::operations(&profile.core.files_db, 1).await.unwrap();
+    assert_eq!((listed.len(), listed[99].id), (100, waited));
+    assert!(listed.is_sorted_by(|a, b| a.id > b.id));
+}
+
+#[tokio::test]
+async fn a_dismissed_change_keeps_its_place_in_the_list() {
+    let mut profile = Profile::offline().await;
+    let mut ids = Vec::new();
+    for name in ["first.txt", "second.txt", "third.txt"] {
+        ids.insert(0, profile.queue_upload(name).await);
+    }
+    let middle = ids[1].to_string();
+    for action in ["transfers", "cancel-operation"] {
+        let Ok(Output::Operations(listed)) = profile.run(action, &middle, "").await else {
+            panic!("no list");
+        };
+        assert_eq!(listed.iter().map(|o| o.id).collect::<Vec<_>>(), ids);
+    }
+    assert_eq!(profile.state(ids[1]).await, "cancelled");
+}
