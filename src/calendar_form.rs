@@ -548,13 +548,13 @@ impl CalendarForm {
     }
 
     /// Whom a new event invites, from the attendees field: nobody from an
-    /// event only on this device, whose editor has no such field. Anything
-    /// there that isn't an email address shows under the field, and the
-    /// event isn't saved.
+    /// event only on this device or in a calendar where its owner alone
+    /// invites, whose editor has no such field. Anything there that isn't an
+    /// email address shows under the field, and the event isn't saved.
     pub(crate) fn attendees(&self, app: &AppWindow) -> Result<Vec<Address>, ()> {
         let ui = app.global::<CalendarEditorForm>();
         ui.set_attendees_error("".into());
-        if !self.creating || app.global::<crate::CalendarEditorCalendars>().get_local() {
+        if !self.creating || !app.global::<crate::CalendarEditorCalendars>().get_invites() {
             return Ok(Vec::new());
         }
         parse_attendees(&ui.get_attendees()).map_err(|entry| {

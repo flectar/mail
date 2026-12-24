@@ -600,6 +600,9 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <bool> detail-event-editable: false;
     private property <bool> detail-event-deletable: false;
     private property <bool> detail-answerable: false;
+    private property <bool> detail-someone-elses: false;
+    private property <bool> detail-in-shared-calendar: false;
+    private property <bool> detail-cancelled: false;
     private property <bool> detail-removable: false;
     private property <string> detail-my-answer: "";
     private property <bool> detail-repeats: false;
@@ -669,6 +672,9 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-event-editable = false;
         root.detail-event-deletable = false;
         root.detail-answerable = false;
+        root.detail-someone-elses = false;
+        root.detail-in-shared-calendar = false;
+        root.detail-cancelled = false;
         root.detail-removable = false;
         root.detail-my-answer = "";
         root.detail-repeats = false;
@@ -700,6 +706,9 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-event-editable = event.editable;
         root.detail-event-deletable = event.deletable;
         root.detail-answerable = event.answerable;
+        root.detail-someone-elses = event.someone-elses;
+        root.detail-in-shared-calendar = event.in-shared-calendar;
+        root.detail-cancelled = root.cancelled(event);
         root.detail-removable = event.removable;
         root.detail-my-answer = event.rsvp-status;
         root.detail-repeats = event.recurrence != "" && event.recurrence-id != "";
@@ -713,14 +722,18 @@ export component FunctionalCalendarView inherits Rectangle {
         return event.answerable && event.rsvp-status == "";
     }
 
+    pure function cancelled(event: CalendarEventRow) -> bool {
+        return event.status == "CANCELLED" || event.status == "cancelled";
+    }
+
     // Declined, or cancelled by its organizer.
     pure function faded(event: CalendarEventRow) -> bool {
-        return event.rsvp-status == "DECLINED" || event.status == "CANCELLED" || event.status == "cancelled";
+        return event.rsvp-status == "DECLINED" || root.cancelled(event);
     }
 
     // How the event stands, as screen readers say it.
     pure function state(event: CalendarEventRow) -> string {
-        return event.status == "CANCELLED" || event.status == "cancelled" ? @tr("Cancelled")
+        return root.cancelled(event) ? @tr("Cancelled")
             : event.rsvp-status == "DECLINED" ? @tr("Declined")
             : root.pending(event) ? @tr("Not answered yet") : "";
     }
@@ -1458,6 +1471,8 @@ export component FunctionalCalendarView inherits Rectangle {
         editable: root.detail-event-editable;
         deletable: root.detail-event-deletable;
         answerable: root.detail-answerable;
+        someone-elses: root.detail-someone-elses;
+        cancelled: root.detail-cancelled;
         removable: root.detail-removable;
         my-answer: root.detail-my-answer;
         repeats: root.detail-repeats;
@@ -1493,6 +1508,7 @@ export component FunctionalCalendarView inherits Rectangle {
         title: root.detail-repeats ? @tr("Delete a repeating event?") : @tr("Delete this event?");
         description: root.detail-repeats
             ? @tr("Delete only this event, or every event in the series?")
+            : root.detail-in-shared-calendar ? @tr("This event will be removed from the shared calendar.")
             : @tr("This event will be removed from your calendar.");
         detail: @tr("This action cannot be undone.");
         confirm-label: root.detail-repeats ? @tr("Delete this event") : @tr("Delete event");

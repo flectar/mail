@@ -289,6 +289,7 @@ component RemindersField inherits VerticalLayout {
 // one occurrence of a repeating event it asks first whether the answer is
 // for that occurrence or for all of them.
 component AnswerField inherits VerticalLayout {
+    in property <string> label;
     in property <string> my-answer;
     in property <bool> repeats;
     in property <bool> compact;
@@ -301,7 +302,7 @@ component AnswerField inherits VerticalLayout {
     spacing: 6px;
 
     Text {
-        text: @tr("MY RESPONSE");
+        text: root.label;
         color: root.label-color;
         font-size: TypeScale.caption;
         font-weight: 700;
@@ -391,10 +392,14 @@ export component CalendarDetailsDialog inherits Rectangle {
     // An invitation the user can answer here, and their answer to it.
     in property <bool> answerable: false;
     in property <string> my-answer;
+    // It is a shared mailbox's, whose owner the answer is from.
+    in property <bool> someone-elses: false;
+    private property <string> answer-label: root.someone-elses ? @tr("RESPONSE") : @tr("MY RESPONSE");
     // It is one occurrence of a repeating event.
     in property <bool> repeats: false;
-    // A cancelled event from someone else, which can be taken out of the
-    // calendar.
+    // A cancelled event has no meeting left to join and reminds of nothing.
+    in property <bool> cancelled: false;
+    // One from someone else, which can be taken out of the calendar.
     in property <bool> removable: false;
     in property <string> recurrence;
     in property <string> attendees;
@@ -535,15 +540,13 @@ export component CalendarDetailsDialog inherits Rectangle {
                 alignment: start;
 
                 DetailField { label: @tr("WHEN"); value: root.date-time; label-color: root.muted-text; value-color: root.title-color; }
-                // A cancelled invitation has no meeting left to join.
-                if root.join-url != "" && !root.removable : JoinField {
+                if root.join-url != "" && !root.cancelled : JoinField {
                     url: root.join-url;
                     compact: root.compact;
                     text-color: root.muted-text;
                     join => { root.open-link(root.join-url); }
                 }
-                // Not for a cancelled invitation, which reminds of nothing.
-                if root.kind == "event" && !root.removable
+                if root.kind == "event" && !root.cancelled
                     && (EventReminderChoice.changeable || EventReminderChoice.chosen.length > 0) : RemindersField {
                     compact: root.compact;
                     repeats: root.recurrence != "";
@@ -559,8 +562,9 @@ export component CalendarDetailsDialog inherits Rectangle {
                 DetailField { label: @tr("ACCESS"); value: root.access; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("SYNC"); value: root.sync; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("STATUS"); value: root.status; label-color: root.muted-text; value-color: root.title-color; }
-                if !root.answerable : DetailField { label: @tr("MY RESPONSE"); value: root.rsvp; label-color: root.muted-text; value-color: root.title-color; }
+                if !root.answerable : DetailField { label: root.answer-label; value: root.rsvp; label-color: root.muted-text; value-color: root.title-color; }
                 if root.answerable : AnswerField {
+                    label: root.answer-label;
                     my-answer: root.my-answer;
                     repeats: root.repeats;
                     compact: root.compact;

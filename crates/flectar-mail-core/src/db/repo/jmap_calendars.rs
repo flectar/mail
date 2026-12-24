@@ -641,6 +641,9 @@ pub fn put_calendars(
             put.arrived.insert(id.clone());
             continue;
         };
+        // What the user may do with its events shows with them.
+        let rights = before.get(id).map(|before| &before["myRights"]);
+        put.changed |= rights.is_some_and(|rights| *rights != calendar["myRights"]);
         // Whether it shows is the user's, which they may have changed on
         // the server from another device.
         let showed = before.get(id).map(visible);
@@ -2021,6 +2024,27 @@ mod tests {
         put_calendars(&conn, &connection, &[theirs], Removed::Unlisted).unwrap();
         assert!(listed(&conn).is_empty());
         assert_eq!(calendars(&conn, connection.id).unwrap().len(), 1);
+    }
+
+    /// What the user may do with a calendar's events shows with them, so
+    /// rights that change alone have them shown again.
+    #[test]
+    fn a_calendar_whose_rights_change_reads_differently() {
+        let conn = testutil::calendar_conn();
+        offer(&conn, 1, URL, "u1").unwrap();
+        let connection = of_account(&conn, 1).unwrap().unwrap();
+        let put = |rights: Value| {
+            let mut calendar = calendar("a", 1, true);
+            calendar["myRights"] = rights;
+            put_calendars(&conn, &connection, &[calendar], Removed::Unlisted).unwrap()
+        };
+        let own = json!({"mayReadItems": true, "mayWriteOwn": true});
+        assert!(put(own.clone()).changed);
+        assert!(!put(own).changed);
+        let all = json!({"mayReadItems": true, "mayWriteOwn": true, "mayWriteAll": true});
+        // Neither makes it a calendar to read alone.
+        assert!(put(all.clone()).changed);
+        assert!(!put(all).changed);
     }
 
     #[test]

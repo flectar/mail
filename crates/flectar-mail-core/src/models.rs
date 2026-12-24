@@ -1439,6 +1439,14 @@ impl AccountConfig {
         }
     }
 
+    /// Whether an invitation in the account's mail can be answered without
+    /// its calendar server: by mail, or in the user's own calendar alone when
+    /// the account only receives mail (#252). An answer in the name of
+    /// someone whose mailbox the user can't send from would reach no one.
+    pub fn answers_alone(&self) -> bool {
+        self.sends_mail() || !self.jmap_shared_mailbox()
+    }
+
     /// Whose proxy settings the account's connections follow: its own once
     /// it's saved, the app's while it's being set up.
     pub fn proxy_owner(&self) -> crate::net::proxy::Owner {
@@ -5255,6 +5263,15 @@ pub struct CalendarEvent {
     /// to answer. Set by [`crate::Core::list_events`].
     #[serde(default)]
     pub invited: bool,
+    /// An invitation the user may answer: in a shared mailbox, for its owner,
+    /// one that its server lets them answer and tells the organizer of, or
+    /// that they can answer by mail. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub answerable: bool,
+    /// An event that someone else cancelled, which the user may take out of
+    /// its calendar. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub removable: bool,
     /// Someone else's private event, of which their server shows its time
     /// alone (draft-ietf-calext-jscalendarbis, `privacy`). Set by
     /// [`crate::Core::list_events`].
@@ -5324,9 +5341,16 @@ pub struct Calendar {
     pub color: Option<String>,
     pub read_only: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]). The user's meetings there
-    /// are their guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]), or one of a shared
+    /// mailbox on a JMAP server. The user's own meetings there are their
+    /// guests' copies.
     pub shared_in: bool,
+    /// The user may write only events without guests there: in a shared
+    /// mailbox's calendar on a JMAP server that lets them write their own
+    /// events alone (`mayWriteOwn` without `mayWriteAll`,
+    /// draft-ietf-jmap-calendars section 4), as every meeting in it is its
+    /// owner's.
+    pub plain_events_only: bool,
     pub enabled: bool,
     pub is_default: bool,
     pub last_synced_at: Option<i64>,
@@ -5485,6 +5509,15 @@ pub struct InvitationCard {
     pub invited_as: Option<String>,
     /// The user organizes the event.
     pub organized: bool,
+    /// Whose invitation it is, in a shared mailbox: its owner's, by the name
+    /// the guest list has for them, or else by the mailbox's address. They
+    /// are then who is invited, organizes the event or answered it here.
+    pub owner: Option<Address>,
+    /// The user may answer it (see [`CalendarEvent::answerable`]).
+    pub answerable: bool,
+    /// The user may take the event out of the calendar that has it, once it
+    /// is cancelled.
+    pub removable: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
     /// The message would change or cancel an event the calendar has, From
@@ -5499,7 +5532,9 @@ pub struct InvitationCard {
     /// The message is in Spam or Trash, or from a blocked sender. Its card
     /// shows, but nothing is answered from it until it is moved out.
     pub kept_out: bool,
-    /// The titles of the user's other events at the same time.
+    /// The titles of the other events at the same time of whoever is
+    /// invited: the user, or the owner of a shared mailbox on a JMAP server.
+    /// Empty for one that its owner keeps private.
     pub conflicts: Vec<String>,
     /// How many other events the message's calendar holds, such as the other
     /// tickets of an order. Adding the event adds them too.

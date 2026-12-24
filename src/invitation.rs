@@ -534,6 +534,13 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
     ui.set_more_conflicts(i32::try_from(card.conflicts.len().saturating_sub(1)).unwrap_or(0));
     ui.set_more_events(i32::try_from(card.more_events).unwrap_or(i32::MAX));
     ui.set_my_answer(card.my_answer.clone().unwrap_or_default().into());
+    ui.set_owner(
+        card.owner
+            .as_ref()
+            .map(|owner| named(owner.name.as_deref(), &owner.email))
+            .unwrap_or_default()
+            .into(),
+    );
     ui.set_organized(card.organized);
     ui.set_invited(card.invited_as.is_some());
     ui.set_out_of_date(card.out_of_date);
@@ -546,17 +553,19 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
     // Local mail has no account to answer from. An invitation that isn't
     // in the calendar yet joins it when answered. An update whose sender
     // couldn't be confirmed isn't answered from its card, since the
-    // calendar still has the version before it.
+    // calendar still has the version before it. One to a shared mailbox may
+    // be its owner's alone to answer.
     let local_mail = reader.global::<LocalMailUi>().get_selected();
-    let answerable = card.kind == InvitationKind::Request
+    let unanswered = card.kind == InvitationKind::Request
         && !card.organized
         && !card.cancelled
         && !card.out_of_date
         && !card.unconfirmed
         && !card.kept_out
         && !local_mail;
-    ui.set_answerable(answerable);
-    ui.set_held(answerable && card.event_id.is_none());
+    ui.set_answerable(unanswered && card.answerable);
+    ui.set_held(unanswered && card.answerable && card.event_id.is_none());
+    ui.set_owners_alone(unanswered && !card.answerable && card.my_answer.is_none());
     // An event only shared with the user, which they add themselves.
     ui.set_addable(
         card.kind == InvitationKind::Publish
@@ -570,7 +579,8 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
             && card.event_id.is_some()
             && !card.organized
             && !card.occurrence
-            && !card.unconfirmed,
+            && !card.unconfirmed
+            && card.removable,
     );
     ui.set_working(false);
     ui.set_available(true);
