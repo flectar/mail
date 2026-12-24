@@ -1736,13 +1736,19 @@ async fn a_file_kept_offline_opens_after_the_changes_were_read() {
     };
     let mut told = change.clone();
     told["eTag"] = json!("e2");
-    drive
-        .lock()
-        .unwrap()
-        .script("GET /me/drive/items/a", silence());
-    changes(&drive, vec![told.clone()], DELTA, "token=2");
-    assert!(sync::account(&profile.core, profile.account).await.is_err());
-    assert_eq!(open().await.unwrap(), b"plan");
+    // It can't be reached, or refuses the token and the renewed one.
+    let refused = || refusal(401, "InvalidAuthenticationToken");
+    for answers in [vec![silence()], vec![refused(), refused()]] {
+        for answer in answers {
+            drive
+                .lock()
+                .unwrap()
+                .script("GET /me/drive/items/a", answer);
+        }
+        changes(&drive, vec![told.clone()], DELTA, "token=2");
+        assert!(sync::account(&profile.core, profile.account).await.is_err());
+        assert_eq!(open().await.unwrap(), b"plan");
+    }
     // The changes that broke off are read once more.
     drive
         .lock()

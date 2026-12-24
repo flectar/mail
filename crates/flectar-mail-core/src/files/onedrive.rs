@@ -608,12 +608,13 @@ impl OneDriveClient {
     }
 
     /// `node` with the tags it has now, or nothing when Graph doesn't give it.
+    /// A token that is refused says nothing of the file.
     pub(super) async fn tagged(&self, node: &FileNode) -> Result<Option<FileNode>> {
         let mut url = self.item_url(&node.id, &[])?;
         url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
         match self.call(self.http.get(url)).await? {
             Ok(now) => Ok(self.node(&now)),
-            Err((status @ 500.., body)) => Err(graph_error(status, &body)),
+            Err((status @ (401 | 500..), body)) => Err(graph_error(status, &body)),
             Err(_) => Ok(None),
         }
     }
