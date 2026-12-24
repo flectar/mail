@@ -3245,6 +3245,22 @@ pub struct SaveDraftArgs {
     pub importance: Importance,
 }
 
+/// What was typed as a recipient of a draft and is no address yet, such as a
+/// name, in the order it was typed. A message goes out once there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfinishedRecipients {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+}
+
+impl UnfinishedRecipients {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+}
+
 /// How important a message's sender marked it, from its Importance or
 /// X-Priority header, or what a draft asks for (#236).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

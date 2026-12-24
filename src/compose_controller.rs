@@ -230,6 +230,22 @@ pub(super) fn compose_addresses(addresses: &[flectar_mail_core::models::Address]
     join_addresses(addresses)
 }
 
+/// A recipient field of a reopened draft: its addresses, then what was typed
+/// there and is none yet.
+pub(super) fn reopened_recipients(
+    addresses: &[flectar_mail_core::models::Address],
+    unfinished: &[String],
+) -> String {
+    let mut field = compose_addresses(addresses);
+    for entry in unfinished {
+        if !field.is_empty() {
+            field.push_str(", ");
+        }
+        field.push_str(entry);
+    }
+    field
+}
+
 fn deduplicated_addresses<'a>(
     addresses: impl IntoIterator<Item = &'a flectar_mail_core::models::Address>,
     is_own: impl Fn(&str) -> bool,

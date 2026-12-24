@@ -145,6 +145,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!(
         "migrations/116_contacts_escaped_line_ends.sql"
     )),
+    Migration::Plain(include_str!("migrations/117_unfinished_recipients.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -811,6 +812,7 @@ mod tests {
             "synced_sends",
             "synced_snoozes",
             "threads",
+            "unfinished_recipients",
             "written_bodies",
         ]
         .into_iter()

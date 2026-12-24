@@ -1680,9 +1680,19 @@ impl Composers {
         let ui = host.ui();
         ui.set_account_id(account_id);
         ui.set_from_label(account_label.into());
-        ui.set_to(compose_addresses(&draft.to).into());
-        ui.set_cc(compose_addresses(&draft.cc).into());
-        ui.set_bcc(compose_addresses(&draft.bcc).into());
+        let unfinished = draft
+            .draft_id
+            .zip(self.core())
+            .and_then(|(draft_id, core)| {
+                self.runtime
+                    .block_on(core.unfinished_recipients(draft_id))
+                    .inspect_err(|error| tracing::warn!(%error, "unfinished recipients"))
+                    .ok()
+            })
+            .unwrap_or_default();
+        ui.set_to(reopened_recipients(&draft.to, &unfinished.to).into());
+        ui.set_cc(reopened_recipients(&draft.cc, &unfinished.cc).into());
+        ui.set_bcc(reopened_recipients(&draft.bcc, &unfinished.bcc).into());
         ui.set_subject(draft.subject.clone().into());
         ui.set_request_receipt(draft.request_read_receipt);
         ui.set_importance(i32::try_from(draft.importance.as_i64()).unwrap_or_default());
@@ -4546,6 +4556,18 @@ impl ComposeSession {
                 return;
             }
         }
+        // A draft can wait in any account until its sender is chosen.
+        let account_id = if send || account_id > 0 {
+            account_id
+        } else {
+            composers
+                .state
+                .borrow()
+                .connected_accounts
+                .first()
+                .and_then(|account| i32::try_from(account.id).ok())
+                .unwrap_or(account_id)
+        };
         if account_id <= 0 {
             ui.set_notice(
                 UiMessage::plain("Choose the account this message should be sent from."),
@@ -4581,7 +4603,8 @@ impl ComposeSession {
         let body = body.as_str();
         let intent = self.intent.borrow().clone();
         let sender_email = preferences.get_composer_sender_email();
-        if sender_email.is_empty() {
+        // A draft can do without: the account's default sender is taken.
+        if send && sender_email.is_empty() {
             ui.set_notice(
                 UiMessage::plain("Choose a verified sender identity for this message."),
                 true,
@@ -4591,7 +4614,7 @@ impl ComposeSession {
         let message = ComposeMessage {
             draft_id: intent.draft_id,
             account_id: i64::from(account_id),
-            sender_email: Some(sender_email.as_str()),
+            sender_email: Some(sender_email.as_str()).filter(|email| !email.is_empty()),
             to,
             cc,
             bcc,

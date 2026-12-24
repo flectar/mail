@@ -124,6 +124,7 @@ const LEFT: &[&str] = &[
     "synced_sends",
     "synced_snoozes",
     "threads",
+    "unfinished_recipients",
     "written_bodies",
 ];
 

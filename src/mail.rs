@@ -18,8 +18,8 @@ use flectar_mail_core::{
         MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs,
         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
-        ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
-        UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
+        ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnfinishedRecipients,
+        UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
 };
 use std::pin::Pin;
@@ -4273,8 +4273,25 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Save the composer's message as a draft, with all it holds: also what
+    /// is typed as a recipient and is no address yet.
     pub async fn save_new_draft(&self, message: ComposeMessage<'_>) -> Result<i64, String> {
-        self.save_draft(compose_args(message, false)?).await
+        let unfinished = unfinished_recipients(&message);
+        self.core
+            .save_unfinished_draft(compose_args(message, false)?, unfinished)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The recipients of a saved draft that are no addresses yet.
+    pub async fn unfinished_recipients(
+        &self,
+        draft_id: i64,
+    ) -> Result<UnfinishedRecipients, String> {
+        self.core
+            .unfinished_recipients(draft_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Save the composer's message and send it at `send_at`; `remind_at`
@@ -4376,10 +4393,20 @@ impl CoreMailSource {
     }
 }
 
+/// The composer's message as the core saves it. One that goes out
+/// (`require_recipient`) needs addresses only. A draft leaves out what isn't
+/// one yet, which [`unfinished_recipients`] gives.
 pub(crate) fn compose_args(
     message: ComposeMessage<'_>,
     require_recipient: bool,
 ) -> Result<SaveDraftArgs, String> {
+    let parse_recipients = |field: &str| {
+        if require_recipient {
+            parse_recipients(field)
+        } else {
+            Ok(split_recipients(field).0)
+        }
+    };
     let recipients = parse_recipients(message.to)?;
     if require_recipient && recipients.is_empty() {
         return Err("enter at least one recipient".to_owned());
@@ -4419,6 +4446,27 @@ pub(crate) fn compose_args(
 
 fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
     recipient_entries(value).map(parse_address).collect()
+}
+
+/// The addresses in a recipient field, and its entries that are none yet.
+fn split_recipients(value: &str) -> (Vec<Address>, Vec<String>) {
+    let (mut addresses, mut unfinished) = (Vec::new(), Vec::new());
+    for entry in recipient_entries(value) {
+        match parse_address(entry) {
+            Ok(address) => addresses.push(address),
+            Err(_) => unfinished.push(entry.to_owned()),
+        }
+    }
+    (addresses, unfinished)
+}
+
+/// What the message's recipient fields hold that is no address yet.
+pub(crate) fn unfinished_recipients(message: &ComposeMessage<'_>) -> UnfinishedRecipients {
+    UnfinishedRecipients {
+        to: split_recipients(message.to).1,
+        cc: split_recipients(message.cc).1,
+        bcc: split_recipients(message.bcc).1,
+    }
 }
 
 const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
@@ -6621,6 +6669,42 @@ mod tests {
         assert_eq!(draft.account_id, 7);
         assert_eq!(draft.body_text, "notes");
         assert_eq!(draft.body_html, None);
+        assert!(compose_args(message(), true).is_err());
+    }
+
+    #[test]
+    fn a_draft_keeps_a_recipient_that_is_no_address_yet() {
+        let message = || ComposeMessage {
+            draft_id: None,
+            account_id: 7,
+            sender_email: None,
+            to: "ben@example.test, anna",
+            cc: "\"Doe, Ja",
+            bcc: "",
+            subject: "Plan",
+            body: "notes",
+            body_html: None,
+            attachments: &[],
+            mode: "new",
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            request_read_receipt: false,
+            importance: Importance::Normal,
+        };
+        let draft = compose_args(message(), false).unwrap();
+        assert_eq!(draft.to.len(), 1);
+        assert!(draft.cc.is_empty());
+        let unfinished = super::unfinished_recipients(&message());
+        assert_eq!(unfinished.to, ["anna"]);
+        assert_eq!(unfinished.cc, ["\"Doe, Ja"]);
+        // The fields show again as they were typed.
+        let reopened = crate::compose_controller::reopened_recipients;
+        assert_eq!(
+            reopened(&draft.to, &unfinished.to),
+            "ben@example.test, anna"
+        );
+        assert_eq!(reopened(&draft.cc, &unfinished.cc), "\"Doe, Ja");
+        // It never goes out.
         assert!(compose_args(message(), true).is_err());
     }
 

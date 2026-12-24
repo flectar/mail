@@ -225,6 +225,17 @@ const NOTIFICATION_RETRY_MS: i64 = 60_000;
 /// commits. One nothing refers to was left by an interrupted write.
 const DURABLE_ORIGINAL_SUFFIXES: [&str; 2] =
     [sync::pop3::ORIGINAL_SUFFIX, mail_import::ORIGINAL_SUFFIX];
+/// What a save of a draft carries besides the message itself.
+#[derive(Default)]
+struct DraftSave {
+    /// The AI agent that wrote it.
+    agent: Option<String>,
+    unfinished: UnfinishedRecipients,
+    /// It is saved from the account's default sender when its own can't
+    /// send any more, rather than not at all.
+    any_sender: bool,
+}
+
 /// Forgets the files staged for messages that are no longer drafts and
 /// returns their paths. It goes through the staged rows and looks up each
 /// one's message by its key. Written as a join, the planner starts from the
@@ -9473,7 +9484,30 @@ impl Core {
     }
 
     pub async fn save_draft(&self, args: SaveDraftArgs) -> Result<i64> {
-        self.save_draft_as(args, None).await
+        self.save_draft_with(args, DraftSave::default()).await
+    }
+
+    /// Saves a draft along with the recipients that are no addresses yet,
+    /// which [`Core::unfinished_recipients`] gives back. It can't be sent
+    /// while it has any. A sender the account lost gives way to its default.
+    pub async fn save_unfinished_draft(
+        &self,
+        args: SaveDraftArgs,
+        unfinished: UnfinishedRecipients,
+    ) -> Result<i64> {
+        let save = DraftSave {
+            unfinished,
+            any_sender: true,
+            ..DraftSave::default()
+        };
+        self.save_draft_with(args, save).await
+    }
+
+    /// The recipients of draft `draft_id` that are no addresses yet.
+    pub async fn unfinished_recipients(&self, draft_id: i64) -> Result<UnfinishedRecipients> {
+        self.db
+            .read(move |conn| repo::draft_gaps::unfinished(conn, draft_id))
+            .await
     }
 
     /// Saves a draft the user wrote, or with `agent`, one an AI agent wrote
@@ -9485,16 +9519,28 @@ impl Core {
         args: SaveDraftArgs,
         agent: Option<String>,
     ) -> Result<i64> {
+        let save = DraftSave {
+            agent,
+            ..DraftSave::default()
+        };
+        self.save_draft_with(args, save).await
+    }
+
+    async fn save_draft_with(&self, args: SaveDraftArgs, save: DraftSave) -> Result<i64> {
+        let DraftSave {
+            agent,
+            unfinished,
+            any_sender,
+        } = save;
         // Resolve the visible From address independently of the authenticated
         // account identity. Only provider-discovered, verified identities can
         // cross this boundary; the canonical provider display name is stored.
-        let sender = self
-            .resolve_sender_identity(
-                args.account_id,
-                args.from.as_ref().map(|address| address.email.as_str()),
-            )
-            .await?
-            .address();
+        let from = args.from.as_ref().map(|address| address.email.as_str());
+        let sender = match self.resolve_sender_identity(args.account_id, from).await {
+            Err(_) if any_sender => self.resolve_sender_identity(args.account_id, None).await,
+            resolved => resolved,
+        }?
+        .address();
         // Stage every attachment into an app-managed dir up front, so the paths
         // persisted to `draft_attachments` (and later read at dispatch) are
         // always files the app itself copied - never an arbitrary path handed
@@ -9813,6 +9859,7 @@ impl Core {
                     "UPDATE messages SET body_state = 'cached', snippet = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, crate::mime::make_snippet(&args.body_text)],
                 )?;
+                repo::draft_gaps::set_unfinished(&tx, draft_id, &unfinished)?;
                 // Staged outgoing attachments: replace on every save.
                 let old_paths = {
                     let mut statement = tx.prepare(
@@ -10352,6 +10399,15 @@ impl Core {
                     [draft_id],
                     |r| r.get(0),
                 )?;
+                // It would go to fewer people than its writer named.
+                let unfinished = repo::draft_gaps::unfinished(conn, draft_id)?;
+                if let Some(entry) = [unfinished.to, unfinished.cc, unfinished.bcc]
+                    .into_iter()
+                    .flatten()
+                    .next()
+                {
+                    return Err(CoreError::Other(format!("invalid recipient: {entry}")));
+                }
                 let mut recipients = detail.to;
                 recipients.extend(detail.cc);
                 recipients.extend(serde_json::from_str::<Vec<Address>>(&bcc)?);
