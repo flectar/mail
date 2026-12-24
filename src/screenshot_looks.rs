@@ -22,7 +22,10 @@
 //!   the directory of the photographs.
 //! - The Apple-style look's font is the system's and its icons are the
 //!   system's symbols, which reach the window as at startup (`look::apple`).
-//!   macOS draws the window's buttons, which `screenshot_frameless` paints.
+//!   macOS draws the window's buttons, which `screenshot_frameless` paints,
+//!   and the sidebar has the color it shows where AppKit doesn't draw it. The
+//!   iPhone's pictures are taken on the Mac too, in a window that is told it
+//!   runs on an iPhone.
 use super::*;
 use screenshot_fixture::ScreenshotWindow;
 use std::path::Path;
@@ -290,6 +293,28 @@ fn pictures(screen: &ScreenshotWindow, out: &Path) {
         screenshot_frameless::paint_traffic_lights(app, &mut image);
         image.save(out.join(format!("apple-{theme}.png"))).unwrap();
     }
+    // The interface asks which system it runs on once for each window, and
+    // the answer belongs to a thread, as Slint's windows do.
+    std::thread::scope(|scope| {
+        scope.spawn(|| iphone_pictures(out)).join().unwrap();
+    });
+}
+
+/// The look with an iPhone's own sizes and colors, and with the text size a
+/// new iPhone has.
+#[cfg(system_symbols)]
+fn iphone_pictures(out: &Path) {
+    use i_slint_core::{
+        OPERATING_SYSTEM_OVERRIDE, items::OperatingSystemType, lengths::LogicalLength,
+        window::WindowInner,
+    };
+    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Ios));
+    let screen = ScreenshotWindow::new(SCALE);
+    let app = &screen.app;
+    WindowInner::from_pub(app.window())
+        .context()
+        .set_platform_default_font_size(Some(LogicalLength::new(17.0)));
+    look::apple::show(app);
     // An iPhone's app has no window frame, and checks mail by pulling the
     // list down.
     frame(app, None);

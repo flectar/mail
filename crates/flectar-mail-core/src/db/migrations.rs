@@ -139,6 +139,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/112_gmail_refused_changes.sql")),
     Migration::Plain(include_str!("migrations/113_folder_mail_rights.sql")),
     Migration::Plain(include_str!("migrations/114_message_id_floor.sql")),
+    Migration::Plain(include_str!(
+        "migrations/115_copied_authentication_results.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -656,7 +659,6 @@ mod tests {
     fn fresh_schema_has_the_canonical_mail_contract() {
         let conn = fresh();
         let expected = [
-            "account_authentication",
             "accounts",
             "agent_activity",
             "agent_activity_actions",
@@ -681,6 +683,7 @@ mod tests {
             "carddav_objects",
             "contacts",
             "contact_learning_state",
+            "copied_authentication_results",
             "cross_store_operations",
             "device_sync",
             "device_sync_local",
@@ -1020,7 +1023,7 @@ mod tests {
                 Verification code: 551203');",
         )
         .unwrap();
-        run(&mut conn).unwrap();
+        upgrade_to(&mut conn, 21).unwrap();
         let codes = conn
             .prepare("SELECT verification_code FROM messages ORDER BY id")
             .unwrap()
@@ -1082,6 +1085,77 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fresh_notes, 0);
+    }
+
+    #[test]
+    fn authentication_upgrade_clears_every_result_and_code() {
+        // From the schema of 0.1.0-beta.1, and from the one just before.
+        for from in [80, 114] {
+            authentication_upgrade_from(from);
+        }
+    }
+
+    fn authentication_upgrade_from(from: i64) {
+        let mut conn = staged(from);
+        seed_mail_graph(&conn);
+        // Account 1 is at some other server. Account 2 reads Gmail over
+        // IMAP, 3 uses the Gmail API, and 4 and 5 read Microsoft mail over
+        // IMAP. 5 reads it over Graph where the schema has that.
+        conn.execute_batch(
+            "INSERT INTO accounts (
+               id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+               (2, 'b@test.dev', 'generic', 'password', 'imap', 'b', 'IMAP.Gmail.com', 993,
+                'smtp.gmail.com', 587, 0, '{}'),
+               (3, 'c@test.dev', 'gmail', 'oauth2', 'gmail', 'c', 'imap.gmail.com', 993,
+                'smtp.gmail.com', 587, 0, '{}'),
+               (4, 'd@test.dev', 'microsoft', 'oauth2', 'imap', 'd', 'outlook.office365.com',
+                993, 'smtp.office365.com', 587, 0, '{}'),
+               (5, 'e@test.dev', 'microsoft', 'oauth2', 'imap', 'e', '', 0, '', 0, 0, '{}');
+             INSERT INTO account_authentication (account_id, messages, stamped)
+             VALUES (1, 40, 40);
+             INSERT INTO threads (id, account_id, subject_norm) VALUES
+               (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd'), (5, 5, 'e');
+             UPDATE messages SET sender_verification = 'domain', verification_code = '123456'
+             WHERE id = 1;
+             INSERT INTO messages (
+               id, account_id, thread_id, subject, from_addr, to_json, cc_json, date,
+               sender_verification, verification_code
+             ) VALUES
+               (2, 2, 2, 'b', 'a@test.dev', '[]', '[]', 2, 'domain', '123456'),
+               (3, 3, 3, 'c', 'a@test.dev', '[]', '[]', 3, 'bimi', '123456'),
+               (4, 4, 4, 'd', 'a@test.dev', '[]', '[]', 4, 'microsoft', '123456'),
+               (5, 4, 4, 'e', 'a@test.dev', '[]', '[]', 5, 'brand', '123456'),
+               (6, 5, 5, 'f', 'a@test.dev', '[]', '[]', 6, 'brand', '123456'),
+               (7, 5, 5, 'g', 'a@test.dev', '[]', '[]', 7, 'domain', '123456'),
+               (8, 3, 3, 'h', 'a@test.dev', '[]', '[]', 8, 'domain', '123456'),
+               (9, 2, 2, 'i', 'a@test.dev', '[]', '[]', 9, '', '123456');",
+        )
+        .unwrap();
+
+        if from >= 106 {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'graph' WHERE id = 5",
+                [],
+            )
+            .unwrap();
+        }
+
+        run(&mut conn).unwrap();
+
+        let verified = |id: i64| -> (String, Option<String>) {
+            conn.query_row(
+                "SELECT sender_verification, verification_code FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        for id in 1..=9 {
+            assert_eq!(verified(id), (String::new(), None), "{id} from {from}");
+        }
+        assert!(!application_tables(&conn).contains("account_authentication"));
     }
 
     #[test]

@@ -3238,26 +3238,13 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                 // First, as a code in the body is offered only from a
                 // confirmed sender.
                 if let Some(headers) = &body.headers {
-                    // Mail the account received tells whether its server
-                    // stamps what it receives, and so whether the sender's
-                    // verification can be trusted.
-                    let (account_id, outgoing): (i64, bool) = tx.query_row(
-                        "SELECT account_id, is_outgoing FROM messages WHERE id = ?1",
-                        [message_id],
-                        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
-                    )?;
-                    if !outgoing {
-                        repo::messages::note_authentication_results(
-                            &tx,
-                            account_id,
-                            headers.authentication_results,
-                        )?;
-                    }
-                    repo::messages::set_sender_verification(
+                    let verification = repo::messages::vouched_for_message(
                         &tx,
                         message_id,
-                        repo::messages::vouched(&tx, account_id, headers.sender_verification)?,
+                        headers.authentication_stamp.as_ref(),
+                        headers.sender_verification,
                     )?;
+                    repo::messages::set_sender_verification(&tx, message_id, verification)?;
                 }
                 // The files listed with the body decide the paperclip, as
                 // when the attachments are listed on their own.

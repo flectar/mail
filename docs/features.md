@@ -1493,6 +1493,8 @@ Mail asks first and says how the list takes the request.
 - If the sender signed a one-click request (RFC 8058), Flectar Mail sends it to
   the list's website itself. It does so only when your mail server reports a
   passing DKIM signature that covers the request, as the standard requires.
+  Flectar Mail accepts such a report only in
+  [Gmail and Microsoft accounts](#remote-images).
 - Otherwise, if the list takes requests by email, Flectar Mail sends one from
   the address the list writes to, and it appears in Sent. **Review email**
   opens it as a new message to look over before sending.
@@ -1600,7 +1602,8 @@ unanswered. **Ask each time** shows the request above the message, with **Send
 receipt** and **Ignore**. **Always send** sends one when you open the message,
 but still asks first when a request looks unusual: the receipt would go
 somewhere other than where the message came from, or to several addresses, or
-the receiving server couldn't confirm who sent the message. Mail in Spam,
+the receiving server couldn't confirm who sent the message, which only
+[Gmail and Microsoft accounts](#remote-images) can. Mail in Spam,
 mailing lists and other automated mail, and your drafts and sent mail never
 get one.
 
@@ -1646,6 +1649,13 @@ Microsoft's own check, which still shows as verified. This check can't tell
 which person at that domain sent the message. A mail that carries other
 messages, such as a forward sent as an attachment or a digest, keeps its
 images blocked too, since others wrote those messages.
+
+Flectar Mail can verify senders only in Gmail and Microsoft accounts, so
+**Always load…** appears only there. It relies on the result their servers add
+at the top of each message they receive. On other servers, that result could
+come from the sender instead. A Microsoft mailbox added through Exchange can't
+verify senders either. In your other accounts, mail from an allowed sender keeps
+its images blocked until you choose **Load images**.
 
 Open **Allowed senders** under Settings → General → Reading → Remote images
 to search or remove them. You can have up to 512 addresses and domains in
@@ -1710,6 +1720,7 @@ invitations join your calendar as they arrive: **From everyone**, **Only from
 people I know** (the default), or **Only when I answer**. People you know are
 those you've emailed or saved as contacts, when your mail server confirms the
 message really comes from them, since a sender's address alone is easy to forge.
+Only [Gmail and Microsoft accounts](#remote-images) can confirm that.
 Any other invitation waits in its message, and answering it adds it. An event
 only shared with you, rather than an invitation, has **Add to calendar**, and
 invitations in imported mail wait for an answer too.
