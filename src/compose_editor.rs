@@ -13,8 +13,8 @@ use crate::rich_compose::{
 };
 use cosmic_text::{
     Action, Affinity, Attrs, Buffer, BufferLine, CacheKey, Color as CosmicColor, Cursor, Edit,
-    Editor, Family, FontSystem, Metrics, Motion, PhysicalGlyph, Renderer, Scroll, Selection, Style,
-    SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
+    Editor, Family, FontSystem, LayoutGlyph, Metrics, Motion, PhysicalGlyph, Renderer, Scroll,
+    Selection, Style, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
 };
 use i_slint_core::{
     items::DrawnText,
@@ -880,14 +880,25 @@ impl CosmicComposeEditor {
         self.editor.set_selection(selection);
     }
 
+    /// Where the caret shows at `cursor` and how high it is, in physical pixels.
+    fn caret_at(&self, cursor: Cursor) -> Option<(f32, f32, f32)> {
+        // Text beside a layout block goes on a line of its own.
+        let block = |glyph: &LayoutGlyph| {
+            glyph.metadata & OBJECT != 0
+                && matches!(
+                    self.layout_objects.get(glyph.metadata & 0xff_ff_ff),
+                    Some(LaidOutObject::Layout(..))
+                )
+        };
+        self.editor
+            .with_buffer(|buffer| caret_in_text(buffer, cursor, block))
+    }
+
     fn caret_geometry(&self, scale_factor: f32) -> (f32, f32, f32) {
-        let cursor = self.editor.cursor();
-        self.editor.with_buffer(|buffer| {
-            paragraphs::caret(buffer, cursor)
-                .map_or((0.0, 0.0, LINE_HEIGHT_LOGICAL), |(x, y, height)| {
-                    (x / scale_factor, y / scale_factor, height / scale_factor)
-                })
-        })
+        self.caret_at(self.editor.cursor())
+            .map_or((0.0, 0.0, LINE_HEIGHT_LOGICAL), |(x, y, height)| {
+                (x / scale_factor, y / scale_factor, height / scale_factor)
+            })
     }
 
     /// The cursor and the anchor of the selection as they show, relative to the caret.
@@ -895,9 +906,7 @@ impl CosmicComposeEditor {
         let scale_factor = f32::from_bits(self.layout_key?.scale_bits);
         let (caret_x, caret_y, _) = self.caret_geometry(scale_factor);
         let shown = |cursor| {
-            let (x, y, height) = self
-                .editor
-                .with_buffer(|buffer| paragraphs::caret(buffer, cursor))?;
+            let (x, y, height) = self.caret_at(cursor)?;
             Some(LogicalRect::new(
                 LogicalPoint::new(x / scale_factor - caret_x, y / scale_factor - caret_y),
                 LogicalSize::new(0.0, height / scale_factor),
@@ -1662,6 +1671,54 @@ impl Squiggle {
         let middle = self.middle(scale);
         (middle - reach).floor() as i32..(middle + reach).ceil() as i32 + 1
     }
+}
+
+/// The caret as it shows: with the height and place of the text it stands in. A picture or
+/// bigger letters can make the line much higher than that.
+/// What's typed follows the text before the caret, and otherwise the text after it.
+///
+/// `block` tells which glyphs are objects without text beside them. The caret there is as high
+/// as the line.
+fn caret_in_text(
+    buffer: &Buffer,
+    cursor: Cursor,
+    block: impl Fn(&LayoutGlyph) -> bool,
+) -> Option<(f32, f32, f32)> {
+    let (x, run) = paragraphs::caret_row(buffer, cursor)?;
+    let line = (x, run.line_top, run.line_height);
+    if run.glyphs.iter().any(block) {
+        return Some(line);
+    }
+    let text = || run.glyphs.iter().filter(|g| g.metadata & OBJECT == 0);
+    let beside = text()
+        .filter(|g| g.end <= cursor.index)
+        .max_by_key(|g| g.end)
+        .or_else(|| text().min_by_key(|g| g.start));
+    // Beside nothing but pictures, text has the size their spaces have.
+    let Some(glyph) = beside.or_else(|| run.glyphs.first()) else {
+        return Some(line);
+    };
+    let height = beside
+        .and_then(|g| g.line_height_opt)
+        .unwrap_or(buffer.metrics().line_height);
+    if height >= run.line_height {
+        return Some(line);
+    }
+    let Some((ascent, descent)) = buffer.lines[run.line_i].shape_opt().and_then(|shape| {
+        shape
+            .spans
+            .iter()
+            .flat_map(|span| &span.words)
+            .flat_map(|word| &word.glyphs)
+            .find(|g| g.start == glyph.start && g.font_id == glyph.font_id)
+            .map(|g| (g.ascent * glyph.font_size, g.descent * glyph.font_size))
+    }) else {
+        return Some(line);
+    };
+    // All text of a line is on one baseline, with half of what its height has to spare above
+    // the letters and half below, as in a line of its own.
+    let top = run.line_y - ascent - (height - ascent - descent) / 2.0;
+    Some((x, top, height))
 }
 
 /// The caret's byte offset, unless text is selected.
@@ -4151,6 +4208,127 @@ mod tests {
         assert_eq!(after.content_height, before + LINE_HEIGHT_LOGICAL);
         assert_eq!(after.caret_height, LINE_HEIGHT_LOGICAL * 2.0);
         assert_eq!(after.caret_y, LINE_HEIGHT_LOGICAL);
+    }
+
+    /// Where the caret at `offset` starts and how high it is, and its line's top, height and
+    /// baseline.
+    fn caret_and_line(document: &mut RichComposeDocument, offset: usize) -> ([f32; 2], [f32; 3]) {
+        document.update_selection(offset as i32, offset as i32);
+        let mut editor = CosmicComposeEditor::default();
+        let shown = editor.render(
+            document,
+            document.selection(),
+            320.0,
+            200.0,
+            0.0,
+            1.0,
+            spelling_style(),
+            "",
+        );
+        let line = editor.editor.with_buffer(|buffer| {
+            let run = buffer
+                .layout_runs()
+                .find(|run| {
+                    run.line_top <= shown.caret_y && shown.caret_y < run.line_top + run.line_height
+                })
+                .unwrap();
+            [run.line_top, run.line_height, run.line_y]
+        });
+        ([shown.caret_y, shown.caret_height], line)
+    }
+
+    #[test]
+    fn the_caret_beside_a_tall_picture_is_where_the_letters_are() {
+        let mut plain = RichComposeDocument::default();
+        plain.load("ab", 0, 0);
+        let ([top, height], [line_top, line_height, baseline]) = caret_and_line(&mut plain, 1);
+        assert_eq!([top, height], [line_top, line_height]);
+        let above_baseline = baseline - top;
+
+        // Before the picture, after it, and in a line that starts with it.
+        for (text, at) in [("ab", 1), ("ab", 2), ("ab", 0), ("", 0)] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, at, at);
+            document.insert_image(InlineImage::from_file_bytes(red_png(40, 600), "").unwrap());
+            for offset in 0..=document.text().len() {
+                if !document.text().is_char_boundary(offset) {
+                    continue;
+                }
+                let ([top, height], [line_top, line_height, baseline]) =
+                    caret_and_line(&mut document, offset);
+                assert_eq!(line_height, 600.0);
+                assert_eq!(height, LINE_HEIGHT_LOGICAL, "{text:?}, {at}, {offset}");
+                assert!(
+                    (baseline - top - above_baseline).abs() < 0.1,
+                    "{text:?}, {at}, {offset}: {top} for a baseline at {baseline}"
+                );
+                assert!(top > line_top + 200.0);
+            }
+        }
+    }
+
+    /// Android's handles hang from the caret, and take what is under them by its place from it.
+    #[test]
+    fn the_ends_of_a_selection_beside_a_tall_picture_are_where_the_letters_are() {
+        let mut document = RichComposeDocument::default();
+        document.load("ab", 2, 2);
+        document.insert_image(InlineImage::from_file_bytes(red_png(40, 600), "").unwrap());
+        let ([caret_top, _], _) = caret_and_line(&mut document, 1);
+        let mut editor = CosmicComposeEditor::default();
+        for (anchor, cursor) in [(1, 1), (0, 1), (1, 0)] {
+            document.update_selection(anchor, cursor);
+            painted(&mut editor, &document, 320.0, 1.0, spelling_style());
+            let (_, y, _) = editor.caret_geometry(1.0);
+            assert_eq!(y, caret_top);
+            let (cursor, anchor) = editor.cursor_and_anchor().unwrap();
+            for end in [cursor, anchor] {
+                assert_eq!([end.min_y(), end.height()], [0.0, LINE_HEIGHT_LOGICAL]);
+            }
+            let letter = LogicalPoint::new(-1.0, LINE_HEIGHT_LOGICAL / 2.0);
+            assert!(editor.offset_at(letter).is_some_and(|offset| offset < 2));
+        }
+    }
+
+    #[test]
+    fn the_caret_is_as_high_as_the_letters_it_stands_in() {
+        let mut document = RichComposeDocument::default();
+        document.load("small huge", 0, 0);
+        document.format("size:huge", "small huge", 6, 10);
+        let ([small_top, small], [line_top, line, baseline]) = caret_and_line(&mut document, 3);
+        let ([huge_top, huge], _) = caret_and_line(&mut document, 8);
+        assert_eq!([huge_top, huge], [line_top, line]);
+        assert_eq!(small, LINE_HEIGHT_LOGICAL);
+        assert!(huge > small);
+        // Around the small letters, on the baseline of both.
+        assert!(small_top > line_top && small_top + small < line_top + line);
+        assert!(small_top < baseline && baseline < small_top + small);
+        // What's typed between the two follows the text before it.
+        assert_eq!(caret_and_line(&mut document, 6).0, [small_top, small]);
+    }
+
+    #[test]
+    fn up_and_down_leave_a_line_with_a_tall_picture() {
+        let mut document = RichComposeDocument::default();
+        document.load("above\nbeside\nbelow", 12, 12);
+        document.insert_image(InlineImage::from_file_bytes(red_png(40, 600), "").unwrap());
+        for (key, line) in [(Motion::Up, 0), (Motion::Down, 2)] {
+            document.update_selection(8, 8);
+            let mut editor = CosmicComposeEditor::default();
+            editor.render(
+                &document,
+                document.selection(),
+                320.0,
+                200.0,
+                0.0,
+                1.0,
+                spelling_style(),
+                "",
+            );
+            editor
+                .paragraphs
+                .navigate(&mut editor.editor, &mut editor.font_system, key);
+            assert_eq!(editor.editor.cursor().line, line);
+        }
     }
 
     /// The style a character gets from the toolbar's `commands`.
