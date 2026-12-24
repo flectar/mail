@@ -1166,8 +1166,9 @@ When you add someone from your mail or the company directory, the form suggests
 a first and last name where it can tell them, for you to check before saving.
 
 Flectar Mail asks before unsaved changes are lost, when you open another
-contact, choose another list, go back on a phone, or close or quit the app. A
-search or another view leaves the contact as you left it. When a sync
+contact, choose another list, go back on a phone, or close or quit the app. The
+event editor, email templates, signatures, profiles and rules ask in the same
+way. A search or another view leaves the contact as you left it. When a sync
 changes the contact meanwhile, saving adds your changes to the new version. If
 both changed the same field, you choose which version to keep. A contact that
 was deleted meanwhile can be saved as a new one.

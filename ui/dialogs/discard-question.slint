@@ -9,7 +9,11 @@ export component DiscardQuestion inherits ConfirmationDialog {
     in property <UnsavedForm> form;
 
     title: root.form == UnsavedForm.event ? @tr("Discard event changes?")
-        : @tr("Discard changes to this contact?");
+        : root.form == UnsavedForm.contact ? @tr("Discard changes to this contact?")
+        : root.form == UnsavedForm.template ? @tr("Discard changes to this template?")
+        : root.form == UnsavedForm.profile ? @tr("Discard changes to this profile?")
+        : root.form == UnsavedForm.rule ? @tr("Discard changes to this rule?")
+        : @tr("Discard changes to this signature?");
     description: root.form == UnsavedForm.event ? @tr("The event has not been saved.")
         : @tr("What you changed since it was last saved won't be kept.");
     detail: "";
