@@ -1061,7 +1061,8 @@ MB. A link opens the file for anyone who has it, without signing in, unless your
 organization doesn't allow such links. **Connect storage** also disconnects
 OneDrive again, which removes what the app kept of it on this device and changes
 nothing in OneDrive. The permission itself stays at Microsoft until you remove
-it in your Microsoft account, or at work in My Apps.
+it in your Microsoft account, or at work in My Apps. What an administrator
+allowed, only an administrator can remove.
 
 A shortcut to a folder someone shared with you opens like your own folders with
 an Outlook.com account. With a work or school account Microsoft may refuse it,
