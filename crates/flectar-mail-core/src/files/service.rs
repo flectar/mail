@@ -159,6 +159,19 @@ impl FilesService {
         }
         Ok(())
     }
+    /// The changes that still wait were made for the storage as it was before
+    /// `operation`. The list can fail to load after a change that went through,
+    /// so this doesn't depend on the result.
+    async fn waiting_follow(&mut self, core: &Core, account: i64, operation: i64) {
+        if let Some(FileClient::Jmap(client)) = &mut self.client {
+            let moves = std::mem::take(&mut client.moves);
+            if let Err(error) =
+                super::store::follow(&core.files_db, account, operation, moves).await
+            {
+                tracing::warn!(%error, "waiting file changes stay at the earlier state");
+            }
+        }
+    }
     async fn settings(&mut self, core: &Core) -> Result<()> {
         self.settings = if let Some(id) = self.account_id() {
             core.file_connection_settings(id)
@@ -361,6 +374,7 @@ impl FilesService {
                         path,
                     )
                     .await;
+                    pending.waiting_follow(core, account, id).await;
                     super::store::finish(
                         &core.files_db,
                         id,
@@ -522,6 +536,11 @@ impl FilesService {
             None
         };
         let result = perform(self, core, action, a, b, selected, local_path).await;
+        if let Some(account) = self.account_id() {
+            // Without an operation this is what a cancelled one left behind.
+            self.waiting_follow(core, account, job.unwrap_or(i64::MAX))
+                .await;
+        }
         if let Some(id) = job {
             super::store::finish(
                 &core.files_db,
@@ -1327,10 +1346,14 @@ async fn perform(
                 };
                 client.collision = dir.collision;
                 client.compare_case_insensitively = dir.case_insensitive;
-                client
+                let copied = client
                     .copy_from_account(&source_id, &source_state, &node.id, parent.as_deref(), a)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    .await;
+                // A copy that stopped halfway has changed the storage too.
+                if let Some(FileClient::Jmap(source)) = dir.client.as_mut() {
+                    source.moves.append(&mut client.moves);
+                }
+                copied.map_err(|e| e.to_string())?;
             }
             status = Some(Status::CopiedToSpace);
         }

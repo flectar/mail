@@ -1,6 +1,6 @@
 //! Durable projections and operation history. Every projection update and its
 //! sync cursor commit in the same SQLite transaction.
-use super::{ConnectionSettings, FileNode};
+use super::{ConnectionSettings, FileNode, jmap::StateMove};
 use crate::{Core, db::Db, error::Result};
 use rusqlite::{OptionalExtension, params};
 use std::fmt::Write as _;
@@ -219,6 +219,27 @@ pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Res
             "UPDATE operations SET state=?2,error=?3,updated_at=?4,progress_bytes=MAX(progress_bytes,?5) WHERE id=?1",
             params![id, state, error, chrono::Utc::now().timestamp_millis(),bytes],
         )?;
+        Ok(())
+    })
+    .await
+}
+/// Lets the changes still waiting follow what `operation` did to a storage. An
+/// earlier one could undo it, so only later ones do, and uploads, which touch
+/// nothing that is there. The others stay as they are, like those made in any
+/// other state, and are refused on Resume.
+pub async fn follow(db: &Db, account: i64, operation: i64, moves: Vec<StateMove>) -> Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    db.write(move |c| {
+        let tx = c.transaction()?;
+        for StateMove { storage, from, to } in moves {
+            tx.execute(
+                "UPDATE operations SET payload_json=json_set(payload_json,'$.state',?4) WHERE account_id=?1 AND state='queued' AND space_id=(SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?2) AND json_extract(payload_json,'$.state')=?3 AND (id>?5 OR action='upload')",
+                params![account, storage, from, to, operation],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     })
     .await

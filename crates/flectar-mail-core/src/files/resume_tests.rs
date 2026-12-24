@@ -17,6 +17,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Default)]
 struct Storage {
+    account: &'static str,
+    /// Another storage that the same person can use.
+    team: Option<Box<Storage>>,
+    /// Leaves out what the storage was like before a change.
+    forgetful: bool,
+    /// Makes a change and says that a part of it failed.
+    partly: bool,
     /// Id, name, parent and content. An item without content is a folder.
     items: Vec<(String, String, Option<String>, Option<String>)>,
     state: u32,
@@ -58,42 +65,90 @@ impl Storage {
 
     fn set(&mut self, args: &Value) -> Value {
         self.changes.push(args.clone());
-        assert_eq!(args["ifInState"], format!("s{}", self.state));
-        let taken = json!({"type": "alreadyExists"});
+        let old = format!("s{}", self.state);
+        assert_eq!(args["ifInState"], old);
+        let account = self.account;
+        let refused = |list: &str, key: &str| {
+            json!({
+                "accountId": account, "oldState": old, "newState": old,
+                list: {key: {"type": "alreadyExists"}},
+            })
+        };
         for (key, new) in args["create"].as_object().into_iter().flatten() {
             let parent = new["parentId"].as_str().map(str::to_owned);
             let name = new["name"].as_str().unwrap().to_owned();
+            let answer = refused("notCreated", key);
             if !self.claim("", &parent, &name, args) {
-                return json!({"accountId": "mine", "notCreated": {key: taken}});
+                return answer;
             }
             let blob = new["blobId"].as_str().unwrap();
             let content = self.blobs[blob.parse::<usize>().unwrap()].clone();
             self.items
-                .push(("created".into(), name, parent, Some(content)));
+                .push((format!("created{blob}"), name, parent, Some(content)));
         }
         for (id, patch) in args["update"].as_object().into_iter().flatten() {
-            let name = patch["name"].as_str().unwrap().to_owned();
-            let parent = self.items.iter().find(|i| i.0 == *id).unwrap().2.clone();
-            if !self.claim(id, &parent, &name, args) {
-                return json!({"accountId": "mine", "notUpdated": {id: taken}});
+            let item = self.items.iter().find(|i| i.0 == *id).unwrap().clone();
+            let name = patch["name"].as_str().unwrap_or(&item.1).to_owned();
+            let content = match patch["blobId"].as_str() {
+                Some(blob) => Some(self.blobs[blob.parse::<usize>().unwrap()].clone()),
+                None => item.3,
+            };
+            let answer = refused("notUpdated", id);
+            if !self.claim(id, &item.2, &name, args) {
+                return answer;
             }
-            self.items.iter_mut().find(|i| i.0 == *id).unwrap().1 = name;
+            let item = self.items.iter_mut().find(|i| i.0 == *id).unwrap();
+            (item.1, item.3) = (name, content);
+        }
+        for id in args["destroy"].as_array().into_iter().flatten() {
+            self.items
+                .retain(|item| item.0 != *id && item.2.as_deref() != id.as_str());
         }
         self.state += 1;
-        json!({"accountId": "mine", "newState": format!("s{}", self.state)})
+        let mut answer = json!({
+            "accountId": self.account, "oldState": old, "newState": format!("s{}", self.state),
+        });
+        if self.forgetful {
+            answer.as_object_mut().unwrap().remove("oldState");
+        }
+        if self.partly {
+            answer["notCreated"] = json!({"other": {"type": "overQuota"}});
+        }
+        answer
+    }
+
+    /// Takes an item from another storage.
+    fn copy(&mut self, args: &Value) -> Value {
+        let old = format!("s{}", self.state);
+        assert_eq!(args["ifInState"], old);
+        let (source, new) = args["create"].as_object().unwrap().iter().next().unwrap();
+        let name = new["name"].as_str().unwrap().to_owned();
+        assert!(self.claim("", &None, &name, args));
+        self.state += 1;
+        let id = format!("copied{}", self.state);
+        self.items
+            .push((id.clone(), name, None, Some("copied".into())));
+        json!({
+            "accountId": self.account, "fromAccountId": args["fromAccountId"],
+            "oldState": old, "newState": format!("s{}", self.state),
+            "created": {source: {"id": id}},
+        })
     }
 
     fn answer(&mut self, path: &str, body: &str) -> Value {
         if path == "/.well-known/jmap" {
-            return json!({
-                "capabilities": {"urn:ietf:params:jmap:core": {}, jmap::CAPABILITY: {}},
-                "primaryAccounts": {jmap::CAPABILITY: "mine"},
-                "accounts": {"mine": {"name": "Mine", "isReadOnly": false, "accountCapabilities": {
+            let storage = |name: &str| {
+                json!({"name": name, "isReadOnly": false, "accountCapabilities": {
                     jmap::CAPABILITY: {
                         "fileNodeQuerySortOptions": ["name", "nodeType"],
                         "mayCreateTopLevelFileNode": true,
                     },
-                }}},
+                }})
+            };
+            return json!({
+                "capabilities": {"urn:ietf:params:jmap:core": {}, jmap::CAPABILITY: {}},
+                "primaryAccounts": {jmap::CAPABILITY: "mine"},
+                "accounts": {"mine": storage("Mine"), "team": storage("Team")},
                 "apiUrl": "/jmap", "uploadUrl": "/upload/{accountId}",
                 "downloadUrl": "/download/{accountId}/{blobId}/{name}?type={type}",
             });
@@ -106,6 +161,10 @@ impl Storage {
         let request = serde_json::from_str::<Value>(body).unwrap();
         let call = &request["methodCalls"][0];
         let (method, args) = (call[0].as_str().unwrap(), &call[1]);
+        if args["accountId"] != self.account {
+            return self.team.as_mut().unwrap().answer(path, body);
+        }
+        let account = self.account;
         let state = format!("s{}", self.state);
         let result = match method {
             "FileNode/query" => {
@@ -117,16 +176,17 @@ impl Storage {
                     .collect::<Vec<_>>();
                 found.sort_by(|one, other| one.1.cmp(&other.1));
                 let ids = found.iter().map(|item| &item.0).collect::<Vec<_>>();
-                json!({"accountId": "mine", "ids": ids, "total": ids.len(), "queryState": state})
+                json!({"accountId": account, "ids": ids, "total": ids.len(), "queryState": state})
             }
             "FileNode/get" => {
                 let ids = args["ids"].as_array().unwrap().iter();
                 let list = ids
                     .filter_map(|id| self.node(id.as_str().unwrap()))
                     .collect::<Vec<_>>();
-                json!({"accountId": "mine", "list": list, "state": state})
+                json!({"accountId": account, "list": list, "state": state})
             }
             "FileNode/set" => self.set(args),
+            "FileNode/copy" => self.copy(args),
             _ => panic!("unexpected {method}"),
         };
         json!({"methodResponses": [[method, result, "files"]]})
@@ -205,6 +265,11 @@ impl Profile {
             )
         };
         let storage = Arc::new(Mutex::new(Storage {
+            account: "mine",
+            team: Some(Box::new(Storage {
+                account: "team",
+                ..Default::default()
+            })),
             items: vec![
                 item("docs", "Documents", None, None),
                 item("notes", "notes.txt", Some("docs"), Some("notes")),
@@ -259,14 +324,43 @@ impl Profile {
             .await
     }
 
-    async fn queue_upload(&mut self, name: &str) -> i64 {
+    /// Uploads a file, or puts it in place of the first one in the list.
+    async fn send(&mut self, action: &str, name: &str, content: &str) -> Result<Output, String> {
         let path = self.directory.path().join(name);
-        std::fs::write(&path, "mine").unwrap();
-        let queued = self
-            .files
-            .execute(&self.core, "upload", "", "", 0, Some(path), None)
-            .await;
-        waiting(queued)
+        std::fs::write(&path, content).unwrap();
+        self.files
+            .execute(&self.core, action, "", "", 0, Some(path), None)
+            .await
+    }
+
+    async fn queue_upload(&mut self, name: &str) -> i64 {
+        waiting(self.send("upload", name, "mine").await)
+    }
+
+    async fn resume(&mut self, id: i64) -> Result<Output, String> {
+        self.run("retry-operation", &id.to_string(), "").await
+    }
+
+    /// It counts as made for an older storage, and stays waiting.
+    async fn assert_refused(&mut self, id: i64) {
+        let error = self.resume(id).await.err().unwrap();
+        assert!(error.contains("Storage changed"), "{error}");
+        assert_eq!(self.state(id).await, "queued");
+    }
+
+    /// Makes a waiting change one of the other storage.
+    async fn move_to_team(&self, id: i64) {
+        let team = store::space(&self.core.files_db, 1, "team".into(), "Team".into(), "jmap")
+            .await
+            .unwrap();
+        self.core
+            .files_db
+            .write(move |c| {
+                c.execute("UPDATE operations SET space_id=?2 WHERE id=?1", [id, team])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     async fn payload(&self, id: i64, change: Option<Value>) -> Value {
@@ -401,4 +495,158 @@ async fn a_change_waits_when_nobody_knows_what_the_storage_was_like() {
             ("plan.txt", "theirs")
         ]
     );
+}
+
+#[tokio::test]
+async fn changes_that_waited_together_go_through_one_after_the_other() {
+    let mut profile = Profile::offline().await;
+    profile.files.collision = CollisionPolicy::Reject;
+    let first = profile.queue_upload("first.txt").await;
+    let rename = waiting(profile.run("rename", "renamed.txt", "").await);
+    let last = profile.queue_upload("last.txt").await;
+    for id in [first, rename, last] {
+        assert_eq!(profile.payload(id, None).await["state"], "s0");
+    }
+    for id in [first, rename, last] {
+        profile.resume(id).await.unwrap();
+        assert_eq!(profile.state(id).await, "completed");
+    }
+    assert_eq!(
+        profile.storage.lock().unwrap().files(),
+        [
+            ("first.txt", "mine"),
+            ("last.txt", "mine"),
+            ("plan.txt", "theirs"),
+            ("renamed.txt", "notes")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_change_is_refused_when_somebody_else_changed_the_storage() {
+    let mut profile = Profile::offline().await;
+    let first = profile.queue_upload("first.txt").await;
+    let second = profile.queue_upload("second.txt").await;
+    profile.resume(first).await.unwrap();
+    profile.storage.lock().unwrap().state += 1;
+
+    profile.assert_refused(second).await;
+    assert_eq!(profile.storage.lock().unwrap().changes.len(), 1);
+}
+
+#[tokio::test]
+async fn an_older_content_never_replaces_a_newer_one() {
+    let mut profile = Profile::offline().await;
+    let older = waiting(profile.send("replace", "one.txt", "older").await);
+    let newer = waiting(profile.send("replace", "two.txt", "newer").await);
+    let upload = profile.queue_upload("new.txt").await;
+    profile.resume(newer).await.unwrap();
+    profile.assert_refused(older).await;
+    // The upload after it doesn't bring it back either.
+    profile.resume(upload).await.unwrap();
+    profile.assert_refused(older).await;
+    assert_eq!(
+        profile.storage.lock().unwrap().files(),
+        [
+            ("new.txt", "mine"),
+            ("notes.txt", "newer"),
+            ("plan.txt", "theirs")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_deletion_never_takes_a_file_that_came_later() {
+    let mut profile = Profile::offline().await;
+    profile.files.offline = false;
+    profile.run("up", "", "").await.unwrap();
+    profile.files.offline = true;
+    let deletion = waiting(profile.run("delete", "", "").await);
+    profile.files.offline = false;
+    profile.run("enter", "", "").await.unwrap();
+    profile.send("upload", "later.txt", "mine").await.unwrap();
+
+    profile.assert_refused(deletion).await;
+    assert_eq!(
+        profile.storage.lock().unwrap().files(),
+        [
+            ("later.txt", "mine"),
+            ("notes.txt", "notes"),
+            ("plan.txt", "theirs")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_upload_still_goes_through_after_a_change_that_went_out_at_once() {
+    let mut profile = Profile::offline().await;
+    let waited = profile.queue_upload("waited.txt").await;
+    profile.files.offline = false;
+    profile.send("upload", "now.txt", "mine").await.unwrap();
+    assert_eq!(profile.state(waited).await, "queued");
+
+    profile.resume(waited).await.unwrap();
+    assert_eq!(
+        profile.storage.lock().unwrap().files(),
+        [
+            ("notes.txt", "notes"),
+            ("now.txt", "mine"),
+            ("plan.txt", "theirs"),
+            ("waited.txt", "mine")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_change_moves_only_what_waits_for_its_own_storage() {
+    let mut profile = Profile::offline().await;
+    let here = profile.queue_upload("here.txt").await;
+    let there = profile.queue_upload("there.txt").await;
+    profile.move_to_team(there).await;
+    profile.resume(here).await.unwrap();
+    assert_eq!(profile.payload(there, None).await["state"], "s0");
+}
+
+#[tokio::test]
+async fn a_copy_moves_what_waits_for_the_storage_it_went_to() {
+    let mut profile = Profile::offline().await;
+    let here = profile.queue_upload("here.txt").await;
+    let there = profile.queue_upload("there.txt").await;
+    profile.move_to_team(there).await;
+    profile.files.offline = false;
+    profile.run("copy-space", "notes.txt", "1|").await.unwrap();
+    assert_eq!(
+        profile
+            .storage
+            .lock()
+            .unwrap()
+            .team
+            .as_ref()
+            .unwrap()
+            .files(),
+        [("notes.txt", "copied")]
+    );
+    assert_eq!(profile.payload(here, None).await["state"], "s0");
+    assert_eq!(profile.payload(there, None).await["state"], "s1");
+}
+
+#[tokio::test]
+async fn nothing_follows_an_answer_that_leaves_the_change_unclear() {
+    // The server doesn't say what the storage was like before.
+    let mut profile = Profile::offline().await;
+    let first = profile.queue_upload("first.txt").await;
+    let second = profile.queue_upload("second.txt").await;
+    profile.storage.lock().unwrap().forgetful = true;
+    profile.resume(first).await.unwrap();
+    profile.assert_refused(second).await;
+
+    // A part of the change failed.
+    let mut profile = Profile::offline().await;
+    let first = profile.queue_upload("first.txt").await;
+    let second = profile.queue_upload("second.txt").await;
+    profile.storage.lock().unwrap().partly = true;
+    let error = profile.resume(first).await.err().unwrap();
+    assert!(error.contains("overQuota"), "{error}");
+    assert_eq!(profile.state(first).await, "uncertain");
+    profile.assert_refused(second).await;
 }
