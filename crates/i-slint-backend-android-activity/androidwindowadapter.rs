@@ -170,10 +170,11 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                 let new_client = set_client(&props);
                 // A keyboard that the user put away before the window lost the focus stays away.
                 if new_client || self.keyboard_was_open.get() != Some(false) {
-                    self.java_helper
-                        .show_or_hide_soft_input(true)
-                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                    self.java_helper.show_or_hide_soft_input(true)
+                } else {
+                    self.java_helper.focus_input_view()
                 }
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
                 self.keyboard_was_open.set(None);
                 self.set_focus_handle_color();
             }
@@ -319,6 +320,14 @@ impl AndroidWindowAdapter {
 
     /// Passes on that the window got or lost the focus.
     fn set_window_active(&self, active: bool) -> Result<(), PlatformError> {
+        // Android tells only the last of several quick changes. Without the loss before it, a
+        // return would open a keyboard that was put away.
+        if WindowInner::from_pub(&self.window).active() == active {
+            if !active {
+                return Ok(());
+            }
+            self.set_window_active(false)?;
+        }
         #[cfg(feature = "native-activity")]
         self.window_focus_changes.set(true);
         let result =
@@ -434,6 +443,14 @@ impl AndroidWindowAdapter {
                 // The window, and with it the context that a rendering notifier's resources belong
                 // to, is only valid until this callback returns.
                 self.renderer.suspend()?;
+                // Android can open a keyboard that was put away for a text editor that still has
+                // the focus as the window comes back from the launcher.
+                #[cfg(feature = "native-activity")]
+                if self.keyboard_was_open.get() == Some(false) {
+                    self.java_helper
+                        .show_or_hide_soft_input(false)
+                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                }
             }
             PollEvent::Main(
                 MainEvent::WindowResized { .. } | MainEvent::ContentRectChanged { .. },

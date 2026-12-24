@@ -39,11 +39,16 @@ Before the keyboard moves, Android reports where it will be in the end. Slint
 passed that on at once, and what stands above the keyboard could jump to its
 last place for a frame, go back and only then move along.
 
+Slint's view always calls itself a text editor. After a key press, on a hardware
+keyboard for example, Android gives a view of a new window the focus without a
+touch, and Android 8 always does. It could then open the keyboard over the mail
+list as the app started.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
 revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight local patches
-and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
+and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
 only when the app lets the window close.
@@ -166,6 +171,20 @@ tell them of the movement
 ([`ViewGroup`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/java/android/view/ViewGroup.java#7440)),
 so nothing changes there.
 
+`0011-keep-the-view-out-of-the-focus-order.patch` backports
+[Slint #15217](https://github.com/slint-ui/slint/pull/15217)
+([833770f](https://github.com/slint-ui/slint/commit/833770f748103625ae0eb778ad4510e572cc02cb)).
+The view can take the focus only while a text input wants the keyboard. The rest
+is ours, and `0006` needs it to keep a keyboard away that was put away. Android
+can open the keyboard for a text editor that still has the focus as the window
+comes back from the launcher, so the view gives the focus up when the window
+goes. With the window's focus the view takes it back alone, as the input method
+of a hardware keyboard needs that connection to write Korean, Japanese or
+Chinese. Of several quick changes of the window's focus, which a turn can bring,
+Android tells only the last, so a loss that it left out is made up for. Before
+Android 11 a keyboard is known only by what it leaves of the window, and the
+system's bars alone no longer count as one.
+
 ## Verification and removal
 
 ```sh
@@ -181,8 +200,9 @@ local crate for Slint 1.19.1.
 The [Android tests](../../platform/android/TESTING.md#keyboard-input) exercise
 the Java connection. Drop `0004` and `0005` when a Slint release includes
 both upstream fixes and handles both orders of the key and the end of
-composition. Recheck read-only selection with `0002` and update the host
-tests and the test APK's Java source path when replacing the backend.
+composition, and `0011` without our own steps when one includes its fix. Recheck
+read-only selection with `0002` and update the host tests and the test APK's
+Java source path when replacing the backend.
 
 Drop `0002-read-only-text-menu.patch` together with the core's
 `0006-read-only-selection-updates.patch` when a Slint release places the text

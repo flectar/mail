@@ -25,7 +25,8 @@ retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
 and its patches for Back, read-only text menus, touches outside popups, mouse
 clicks, text composition, keyboard event ordering, the keyboard of a turned
-device, change handlers and the keyboard's movement are documented in
+device, change handlers, the keyboard's movement and the view's focus are
+documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The patch for the keyboard's movement is adapted from
 [Jetpack Compose](https://github.com/androidx/androidx), copyright © 2022 The
