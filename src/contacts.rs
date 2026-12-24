@@ -1,13 +1,15 @@
 //! Contact directory view-model and Slint model projection.
 
 use crate::{
-    AppWindow, ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, I18n,
+    AppWindow, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
+    ContactSidebarRowKind, I18n,
     date_format::{self, DateStyle},
     paged_visible_count,
 };
 use chrono::{Local, TimeZone};
-use flectar_mail_core::models::{
-    ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSync,
+use flectar_mail_core::{
+    contact_name,
+    models::{ContactName, ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSync},
 };
 use slint::{ComponentHandle, Model, VecModel};
 use std::{
@@ -15,6 +17,9 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
+
+/// Reads a contact with the parts of its name, which lists leave out.
+pub(crate) type ContactReader = Rc<dyn Fn(i64) -> Option<ContactRecord>>;
 
 pub(crate) struct ContactDirectoryState {
     pub(crate) contacts: Vec<ContactRecord>,
@@ -33,8 +38,16 @@ pub(crate) struct ContactDirectoryState {
     pub(crate) account_counts: HashMap<i64, usize>,
     pub(crate) editing_new: bool,
     pub(crate) using_core: bool,
+    pub(crate) reader: Option<ContactReader>,
+    /// The contact in the form as it was opened, a blank one with id 0 for a
+    /// new contact.
+    pub(crate) opened: Option<ContactRecord>,
+    /// The full name in the form was typed, so it doesn't follow its parts.
+    pub(crate) full_name_typed: bool,
 }
 
+    /// A name filled in from elsewhere, and the parts filled in with it.
+    pub(crate) filled_name: Option<(String, ContactName)>,
 impl ContactDirectoryState {
     pub(crate) fn new(contacts: Vec<ContactRecord>, using_core: bool) -> Self {
         Self {
@@ -54,11 +67,15 @@ impl ContactDirectoryState {
             account_counts: HashMap::new(),
             editing_new: false,
             using_core,
+            reader: None,
+            opened: None,
+            full_name_typed: false,
         }
     }
 
     pub(crate) fn begin_core_query(&mut self) {
         self.contacts.clear();
+            filled_name: None,
         self.selected_id = None;
         self.page = 1;
         self.next_cursor = None;
@@ -305,7 +322,128 @@ pub(crate) fn apply_contact_rows(app: &AppWindow, state: &Rc<RefCell<ContactDire
     sidebar_model.reconcile_by(sidebar_rows, |row| row.key.clone(), same_sidebar_row);
 }
 
+fn show_name_parts(app: &AppWindow, full: &str, parts: &ContactName) {
+    let form = app.global::<ContactNameForm>();
+    form.set_prefix(parts.prefix.as_str().into());
+    form.set_given(parts.given.as_str().into());
+    form.set_middle(parts.middle.as_str().into());
+    form.set_surname(parts.surname.as_str().into());
+    form.set_second_surname(parts.second_surname.as_str().into());
+    form.set_suffix(parts.suffix.as_str().into());
+    form.set_has_prefix(!parts.prefix.is_empty());
+    form.set_has_middle(!parts.middle.is_empty());
+    form.set_has_second_surname(!parts.second_surname.is_empty());
+    form.set_has_suffix(!parts.suffix.is_empty());
+    form.set_has_full(contact_name::says_more(full, parts));
+    app.set_contact_name(full.into());
+}
+
+fn name_parts(app: &AppWindow) -> ContactName {
+    let form = app.global::<ContactNameForm>();
+    ContactName {
+        prefix: form.get_prefix().into(),
+        given: form.get_given().into(),
+        middle: form.get_middle().into(),
+        surname: form.get_surname().into(),
+        second_surname: form.get_second_surname().into(),
+        suffix: form.get_suffix().into(),
+    }
+    .trimmed()
+}
+
+/// Keep the full name in step with its parts, until it is typed itself.
+pub(crate) fn install_name_form(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
+    let form = app.global::<ContactNameForm>();
+    let weak = app.as_weak();
+    let directory = Rc::clone(state);
+    form.on_part_edited(move || {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let directory = directory.borrow();
+        if directory.full_name_typed {
+            return;
+        }
+        let (full, parts) = directory.filled_name.clone().unwrap_or_else(|| {
+            directory
+                .opened
+                .as_ref()
+                .map_or_else(Default::default, |opened| {
+                    (
+                        opened.name.clone(),
+                        opened.details.name_parts.clone().unwrap_or_default(),
+                    )
+                })
+        });
+        app.set_contact_name(contact_name::follow(&full, &parts, &name_parts(&app)).into());
+    });
+    let weak = app.as_weak();
+    let directory = Rc::clone(state);
+    form.on_full_edited(move || {
+        if let Some(app) = weak.upgrade() {
+            // Emptied, it follows its parts again.
+            directory.borrow_mut().full_name_typed = !app.get_contact_name().trim().is_empty();
+        }
+    });
+}
+
+/// Fill in the name of someone found elsewhere, with the parts it has there
+/// or else the ones it suggests.
+pub(crate) fn fill_in_name(
+    app: &AppWindow,
+    state: &Rc<RefCell<ContactDirectoryState>>,
+    name: &str,
+    parts: ContactName,
+) {
+    let parts = if parts.is_empty() {
+        contact_name::suggest(name).unwrap_or_default()
+    } else {
+        parts
+    };
+    let name = if name.is_empty() {
+        contact_name::full_name(&parts)
+    } else {
+        name.to_owned()
+    };
+    show_name_parts(app, &name, &parts);
+    state.borrow_mut().filled_name = Some((name, parts));
+}
+
+/// Open a blank form for a new contact of these accounts.
+pub(crate) fn open_new_contact(
+    app: &AppWindow,
+    directory: &mut ContactDirectoryState,
+    account_ids: Vec<i64>,
+) {
+    clear_contact_form(app);
+    directory.full_name_typed = false;
+    directory.filled_name = None;
+    directory.opened = Some(ContactRecord {
+        details: flectar_mail_core::models::ContactDetails {
+            name_parts: Some(ContactName::default()),
+            ..Default::default()
+        },
+        id: 0,
+        name: String::new(),
+        email: String::new(),
+        phone: String::new(),
+        company: String::new(),
+        job_title: String::new(),
+        website: String::new(),
+        birthday: String::new(),
+        postal_address: String::new(),
+        notes: String::new(),
+        tags: String::new(),
+        is_favorite: false,
+        interactions: 0,
+        last_interacted: None,
+        account_ids,
+        is_managed: true,
+    });
+}
+
 pub(crate) fn clear_contact_form(app: &AppWindow) {
+    show_name_parts(app, "", &ContactName::default());
     app.set_contact_emails(slint::ModelRc::new(slint::VecModel::from(vec![
         crate::ContactValueRow::default(),
     ])));
@@ -319,7 +457,6 @@ pub(crate) fn clear_contact_form(app: &AppWindow) {
     app.set_contact_sync_detail("".into());
     app.set_contact_has_photo(false);
     app.set_contact_photo(Default::default());
-    app.set_contact_name("".into());
     app.set_contact_company("".into());
     app.set_contact_job_title("".into());
     app.set_contact_website("".into());
@@ -409,7 +546,15 @@ fn apply_contact_form(app: &AppWindow, contact: &ContactRecord) {
     let (sync, detail) = contact_sync_state(&contact.details.sync);
     app.set_contact_sync(sync);
     app.set_contact_sync_detail(detail.into());
-    app.set_contact_name(contact.name.clone().into());
+    show_name_parts(
+        app,
+        &contact.name,
+        contact
+            .details
+            .name_parts
+            .as_ref()
+            .unwrap_or(&ContactName::default()),
+    );
     app.set_contact_company(contact.company.clone().into());
     app.set_contact_job_title(contact.job_title.clone().into());
     app.set_contact_website(contact.website.clone().into());
@@ -429,30 +574,68 @@ fn apply_contact_form(app: &AppWindow, contact: &ContactRecord) {
     app.set_contact_has_selection(true);
 }
 
-/// Product teardown must not discard an editor with unsaved changes.
-pub(crate) fn has_unsaved_edits(app: &AppWindow, state: &ContactDirectoryState) -> bool {
-    if state.editing_new {
-        return true;
-    }
-    let Some(contact) = state
-        .selected_id
-        .and_then(|id| state.contacts.iter().find(|c| c.id == id))
-    else {
-        return false;
+/// A contact as the form shows it when it opens. Someone who isn't saved yet
+/// gets the first and last name that their name suggests.
+fn as_opened(directory: &ContactDirectoryState, listed: &ContactRecord) -> ContactRecord {
+    let mut contact = match &directory.reader {
+        Some(reader) if directory.using_core => reader(listed.id).unwrap_or_else(|| {
+            // Without the parts of its name an edit could not be told from
+            // what the contact has.
+            let mut contact = listed.clone();
+            contact.details.read_only = true;
+            contact
+        }),
+        _ => listed.clone(),
     };
-    contact_values(app.get_contact_emails())
-        != editable_values(&contact.details.emails, &contact.email)
-        || contact_values(app.get_contact_phones())
-            != editable_values(&contact.details.phones, &contact.phone)
-        || app.get_contact_name().as_str() != contact.name
-        || app.get_contact_company().as_str() != contact.company
-        || app.get_contact_job_title().as_str() != contact.job_title
-        || app.get_contact_website().as_str() != contact.website
-        || app.get_contact_birthday().as_str() != contact.birthday
-        || app.get_contact_address().as_str() != contact.postal_address
-        || app.get_contact_notes().as_str() != contact.notes
-        || app.get_contact_tags().as_str() != contact.tags
-        || app.get_contact_favorite() != contact.is_favorite
+    contact.details.name_parts.get_or_insert_default();
+    contact.details.emails = editable_values(&contact.details.emails, &contact.email);
+    contact.details.phones = editable_values(&contact.details.phones, &contact.phone);
+    // An address or number that stands in for a missing name is not one.
+    if contact
+        .details
+        .name_parts
+        .as_ref()
+        .is_none_or(ContactName::is_empty)
+        && [&contact.email, &contact.phone].contains(&&contact.name)
+    {
+        contact.name.clear();
+    }
+    if !contact.is_managed
+        && let Some(parts) = &mut contact.details.name_parts
+        && parts.is_empty()
+        && let Some(suggested) = contact_name::suggest(&contact.name)
+    {
+        *parts = suggested;
+    }
+    contact
+}
+
+/// The opened contact with what the form holds now.
+pub(crate) fn form_record(app: &AppWindow, opened: &ContactRecord) -> ContactRecord {
+    let text = |value: slint::SharedString| value.trim().to_owned();
+    let mut record = opened.clone();
+    record.name = text(app.get_contact_name());
+    record.details.name_parts = Some(name_parts(app));
+    record.company = text(app.get_contact_company());
+    record.job_title = text(app.get_contact_job_title());
+    record.website = text(app.get_contact_website());
+    record.birthday = text(app.get_contact_birthday());
+    record.postal_address = text(app.get_contact_address());
+    record.notes = text(app.get_contact_notes());
+    record.tags = text(app.get_contact_tags());
+    record.is_favorite = app.get_contact_favorite();
+    record.details.emails = contact_values(app.get_contact_emails());
+    record.details.phones = contact_values(app.get_contact_phones());
+    record
+}
+
+/// Whether the form holds changes that haven't been saved. Nothing may
+/// discard them without asking.
+pub(crate) fn has_unsaved_edits(app: &AppWindow, state: &ContactDirectoryState) -> bool {
+    state
+        .opened
+        .as_ref()
+        .is_some_and(|opened| form_record(app, opened) != *opened)
 }
 
 /// Keep the editor's source record while it has unsaved input.
@@ -481,16 +664,21 @@ pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<Contac
         }
     }
     apply_contact_rows(app, state);
-    let directory = state.borrow();
+    let mut directory = state.borrow_mut();
     if directory.editing_new {
         app.set_contact_has_selection(true);
         return;
     }
-    if let Some(contact) = directory
+    let selected = directory
         .selected_id
         .and_then(|id| directory.contacts.iter().find(|contact| contact.id == id))
-    {
-        apply_contact_form(app, contact);
+        .map(|contact| as_opened(&directory, contact));
+    directory.full_name_typed = false;
+    directory.filled_name = None;
+    directory.opened = selected;
+    if let Some(contact) = directory.opened.take() {
+        apply_contact_form(app, &contact);
+        directory.opened = Some(form_record(app, &contact));
         let photo = contact
             .details
             .photo_hash

@@ -11,6 +11,7 @@ import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, RailMetrics, ReaderMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
+import { ContactNameForm } from "../contact-editor.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
@@ -29,6 +30,34 @@ component FieldLabel inherits Text {
     font-size: TypeScale.caption;
     font-weight: 700;
     vertical-alignment: bottom;
+}
+
+// One part of the contact's name.
+component NameField inherits VerticalBox {
+    in property <string> label;
+    // Its name in ContactNameForm.to-focus.
+    in property <string> shown-as;
+    in property <bool> enabled;
+    in-out property <string> text;
+    padding: 0px;
+    spacing: 7px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    forward-focus: edit;
+    init => {
+        if root.shown-as != "" && ContactNameForm.to-focus == root.shown-as {
+            ContactNameForm.to-focus = "";
+            edit.focus();
+        }
+    }
+    // The fields of a row stay level when one label takes two lines.
+    FieldLabel { label: root.label; wrap: word-wrap; vertical-stretch: 1; }
+    edit := LineEdit {
+        input-label: root.label;
+        enabled: root.enabled;
+        text <=> root.text;
+        edited => { ContactNameForm.part-edited(); }
+    }
 }
 
 // Contacts deliberately follows the mail workspace's three-column rhythm:
@@ -79,6 +108,7 @@ export component ContactsView inherits Rectangle {
     // Empty for a contact stored only on this device.
     in property <string> source-name;
     property <bool> conflict: root.sync == ContactSyncState.conflict;
+    private property <bool> name-editable: !root.read-only && !root.conflict;
     in property <image> photo;
     in property <bool> has-photo;
     callback resolve-conflict(bool);
@@ -139,7 +169,7 @@ export component ContactsView inherits Rectangle {
     callback refresh;
     callback load-more;
     callback new-contact;
-    callback save-contact(int, string, string, string, string, string, string, string, string, bool);
+    callback save-contact;
     callback delete-contact(int);
     callback compose-to-contact(string);
     pure callback usable-email(string) -> bool;
@@ -725,7 +755,14 @@ export component ContactsView inherits Rectangle {
             background: TabStripMetrics.layered ? transparent
                 : (ReaderMetrics.plain-canvas && !root.compact) || (WindowChrome.top-bar && !root.has-selected) ? root.surface : root.surface-raised;
 
-            if root.has-selected : VerticalBox {
+            if root.has-selected : pane := VerticalBox {
+                // Too narrow for two name fields and their labels side by side,
+                // which the size of the text decides too.
+                private property <bool> stack-names: detail-scroll.visible-width < 40 * TypeScale.caption;
+                private property <int> middle-row: self.stack-names ? 2 : 1;
+                private property <int> prefix-row: self.middle-row
+                    + (self.stack-names ? (ContactNameForm.has-middle ? 1 : 0) + (ContactNameForm.has-second-surname ? 1 : 0)
+                        : ContactNameForm.has-middle || ContactNameForm.has-second-surname ? 1 : 0);
                 width: parent.width;
                 height: parent.height;
                 // The toolbar spans the pane, on the list's centerline.
@@ -919,8 +956,84 @@ export component ContactsView inherits Rectangle {
                                 Button { text: @tr("Keep server version"); clicked => { root.resolve-conflict(false); } }
                             }
                         }
-                        FieldLabel { label: @tr("NAME"); }
-                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-name; placeholder-text: @tr("Full name"); }
+                        // Two fields share a row where their labels fit side by
+                        // side, and a field without a neighbor has it all.
+                        GridLayout {
+                            padding: 0px;
+                            spacing-horizontal: 10px;
+                            spacing-vertical: 7px;
+                            if ContactNameForm.surname-first : NameField { row: 0; col: 0; label: @tr("LAST NAME"); enabled: root.name-editable; text <=> ContactNameForm.surname; }
+                            NameField {
+                                row: pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
+                                col: !pane.stack-names && ContactNameForm.surname-first ? 1 : 0;
+                                label: @tr("FIRST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.given;
+                            }
+                            if !ContactNameForm.surname-first : NameField {
+                                row: pane.stack-names ? 1 : 0;
+                                col: pane.stack-names ? 0 : 1;
+                                label: @tr("LAST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.surname;
+                            }
+                            if ContactNameForm.has-middle : NameField {
+                                row: pane.middle-row;
+                                col: 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-second-surname ? 2 : 1;
+                                shown-as: "middle";
+                                label: @tr("MIDDLE NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.middle;
+                            }
+                            if ContactNameForm.has-second-surname : NameField {
+                                row: pane.stack-names && ContactNameForm.has-middle ? pane.middle-row + 1 : pane.middle-row;
+                                col: !pane.stack-names && ContactNameForm.has-middle ? 1 : 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-middle ? 2 : 1;
+                                label: @tr("SECOND LAST NAME");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.second-surname;
+                            }
+                            if ContactNameForm.has-prefix : NameField {
+                                row: pane.prefix-row;
+                                col: 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-suffix ? 2 : 1;
+                                shown-as: "prefix";
+                                // What comes before a person's name, such as "Dr."
+                                label: @tr("PREFIX");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.prefix;
+                            }
+                            if ContactNameForm.has-suffix : NameField {
+                                row: pane.stack-names && ContactNameForm.has-prefix ? pane.prefix-row + 1 : pane.prefix-row;
+                                col: !pane.stack-names && ContactNameForm.has-prefix ? 1 : 0;
+                                colspan: !pane.stack-names && !ContactNameForm.has-prefix ? 2 : 1;
+                                shown-as: "suffix";
+                                // What comes after a person's name, such as "Jr."
+                                label: @tr("SUFFIX");
+                                enabled: root.name-editable;
+                                text <=> ContactNameForm.suffix;
+                            }
+                        }
+                        if ContactNameForm.has-full : FieldLabel { label: @tr("NAME"); }
+                        if ContactNameForm.has-full : LineEdit {
+                            init => {
+                                if ContactNameForm.to-focus == "full" {
+                                    ContactNameForm.to-focus = "";
+                                    self.focus();
+                                }
+                            }
+                            input-label: self.placeholder-text;
+                            enabled: root.name-editable;
+                            text <=> root.edit-name;
+                            placeholder-text: @tr("Full name");
+                            edited => { ContactNameForm.full-edited(); }
+                        }
+                        if root.name-editable && !(ContactNameForm.has-prefix && ContactNameForm.has-middle && ContactNameForm.has-suffix && ContactNameForm.has-full) : Button {
+                            max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width;
+                            text: @tr("More name fields");
+                            clicked => { ContactNameForm.show-all(); }
+                        }
                         FieldLabel { label: @tr("EMAIL"); }
                         for field[index] in root.email-values : VerticalBox {
                             padding: 0px;
@@ -1018,12 +1131,7 @@ export component ContactsView inherits Rectangle {
                                 text: root.is-suggested ? @tr("Save to contacts") : @tr("Save contact");
                                 primary: true;
                                 clicked => {
-                                    root.save-contact(
-                                        root.selected-id, root.edit-name, root.edit-company, root.edit-job-title,
-                                        root.edit-website, root.edit-birthday,
-                                        root.edit-postal-address, root.edit-notes,
-                                        root.edit-tags, root.edit-favorite
-                                    );
+                                    root.save-contact();
                                 }
                             }
                         }

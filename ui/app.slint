@@ -42,6 +42,7 @@ export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
+export { ContactNameForm } from "contact-editor.slint";
 export { ContactImport } from "contact-import.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
@@ -1567,7 +1568,7 @@ export component AppWindow inherits Window {
     callback add-contact-value(string);
     callback prefer-contact-value(string,int);
     callback remove-contact-value(string,int);
-    callback save-contact(int, string, string, string, string, string, string, string, string, bool);
+    callback save-contact();
     callback delete-contact(int);
     callback load-contacts();
     callback load-more-contacts();
@@ -3119,11 +3120,7 @@ export component AppWindow inherits Window {
                     : filter == "all" ? "All contacts" : filter);
             }
             new-contact => { root.new-contact(); }
-            save-contact(id, name, company, job-title, website, birthday, address, notes, tags, favorite) => {
-                root.save-contact(
-                    id, name, company, job-title, website, birthday, address, notes, tags, favorite
-                );
-            }
+            save-contact => { root.save-contact(); }
             delete-contact(id) => { root.delete-contact(id); }
             usable-email(email) => { root.usable-contact-email(email) }
             compose-to-contact(email) => {

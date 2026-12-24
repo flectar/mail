@@ -260,13 +260,13 @@ use favicon::{
 };
 use flectar_mail_core::config::Paths;
 #[cfg(test)]
-use flectar_mail_core::models::ThreadCursor;
+use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
-    CheckInterval, ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage,
-    CreateEventArgs, DraftAttachmentIn, JmapContacts, Label, ListOrder, LoginMethod,
-    MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings,
-    Snippet, UpdateEventArgs,
+    CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
+    DraftAttachmentIn, JmapContacts, Label, ListOrder, LoginMethod, MailConnectionSettings,
+    MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings, Snippet,
+    UpdateEventArgs,
 };
 #[cfg(test)]
 use mail::fixture_messages;
@@ -1640,6 +1640,11 @@ fn apply_language(app: &AppWindow, preference: &str) {
         &UiMessage::plain("Forwarded message"),
     ));
     app.set_language_mode(language_mode.into());
+    app.global::<ContactNameForm>().set_surname_first(
+        ["ja", "ko", "zh"]
+            .iter()
+            .any(|code| selected.starts_with(code)),
+    );
     ui_language::show_choices(app, language_mode);
     app.set_privacy_policy_url(privacy_policy_url(selected).into());
     app.invoke_app_language_changed(language_mode.into(), selected.into());
@@ -3079,6 +3084,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     let contacts_loaded = Rc::new(Cell::new(false));
     let contacts_loading = Rc::new(Cell::new(false));
+    let inbox_for_contact_reader = Rc::clone(&state);
+    let runtime_for_contact_reader = runtime.clone();
+    contact_state.borrow_mut().reader = Some(Rc::new(move |id| {
+        let core = inbox_for_contact_reader.try_borrow().ok()?.core.clone()?;
+        runtime_for_contact_reader
+            .block_on(core.open_contact(id))
+            .ok()?
+    }));
+    contacts::install_name_form(&app, &contact_state);
     apply_contact_directory(&app, &contact_state);
 
     // Contact pages use the same bounded worker-to-UI handoff as mail. The
@@ -3334,16 +3348,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let mut directory = contacts_for_new.borrow_mut();
-        directory.selected_id = None;
-        directory.editing_new = true;
-        drop(directory);
-        clear_contact_form(&app);
-        if let Some(account_id) = contacts_for_new
-            .borrow()
-            .scope
-            .strip_prefix("Account:")
-            .and_then(|id| id.parse().ok())
+        let account_id = {
+            let mut directory = contacts_for_new.borrow_mut();
+            directory.selected_id = None;
+            directory.editing_new = true;
+            let account_id = directory
+                .scope
+                .strip_prefix("Account:")
+                .and_then(|id| id.parse().ok());
+            contacts::open_new_contact(&app, &mut directory, account_id.into_iter().collect());
+            account_id
+        };
+        if let Some(account_id) = account_id
             && let Some(core) = inbox_for_new_contact.borrow().core.clone()
             && let Ok(Some(destination)) =
                 runtime_for_new_contact.block_on(core.contact_destination(account_id))
@@ -3455,151 +3471,101 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_tx_for_save = contact_load_tx.clone();
     let contact_load_generation_for_save = Rc::clone(&contact_load_generation);
     let contacts_loading_for_save = Rc::clone(&contacts_loading);
-    app.on_save_contact(
-        move |id,
-              name,
-              company,
-              job_title,
-              website,
-              birthday,
-              address,
-              notes,
-              tags,
-              favorite| {
-            let Some(app) = app_weak.upgrade() else {
+    app.on_save_contact(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(opened) = contacts_for_save.borrow().opened.clone() else {
+            return;
+        };
+        let promoting_suggestion = !opened.is_managed;
+        let mut record = contacts::form_record(&app, &opened);
+        record.is_managed = true;
+        record.refresh_primary_values();
+        let using_core = contacts_for_save.borrow().using_core;
+        let core = if using_core {
+            let Some(core) = inbox_for_contact_save.borrow().core.clone() else {
+                app.set_contact_save_status(UiMessage::plain(
+                    "Could not save: contact storage is unavailable.",
+                ));
                 return;
             };
-            let previous = contacts_for_save
-                .borrow()
-                .contacts
-                .iter()
-                .find(|contact| contact.id == i64::from(id))
-                .cloned();
-            let promoting_suggestion = previous
-                .as_ref()
-                .is_some_and(|contact| !contact.is_managed);
-            let new_contact_accounts = contacts_for_save
-                .borrow()
-                .scope
-                .strip_prefix("Account:")
-                .and_then(|value| value.parse::<i64>().ok())
-                .into_iter()
-                .collect::<Vec<_>>();
-            let mut record = ContactRecord {
-                details: previous
-                    .as_ref()
-                    .map(|c| c.details.clone())
-                    .unwrap_or_default(),
-                id: i64::from(id),
-                name: name.trim().to_owned(),
-                email: String::new(),
-                phone: String::new(),
-                company: company.trim().to_owned(),
-                job_title: job_title.trim().to_owned(),
-                website: website.trim().to_owned(),
-                birthday: birthday.trim().to_owned(),
-                postal_address: address.trim().to_owned(),
-                notes: notes.trim().to_owned(),
-                tags: tags.trim().to_owned(),
-                is_favorite: favorite,
-                interactions: previous.as_ref().map_or(0, |contact| contact.interactions),
-                last_interacted: previous
-                    .as_ref()
-                    .and_then(|contact| contact.last_interacted),
-                account_ids: previous
-                    .as_ref()
-                    .map(|contact| contact.account_ids.clone())
-                    .unwrap_or(new_contact_accounts),
-                is_managed: true,
-            };
-            record.details.emails = contacts::contact_values(app.get_contact_emails());
-            record.details.phones = contacts::contact_values(app.get_contact_phones());
-            record.refresh_primary_values();
-            let using_core = contacts_for_save.borrow().using_core;
-            let core = if using_core {
-                let Some(core) = inbox_for_contact_save.borrow().core.clone() else {
-                    app.set_contact_save_status(UiMessage::plain(
-                        "Could not save: contact storage is unavailable.",
+            Some(core)
+        } else {
+            None
+        };
+        let saved = if let Some(core) = core.as_ref() {
+            match runtime_for_save.block_on(core.save_contact(record)) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    app.set_contact_save_status(UiMessage::detail(
+                        "Could not save contact: {}",
+                        error,
                     ));
                     return;
-                };
-                Some(core)
-            } else {
-                None
-            };
-            let saved = if let Some(core) = core.as_ref() {
-                match runtime_for_save.block_on(core.save_contact(record)) {
-                    Ok(saved) => saved,
-                    Err(error) => {
-                        app.set_contact_save_status(UiMessage::detail(
-                            "Could not save contact: {}",
-                            error,
-                        ));
-                        return;
-                    }
                 }
-            } else {
-                let mut saved = record;
-                if saved.id <= 0 {
-                    saved.id = contacts_for_save
-                        .borrow()
-                        .contacts
-                        .iter()
-                        .map(|contact| contact.id)
-                        .max()
-                        .unwrap_or(0)
-                        + 1;
+            }
+        } else {
+            let mut saved = record;
+            if saved.id <= 0 {
+                saved.id = contacts_for_save
+                    .borrow()
+                    .contacts
+                    .iter()
+                    .map(|contact| contact.id)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+            }
+            saved
+        };
+        if let Some(core) = core {
+            let (scope, query, generation) = {
+                let mut directory = contacts_for_save.borrow_mut();
+                if promoting_suggestion {
+                    directory.scope = "All contacts".to_owned();
                 }
-                saved
+                directory.begin_core_query();
+                directory.selected_id = Some(saved.id);
+                let generation = contact_load_generation_for_save.get().wrapping_add(1);
+                contact_load_generation_for_save.set(generation);
+                (directory.scope.clone(), directory.query.clone(), generation)
             };
-            if let Some(core) = core {
-                let (scope, query, generation) = {
-                    let mut directory = contacts_for_save.borrow_mut();
-                    if promoting_suggestion {
-                        directory.scope = "All contacts".to_owned();
-                    }
-                    directory.begin_core_query();
-                    directory.selected_id = Some(saved.id);
-                    let generation = contact_load_generation_for_save.get().wrapping_add(1);
-                    contact_load_generation_for_save.set(generation);
-                    (directory.scope.clone(), directory.query.clone(), generation)
-                };
-                contacts_loading_for_save.set(true);
-                app.set_contact_loading_more(true);
-                app.set_contact_save_status(if promoting_suggestion {
-                    UiMessage::plain("Saved to contacts.")
-                } else {
-                    UiMessage::plain("Contact saved.")
-                });
-                apply_contact_directory(&app, &contacts_for_save);
-                spawn_contact_page(
-                    &runtime_for_save,
-                    core,
-                    contact_load_tx_for_save.clone(),
-                    scope,
-                    query,
-                    None,
-                    generation,
-                );
-                return;
-            }
-            let mut directory = contacts_for_save.borrow_mut();
-            if let Some(existing) = directory
-                .contacts
-                .iter_mut()
-                .find(|contact| contact.id == saved.id)
-            {
-                *existing = saved.clone();
+            contacts_loading_for_save.set(true);
+            app.set_contact_loading_more(true);
+            app.set_contact_save_status(if promoting_suggestion {
+                UiMessage::plain("Saved to contacts.")
             } else {
-                directory.contacts.push(saved.clone());
-            }
-            directory.selected_id = Some(saved.id);
-            directory.editing_new = false;
-            drop(directory);
+                UiMessage::plain("Contact saved.")
+            });
             apply_contact_directory(&app, &contacts_for_save);
-            app.set_contact_save_status(UiMessage::plain("Contact saved."));
-        },
-    );
+            spawn_contact_page(
+                &runtime_for_save,
+                core,
+                contact_load_tx_for_save.clone(),
+                scope,
+                query,
+                None,
+                generation,
+            );
+            return;
+        }
+        let mut directory = contacts_for_save.borrow_mut();
+        if let Some(existing) = directory
+            .contacts
+            .iter_mut()
+            .find(|contact| contact.id == saved.id)
+        {
+            *existing = saved.clone();
+        } else {
+            directory.contacts.push(saved.clone());
+        }
+        directory.selected_id = Some(saved.id);
+        directory.editing_new = false;
+        drop(directory);
+        apply_contact_directory(&app, &contacts_for_save);
+        app.set_contact_save_status(UiMessage::plain("Contact saved."));
+    });
 
     let app_weak = app.as_weak();
     let contacts_for_delete = Rc::clone(&contact_state);

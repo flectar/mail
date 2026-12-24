@@ -1,0 +1,36 @@
+// The name in the contact form (src/contacts.rs). Address books keep its
+// parts apart, and the full name beside them.
+export global ContactNameForm {
+    in-out property <string> prefix;
+    in-out property <string> given;
+    in-out property <string> middle;
+    in-out property <string> surname;
+    in-out property <string> second-surname;
+    in-out property <string> suffix;
+    // Which fields the open contact needs beside first and last name: those
+    // it has something in, and the full name when it says more than its
+    // parts. A second last name only shows for a contact that has one.
+    in-out property <bool> has-prefix;
+    in-out property <bool> has-middle;
+    in-out property <bool> has-second-surname;
+    in-out property <bool> has-suffix;
+    in-out property <bool> has-full;
+    // The last name comes first, as Chinese, Japanese and Korean have it.
+    in property <bool> surname-first;
+    // A part changed, and the full name follows it.
+    callback part-edited();
+    // The full name was typed itself.
+    callback full-edited();
+
+    // The field that takes the focus as it shows, as the button that
+    // showed it is gone.
+    in-out property <string> to-focus;
+
+    public function show-all() {
+        root.to-focus = !root.has-middle ? "middle" : !root.has-prefix ? "prefix" : !root.has-suffix ? "suffix" : "full";
+        root.has-prefix = true;
+        root.has-middle = true;
+        root.has-suffix = true;
+        root.has-full = true;
+    }
+}
