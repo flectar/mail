@@ -224,10 +224,30 @@ go up, as a patch.
   upload got lost, links to that card.
 - **Address books** in the account's settings reads and changes the address
   books on the server, then asks for a contacts sync, which brings the cards
-  along. Make default shows only where the server lists `isDefault`, and
-  Delete only where `myRights` has `mayDelete`, which Cyrus never gives its
-  default address book. Cyrus also keeps the user's own address books synced,
-  so turning one off there says the server always keeps it synced.
+  along. Make default shows only where the server lists `isDefault`, and in a
+  shared mailbox only where the user may create address books too, as in a
+  team's. Delete shows only where `myRights` has `mayDelete`, which Cyrus never
+  gives its default address book. Cyrus also keeps the user's own address books
+  synced, so turning one off there says the server always keeps it synced.
+
+A [shared mailbox](features.md#jmap-shared-mailboxes) has the address books of
+its own account on the server, a team's or another person's. Stalwart's session
+lists contacts for an account that shares only its mail too, so the first sync
+asks for its address books first, and an answer of `accountNotSupportedByMethod`
+means it has none. A book shared later comes in AddressBook/changes as an
+updated one, and its cards are listed, as no change of cards tells of them. The
+contacts are someone else's, so they go from this device when they are no
+longer shared or the mailbox is removed, but for changes that never reached the
+server. A contact goes to such an address book only when it's made among the
+mailbox's contacts, and a saved suggestion never does. A CardDAV server lists
+the address books shared with a user among their own. While the account that
+opens the mailbox syncs one of the mailbox's over CardDAV from the same site,
+the mailbox's contacts stay with it. The book's address tells whose it is, as
+[for calendars](jmap-calendars.md#shared-mailboxes). Once CardDAV is
+disconnected, the mailbox's cards link the entries kept from its address books,
+and none of the account's own. That takes a book whose address names the
+mailbox's. The entries of one that names its account otherwise stay beside the
+mailbox's cards.
 
 An account syncs its contacts over CardDAV or JMAP. While CardDAV is
 connected, its JMAP contacts stay off, and **Switch to JMAP** runs a last
