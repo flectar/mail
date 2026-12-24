@@ -49,6 +49,37 @@ pub(crate) fn main_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     windows::main_window()
 }
 
+/// Whether AppKit's `native` is the window that `window` draws in.
+#[cfg(target_os = "macos")]
+pub(crate) fn draws_in(window: &slint::Window, native: &objc2_app_kit::NSWindow) -> bool {
+    macos::draws_in(window, native)
+}
+
+/// The view that `window` draws in, while the native window exists.
+#[cfg(appkit_look)]
+pub(crate) fn view(window: &slint::Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+    macos::view(window)
+}
+
+/// Give the system's own parts the light or dark appearance the app has:
+/// AppKit's on a Mac, the main window's frame on Windows, and a phone's own.
+#[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
+pub(crate) fn appearance_changed(app: &AppWindow) {
+    #[cfg(mobile)]
+    crate::platform::appearance_changed(app);
+    #[cfg(target_os = "macos")]
+    macos::appearance_changed(app);
+    #[cfg(target_os = "windows")]
+    windows::appearance_changed(app);
+}
+
+/// The same for the frame of another window, once `appearance_changed` has
+/// read the app's.
+#[cfg(target_os = "windows")]
+pub(crate) fn follow_theme(window: &slint::Window) {
+    windows::follow_theme(window);
+}
+
 /// How long the main window still counts as the one the user is looking at
 /// after it lost the focus. Trays that take the focus when clicked (Windows,
 /// some X11 panels) have taken it by the time the click arrives.
@@ -228,20 +259,17 @@ pub(crate) fn is_quit(
 
 /// Quit for Control+Q, or the key Settings gives Quit, pressed in any of
 /// the app's windows, as GNOME and KDE have it. Messages being written go to
-/// Drafts as the app ends. As in Settings, the calendar editor's unsaved
-/// changes keep the app from quitting. Returns whether it quit.
+/// Drafts as the app ends, and an event with unsaved changes is asked about
+/// first. Returns whether it was that key.
 #[cfg(linux_desktop)]
 pub(crate) fn quit_key(
     app: &AppWindow,
     event: &winit::event::KeyEvent,
     modifiers: winit::keyboard::ModifiersState,
 ) -> bool {
-    let quits = event.state.is_pressed()
-        && !event.repeat
-        && is_quit(&event.logical_key, modifiers)
-        && !app.get_calendar_editor_open();
+    let quits = event.state.is_pressed() && !event.repeat && is_quit(&event.logical_key, modifiers);
     if quits {
-        crate::window_controller::quit(app);
+        crate::window_controller::ask_to_quit(app);
     }
     quits
 }
@@ -271,6 +299,8 @@ fn register_desktop_events(app: &AppWindow) {
         // it once the window goes still. Repaints don't count: a blinking text
         // cursor would keep the countdown from ever ending.
         if matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            #[cfg(appkit_look)]
+            crate::look::apple::sidebar::before_frame(&app);
             // Work waiting for this frame runs once it is drawn.
             crate::next_frame::redraw();
         } else {
@@ -338,9 +368,15 @@ fn register_desktop_events(app: &AppWindow) {
                     return EventResult::PreventDefault;
                 }
             }
+            #[cfg(system_material)]
+            winit::event::WindowEvent::CursorMoved { .. } => {
+                crate::look::windows::settings::pointer_moved(&app);
+            }
             winit::event::WindowEvent::Focused(focused) => {
                 let chrome = app.global::<WindowChrome>();
                 chrome.set_active(*focused);
+                #[cfg(appkit_look)]
+                crate::look::apple::settings::set_in_front(&app, *focused);
                 if !*focused {
                     FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
                 }
@@ -352,8 +388,6 @@ fn register_desktop_events(app: &AppWindow) {
                 if *focused && chrome.get_integrated() {
                     linux::refresh(&app);
                 }
-                #[cfg(target_os = "macos")]
-                macos::refresh(&app);
                 report_minimized(&app);
             }
             winit::event::WindowEvent::Moved(_) => {
@@ -361,10 +395,6 @@ fn register_desktop_events(app: &AppWindow) {
             }
             winit::event::WindowEvent::Resized(size) => {
                 crate::window_places::changed(crate::window_places::Kind::Main, &app);
-                // AppKit lays the title bar out again on resize and full-screen
-                // transitions, which moves the traffic lights back.
-                #[cfg(target_os = "macos")]
-                macos::refresh(&app);
                 // Windows reports minimizing as a resize to zero.
                 if size.width == 0
                     || size.height == 0
@@ -549,9 +579,12 @@ pub(crate) fn focus(
 /// Prepare platform hooks before the main window is shown again. Hiding it
 /// destroys the native window, and Slint creates the new one without the
 /// attributes hook passed to the backend selector.
-pub(crate) fn before_show() {
+pub(crate) fn before_show(app: &AppWindow) {
     #[cfg(target_os = "windows")]
     windows::rearm();
+    #[cfg(appkit_look)]
+    crate::look::apple::sidebar::before_show(app);
+    let _ = app;
 }
 
 /// Follow the same path as the platform close button so tray and

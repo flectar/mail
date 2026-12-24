@@ -7,7 +7,7 @@
 //! follow the shipping layout. The message body is rendered by the reader for
 //! each theme and window size. macOS keeps AppKit's native traffic lights,
 //! which an offscreen renderer cannot draw; `screenshot_traffic_lights` paints
-//! them at macOS 26's size and spacing, where the application moves them to.
+//! them where macOS 26 has them.
 use super::*;
 use screenshot_fixture::ScreenshotWindow;
 
@@ -15,8 +15,7 @@ const SCALE: f32 = 2.0;
 const WIDTH: u32 = 1320;
 const HEIGHT: u32 = 800;
 
-/// Paint the lights where the application places the native buttons, using
-/// the macOS 26 metrics `WindowChrome` defaults to.
+/// Paint the lights where macOS 26 has them, which `WindowChrome` defaults to.
 pub(super) fn paint_traffic_lights(app: &AppWindow, image: &mut image::RgbImage) {
     let chrome = app.global::<WindowChrome>();
     screenshot_traffic_lights::paint(

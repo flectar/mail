@@ -1,2 +1,6 @@
 // What this look hands the app's Rust code (docs/design-system.md, Looks):
-// nothing. Its icons are its own drawings, fixed when the app is built.
+// the two schemes it draws with. On Android 12 and later the app sets them to
+// the ones Android makes from the wallpaper; anywhere else they stay
+// Material's baseline ones. The look's icons are its own drawings, fixed when
+// the app is built.
+export { MaterialScheme, MaterialSchemes } from "m3.slint";

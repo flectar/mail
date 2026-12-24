@@ -1,12 +1,14 @@
-import { ListView, VerticalBox } from "std-widgets.slint";
+import { VerticalBox } from "std-widgets.slint";
+import { ListView } from "../scroll-view.slint";
 import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 export component EmailTemplates inherits Rectangle {
     in-out property <bool> open: false;
@@ -16,7 +18,6 @@ export component EmailTemplates inherits Rectangle {
     in property <string> draft-body: "";
     in property <string> notice: "";
     in property <bool> notice-is-error: false;
-    in property <color> surface-color;
     in property <color> raised-color;
     in property <color> ui-border-color;
     in property <color> hover-color;
@@ -32,12 +33,15 @@ export component EmailTemplates inherits Rectangle {
     pure callback splice-text(string, int, int, string) -> string;
 
     private property <bool> editing: false;
+    private property <length> head-height: 56px;
     private property <int> edit-id: -1;
     private property <string> edit-name: "";
     private property <string> edit-shortcut: "";
     private property <string> edit-subject: "";
     private property <string> edit-body: "";
     private property <bool> delete-open: false;
+    // A question is open over the templates.
+    out property <bool> asks: root.delete-open;
     private property <int> delete-id: -1;
     private property <string> delete-name: "";
 
@@ -100,15 +104,15 @@ export component EmailTemplates inherits Rectangle {
 
     TouchArea { enabled: root.open; }
 
-    panel := Rectangle {
+    panel := DialogSurface {
         x: root.compact ? 0px : (parent.width - self.width) / 2;
         y: root.compact ? 0px : (parent.height - self.height) / 2;
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
         height: root.compact ? parent.height : min(560px, parent.height - 32px);
-        border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
-        border-width: root.compact ? 0px : 1px;
-        border-color: root.ui-border-color;
-        background: root.surface-color;
+        fills-window: root.compact;
+        foot: root.editing ? DialogMetrics.form-foot : 0px;
+        edge: root.ui-border-color;
+        flat: true;
         clip: true;
 
         template-focus := FocusScope {
@@ -127,24 +131,25 @@ export component EmailTemplates inherits Rectangle {
             }
 
             header := Rectangle {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: 56px;
+                // Where the page fills the window, only the line under the
+                // head shows.
+                private property <length> beyond: root.compact ? 1px : 0px;
+                x: -self.beyond;
+                y: -self.beyond;
+                width: parent.width + 2 * self.beyond;
+                height: root.head-height + self.beyond;
                 background: root.raised-color;
                 border-width: 1px;
                 border-color: root.ui-border-color;
 
-                Text {
-                    x: 20px;
+                FormTitle {
+                    x: 20px + parent.beyond;
                     width: parent.width - 76px;
                     height: parent.height;
                     text: root.editing
                         ? (root.edit-id < 0 ? @tr("New email template") : @tr("Edit email template"))
                         : @tr("Email templates");
                     color: root.title-color;
-                    font-size: TypeScale.heading;
-                    font-weight: 700;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -164,14 +169,14 @@ export component EmailTemplates inherits Rectangle {
 
             if !root.editing : Rectangle {
                 x: 0px;
-                y: header.height;
+                y: root.head-height;
                 width: parent.width;
-                height: parent.height - header.height;
+                height: parent.height - root.head-height;
 
-                Button {
+                new-button := Button {
                     x: 16px;
                     y: 14px;
-                    width: 144px;
+                    width: max(144px, self.content-width);
                     height: LayoutMetrics.medium-control-height;
                     text: @tr("New template");
                     icon: Icons.plus;
@@ -181,12 +186,12 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 if root.notice != "" : Text {
-                    x: 160px;
+                    x: new-button.x + new-button.width + 12px;
                     y: 14px;
-                    width: max(0px, parent.width - 176px);
-                    height: 34px;
+                    width: max(0px, parent.width - self.x - 16px);
+                    height: new-button.height;
                     text: root.notice;
-                    color: root.notice-is-error ? #d04a43 : root.accent-color;
+                    color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
                     font-size: TypeScale.caption;
                     vertical-alignment: center;
                     overflow: elide;
@@ -204,16 +209,23 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 templates-list := ListView {
-                    x: 12px;
+                    // On phones it reaches the page's sides, so that a finger
+                    // beside the rows scrolls them too.
+                    private property <length> beside: root.compact ? 12px : 0px;
+                    x: 12px - self.beside;
                     y: 60px;
-                    width: parent.width - 24px;
+                    width: parent.width - 2 * self.x;
                     height: parent.height - 72px;
                     content-width: self.visible-width;
                     horizontal-scrollbar-policy: always-off;
                     mouse-drag-pan-enabled: root.compact;
 
-                    for template[index] in root.templates : Rectangle {
-                        width: max(0px, templates-list.visible-width - 12px);
+                    for template[index] in root.templates : PressSurface {
+                        pressed: template-hit.pressed;
+                        press-x: template-hit.pressed-x;
+                        press-y: template-hit.pressed-y;
+                        x: templates-list.beside;
+                        width: max(0px, templates-list.visible-width - 2 * self.x - 12px);
                         height: template-detail.y + template-detail.height + 12px;
                         border-radius: LayoutMetrics.corner-base * 0.7;
                         background: template-hit.has-hover ? root.hover-color : transparent;
@@ -221,7 +233,7 @@ export component EmailTemplates inherits Rectangle {
                         template-name := Text {
                             x: 10px;
                             y: 9px;
-                            width: max(0px, parent.width - 162px);
+                            width: max(0px, insert.x - 26px);
                             height: max(22px, self.preferred-height);
                             text: template.name;
                             color: root.title-color;
@@ -233,7 +245,7 @@ export component EmailTemplates inherits Rectangle {
                         template-detail := Text {
                             x: 10px;
                             y: template-name.y + template-name.height + 1px;
-                            width: max(0px, parent.width - 162px);
+                            width: max(0px, insert.x - 26px);
                             height: max(20px, self.preferred-height);
                             text: template.shortcut == ""
                                 ? (template.subject == "" ? @tr("No subject") : template.subject)
@@ -245,7 +257,7 @@ export component EmailTemplates inherits Rectangle {
 
                         template-hit := TouchArea {
                             x: 0px;
-                            width: max(0px, parent.width - 144px);
+                            width: max(0px, insert.x - 8px);
                             height: parent.height;
                             accessible-role: button;
                             accessible-label: @tr("Insert template {}", template.name);
@@ -255,13 +267,13 @@ export component EmailTemplates inherits Rectangle {
                             clicked => {
                                 if root.use-template(template.id) { root.close-dialog(); }
                             }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
 
-                        Button {
-                            x: parent.width - 136px;
+                        insert := Button {
+                            x: parent.width - 68px - self.width;
                             y: 15px;
-                            width: 68px;
+                            width: max(68px, self.content-width);
                             height: LayoutMetrics.medium-control-height;
                             text: @tr("Insert");
                             clicked => {
@@ -298,9 +310,9 @@ export component EmailTemplates inherits Rectangle {
 
             if root.editing : VerticalBox {
                 x: 18px;
-                y: header.height + 14px;
+                y: root.head-height + 14px;
                 width: parent.width - 36px;
-                height: parent.height - header.height - 28px;
+                height: parent.height - root.head-height - 28px;
                 padding: 0px;
                 spacing: 8px;
 
@@ -345,6 +357,7 @@ export component EmailTemplates inherits Rectangle {
                         placeholder-button := Button {
                             width: self.content-width;
                             text: @tr("Insert placeholder");
+                            opens-menu: true;
                             clicked => { placeholder-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                         }
 
@@ -378,33 +391,29 @@ export component EmailTemplates inherits Rectangle {
                 if root.notice != "" : Text {
                     height: max(22px, self.preferred-height);
                     text: root.notice;
-                    color: root.notice-is-error ? #d04a43 : root.accent-color;
+                    color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
                     font-size: TypeScale.caption;
                     overflow: elide;
                 }
 
-                HorizontalLayout {
-                    height: LayoutMetrics.medium-control-height;
-                    spacing: 8px;
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        text: @tr("Cancel");
-                        clicked => { root.editing = false; }
-                    }
-                    Button {
-                        text: @tr("Save template");
-                        primary: true;
-                        enabled: root.edit-name != "" && (root.edit-subject != "" || root.edit-body != "");
-                        clicked => {
-                            if root.save-template(
-                                root.edit-id,
-                                root.edit-name,
-                                root.edit-shortcut,
-                                root.edit-subject,
-                                root.edit-body,
-                            ) {
-                                root.editing = false;
-                            }
+                FormAnswers {
+                    above: 8px;
+                    below: 14px;
+                    grows: true;
+                    even: true;
+                    cancel-label: @tr("Cancel");
+                    confirm-label: @tr("Save template");
+                    can-confirm: root.edit-name != "" && (root.edit-subject != "" || root.edit-body != "");
+                    cancelled => { root.editing = false; }
+                    confirmed => {
+                        if root.save-template(
+                            root.edit-id,
+                            root.edit-name,
+                            root.edit-shortcut,
+                            root.edit-subject,
+                            root.edit-body,
+                        ) {
+                            root.editing = false;
                         }
                     }
                 }
@@ -424,7 +433,6 @@ export component EmailTemplates inherits Rectangle {
         description: @tr("Delete this template from this device?");
         confirm-label: @tr("Delete");
         icon: Icons.trash;
-        surface: root.surface-color;
         dialog-border-color: root.ui-border-color;
         title-color: root.title-color;
         body-color: root.body-color;

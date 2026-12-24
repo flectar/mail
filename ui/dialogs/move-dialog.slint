@@ -1,12 +1,12 @@
-import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
+import { ScrollView } from "../scroll-view.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
 
 // One destination in the Move to picker, or a heading above a group of them.
 export struct MoveTargetRow {
@@ -176,7 +176,7 @@ export component MoveDialog inherits Rectangle {
         clicked => { MovePickerUi.open = false; }
     }
 
-    card := Rectangle {
+    card := DialogSurface {
         // Hidden, not removed, while a name is asked for: Cancel comes back
         // to the list as it was.
         visible: !root.naming;
@@ -185,13 +185,7 @@ export component MoveDialog inherits Rectangle {
             root.chrome-height + max(4, root.opened-rows) * root.row-height);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface-raised;
-        drop-shadow-blur: 18px;
-        drop-shadow-offset-y: 5px;
-        drop-shadow-color: #0000002e;
+        picker: true;
         clip: true;
 
         // Swallows clicks so only the backdrop closes the picker.
@@ -236,11 +230,9 @@ export component MoveDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    FormTitle {
                         text: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
                         color: AppTheme.title;
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
@@ -369,7 +361,7 @@ export component MoveDialog inherits Rectangle {
                                         root.highlighted = index;
                                         root.choose-highlighted();
                                     }
-                                    mouse-cursor: pointer;
+                                    mouse-cursor: ControlMetrics.press-cursor;
                                 }
                             }
                         }
@@ -397,7 +389,6 @@ export component MoveDialog inherits Rectangle {
         name <=> root.folder-name;
         error: MovePickerUi.folder-error;
         busy: MovePickerUi.creating;
-        surface-color: AppTheme.surface;
         ui-border-color: AppTheme.border;
         title-color: AppTheme.title;
         muted-color: AppTheme.muted;

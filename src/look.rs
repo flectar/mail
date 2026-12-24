@@ -9,10 +9,11 @@
 //! color (`omarchy`).
 //!
 //! The look a build is drawn with (docs/design-system.md, Looks) is the
-//! interface's own business. Two ask something of this code, each on the
-//! system it is made for: the Apple-style one's icons are the system's
-//! symbols (`apple`), and the Windows-style one's ground is the material
-//! Windows draws behind the window (`windows`).
+//! interface's own business. Each one but Flectar Mail's own asks something
+//! of this code on the system it is made for: the Apple-style one's icons
+//! are the system's symbols (`apple`), the Windows-style one's accent and
+//! ground are Windows' own (`windows`), and the Material-style one's colors
+//! are the ones Android makes from the wallpaper (`material`).
 
 #[cfg(linux_desktop)]
 use crate::theme::CustomPalette;
@@ -22,6 +23,8 @@ use slint::ComponentHandle;
 
 #[cfg(system_symbols)]
 pub(crate) mod apple;
+#[cfg(wallpaper_colors)]
+pub(crate) mod material;
 #[cfg(linux_desktop)]
 mod omarchy;
 #[cfg(system_material)]

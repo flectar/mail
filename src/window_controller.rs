@@ -42,6 +42,9 @@ struct Lifecycle {
     /// read in their own windows; the application ends when the last one
     /// closes.
     quit_after_composers: Cell<bool>,
+    /// What ends the app once an event's unsaved changes are discarded, while
+    /// it asks whether they are.
+    ends_after_event: Cell<Option<fn(&AppWindow)>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -86,7 +89,7 @@ pub(super) fn create_and_register_window_lifecycle(
         });
         let app_for_tray_quit = app.as_weak();
         tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
-            Some(app) => quit(&app),
+            Some(app) => ask_to_quit(&app),
             None => {
                 let _ = slint::quit_event_loop();
             }
@@ -128,12 +131,11 @@ pub(super) fn create_and_register_window_lifecycle(
     // Settings also offers Quit when there is no tray menu.
     let app_for_quit = app.as_weak();
     app.on_quit_app(move || {
-        if let Some(app) = app_for_quit.upgrade()
-            && !app.get_calendar_editor_open()
-        {
-            quit(&app);
+        if let Some(app) = app_for_quit.upgrade() {
+            ask_to_quit(&app);
         }
     });
+    end_once_an_event_is_discarded(app);
 
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
@@ -168,6 +170,8 @@ pub(super) fn create_and_register_window_lifecycle(
             #[cfg(feature = "flatpak")]
             describe_background(&app, &runtime);
             slint::CloseRequestResponse::HideWindow
+        } else if ask_about_unsaved_event(&app, close) {
+            slint::CloseRequestResponse::KeepWindowShown
         } else if other_windows() > 0 {
             quit_after_last_window();
             prepare_for_tray(&app);
@@ -181,10 +185,59 @@ pub(super) fn create_and_register_window_lifecycle(
     Ok(tray)
 }
 
-/// End the app from Settings, the tray menu or the desktop.
+/// End the app, whatever is open in it.
 pub(super) fn quit(app: &AppWindow) {
     let _ = app.hide();
     let _ = slint::quit_event_loop();
+}
+
+/// End the app from Settings, the tray menu, the keyboard or the desktop, once
+/// an event being written may go.
+pub(super) fn ask_to_quit(app: &AppWindow) {
+    if !ask_about_unsaved_event(app, quit) {
+        quit(app);
+    }
+}
+
+/// What the window's close button does.
+fn close(app: &AppWindow) {
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+}
+
+/// Before the app ends: show an event with unsaved changes, and ask whether
+/// to discard them. Once they are, `end` goes on with it, as an app does that
+/// asks about a document. Returns whether there is such an event.
+pub(super) fn ask_about_unsaved_event(app: &AppWindow, end: fn(&AppWindow)) -> bool {
+    let unsaved = crate::calendar_form::unsaved(app);
+    if unsaved {
+        activate(app, None);
+        app.set_active_view("calendar".into());
+        app.global::<CalendarEditorForm>().set_confirm_discard(true);
+        LIFECYCLE.with(|lifecycle| lifecycle.ends_after_event.set(Some(end)));
+    }
+    unsaved
+}
+
+/// Follow the answers to that question. Changes that are kept keep the app
+/// open too.
+pub(super) fn end_once_an_event_is_discarded(app: &AppWindow) {
+    let weak = app.as_weak();
+    app.global::<CalendarEditorForm>()
+        .on_discard_answered(move |discarded| {
+            let end = LIFECYCLE.with(|lifecycle| lifecycle.ends_after_event.take());
+            if let Some(end) = end
+                && discarded
+            {
+                let weak = weak.clone();
+                // Once the question itself is done with its answer.
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(app) = weak.upgrade() {
+                        end(&app);
+                    }
+                });
+            }
+        });
 }
 
 /// Tell the desktop, in the current language, what the Flatpak does while
@@ -237,7 +290,7 @@ pub(super) fn window_closed() {
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
-    crate::window_chrome::before_show();
+    crate::window_chrome::before_show(app);
     // A window closed to the background was destroyed. The event loop
     // creates it again, and in GPU mode its device, as at the first start.
     #[cfg(desktop)]

@@ -182,6 +182,7 @@ export component TranslationBar {
             icon: Icons.kebab-horizontal;
             icon-color: root.text-color;
             tooltip-text: @tr("Translation options");
+            opens-menu: true;
             clicked => { more.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
         }
         more := PopupMenu {

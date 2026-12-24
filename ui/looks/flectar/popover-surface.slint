@@ -1,15 +1,33 @@
 import { AppTheme, LayoutMetrics } from "../../design-system.slint";
 
 // What floats over the window looks like in the default look
-// (docs/design-system.md, Looks): the card that a menu, a select's list and
-// the date and time pickers open in. Whoever opens it puts the contents in.
+// (docs/design-system.md, Looks): the card that a menu, a select's list, the
+// date and time pickers and other small panels open in. Whoever opens it puts
+// the contents in.
 export component PopoverSurface inherits Rectangle {
-    border-radius: LayoutMetrics.corner-radius;
+    // It stands in the middle of a dimmed window, as a phone's date picker.
+    in property <bool> modal: false;
+    // All of it is one button, and the pointer is on it.
+    in property <bool> lit: false;
+    // The default look's own. The others give all that floats the same.
+    in property <color> ground: AppTheme.popover-bg;
+    in property <color> edge: AppTheme.control-edge;
+    in property <length> corner: root.modal ? LayoutMetrics.container-radius : LayoutMetrics.corner-radius;
+    in property <length> shadow-blur: 16px;
+    in property <length> shadow-y: 6px;
+    in property <color> shadow: AppTheme.popover-shadow;
+    in property <color> lit-row: AppTheme.popover-hover;
+    // What a row or a button on it is filled with while it is lit, and the row's
+    // corners.
+    out property <color> row-fill: root.lit-row;
+    out property <length> row-corner: LayoutMetrics.small-radius;
+
+    border-radius: root.corner;
     border-width: 1px;
-    border-color: AppTheme.control-edge;
-    background: AppTheme.popover-bg;
-    drop-shadow-blur: 16px;
-    drop-shadow-offset-y: 6px;
-    drop-shadow-color: AppTheme.popover-shadow;
+    border-color: root.edge;
+    background: root.lit ? AppTheme.popover-hover : root.ground;
+    drop-shadow-blur: root.shadow-blur;
+    drop-shadow-offset-y: root.shadow-y;
+    drop-shadow-color: root.shadow;
     @children
 }

@@ -1,14 +1,16 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
-import { ActionTooltip, ActionTooltipSource, TooltipBubble } from "tooltip-bubble.slint";
+import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { CheckBoxFace, FieldFace, FocusRing, IconButtonFace, Icons, RadioButtonFace, SelectionCheckBoxFace, SwitchFace, TextLinkFace } from "../look.slint";
 
 export component TextEdit inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder-text;
+    // What screen readers call the field, or else its placeholder.
+    in property <string> input-label;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
     // A document reader rather than a form field: no field border or shadow,
@@ -47,9 +49,9 @@ export component TextEdit inherits Rectangle {
             x: root.flat ? 0px : face.text-inset;
             y: 10px;
             width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
-            visible: root.text == "";
+            visible: root.text == "" && editor.preedit-text == "";
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: root.font-size;
             wrap: word-wrap;
             // A hint, such as person@example.org=FULL_FINGERPRINT, is cut short
@@ -70,15 +72,16 @@ export component TextEdit inherits Rectangle {
                 width: editor-scroll.visible-width;
                 height: max(editor-scroll.visible-height, self.preferred-height);
                 text <=> root.text;
-                color: root.text-color;
-                selection-background-color: AppTheme.accent;
-                selection-foreground-color: white;
+                color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : root.text-color;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
                 font-size: root.font-size;
                 single-line: false;
                 wrap: word-wrap;
                 enabled: root.enabled;
                 read-only: root.read-only;
                 page-height: editor-scroll.visible-height;
+                accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
                 edited => { root.edited(self.text); }
                 cursor-position-changed(cursor) => {
                     let line = self.font-metrics.ascent - self.font-metrics.descent;
@@ -128,6 +131,8 @@ export component Switch inherits Rectangle {
         enabled: root.enabled;
         hovered: switch-touch.has-hover;
         pressed: switch-touch.pressed;
+        press-x: switch-touch.pressed-x;
+        press-y: switch-touch.pressed-y;
         focus-visible: switch-focus.focus-visible;
     }
 
@@ -138,6 +143,7 @@ export component Switch inherits Rectangle {
         focus-on-click: true;
         focus-on-tab-navigation: true;
         accessible-role: switch;
+        accessible-checkable: true;
         accessible-label: root.control-label == "" ? (root.checked ? @tr("On") : @tr("Off")) : root.control-label;
         accessible-checked: root.checked;
         // A screen reader tells that a closed switch can't change.
@@ -169,7 +175,7 @@ export component Switch inherits Rectangle {
                 root.checked = !root.checked;
                 root.toggled();
             }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 
@@ -196,6 +202,7 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: checkbox;
+    accessible-checkable: true;
     accessible-label: root.checked ? @tr("Clear selection") : @tr("Select");
     accessible-checked: root.checked;
     accessible-action-default => {
@@ -225,6 +232,8 @@ export component SelectionCheckBox inherits FocusVisibleScope {
         enabled: root.enabled;
         hovered: touch.has-hover;
         pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
         focus-visible: root.focus-visible;
     }
 
@@ -238,7 +247,7 @@ export component SelectionCheckBox inherits FocusVisibleScope {
             if event.kind == PointerEventKind.down { root.shift-pressed = event.modifiers.shift; }
         }
         clicked => { root.pointer-activated(); root.toggled(!root.checked); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -284,12 +293,14 @@ export component CheckBox inherits FocusVisibleScope {
         enabled: root.enabled;
         hovered: touch.has-hover;
         pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
         focus-visible: root.focus-visible;
     }
 
     touch := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => {
             root.focus();
             root.pointer-activated();
@@ -314,16 +325,19 @@ export component RadioButton inherits Rectangle {
         checked: root.checked;
         hovered: touch.has-hover;
         pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
     }
 
     touch := TouchArea {
         y: (parent.height - 44px) / 2;
         height: 44px;
         accessible-role: radio-button;
+        accessible-checkable: true;
         accessible-label: root.text;
         accessible-checked: root.checked;
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -358,8 +372,10 @@ export component IconButton inherits Rectangle {
     in property <string> tooltip-text: "";
     in property <bool> tooltip-above: false;
     in property <bool> tooltip-align-left: false;
-    // A button in a popup draws its own help: the popup covers the window's
-    // shared bubble.
+    // The help stands this far to the button's right, where it is more than 0.
+    in property <length> tooltip-beside: 0px;
+    // A button in a popup, which covers the window's help and draws its own
+    // with an `ActionTooltipLayer`.
     in property <bool> tooltip-in-popup: false;
     // A click focuses the button, as it does a FocusScope. The buttons of a text editor's
     // toolbar turn this off, so the text keeps the focus and its selection. Tab still
@@ -380,6 +396,9 @@ export component IconButton inherits Rectangle {
     in property <bool> joined-before: false;
     in property <bool> joined-after: false;
     in property <length> group-spacing: 0px;
+    // It opens a menu, which some looks do as the button goes down
+    // (`ControlMetrics.menus-on-press`).
+    in property <bool> opens-menu: false;
     callback clicked;
 
     public function pointer-activated() {
@@ -425,6 +444,8 @@ export component IconButton inherits Rectangle {
         enabled: root.interactive;
         hovered: hit-area.has-hover;
         pressed: hit-area.pressed;
+        press-x: hit-area.pressed-x;
+        press-y: hit-area.pressed-y;
         focus-visible: keyboard.focus-visible;
         shadow-blur: root.face-shadow-blur;
         shadow-offset-y: root.face-shadow-offset-y;
@@ -468,9 +489,20 @@ export component IconButton inherits Rectangle {
             if event.kind == PointerEventKind.move {
                 ActionTooltip.keyboard = false;
             }
+            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                hit-area.activate();
+            }
         }
         clicked => {
-            if root.focus-on-click {
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                hit-area.activate();
+            }
+        }
+        mouse-cursor: ControlMetrics.press-cursor;
+
+        function activate() {
+            // A menu that opens on the press leaves the cursor where it is.
+            if root.focus-on-click && !(ControlMetrics.menus-on-press && root.opens-menu) {
                 keyboard.focus();
             }
             root.pointer-activated();
@@ -480,7 +512,6 @@ export component IconButton inherits Rectangle {
             tooltip.hide();
             root.clicked();
         }
-        mouse-cursor: pointer;
     }
 
     // The window draws the help, so it is not clipped by this button's pane
@@ -490,22 +521,13 @@ export component IconButton inherits Rectangle {
         height: parent.height;
         shown: root.tooltip-shown;
         follows-focus: ActionTooltip.keyboard;
-        local: root.tooltip-in-popup;
+        in-popup: root.tooltip-in-popup;
         text: root.tooltip-text;
         above: root.tooltip-above;
         align-left: root.tooltip-align-left;
-    }
-
-    // A popup is drawn above the window, so its buttons show their own help.
-    // Aligned with the button's trailing edge, or its leading one with
-    // `tooltip-align-left`, rather than centred, so the popup's edge does not
-    // cut it off. The caret still points at the button's centre.
-    if root.tooltip-in-popup && tooltip.active : TooltipBubble {
-        text: root.tooltip-text;
-        caret-side: root.tooltip-above ? "bottom" : "top";
-        x: root.tooltip-align-left ? 0px : parent.width - self.width;
-        y: root.tooltip-above ? -self.height - 2px : parent.height + 2px;
-        caret-at: root.width / 2 - self.x;
+        beside: root.tooltip-beside;
+        pointer-x: hit-area.mouse-x;
+        pointer-y: hit-area.mouse-y;
     }
 
     // A look whose faces draw the focus in their own shape has no ring here.
@@ -541,6 +563,8 @@ export component LineEdit inherits Rectangle {
     // A search field: a soft fill with no edge at rest, which turns into a
     // form field while it has the focus (docs/design-system.md).
     in property <bool> filled: false;
+    // A search field in a bar that a list has gone up under.
+    in property <bool> over-content: false;
     // A search field's clear button: while there is text, a button at the
     // end, before the trailing content, empties the field, and so does
     // Escape. An empty field passes Escape on, so a dialog still closes on
@@ -572,6 +596,8 @@ export component LineEdit inherits Rectangle {
     callback select-all;
     callback copy;
     out property <bool> has-focus: editor.has-focus;
+    // An input method is still at a word, which `text` doesn't have yet.
+    out property <bool> composing: editor.preedit-text != "";
     forward-focus: editor;
 
     // Hide the password again once the field is cleared, as when a form
@@ -602,6 +628,7 @@ export component LineEdit inherits Rectangle {
         border-radius: root.border-radius;
         outlined: root.outlined;
         filled: root.filled;
+        over-content: root.over-content;
         fill: AppTheme.input-bg;
         invalid: root.invalid;
         enabled: root.enabled;
@@ -612,9 +639,9 @@ export component LineEdit inherits Rectangle {
             width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
-            visible: root.text == "";
+            visible: root.text == "" && !root.composing;
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;
             vertical-alignment: center;
             overflow: elide;
@@ -626,9 +653,9 @@ export component LineEdit inherits Rectangle {
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
             text <=> root.text;
-            color: AppTheme.heading;
-            selection-background-color: AppTheme.accent;
-            selection-foreground-color: white;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
+            selection-background-color: AppTheme.text-selection;
+            selection-foreground-color: AppTheme.on-text-selection;
             font-size: TypeScale.body;
             single-line: true;
             vertical-alignment: center;
@@ -669,7 +696,7 @@ export component LineEdit inherits Rectangle {
             width: LayoutMetrics.icon-size;
             height: LayoutMetrics.icon-size;
             source: root.leading-icon;
-            colorize: root.leading-icon-color;
+            colorize: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : root.leading-icon-color;
             image-fit: contain;
             accessible-role: none;
         }
@@ -793,9 +820,9 @@ export component AddressField inherits Rectangle {
             y: root.inset;
             width: max(0px, parent.width - 2 * face.text-inset);
             height: root.line-height;
-            visible: root.text == "";
+            visible: root.text == "" && editor.preedit-text == "";
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;
             overflow: elide;
         }
@@ -811,9 +838,9 @@ export component AddressField inherits Rectangle {
                 width: scroller.width;
                 height: max(scroller.height, self.preferred-height);
                 text <=> root.text;
-                color: AppTheme.heading;
-                selection-background-color: AppTheme.accent;
-                selection-foreground-color: white;
+                color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
                 font-size: TypeScale.body;
                 single-line: false;
                 wrap: word-wrap;
@@ -883,6 +910,8 @@ export component TextLink inherits Rectangle {
         text: root.text;
         hovered: link-area.has-hover;
         pressed: link-area.pressed;
+        press-x: link-area.pressed-x;
+        press-y: link-area.pressed-y;
         focus-visible: keyboard.focus-visible;
     }
 

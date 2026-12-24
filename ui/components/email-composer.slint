@@ -1,17 +1,18 @@
 import { AccountMailPreferences } from "account-mail-preferences.slint";
 import { SenderPicker } from "search-picker.slint";
 import { FontPicker, InstalledFonts } from "font-picker.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
-import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
+import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
 import { TypeScale } from "../typography.slint";
+import { MenuCommands } from "../shortcuts.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
-import { LayoutMetrics, MotionSettings } from "../design-system.slint";
-import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { Icons } from "../look.slint";
 
 
@@ -20,6 +21,8 @@ import { Icons } from "../look.slint";
 // integration; it never supplies coordinates for anything the user can see.
 export component EmailComposer inherits Rectangle {
     in property <bool> compact: false;
+    // The height of a phone's page, which the keyboard makes shorter.
+    in property <length> compact-height: 480px;
     // In its own window: no frame of its own, and the window's title bar
     // replaces the heading and its close button.
     in property <bool> windowed: false;
@@ -229,6 +232,9 @@ export component EmailComposer inherits Rectangle {
     callback spelling-toggle-language(int);
 
     private property <bool> confirm-discard: false;
+    // The cursor was in a field when that question came up. A button that asks
+    // it takes the cursor on a click.
+    private property <bool> cursor-stays: false;
     // Escape was the last key pressed in the text, so Tab or Shift+Tab next moves the focus
     // out of it, even in a list item, where they indent.
     private property <bool> tab-leaves-text: false;
@@ -376,6 +382,27 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
+    // One of the forms and pickers over the message is open, or a question.
+    // `step-back` closes each.
+    out property <bool> form-open: (root.templates-open && !root.compact) || root.link-editor-open
+        || root.translate-open || root.image-alt-open || root.layout-html-open
+        || root.font-picker-open || AccountMailPreferences.composer-sender-picker-open;
+    // The templates, which fill a phone's page, and with nothing over them.
+    out property <bool> templates-page: root.compact && root.templates-open;
+    out property <bool> page-open: root.templates-page && !templates-dialog.asks;
+    out property <bool> asks: root.form-open || root.templates-page || root.confirm-discard || root.send-check-open;
+    changed asks => { MenuCommands.composer-asks = root.asks; }
+    private property <int> menu-asked: MenuCommands.asked;
+    changed menu-asked => {
+        if MenuCommands.command == "format" {
+            root.apply-format(MenuCommands.argument);
+        } else if MenuCommands.command == "fonts" {
+            root.open-font-picker();
+        } else if MenuCommands.command == "send" && root.can-send {
+            root.submit(true);
+        }
+    }
+
     // Asks for the selected image's alt text.
     function edit-layout-html() {
         root.layout-selection-start = root.selection-start;
@@ -401,6 +428,7 @@ export component EmailComposer inherits Rectangle {
             return;
         }
         if (root.has-content) {
+            root.cursor-stays = TextInputInterface.text-input-focused;
             root.confirm-discard = true;
         } else {
             root.close();
@@ -442,6 +470,15 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    function open-font-picker() {
+        root.font-selection-start = root.selection-start;
+        root.font-selection-end = root.selection-end;
+        InstalledFonts.query = "";
+        InstalledFonts.current = root.active-family;
+        InstalledFonts.search("");
+        root.font-picker-open = true;
+    }
+
     // Leaves the font picker without a font, back at the text it was for.
     function close-font-picker() {
         root.font-picker-open = false;
@@ -481,6 +518,7 @@ export component EmailComposer inherits Rectangle {
     // `changed` is not called for a starting value. BoundComposer publishes
     // its first layout once it has one.
     init => {
+        MenuCommands.composer-asks = root.asks;
         root.footer-has-content = root.has-content;
         root.toolbar-has-selection = root.has-selection;
         if root.open {
@@ -494,9 +532,11 @@ export component EmailComposer inherits Rectangle {
             root.templates-open = false;
         }
     }
-    // Each message that opens, also one opened in place of a minimized one
-    // with `open` true all along.
+    // Each message that opens, also one opened in place of another with
+    // `open` true all along. A question about that one is over.
     changed openings => {
+        root.confirm-discard = false;
+        root.templates-open = false;
         if root.open {
             // The typing proxy starts where the visible caret is.
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
@@ -505,7 +545,11 @@ export component EmailComposer inherits Rectangle {
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
-    changed editor-viewport-height => { root.editor-layout-changed(); }
+    changed editor-viewport-height => {
+        root.editor-layout-changed();
+        // A phone's keyboard opens over the end of the text the user tapped.
+        if PopupMenuSpace.touch && body-input.has-focus { root.reveal-editor-caret(); }
+    }
     changed editor-scroll-y => { root.editor-layout-changed(); }
     changed quote-expanded => { root.editor-layout-changed(); }
     changed quote-top => { root.editor-layout-changed(); }
@@ -548,10 +592,25 @@ export component EmailComposer inherits Rectangle {
     }
 
     private property <bool> framed: !root.compact && !root.windowed;
+    // A phone held sideways with its keyboard open: only what is needed to write shows.
+    private property <bool> short: root.compact && root.compact-height < 240px;
+    // Where the recipient row with the cursor ends, or 0px without one.
+    private property <length> cursor-row-end: 0px;
+    // As the rows get more or less room, the one with the cursor stays in view, and
+    // the last one beside the text while the cursor is in there.
+    function settle-rows() {
+        // An assignment to `content-y` would let a movement that is already running go on.
+        rows.scroll-to({
+            x: 0px,
+            y: root.cursor-row-end > 0px ? root.cursor-row-end + 1px - rows.height
+                : subject-row.has-cursor || body-input.has-focus ? rows.content-height - rows.height
+                : -rows.content-y,
+        }, ScrollBehavior.instant);
+    }
 
     background: root.background-color;
     border-radius: root.framed ? LayoutMetrics.corner-base * 1.2 : 0px;
-    border-width: root.framed ? 1px : 0px;
+    border-width: root.framed ? ControlMetrics.dialog-line-width : 0px;
     border-color: root.frame-border-color;
     drop-shadow-blur: root.framed ? 24px : 0px;
     drop-shadow-offset-y: root.framed ? 6px : 0px;
@@ -561,158 +620,179 @@ export component EmailComposer inherits Rectangle {
     VerticalLayout {
         spacing: 0px;
 
-        if !root.windowed : ComposerHeader {
-            compact: root.compact;
-            mode: root.mode;
-            can-pop-out: root.can-pop-out && !root.sending;
-            pop-out => { root.pop-out(); }
-            can-resize: root.can-resize;
-            maximized: root.maximized;
-            minimize => { root.minimize(); }
-            toggle-maximize => { root.toggle-maximize(); }
-            control-hover-color: root.control-hover-color;
-            muted-color: root.muted-color;
-            raised-color: root.raised-color;
-            secondary-color: root.secondary-color;
-            subtle-border-color: root.subtle-border-color;
-            title-color: root.title-color;
-            request-close => { root.request-close(); }
+        // A phone's keyboard can leave too little room for all of these, above all on
+        // one held sideways. They scroll then, and the text and the bar with Send stay.
+        rows := Flickable {
+            content-height: upper.preferred-height;
+            min-height: root.compact ? min(42px, upper.preferred-height) : upper.preferred-height;
+            preferred-height: upper.preferred-height;
+            max-height: upper.preferred-height;
+            interactive: root.compact;
+            changed height => { root.settle-rows(); }
+
+            upper := VerticalLayout {
+                if !root.windowed : ComposerHeader {
+                    compact: root.compact;
+                    mode: root.mode;
+                    can-pop-out: root.can-pop-out && !root.sending;
+                    pop-out => { root.pop-out(); }
+                    can-resize: root.can-resize;
+                    maximized: root.maximized;
+                    minimize => { root.minimize(); }
+                    toggle-maximize => { root.toggle-maximize(); }
+                    control-hover-color: root.control-hover-color;
+                    muted-color: root.muted-color;
+                    raised-color: root.raised-color;
+                    secondary-color: root.secondary-color;
+                    subtle-border-color: root.subtle-border-color;
+                    title-color: root.title-color;
+                    request-close => { root.request-close(); }
+                }
+
+                if root.review-note != "" : Rectangle {
+                    background: root.accent-background;
+                    height: review-row.preferred-height;
+                    accessible-role: text;
+                    accessible-label: root.review-note;
+                    review-row := HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 10px;
+                        Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 18px;
+                            height: 18px;
+                            source: Icons.bot-filled;
+                            colorize: root.accent-color;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.review-note;
+                            color: root.title-color;
+                            font-size: TypeScale.secondary;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if !root.signature-mode : ComposerFromRow {
+                    compact: root.compact;
+                    accounts: root.accounts;
+                    selected-account-id <=> root.selected-account-id;
+                    from-label <=> root.from-label;
+                    sender-names: AccountMailPreferences.composer-sender-names;
+                    sender-index: AccountMailPreferences.composer-sender-index;
+                    signature-names: AccountMailPreferences.composer-signature-names;
+                    signature-index: AccountMailPreferences.composer-signature-index;
+                    security: AccountMailPreferences.composer-security;
+                    background-color: root.background-color;
+                    frame-border-color: root.subtle-border-color;
+                    hover-color: root.control-hover-color;
+                    muted-color: root.muted-color;
+                    secondary-color: root.secondary-color;
+                    selected-background: root.accent-background;
+                    title-color: root.title-color;
+                    changed(account-id) => {
+                        AccountMailPreferences.composer-sender-email = "";
+                        // Changing From must never send an existing draft to another tenant.
+                        let value = root.recipient-field == 1 ? root.cc : root.recipient-field == 2 ? root.bcc : root.to;
+                        root.search-contacts(value, account-id, false);
+                        AccountMailPreferences.composer-account-changed(account-id);
+                    }
+                    sender-chosen(index) => {
+                        if AccountMailPreferences.composer-preferences-ready {
+                            AccountMailPreferences.composer-sender(index);
+                        }
+                    }
+                    more-senders => {
+                        AccountMailPreferences.composer-sender-query = "";
+                        AccountMailPreferences.composer-sender-search("");
+                        AccountMailPreferences.composer-sender-picker-open = true;
+                    }
+                    signature-chosen(index) => {
+                        if AccountMailPreferences.composer-preferences-ready {
+                            AccountMailPreferences.composer-signature(index);
+                        }
+                    }
+                }
+                if !root.signature-mode : Rectangle {
+                    height: 1px;
+                    background: root.subtle-border-color;
+                }
+                if !root.signature-mode : ComposerRecipients {
+                    // A window switches to a signature as it opens, and these rows are
+                    // still there until it redraws. They would take the focus the
+                    // signature's text took.
+                    open: root.open && !root.signature-mode;
+                    openings: root.openings;
+                    to <=> root.to;
+                    cc <=> root.cc;
+                    bcc <=> root.bcc;
+                    contacts: root.contact-suggestions;
+                    active-recipient <=> root.recipient-field;
+                    highlighted-contact <=> root.contact-highlighted;
+                    suggestions-dismissed <=> root.contact-suggestions-dismissed;
+                    accept-revision: root.contact-accept-revision;
+                    accent-background: root.accent-background;
+                    accent-color: root.accent-color;
+                    background-color: root.background-color;
+                    body-color: root.body-color;
+                    control-hover-color: root.control-hover-color;
+                    muted-color: root.muted-color;
+                    raised-color: root.raised-color;
+                    subtle-border-color: root.subtle-border-color;
+                    title-color: root.title-color;
+                    // The menu is drawn outside this `if` from copies of these. A new
+                    // row starts the copy of its open state, and the menu reads its
+                    // place and row height again whenever it opens, since suggestions
+                    // found for a new From account can open it without a search from To.
+                    init => { root.contact-menu-open = self.contact-menu-open; }
+                    changed contact-menu-open => {
+                        root.contact-menu-open = self.contact-menu-open;
+                        root.contact-menu-y = self.menu-y;
+                        root.contact-suggestion-pitch = self.suggestion-pitch;
+                    }
+                    changed menu-y => { root.contact-menu-y = self.menu-y; }
+                    changed cursor-row-end => {
+                        root.cursor-row-end = self.cursor-row-end;
+                        if self.cursor-row-end > 0px { root.settle-rows(); }
+                    }
+                    changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
+                    search-contacts(value) => {
+                        root.search-contacts(value, root.selected-account-id, true);
+                        root.contact-menu-open = self.contact-menu-open;
+                        root.contact-menu-y = self.menu-y;
+                        root.contact-suggestion-pitch = self.suggestion-pitch;
+                    }
+                    contact-selected(index) => {
+                        root.complete-recipient(index);
+                    }
+                }
+
+                if !root.signature-mode : Rectangle {
+                    height: 1px;
+                    background: root.subtle-border-color;
+                }
+
+                subject-row := ComposerSubject {
+                    subject <=> root.subject;
+                    naming-signature: root.signature-mode;
+                    accent-color: root.accent-color;
+                    background-color: root.background-color;
+                    muted-color: root.muted-color;
+                    title-color: root.title-color;
+                }
+            }
         }
 
-        if root.review-note != "" : Rectangle {
-            background: root.accent-background;
-            height: review-row.preferred-height;
-            accessible-role: text;
-            accessible-label: root.review-note;
-            review-row := HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 10px;
-                padding-bottom: 10px;
-                spacing: 10px;
-                Image {
-                    y: (parent.height - self.height) / 2;
-                    width: 18px;
-                    height: 18px;
-                    source: Icons.bot-filled;
-                    colorize: root.accent-color;
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.review-note;
-                    color: root.title-color;
-                    font-size: TypeScale.secondary;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
-            }
-        }
-
-        if !root.signature-mode : ComposerFromRow {
-            compact: root.compact;
-            accounts: root.accounts;
-            selected-account-id <=> root.selected-account-id;
-            from-label <=> root.from-label;
-            sender-names: AccountMailPreferences.composer-sender-names;
-            sender-index: AccountMailPreferences.composer-sender-index;
-            signature-names: AccountMailPreferences.composer-signature-names;
-            signature-index: AccountMailPreferences.composer-signature-index;
-            security: AccountMailPreferences.composer-security;
-            background-color: root.background-color;
-            frame-border-color: root.subtle-border-color;
-            hover-color: root.control-hover-color;
-            muted-color: root.muted-color;
-            secondary-color: root.secondary-color;
-            selected-background: root.accent-background;
-            title-color: root.title-color;
-            changed(account-id) => {
-                AccountMailPreferences.composer-sender-email = "";
-                // Changing From must never send an existing draft to another tenant.
-                let value = root.recipient-field == 1 ? root.cc : root.recipient-field == 2 ? root.bcc : root.to;
-                root.search-contacts(value, account-id, false);
-                AccountMailPreferences.composer-account-changed(account-id);
-            }
-            sender-chosen(index) => {
-                if AccountMailPreferences.composer-preferences-ready {
-                    AccountMailPreferences.composer-sender(index);
-                }
-            }
-            more-senders => {
-                AccountMailPreferences.composer-sender-query = "";
-                AccountMailPreferences.composer-sender-search("");
-                AccountMailPreferences.composer-sender-picker-open = true;
-            }
-            signature-chosen(index) => {
-                if AccountMailPreferences.composer-preferences-ready {
-                    AccountMailPreferences.composer-signature(index);
-                }
-            }
-        }
-        if !root.signature-mode : Rectangle {
+        if root.short : Rectangle {
             height: 1px;
             background: root.subtle-border-color;
         }
-        if !root.signature-mode : ComposerRecipients {
-            // A window switches to a signature as it opens, and these rows are
-            // still there until it redraws. They would take the focus the
-            // signature's text took.
-            open: root.open && !root.signature-mode;
-            openings: root.openings;
-            to <=> root.to;
-            cc <=> root.cc;
-            bcc <=> root.bcc;
-            contacts: root.contact-suggestions;
-            active-recipient <=> root.recipient-field;
-            highlighted-contact <=> root.contact-highlighted;
-            suggestions-dismissed <=> root.contact-suggestions-dismissed;
-            accept-revision: root.contact-accept-revision;
-            accent-background: root.accent-background;
-            accent-color: root.accent-color;
-            background-color: root.background-color;
-            body-color: root.body-color;
-            control-hover-color: root.control-hover-color;
-            muted-color: root.muted-color;
-            raised-color: root.raised-color;
-            subtle-border-color: root.subtle-border-color;
-            title-color: root.title-color;
-            // The menu is drawn outside this `if` from copies of these. A new
-            // row starts the copy of its open state, and the menu reads its
-            // place and row height again whenever it opens, since suggestions
-            // found for a new From account can open it without a search from To.
-            init => { root.contact-menu-open = self.contact-menu-open; }
-            changed contact-menu-open => {
-                root.contact-menu-open = self.contact-menu-open;
-                root.contact-menu-y = self.menu-y;
-                root.contact-suggestion-pitch = self.suggestion-pitch;
-            }
-            changed menu-y => { root.contact-menu-y = self.menu-y; }
-            changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
-            search-contacts(value) => {
-                root.search-contacts(value, root.selected-account-id, true);
-                root.contact-menu-open = self.contact-menu-open;
-                root.contact-menu-y = self.menu-y;
-                root.contact-suggestion-pitch = self.suggestion-pitch;
-            }
-            contact-selected(index) => {
-                root.complete-recipient(index);
-            }
-        }
-
-        if !root.signature-mode : Rectangle {
-            height: 1px;
-            background: root.subtle-border-color;
-        }
-
-        subject-row := ComposerSubject {
-            subject <=> root.subject;
-            naming-signature: root.signature-mode;
-            accent-color: root.accent-color;
-            background-color: root.background-color;
-            muted-color: root.muted-color;
-            title-color: root.title-color;
-        }
-
-        ComposerToolbar {
+        if !root.short : ComposerToolbar {
             compact: root.compact;
             templates-shown: !root.signature-mode;
             plain-text: root.plain-text;
@@ -743,14 +823,7 @@ export component EmailComposer inherits Rectangle {
             apply-format(kind) => { root.apply-format(kind); }
             insert-image => { root.insert-images(); }
             open-templates => { root.templates-open = true; }
-            choose-installed-font => {
-                root.font-selection-start = root.selection-start;
-                root.font-selection-end = root.selection-end;
-                InstalledFonts.query = "";
-                InstalledFonts.current = root.active-family;
-                InstalledFonts.search("");
-                root.font-picker-open = true;
-            }
+            choose-installed-font => { root.open-font-picker(); }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
             ai-prompts: root.ai-prompts;
@@ -777,7 +850,9 @@ export component EmailComposer inherits Rectangle {
 
         editor-surface := Rectangle {
             vertical-stretch: 1;
-            min-height: 110px;
+            // Beside a phone's keyboard a few lines have to do, or one on a small phone
+            // held sideways, so that the bar with Send stays above it.
+            min-height: root.compact ? max(48px, min(96px, root.compact-height - 96px)) : 110px;
             background: root.background-color;
             clip: true;
 
@@ -834,7 +909,8 @@ export component EmailComposer inherits Rectangle {
                     text <=> root.body;
                     accessible-label: body-scroll.body-hint;
                     color: transparent;
-                    selection-background-color: transparent;
+                    // Unseen, but Android's cursor handles take its color.
+                    selection-background-color: AppTheme.text-selection.with-alpha(0);
                     selection-foreground-color: transparent;
                     font-size: TypeScale.body-large;
                     text-cursor-width: 0px;
@@ -1125,6 +1201,13 @@ export component EmailComposer inherits Rectangle {
                         mouse-cursor: text;
 
                         pointer-event(event) => {
+                            // A press puts the word that an input method is still at into the
+                            // text, where it stands, as in the system's own text fields.
+                            if (root.editor-preedit-text != "" && event.kind == PointerEventKind.down
+                                && (event.button == PointerEventButton.left || event.button == PointerEventButton.right)) {
+                                body-input.clear-focus();
+                                root.editor-layout-changed();
+                            }
                             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
                                 body-input.focus();
                                 root.editor-menu-keys = false;
@@ -1185,7 +1268,7 @@ export component EmailComposer inherits Rectangle {
 
                     quote-toggle := TouchArea {
                         width: parent.width - 80px;
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                         clicked => { root.quote-expanded = !root.quote-expanded; }
                     }
 
@@ -1246,7 +1329,7 @@ export component EmailComposer inherits Rectangle {
 
                     restore-touch := TouchArea {
                         width: parent.width;
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                         clicked => { root.restore-quote(); }
                     }
 
@@ -1384,7 +1467,7 @@ export component EmailComposer inherits Rectangle {
             }
         }
 
-        if !root.signature-mode : ComposerAttachments {
+        if !root.signature-mode && !root.short : ComposerAttachments {
             compact: root.compact;
             attachments: root.attachments;
             links: root.links;
@@ -1399,7 +1482,7 @@ export component EmailComposer inherits Rectangle {
             remove-link(index) => { root.remove-link(index); }
         }
 
-        if !root.signature-mode : ComposerPhotos {
+        if !root.signature-mode && !root.short : ComposerPhotos {
             compact: root.compact;
             count: root.photo-count;
             size: root.photo-size;
@@ -1470,10 +1553,10 @@ export component EmailComposer inherits Rectangle {
         cancel-label: root.send-check == "subject" ? @tr("Add a subject") : @tr("Cancel");
         action-label: root.send-check == "attachment" ? @tr("Attach files…") : "";
         destructive: false;
+        safe-default: true;
         icon: root.send-check == "subject"
             ? Icons.alert-circle
             : Icons.paperclip;
-        surface: root.background-color;
         dialog-border-color: root.frame-border-color;
         title-color: root.title-color;
         body-color: root.body-color;
@@ -1491,23 +1574,30 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    DiscardConfirmation {
-        compact: root.compact;
+    // Above the link editor and the templates, which a window's own close
+    // button can leave open.
+    if root.confirm-discard : ConfirmationDialog {
+        z: 8000;
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        open: root.confirm-discard;
-        signature: root.signature-mode;
-        background-color: root.background-color;
-        frame-border-color: root.frame-border-color;
-        secondary-color: root.secondary-color;
+        open <=> root.confirm-discard;
+        title: root.signature-mode ? @tr("Discard changes to this signature?") : @tr("Discard this draft?");
+        description: root.signature-mode
+            ? @tr("What you changed since it was last saved won't be kept.")
+            : @tr("The message and its attachments will be removed from this composer.");
+        detail: "";
+        confirm-label: @tr("Discard");
+        cancel-label: @tr("Keep");
+        icon: Icons.trash;
+        dialog-border-color: root.frame-border-color;
         title-color: root.title-color;
-        keep => { root.confirm-discard = false; }
-        discard => {
-            root.confirm-discard = false;
-            root.close();
-        }
+        body-color: root.body-color;
+        muted-color: root.muted-color;
+        confirmed => { root.close(); }
+        // An alert of the system leaves the cursor in its field.
+        cancelled => { if !self.system-alerts || !root.cursor-stays { body-input.focus(); } }
     }
 
     if AccountMailPreferences.composer-sender-picker-open : SenderPicker {
@@ -1597,7 +1687,6 @@ export component EmailComposer inherits Rectangle {
         compact: root.compact;
         open: root.layout-html-open;
         html <=> root.layout-html;
-        background-color: root.background-color;
         body-color: root.body-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
@@ -1622,7 +1711,7 @@ export component EmailComposer inherits Rectangle {
     // dismisses the virtual keyboard on Android.
     if root.contact-menu-shown : ComposerContactMenu {
         x: 44px;
-        y: root.contact-menu-y;
+        y: root.contact-menu-y + rows.content-y;
         width: min(430px, parent.width - 56px);
         height: min(max(0px, parent.height - self.y - 4px),
             min(6, root.contact-suggestions.length) * root.contact-suggestion-pitch + 8px);
@@ -1652,7 +1741,6 @@ export component EmailComposer inherits Rectangle {
         compact: root.compact;
         open: root.image-alt-open;
         alt <=> root.image-alt;
-        background-color: root.background-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
         title-color: root.title-color;
@@ -1682,7 +1770,6 @@ export component EmailComposer inherits Rectangle {
         busy: root.translating;
         failure: root.translate-failure;
         detail: root.translate-detail;
-        background-color: root.background-color;
         body-color: root.body-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
@@ -1706,7 +1793,6 @@ export component EmailComposer inherits Rectangle {
         open: root.link-editor-open;
         url <=> root.link-url;
         has-existing-link: root.active-link-url != "";
-        background-color: root.background-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
         title-color: root.title-color;
@@ -1741,7 +1827,6 @@ export component EmailComposer inherits Rectangle {
         draft-body: root.body;
         notice: root.notice;
         notice-is-error: root.notice-is-error;
-        surface-color: root.background-color;
         raised-color: root.raised-color;
         ui-border-color: root.frame-border-color;
         hover-color: root.control-hover-color;

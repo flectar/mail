@@ -349,3 +349,9 @@ pub(crate) fn reduce_motion() -> bool {
 
 /// Changes arrive through `set_reduce_motion`.
 pub(crate) fn watch_reduce_motion() {}
+
+/// The host draws nothing in the window that is light or dark as the app is.
+pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
+
+/// The system has a Back of its own, which takes the swipes from its edges.
+pub(crate) fn watch_edge_swipes(_app: &crate::AppWindow) {}

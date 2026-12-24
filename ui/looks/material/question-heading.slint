@@ -1,0 +1,26 @@
+import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+
+// The head of a question in the Material look (docs/design-system.md, Looks):
+// a dialog's icon in Secondary, with the headline centered under it
+// (DialogTokens, AlertDialog.kt).
+export component QuestionHeading inherits VerticalLayout {
+    in property <string> title;
+    in property <image> icon;
+    // The icon's color, by what the answer does, and what it stands on.
+    in property <color> tone;
+    in property <color> ground: root.tone.with-alpha(0.14);
+    in property <color> title-color;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+
+    // The icon and the headline have 16 dp under them.
+    padding-bottom: 16px;
+    spacing: 16px;
+
+    HorizontalLayout {
+        alignment: center;
+        Image { width: 24px; height: 24px; source: root.icon; colorize: M3.secondary; image-fit: contain; accessible-role: none; }
+    }
+    Text { text: root.title; color: root.title-color; font-size: TypeScale.display; horizontal-alignment: center; wrap: word-wrap; }
+}

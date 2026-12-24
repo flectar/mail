@@ -1,5 +1,5 @@
 import { ActivitySpinner } from "activity-spinner.slint";
-import { AppTheme, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { AppIcon } from "../app-icon.slint";
 
 // Phones on Android, iOS and HarmonyOS refresh lists by pulling them down,
@@ -53,6 +53,10 @@ export component PullToRefresh inherits Rectangle {
     }
 
     SwipeGestureHandler {
+        x: 0px;
+        // On a computer without the side its scrollbar is on, which a mouse
+        // drags down from the top as well. A finger pulls the list there too.
+        width: root.width - (PullRefresh.native ? 0px : LayoutMetrics.list-row-inset + ControlMetrics.scroll-bar-size);
         enabled: root.enabled && root.at-top && !root.waiting;
         handle-swipe-down: true;
 
@@ -81,7 +85,12 @@ export component PullToRefresh inherits Rectangle {
             root.finger = 0px;
         }
 
-        @children
+        Rectangle {
+            x: 0px;
+            width: root.width;
+
+            @children
+        }
     }
 
     Rectangle {

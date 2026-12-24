@@ -21,10 +21,14 @@ removes that word from the editable text and displays it at the cursor.
 A period can then land before the word, and Backspace can delete the
 preceding space or do nothing. A late keyboard update can undo a key.
 
+Turning a device takes the focus from the window for a moment. Slint then told
+Android that there is no text to edit and hid the keyboard, which didn't always
+come back.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus three local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus five local patches
 and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -90,6 +94,27 @@ that order, the composition backport tells Rust whether Android actually
 changed the text. If only a range changed and the field already has newer
 text, the old copy cannot overwrite the key.
 
+`0006-keep-the-input-of-a-window-without-the-focus.patch` leaves the input
+connection and the keyboard alone when the window loses the focus, and hides
+only the handles and the text menu. Android remembers whether the keyboard was
+open for a window that gets the focus back with an editor in it
+([`InputMethodManagerService`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java)),
+and hides it for one without
+([`ImeVisibilityStateComputer`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/inputmethod/ImeVisibilityStateComputer.java)),
+at times after the app had asked to show it again. When the focus is back, the
+backend asks for the keyboard only if it was open before, so one that Back put
+away stays away. Android 11 can take the keyboard from the window just before the
+focus, so one that went within the last second counts as open. The backend also
+hid the keyboard for every new surface, and an app that comes back from the home
+screen gets one. That undid what Android had just given back, so it now does this
+only at the start and for a keyboard that was put away. A field that went away
+meanwhile gives up its connection when the focus is back.
+
+`0007-run-change-handlers-before-waiting.patch` runs the handlers of changed
+properties before the event loop waits, as `patches/slint-winit` does on the
+desktop. Back over an open question asks the question to close in such a
+handler, and nothing else happens then, so it closed only at the next touch.
+
 ## Verification and removal
 
 ```sh
@@ -111,7 +136,11 @@ tests and the test APK's Java source path when replacing the backend.
 Drop `0002-read-only-text-menu.patch` together with the core's
 `0006-read-only-selection-updates.patch` when a Slint release places the text
 menu of read-only text. Drop `0003-held-touch-outside-popup.patch` when a Slint
-release leaves a popup open for a touch that Android cancels. When no patch is left, because Flectar Mail also takes
+release leaves a popup open for a touch that Android cancels. Drop
+`0006-keep-the-input-of-a-window-without-the-focus.patch` when a Slint release
+keeps the keyboard of a device that is turned while someone writes, and
+`0007-run-change-handlers-before-waiting.patch` when one runs these handlers
+before it waits. When no patch is left, because Flectar Mail also takes
 Back as a key itself, remove the vendored crate, this directory, the manifest
 patch, the root workspace exclusion, the `.gitignore` and `.gitattributes`
 entries, the verifier, its CI step, and its paragraph in

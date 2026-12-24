@@ -7,4 +7,7 @@ export global SwipeSettings {
     // Whether the list shows one of the user's own folders.
     in-out property <bool> own-folder: false;
     callback choose(/* left */ string, /* right */ string);
+    // Whether a swipe that starts there is the system's own, as the ones from
+    // the window's sides are with Android's gestures (src/platform/android.rs).
+    callback starts-system-gesture(/* from the window's left */ length) -> bool;
 }

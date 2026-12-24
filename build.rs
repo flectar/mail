@@ -30,9 +30,19 @@ fn main() {
         // The build's look shows the system's own symbols as its icons:
         // the Apple-style look, on Apple's systems.
         system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },
-        // The build's look stands on a material the system draws behind the
-        // window: the Windows-style look, on Windows.
+        // The build's look has AppKit's sidebar, menus, alerts, colors and
+        // scroll bars: the Apple-style look, on macOS.
+        appkit_look: { all(feature = "look-apple", target_os = "macos") },
+        // The build's look has UIKit's menus, alerts and colors: the
+        // Apple-style look, on iOS.
+        uikit_look: { all(feature = "look-apple", target_os = "ios") },
+        // The build's look has the system's accent and stands on a material
+        // the system draws behind the window: the Windows-style look, on
+        // Windows.
         system_material: { all(feature = "look-windows", target_os = "windows") },
+        // The build's look draws with the colors the system makes from the
+        // user's wallpaper: the Material look, on Android.
+        wallpaper_colors: { all(feature = "look-material", target_os = "android") },
         // The build's look is Flectar Mail's own, ui/looks/flectar: no
         // feature names another.
         look_flectar: {
@@ -160,6 +170,19 @@ fn main() {
     .expect("failed to compile Slint tray UI");
     for dependency in tray_dependencies {
         println!("cargo:rerun-if-changed={}", dependency.display());
+    }
+    // The words of the Mac's menu bar are a unit of their own for the same
+    // reason (src/menu_bar.rs).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        slint_build::compile_with_output_path(
+            manifest_dir.join("ui/menu-bar.slint"),
+            out_dir.join("menu_bar.rs"),
+            config
+                .clone()
+                .with_bundled_translations(manifest_dir.join("lang")),
+        )
+        .expect("failed to compile the menu bar's words");
+        println!("cargo:rerun-if-changed=ui/menu-bar.slint");
     }
 
     // The UI reaches the look it is drawn with, a folder in ui/looks, as the

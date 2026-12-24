@@ -17,6 +17,10 @@ export component CompactNavItemFace inherits Rectangle {
     // The state.
     in property <bool> active: false;
     in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     min-width: 64px;
     height: 64px;

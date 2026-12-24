@@ -1,0 +1,34 @@
+diff --git a/crates/i-slint-backend-winit/ios/keyboard_animator.rs b/crates/i-slint-backend-winit/ios/keyboard_animator.rs
+index 2e298b0..746a70b 100644
+--- a/crates/i-slint-backend-winit/ios/keyboard_animator.rs
++++ b/crates/i-slint-backend-winit/ios/keyboard_animator.rs
+@@ -36,6 +36,16 @@ define_class!(
+             if let Some(false) = animator_ref.as_ref().map(|animator| animator.isRunning()) {
+                 display_link.setPaused(true);
+                 *animator_ref = None;
++                drop(animator_ref);
++                // Report no keyboard once it has left the window. The place
++                // it went to, below the screen, would lie in the window after
++                // the device is turned.
++                let in_window = this.view.superview().is_some_and(|content_view| {
++                    super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
++                });
++                if !in_window {
++                    (this.callback)(NSRect::ZERO);
++                }
+             }
+         }
+     }
+diff --git a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+index 2d2d0a2..3eacc4f 100644
+--- a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
++++ b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+@@ -59,7 +59,7 @@ pub(crate) fn register_keyboard_notifications(
+     })
+ }
+ 
+-fn rect_intersects(r1: NSRect, r2: NSRect) -> bool {
++pub(super) fn rect_intersects(r1: NSRect, r2: NSRect) -> bool {
+     r1.origin.x < r2.origin.x + r2.size.width
+         && r1.origin.x + r1.size.width > r2.origin.x
+         && r1.origin.y < r2.origin.y + r2.size.height

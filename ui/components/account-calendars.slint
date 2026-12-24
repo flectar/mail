@@ -87,7 +87,7 @@ component CalendarConnectionItem inherits Rectangle {
             ? (root.provider || root.with-mail ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
         : root.connection.error == "offline" ? @tr("Offline · retrying automatically")
         : "";
-    private property <color> state-color: root.connection.enabled && root.connection.error == "needs_reauth" ? AppTheme.destructive : root.description-color;
+    private property <color> state-color: root.connection.enabled && root.connection.error == "needs_reauth" ? AppTheme.destructive-text : root.description-color;
     // A server error has no explanation of its own; it is shown as is.
     private property <bool> diagnostic: root.state == "" && root.connection.error != "";
     // The icon column and its gap: phone rows below the name line up with it.
@@ -159,7 +159,7 @@ component CalendarConnectionItem inherits Rectangle {
                 }
                 if !root.compact && root.diagnostic : CopyableDiagnostic {
                     text: @tr("Calendar sync error: {}", root.connection.error);
-                    text-color: AppTheme.destructive;
+                    text-color: AppTheme.destructive-text;
                     font-size: TypeScale.caption;
                 }
             }
@@ -214,7 +214,7 @@ component CalendarConnectionItem inherits Rectangle {
             padding-left: root.text-inset;
             CopyableDiagnostic {
                 text: @tr("Calendar sync error: {}", root.connection.error);
-                text-color: AppTheme.destructive;
+                text-color: AppTheme.destructive-text;
                 font-size: TypeScale.caption;
             }
         }
@@ -334,7 +334,7 @@ export component AccountCalendars inherits VerticalLayout {
 
     if root.account.provider-calendar-error != "" && root.can-connect-provider : CopyableDiagnostic {
         text: @tr("Could not connect calendar: {}", root.account.provider-calendar-error);
-        text-color: AppTheme.destructive;
+        text-color: AppTheme.destructive-text;
         font-size: TypeScale.caption;
     }
 

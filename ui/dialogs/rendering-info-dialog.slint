@@ -1,8 +1,8 @@
-import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { Button } from "../components/button.slint";
+import { VerticalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { ThreeAnswers } from "../look-parts.slint";
 
 // Explains the browser fallback without hiding the privacy implications of
 // attaching real-world email HTML to a public issue.
@@ -18,10 +18,11 @@ export component RenderingInfoDialog inherits Rectangle {
     in property <color> border;
     in property <color> body-color;
     in property <color> muted-color;
-    in property <color> surface;
     in property <color> title-color;
     callback copy-source;
     callback report-issue;
+    // The answer Return presses: 0 closes, 1 copies the source and 2 reports
+    // the issue.
     private property <int> selected-action: 2;
     // Tab moved, so the chosen button shows the focus.
     private property <bool> tabbed;
@@ -66,19 +67,15 @@ export component RenderingInfoDialog inherits Rectangle {
     // Escape dismisses it, so an accidental scrim click does not lose context.
     TouchArea { enabled: root.open; }
 
-    panel := Rectangle {
+    panel := DialogSurface {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         // Wide enough for the actions, which longer translations widen.
-        width: min(max(540px, rendering-actions.preferred-width + (root.compact ? 40px : 48px)), parent.width - 32px);
+        width: min(max(540px, rendering-actions.row-width + (root.compact ? 40px : 48px)), parent.width - 32px);
         height: max(root.compact ? 368px : 312px, rendering-content.preferred-height);
-        border-radius: root.compact ? LayoutMetrics.corner-base * 1.2 : LayoutMetrics.corner-base * 1.4;
-        border-width: 1px;
-        border-color: root.border;
-        background: root.surface;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+        foot: rendering-actions.foot;
+        edge: root.border;
+        corner: LayoutMetrics.corner-base * (root.compact ? 1.2 : 1.4);
         clip: true;
 
         dialog-focus := FocusScope {
@@ -89,9 +86,7 @@ export component RenderingInfoDialog inherits Rectangle {
                 }
                 if event.text == Key.Tab {
                     root.tabbed = true;
-                    root.selected-action = event.modifiers.shift
-                        ? (root.selected-action == 0 ? 2 : root.selected-action - 1)
-                        : (root.selected-action == 2 ? 0 : root.selected-action + 1);
+                    root.selected-action = rendering-actions.after(root.selected-action, event.modifiers.shift);
                     return accept;
                 }
                 if event.text == Key.Return || event.text == Key.Space {
@@ -108,10 +103,10 @@ export component RenderingInfoDialog inherits Rectangle {
                 padding-left: root.compact ? 20px : 24px;
                 spacing: 14px;
 
-                HorizontalBox {
-                    height: 48px;
-                    spacing: 12px;
+                Rectangle {
+                    height: max(48px, heading.preferred-height);
                     Rectangle {
+                        x: 0px;
                         width: 44px;
                         height: 44px;
                         border-radius: self.height / 2;
@@ -127,13 +122,15 @@ export component RenderingInfoDialog inherits Rectangle {
                             accessible-role: none;
                         }
                     }
-                    Text {
+                    heading := FormTitle {
+                        x: 56px;
+                        width: parent.width - self.x;
+                        height: parent.height;
                         text: @tr("About email rendering");
                         color: root.title-color;
-                        font-size: TypeScale.heading-large;
-                        font-weight: 700;
+                        size: TypeScale.heading-large;
+                        wrap: word-wrap;
                         vertical-alignment: center;
-                        overflow: elide;
                     }
                 }
 
@@ -167,40 +164,22 @@ export component RenderingInfoDialog inherits Rectangle {
 
                 Rectangle { vertical-stretch: 1; }
 
-                rendering-actions := HorizontalBox {
-                    height: LayoutMetrics.medium-control-height;
-                    spacing: 8px;
-                    Button {
-                        width: max(root.compact ? 64px : 76px, self.content-width);
-                        height: LayoutMetrics.medium-control-height;
-                        text: @tr("Close");
-                        chosen: root.selected-action == 0;
-                        shows-focus: self.chosen && root.tabbed;
-                        clicked => { root.close(); }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        width: max(root.compact ? 104px : 112px, self.content-width);
-                        height: LayoutMetrics.medium-control-height;
-                        text: @tr("Copy source");
-                        chosen: root.selected-action == 1;
-                        shows-focus: self.chosen && root.tabbed;
-                        clicked => {
-                            root.selected-action = 1;
-                            root.copy-source();
-                        }
-                    }
-                    Button {
-                        width: max(root.compact ? 118px : 112px, self.content-width);
-                        height: LayoutMetrics.medium-control-height;
-                        text: @tr("Report issue");
-                        primary: true;
-                        chosen: root.selected-action == 2;
-                        shows-focus: self.chosen && root.tabbed;
-                        clicked => {
-                            root.selected-action = 2;
-                            root.report-issue();
-                        }
+                rendering-actions := ThreeAnswers {
+                    // A phone's card is too narrow for a row of them.
+                    stacked: root.compact;
+                    above: 14px;
+                    below: 20px;
+                    confirm-label: @tr("Report issue");
+                    confirm-room: 112px;
+                    other-label: @tr("Copy source");
+                    other-room: 112px;
+                    cancel-label: @tr("Close");
+                    cancel-room: 76px;
+                    chosen: root.selected-action;
+                    tabbed: root.tabbed;
+                    answered(answer) => {
+                        root.selected-action = answer;
+                        root.activate-selected();
                     }
                 }
             }

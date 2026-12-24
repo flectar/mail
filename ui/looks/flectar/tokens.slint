@@ -2,6 +2,7 @@
 // (docs/design-system.md, Looks). Controls and views read them from
 // ui/design-system.slint.
 import { Palette } from "std-widgets.slint";
+import { ThemeUtilities } from "../../theme-utilities.slint";
 
 // One geometry contract for every workspace. Feature views may choose their
 // content, but they must not invent their own rail, sidebar, toolbar, or touch
@@ -17,7 +18,9 @@ export global LayoutMetrics {
     out property <length> pane-resize-hit-width: 9px;
     out property <length> pane-resize-keyboard-step: 16px;
     out property <length> compact-navigation-height: 80px;
-    out property <length> compact-header-height: 60px;
+    // On a Mac the header is as high as the title bar in which AppKit
+    // centres the window's buttons (src/window_chrome/macos.rs).
+    out property <length> compact-header-height: Platform.os == OperatingSystemType.macos ? 52px : 60px;
     out property <length> touch-target: 44px;
     // Icon buttons are as tall as a medium control, so a toolbar's buttons
     // and fields line up (shadcn's `icon` size).
@@ -111,12 +114,16 @@ export global AppTheme {
     // Each non-default preset starts from five user-facing foundation colors.
     // The rest of the semantic tokens are derived consistently, so adding a
     // component never expands the persisted theme schema.
-    out property <color> light-primary: preset == "default" ? #0969da
+    private property <color> light-primary: preset == "default" ? #0969da
         : preset == "teal" ? #006b7a : preset == "green" ? #2f6f44
         : preset == "purple" ? #78418a : custom-light-primary;
-    out property <color> dark-primary: preset == "default" ? #0969da
+    private property <color> dark-primary: preset == "default" ? #0969da
         : preset == "teal" ? #006b7a : preset == "green" ? #2f6f44
         : preset == "purple" ? #78418a : custom-dark-primary;
+    // A link in a message on light and on dark paper, whatever the app's own
+    // theme.
+    out property <color> light-link <=> root.light-primary;
+    out property <color> dark-link: root.dark-primary.mix(white, 0.62);
     private property <color> themed-primary: dark ? dark-primary : light-primary;
     private property <color> themed-page-bg: preset == "teal" ? (dark ? #0b1519 : #edf5f7)
         : preset == "green" ? (dark ? #101711 : #f1f5ef)
@@ -175,11 +182,22 @@ export global AppTheme {
     out property <color> accent: preset == "default" ? (dark ? #5ca3ff : #0969da) : themed-accent;
     out property <color> accent-hover: preset == "default" ? (dark ? #74b1ff : #1675df) : themed-accent.mix(white, 0.88);
     out property <color> accent-pressed: preset == "default" ? (dark ? #428de8 : #0757b5) : themed-accent.mix(black, 0.84);
+    // Words in the accent, such as a link. A look whose accent is another
+    // shade for text than for a fill says so here.
+    out property <color> accent-text <=> root.accent;
+    // What stands on a fill of the accent, such as the chosen day's number.
+    out property <color> on-accent: ThemeUtilities.contrasting-foreground(root.accent);
+    // Under text that is selected in a field, and that text.
+    out property <color> text-selection <=> root.accent;
+    out property <color> on-text-selection: white;
+    // The same in the message being written.
+    out property <color> editor-selection: root.accent.with-alpha(0.55);
     out property <color> accent-soft: preset == "default" ? (dark ? #26364a : #dcecff)
         : themed-accent.mix(themed-surface, dark ? 0.20 : 0.14);
     out property <color> accent-pale: preset == "default" ? (dark ? #1c2a3a : #edf6ff)
         : themed-accent.mix(themed-surface, dark ? 0.11 : 0.07);
     out property <color> selected-row: root.fill-pressed;
+    out property <color> selected-file <=> root.accent-soft;
     out property <color> avatar-bg: root.fill-pressed;
     out property <color> avatar-selected-bg: preset == "default" ? (dark ? #354860 : #d5e8ff)
         : themed-accent.mix(themed-surface, dark ? 0.28 : 0.18);
@@ -242,6 +260,8 @@ export global AppTheme {
     out property <color> destructive-text: dark ? #f87171 : root.destructive;
     out property <color> destructive-hover: #c8443d;
     out property <color> destructive-pressed: #922d28;
+    // A dialog's card.
+    out property <color> dialog-bg <=> root.surface;
     // Dims the window behind a modal dialog, alike in both themes. Every
     // dialog's own scrim and the window backdrop share it, so they meet
     // without a seam.
@@ -288,6 +308,9 @@ export global SidebarMetrics {
     // A look whose panel has a head over the sidebar says how tall the head
     // is: the sidebar starts under it.
     out property <length> head-room: 0px;
+    // A workspace paints its own ground under its sidebar. A look whose
+    // sidebar shows what is behind the workspaces has that ground clear.
+    out property <bool> see-through: false;
     out property <length> search-height: LayoutMetrics.small-control-height;
     // Where a row's icon starts, and its label after the icon.
     out property <length> icon-left: 22px;
@@ -298,11 +321,14 @@ export global SidebarMetrics {
     out property <int> label-weight: 500;
     // The chosen row's label is semibold.
     out property <int> selected-label-weight: 600;
+    // The chosen row's mark, where it has one, goes with the row.
+    out property <bool> mark-slides: false;
     // Icons are filled drawings in their own colors, unless the sidebar icons
     // setting makes them one color.
     out property <bool> plain-icons: false;
-    // A sidebar's icons aren't all in the accent.
-    out property <bool> icons-in-accent: false;
+    // A sidebar's icons aren't all in one tint.
+    out property <bool> icons-tinted: false;
+    out property <color> icon-tint: transparent;
     // A folder's chevron stands before its icon. A look that puts it at the
     // row's end keeps `chevron-room` for it there.
     out property <bool> chevron-at-end: false;
@@ -351,11 +377,12 @@ export global RailMetrics {
     // The destinations are icons, and the strip draws a destination's name
     // beside it as its help.
     out property <bool> names-shown: false;
-    // A destination's help starts this far below the top of its row.
-    out property <length> tooltip-offset: 10px;
     // The bar at the bottom of a phone runs across the window, and a view's
     // list and its floating button end above it.
     out property <bool> compact-bar-floats: false;
+    // How far that bar stands into the system's own at the end of the screen.
+    // Only its ground goes on under this one's.
+    out property <length> compact-bar-sinks: 0px;
     // The destinations stand in the rail, a column beside every workspace.
     // A look that shows them in a place of its own in a pointer layout
     // (switcher.slint) draws them there; the rail and its column are gone
@@ -384,11 +411,15 @@ export global TabStripMetrics {
     out property <length> label-x: 34px;
     out property <length> label-end: 34px;
     out property <bool> centered: false;
-    // Every label has one weight.
+    // Every label has one weight. The active tab's could be semibold.
+    out property <int> label-weight: 500;
     out property <bool> bold-active-label: false;
+    // The active tab's label and icon.
+    out property <color> title-ink <=> AppTheme.title;
     // The close button shows on the active tab and under the pointer, 8 px
     // from the tab's end.
     out property <bool> close-always-shown: false;
+    out property <bool> close-on-active: true;
     out property <bool> close-at-start: false;
     out property <length> close-inset: 8px;
     out property <length> close-width: 20px;
@@ -400,6 +431,10 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 32px;
     out property <length> new-tab-corner-inset: 2px;
     out property <length> new-tab-gap: 0px;
+    // The tabs start after the profile switcher. A look whose sidebar reaches
+    // the window's top has them start beside it, and says where it ends.
+    out property <bool> beside-sidebar: false;
+    out property <length> sidebar-end: 0px;
     // The profile switcher before the tabs is a dense row's control.
     out property <length> profile-height: LayoutMetrics.small-control-height;
     // The strip is a darker shade of the sidebar's tint.
@@ -461,10 +496,15 @@ export global MailListMetrics {
     out property <bool> round-chips: false;
     // A row's star on a starred message has the starred mailbox's color.
     out property <bool> accent-star: false;
+    // Whether a contact's or a file's row stays filled where its list has the
+    // window to itself, as on a phone, once one comes back from what it opened.
+    // A message's never does.
+    out property <bool> opened-row-stays: true;
     // The chosen row stands on a fill of its own, under the row's colors. A
     // look that fills it with the accent gives what stands on it these
     // inks: its text and marks, the quieter of them, and a chip's fill.
     out property <bool> accent-selection: false;
+    out property <color> selected-fill <=> AppTheme.accent;
     out property <color> selected-ink: #ffffff;
     out property <color> selected-soft-ink: #ffffffcc;
     out property <color> selected-chip-fill: #ffffff38;
@@ -539,17 +579,28 @@ export global ReaderMetrics {
     // The toolbar's star on a starred message has the starred mailbox's
     // color.
     out property <bool> accent-star: false;
-    // The line under the toolbar.
-    out property <length> toolbar-line-width: 1px;
-    // The toolbar's buttons stand 6 px apart in every layout. A look that
-    // draws a pointer layout's groups of buttons as shapes says how far
-    // apart the buttons stand there, for the room the shapes take.
-    out property <bool> spaced-toolbar: false;
-    out property <length> toolbar-spacing: 6px;
     // The reader's canvas is the raised surface, which frames a message's
     // card. A look that frames the card with its edge alone stands it,
     // and the toolbar over it, on the list's surface.
     out property <bool> plain-canvas: false;
+}
+
+// The toolbar over a pane: the reader's, the calendar's, and those over the
+// lists of Mail, Contacts and Files.
+export global ToolbarMetrics {
+    // The line under it.
+    out property <length> line-width: 1px;
+    // The buttons stand 6 px apart in every layout. A look that draws the
+    // groups a pointer layout's buttons stand in as shapes says so, and how
+    // far apart the buttons are there and how far a shape reaches past its
+    // buttons.
+    out property <bool> capsules: false;
+    out property <length> spacing: 6px;
+    out property <length> reach: 0px;
+    // A list's search field is as tall as a control.
+    out property <length> search-height: LayoutMetrics.medium-control-height;
+    // What names the place under it.
+    out property <color> title-ink <=> AppTheme.title;
 }
 
 // Settings: its headings, its cards and their rows
@@ -594,6 +645,135 @@ export global SettingsMetrics {
     out property <bool> sidebar-on-page: false;
 }
 
+// The help of a control, its name in a small box
+// (ui/components/tooltip-bubble.slint). `TooltipFace` draws the box.
+export global TooltipMetrics {
+    // The pointer or the keyboard focus rests on a control this long before its
+    // help shows, and for `next-wait` where other help shows or went less than
+    // `next-within` ago.
+    out property <duration> wait: 0ms;
+    out property <duration> next-wait: 0ms;
+    out property <duration> next-within: 0ms;
+    // The help stands `gap` from its control, or `pointer-gap` from where the
+    // pointer is as it shows, in the middle over that or starting there.
+    out property <bool> at-pointer: false;
+    out property <bool> starts-at-pointer: false;
+    out property <length> gap: 2px;
+    out property <length> pointer-gap: 0px;
+    // It is above rather than below, and on the other side where there is no
+    // room for it.
+    out property <bool> above: false;
+    out property <bool> finds-room: false;
+}
+
+// A menu, as shadcn's DropdownMenu has it (ui/components/popup-menu.slint).
+// `MenuRowFace` draws a row's fill and the line between two groups.
+export global MenuMetrics {
+    // The room beside the rows, and above the first and under the last.
+    out property <length> side: 4px;
+    out property <length> ends: 4px;
+    // A row in a pointer layout and on a phone, and the room it keeps above and
+    // under itself.
+    out property <length> row-height: LayoutMetrics.small-control-height;
+    out property <length> compact-row-height: LayoutMetrics.touch-target;
+    out property <length> row-margin: 0px;
+    // Where a row's title starts: alone, after a check, an icon or a dot, and
+    // after a check and one of those. And where the two of them start, and how
+    // large they are.
+    out property <length> title-x: 8px;
+    out property <length> title-x-marked: 32px;
+    out property <length> title-x-twice-marked: 56px;
+    out property <length> mark-x: 8px;
+    out property <length> second-mark-x: 32px;
+    out property <length> mark-size: 16px;
+    // A title stands after a mark only where its own entry has one, or where
+    // the menu says so.
+    out property <bool> titles-line-up: false;
+    // What ends a row, such as its key, stands this far from the row's end and
+    // at least `gap` after the title.
+    out property <length> end-inset: 16px;
+    out property <length> gap: 24px;
+    // Two groups are `line-room` apart, with the line `line-y` below the first
+    // one. It starts at the menu's edge or where the titles do, and ends
+    // `line-end` before the rows do.
+    out property <length> line-room: 9px;
+    out property <length> line-y: 4px;
+    out property <bool> line-from-title: false;
+    out property <length> line-end: -4px;
+    // Entries show their icons in a pointer layout too.
+    out property <bool> icons: true;
+    // The row a menu points at stands on the popover's hover fill, under its
+    // own colors. A look that fills it with the accent gives the ink of what
+    // stands on it.
+    out property <bool> accent-highlight: false;
+    out property <color> highlight-ink: #ffffff;
+    // A title's weight, and the size and color of the key at a row's end and of
+    // the arrow of an entry that opens a page.
+    out property <int> title-weight: 400;
+    out property <relative-font-size> key-size: TypeScale.caption;
+    out property <length> key-tracking: 1px;
+    out property <color> key-ink: AppTheme.secondary;
+    out property <color> chevron-ink: AppTheme.secondary;
+    // A right click's menu shows the keys too.
+    out property <bool> context-keys: true;
+    // It also shows what can't be chosen now. A look can leave that out, but
+    // for the commands of text, and in some looks Rename and Delete.
+    out property <bool> context-leaves-out: false;
+    out property <bool> context-keeps-rename: false;
+    // A checked entry has its check alone.
+    out property <bool> fills-checked: false;
+    out property <color> checked-ink: AppTheme.title;
+    // How strong an entry is that can't be chosen now.
+    out property <float> off-strength: 0.5;
+    // Its icon and its key have their own ink at that strength too.
+    out property <bool> off-in-one-ink: false;
+    // An entry that destroys something is red, in a pointer layout and on a
+    // phone.
+    out property <bool> red: true;
+    out property <bool> compact-red: true;
+    // An entry's own menu takes this one's place, with a row that leads back.
+    out property <bool> second-beside: false;
+    out property <duration> second-after: 0ms;
+    // The least room the contents of a floating card keep to its edges, where they
+    // aren't rows of their own.
+    out property <length> card-inset: 8px;
+    // The room a menu keeps to the window's sides, and to its top and bottom.
+    out property <length> edge-room-x: 0px;
+    out property <length> edge-room-y: 0px;
+    // A select's list and a time field's: the room beside the values, and above
+    // the first and under the last, a value's height in a pointer layout and the
+    // most the list takes of the window. A look can open a select's list over
+    // its field, with the chosen value right on it.
+    out property <length> list-side: 4px;
+    out property <length> list-ends: 4px;
+    out property <length> list-row-height: LayoutMetrics.medium-control-height;
+    out property <length> list-max-height: 320px;
+    out property <bool> list-over: false;
+}
+
+// A question in the middle of a dimmed window
+// (ui/components/confirmation-dialog.slint). Its card is the look's
+// DialogSurface, its words are QuestionWords and its answers QuestionAnswers.
+export global DialogMetrics {
+    // The room around its words and its answers, and what is between two parts.
+    // Over twice that, the answers keep `answers-gap` from the words.
+    out property <length> top: 22px;
+    out property <length> side: 22px;
+    out property <length> bottom: 20px;
+    out property <length> spacing: 12px;
+    out property <length> answers-gap: 0px;
+    out property <length> min-height: 244px;
+    // The button for a step before the answers is as wide as the words.
+    out property <bool> action-fills: true;
+    // How tall that button is, and a form's own, in a row and in a stack.
+    out property <length> button-height: LayoutMetrics.medium-control-height;
+    out property <length> stacked-button-height: LayoutMetrics.touch-target;
+    // A form's buttons stand on the same ground as the form.
+    out property <length> form-foot: 0px;
+    // What a form stands on that fills a phone's page.
+    out property <color> page-ground <=> AppTheme.dialog-bg;
+}
+
 // What a control is in every view, where its face alone can't say it
 // (ui/components/controls.slint).
 export global ControlMetrics {
@@ -604,9 +784,35 @@ export global ControlMetrics {
     // A button, an icon button and a select show keyboard focus with the
     // look's ring around them, which the control places.
     out property <bool> faces-draw-focus: false;
-    // The row a menu points at stands on the popover's hover fill, under its
-    // own colors. A look that fills it with the accent gives the ink of what
-    // stands on it.
-    out property <bool> accent-menu-highlight: false;
-    out property <color> menu-highlight-ink: #ffffff;
+    // In a contrast theme what is chosen or lit stands on one color of the
+    // theme's, with what is on it in another, and what is off is in a third.
+    // Only Windows has these.
+    out property <bool> contrast: false;
+    out property <color> contrast-fill: transparent;
+    out property <color> contrast-ink: transparent;
+    out property <color> contrast-disabled: transparent;
+    // The text of a field that can't be used and its hint, in a look that keeps
+    // the field around them as it is. The others fade the whole field.
+    out property <bool> inks-disabled: false;
+    out property <color> disabled-ink: transparent;
+    out property <color> disabled-hint: transparent;
+    // The outline of a dialog.
+    out property <length> dialog-line-width: 1px;
+    // What can be pressed has the hand for a pointer. A link has it in every
+    // look.
+    out property <MouseCursor> press-cursor: MouseCursor.pointer;
+    // A button opens its menu with a click. Where the system shows the menus, a
+    // look may open it as the button goes down.
+    out property <bool> menus-on-press: false;
+    // A list fades to its pane's color where it goes on past an edge.
+    out property <bool> list-fades: true;
+    // A line parts a list from the head with its title once rows are under it.
+    out property <bool> list-head-line: false;
+    // A phone's page has a line under its title.
+    out property <bool> header-line: true;
+    // The button a page's form ends with fills the form's width, and so do the
+    // ones that add a field to it. Otherwise each is as wide as its label.
+    out property <LayoutAlignment> form-answer: LayoutAlignment.stretch;
+    // How much room a scroll view's bar takes across.
+    out property <length> scroll-bar-size: 14px;
 }

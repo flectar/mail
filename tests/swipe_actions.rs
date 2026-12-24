@@ -5,7 +5,7 @@ use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
-    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType, SoftwareRenderer},
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
@@ -21,6 +21,7 @@ slint::slint! {
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
     import { SwipeRow } from "../ui/components/swipe-row.slint";
+    export { AppIcon } from "../ui/app-icon.slint";
     export { LocalMailUi } from "../ui/local-mail.slint";
     export { MailLimits } from "../ui/mail-limits.slint";
     export { MovePickerUi } from "../ui/dialogs/move-dialog.slint";
@@ -125,6 +126,7 @@ slint::slint! {
                 y: 350px;
                 width: 50px;
                 height: 50px;
+                clicked => { root.pressed("click"); }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down { root.pressed("button"); }
                 }
@@ -169,11 +171,27 @@ impl Screen {
     fn advance(&self, ms: u64) {
         self.clock.set(self.clock.get() + Duration::from_millis(ms));
         slint::platform::update_timers_and_animations();
+        self.window.draw_if_needed(|renderer| {
+            self.draw(renderer);
+        });
+    }
+
+    fn draw(&self, renderer: &SoftwareRenderer) -> Vec<slint::Rgb8Pixel> {
         let size = self.window.size();
         let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+        renderer.render(&mut pixels, size.width as usize);
+        pixels
+    }
+
+    /// The colors across the screen at `y`.
+    fn across(&self, y: usize) -> Vec<slint::Rgb8Pixel> {
+        let width = self.window.size().width as usize;
+        let mut line = Vec::new();
+        self.window.request_redraw();
         self.window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, size.width as usize);
+            line = self.draw(renderer)[y * width..][..width].to_vec();
         });
+        line
     }
 
     fn touch(&self, position: (f32, f32), phase: TouchPhase) {
@@ -312,6 +330,27 @@ fn a_row_moved_back_or_taken_by_the_system_does_nothing() {
     screen.touch((300.0, 40.0), TouchPhase::Cancelled);
     screen.advance(200);
     assert_eq!(log.take(), [""; 0], "nor is it a tap");
+}
+
+/// Android's own Back starts at the window's sides, and can take the finger
+/// too late for a quick swipe.
+#[test]
+fn a_swipe_that_is_the_systems_own_does_nothing() {
+    let (screen, ui, log) = row();
+    ui.global::<SwipeSettings>()
+        .on_starts_system_gesture(|x| !(30.0..360.0).contains(&x));
+    screen.finger(&[(300.0, 40.0), (200.0, 40.0)]);
+    assert_eq!(log.take(), ["archive"], "one that starts further in acts");
+
+    screen.touch((1.0, 40.0), TouchPhase::Started);
+    screen.touch((200.0, 40.0), TouchPhase::Moved);
+    assert_eq!(ui.get_offset(), 0.0, "the row stays where it is");
+    screen.touch((200.0, 40.0), TouchPhase::Ended);
+    assert_eq!(log.take(), [""; 0]);
+    screen.finger(&[(389.0, 40.0), (200.0, 40.0)]);
+    assert_eq!(log.take(), [""; 0], "from the right side neither");
+    screen.finger(&[(1.0, 40.0), (3.0, 40.0)]);
+    assert_eq!(log.take(), ["tap"], "a tap there is still the app's");
 }
 
 /// Only the finger that moves the row can let it go.
@@ -579,6 +618,68 @@ fn swipes_act_on_the_message_they_cross() {
         screen.drag((80.0, y), (120.0, 0.0), 80);
         assert_eq!(log.take(), [format!("mark_unread {id}")]);
     }
+}
+
+/// The rows stand in from the screen's sides, 12px at its start and 24px at
+/// its end, where the list's scroll bar is. It takes a mouse, not a finger.
+#[test]
+fn a_finger_beside_a_row_swipes_it_or_scrolls_the_list() {
+    const BAR: f32 = 371.0;
+    const SIDES: [f32; 3] = [2.0, BAR, 388.0];
+    let (screen, ui, log) = list(|_| {});
+    // Its whole width pulls down there.
+    ui.global::<AppIcon>().set_platform("android".into());
+    let y = 400.0;
+    screen.finger(&[(200.0, y), (200.0, y)]);
+    let opened = log.take().pop().unwrap();
+    let id = opened.strip_prefix("open ").unwrap();
+    for x in SIDES {
+        screen.finger(&[(x, y), (x, y)]);
+        assert_eq!(log.take(), [""; 0], "a tap at {x} is on no message");
+    }
+
+    // The row goes along with the finger, and what it uncovers starts where
+    // the row does.
+    let at_rest = screen.across(400);
+    screen.touch((388.0, y), TouchPhase::Started);
+    screen.touch((370.0, y), TouchPhase::Moved);
+    screen.touch((280.0, y), TouchPhase::Moved);
+    let aside = screen.across(400);
+    assert_eq!(aside[369..], at_rest[369..], "beside the row");
+    assert_ne!(aside[362], at_rest[362], "where the row was");
+    screen.touch((280.0, y), TouchPhase::Ended);
+    assert_eq!(log.take(), [format!("archive {id}")]);
+    screen.advance(1000);
+    screen.advance(16);
+    assert_eq!(screen.across(400), at_rest, "the row is back");
+
+    screen.drag((BAR, y), (-120.0, 0.0), 6);
+    assert_eq!(log.take(), [format!("archive {id}")], "from the scroll bar");
+    screen.advance(1000);
+    screen.advance(16);
+    screen.drag((2.0, y), (120.0, 0.0), 6);
+    assert_eq!(log.take(), [format!("mark_unread {id}")]);
+
+    for x in SIDES {
+        let before = ui.get_scroll();
+        screen.drag((x, 500.0), (0.0, -200.0), 8);
+        screen.advance(3000);
+        assert!(
+            ui.get_scroll() < before - 100.0,
+            "at {x} the list went from {before} to {}",
+            ui.get_scroll()
+        );
+        assert_eq!(log.take(), [""; 0]);
+    }
+    let before = ui.get_scroll();
+    screen.pointer(press(0, (BAR, 200.0)));
+    screen.pointer(moved(0, (BAR, 300.0)));
+    screen.pointer(release(0, (BAR, 300.0)));
+    assert!(
+        ui.get_scroll() < before - 100.0,
+        "a mouse took the list from {before} to {}",
+        ui.get_scroll()
+    );
 }
 
 /// As above, where the list holds presses back, or what pulls it down does.
@@ -966,4 +1067,27 @@ fn a_swipe_that_drifts_down_from_the_top_is_no_pull() {
     assert_eq!(ui.get_scroll(), 0.0);
     screen.drag((200.0, 300.0), (0.0, 200.0), 8);
     assert_eq!(log.take(), ["check -1"], "straight down still checks");
+}
+
+/// On a computer a narrow window's list can be pulled down as well.
+#[test]
+fn a_mouse_drags_the_scroll_bar_down_from_the_top() {
+    let (screen, ui, log) = list(|_| {});
+    let drag = |x: f32, down: &[f32]| {
+        screen.pointer(press(0, (x, 150.0)));
+        for y in down {
+            screen.pointer(moved(0, (x, 150.0 + y)));
+        }
+    };
+    drag(200.0, &[20.0, 100.0, 200.0]);
+    screen.pointer(release(0, (200.0, 350.0)));
+    assert_eq!(log.take(), ["check -1"]);
+    assert_eq!(ui.get_scroll(), 0.0);
+
+    drag(371.0, &[20.0, 150.0]);
+    assert!(ui.get_scroll() < -100.0, "{}", ui.get_scroll());
+    screen.pointer(moved(0, (371.0, 150.0)));
+    assert_eq!(ui.get_scroll(), 0.0, "the thumb stays under the mouse");
+    screen.pointer(release(0, (371.0, 150.0)));
+    assert_eq!(log.take(), [""; 0]);
 }

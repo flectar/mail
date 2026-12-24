@@ -12,6 +12,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 #[path = "../src/recipient_chips.rs"]
 #[allow(dead_code)]
 mod recipient_chips;
@@ -26,6 +28,7 @@ slint::slint! {
     import { ComposeContact, EmailTemplateRow, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     import { InstalledFonts } from "../ui/components/font-picker.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
 
@@ -43,8 +46,10 @@ slint::slint! {
         out property <string> send-check-answer;
         in-out property <bool> translate-open;
         out property <int> closings;
+        in property <int> openings;
 
         composer := EmailComposer {
+            openings: root.openings;
             width: parent.width;
             height: parent.height;
             open: true;
@@ -84,6 +89,7 @@ fn composer() -> (BackComposer, impl Fn()) {
     let ui = BackComposer::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(400, 760));
     ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     // The chips' Rust side is the app's own, so To splits as sending does.
     recipient_chips::install(&ui.global::<RecipientChips>());
     ui.show().unwrap();
@@ -301,6 +307,23 @@ fn back_on_the_question_keeps_the_message() {
     assert!(shown(&ui, ASKED).is_none(), "Back closes the question");
     assert_eq!(ui.get_closings(), 0, "and keeps the message");
     assert_eq!(ui.get_to(), "ann@example.com");
+}
+
+/// An email link saves the message that is open and puts another one in its
+/// place, with `open` true all along.
+#[test]
+fn a_question_goes_with_the_message_it_is_about() {
+    let (ui, draw) = composer();
+    ui.set_to("ann@example.com".into());
+    draw();
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_some());
+
+    ui.set_openings(1);
+    draw();
+    assert!(shown(&ui, ASKED).is_none());
+    assert_eq!(ui.get_closings(), 0, "the new message stays");
 }
 
 /// Back closes the link editor and leaves the message as it was.

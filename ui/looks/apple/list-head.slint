@@ -1,7 +1,8 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, ToolbarMetrics } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { SlotToolbarButton } from "../../components/controls.slint";
 import { WindowControlsClearance } from "../../window-chrome.slint";
+import { Apple } from "apple.slint";
 
 // The slot around a list's toolbar in the Apple-style look
 // (docs/design-system.md, Looks): a pointer layout's list has a head over its
@@ -30,8 +31,8 @@ export component ListHeadSlot inherits Rectangle {
     private property <length> head-row: LayoutMetrics.desktop-mail-toolbar-height;
     private property <length> button: LayoutMetrics.desktop-icon-button-size;
     // A button's glass reaches this far past the button.
-    private property <length> grow: 2px;
-    private property <length> gap: 10px;
+    private property <length> grow: ToolbarMetrics.reach;
+    private property <length> gap: 8px;
 
     if root.titled : Rectangle {
         y: 0px;
@@ -75,7 +76,7 @@ export component ListHeadSlot inherits Rectangle {
 
             Text {
                 text: root.title;
-                color: AppTheme.title;
+                color: Apple.place;
                 font-size: TypeScale.heading-small;
                 font-weight: 700;
                 overflow: elide;
@@ -106,7 +107,7 @@ export component ListHeadSlot inherits Rectangle {
     // that is the centre of the room under the row; the search field stands
     // at the top of that room, since the row's buttons leave the space over it.
     Rectangle {
-        y: root.titled ? root.head-row / 2 - (root.height - root.head-row - LayoutMetrics.medium-control-height) / 2 : 0px;
+        y: root.titled ? root.head-row / 2 - (root.height - root.head-row - ToolbarMetrics.search-height) / 2 : 0px;
         height: root.height - self.y;
         @children
     }

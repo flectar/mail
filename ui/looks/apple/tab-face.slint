@@ -1,11 +1,15 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, ToolbarMetrics } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple } from "apple.slint";
+import { Glass } from "glass.slint";
 
 // What one tab of a Tabs looks like in the Apple-style look
-// (docs/design-system.md, Looks): a segment of AppKit's segmented control.
-// The chosen one is a capsule in the accent with its label in white and
-// semibold. Stacked tabs are rows, the chosen one in the accent.
+// (docs/design-system.md, Looks): a segment of AppKit's segmented control, as
+// macOS 27 draws one that switches between tabs. The chosen one is raised out
+// of the track, a piece of glass. A toolbar's switch between views is a
+// capsule of the toolbar's glass, and its chosen segment a gray one. A
+// phone's control is UIKit's, a gray capsule with the chosen segment as a
+// white one. Stacked tabs are rows of either kind.
 export component TabFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -14,10 +18,15 @@ export component TabFace inherits Rectangle {
     // The state.
     in property <bool> current;
     in property <bool> stacked;
-    // The row switches a view. This look draws such a row as any other.
+    // The row switches a view.
     in property <bool> view-switch;
+    // The row is as tall as a finger needs, a phone's.
+    in property <bool> touch;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
 
     // The size of the whole label. Its width is the one it has in semibold,
@@ -25,10 +34,15 @@ export component TabFace inherits Rectangle {
     out property <length> content-width: measure.preferred-width;
     out property <length> content-height: label.preferred-height;
 
-    border-radius: root.stacked ? LayoutMetrics.corner-radius : min(self.width, self.height) / 2;
-    background: root.current ? (root.pressed ? AppTheme.accent-pressed : AppTheme.accent)
-        : root.pressed ? Apple.tertiary-fill : transparent;
-    animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    private property <bool> in-toolbar: root.view-switch && !root.touch;
+    // The chosen segment stands this far inside the track.
+    private property <length> inset: root.touch ? 2px : root.in-toolbar ? 0px : 1px;
+    // A stacked row nests in the corners of its box.
+    private property <length> corner: root.stacked ? LayoutMetrics.container-radius - root.inset
+        : root.in-toolbar ? root.height / 2
+        : Apple.grown(LayoutMetrics.corner-radius, root.height) - root.inset;
+
+    border-radius: root.corner + root.inset;
 
     measure := Text {
         visible: false;
@@ -38,13 +52,39 @@ export component TabFace inherits Rectangle {
         accessible-role: none;
     }
 
+    // The gray segment of a toolbar, the white one of a phone, and what
+    // answers a press on another.
+    Rectangle {
+        x: root.inset;
+        y: root.inset;
+        width: parent.width - 2 * root.inset;
+        height: parent.height - 2 * root.inset;
+        border-radius: root.corner;
+        background: root.pressed ? Apple.fill
+            : !root.current ? transparent
+            : root.touch ? Apple.raised-segment
+            : root.in-toolbar ? Apple.secondary-fill : transparent;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+
+    if root.current && !root.touch && !root.in-toolbar : Glass {
+        x: root.inset;
+        y: root.inset;
+        width: parent.width - 2 * root.inset;
+        height: parent.height - 2 * root.inset;
+        radius: root.corner;
+        material: Apple.segment;
+        shadow-blur: 3px;
+        shadow-y: 1px;
+    }
+
     label := Text {
         x: root.padding-x;
         width: parent.width - 2 * root.padding-x;
         text: root.text;
-        color: root.current ? Apple.on-accent : AppTheme.heading;
+        color: root.in-toolbar ? Apple.on-glass : AppTheme.heading;
         font-size: TypeScale.body;
-        font-weight: root.current ? 600 : 400;
+        font-weight: root.touch ? (root.current ? 600 : 500) : root.in-toolbar ? 500 : 400;
         horizontal-alignment: root.stacked ? left : center;
         vertical-alignment: center;
         wrap: root.stacked ? word-wrap : no-wrap;
@@ -52,14 +92,16 @@ export component TabFace inherits Rectangle {
     }
 }
 
-// What the track of a Tabs looks like in the Apple-style look: the gray
-// capsule of a segmented control, which its segments fill from edge to edge.
-// A track of stacked tabs is taller than any row of them, and has a
-// control's corners, as its rows do. Tabs is this track with its tabs put
-// in.
+// What the track of a Tabs looks like in the Apple-style look: the gray box
+// of a segmented control, with a control's corners, and a capsule where the
+// control is large. Its segments fill it from edge to edge. A toolbar's
+// switch has the toolbar's glass in its place, which reaches around it as it
+// does around the buttons. Tabs is this track with its tabs put in.
 export component TabTrackFace inherits Rectangle {
-    // The row switches a view. This look draws such a row as any other.
+    // The row switches a view.
     in property <bool> view-switch;
+    // The row is as tall as a finger needs, a phone's.
+    in property <bool> touch;
     // The room the track leaves around its tabs, the room each tab leaves
     // each side of its label, and the weight of the labels, for whoever
     // measures them.
@@ -67,8 +109,20 @@ export component TabTrackFace inherits Rectangle {
     out property <length> padding-x: 12px;
     out property <int> label-weight: 600;
 
-    border-radius: self.height > 48px ? LayoutMetrics.corner-radius : self.height / 2;
-    background: Apple.secondary-fill;
+    private property <bool> in-toolbar: root.view-switch && !root.touch;
+
+    // A track of stacked tabs is taller than any row of them.
+    border-radius: self.height > 48px ? LayoutMetrics.container-radius : Apple.grown(LayoutMetrics.corner-radius, self.height);
+    background: root.in-toolbar ? transparent : Apple.secondary-fill;
+
+    if root.in-toolbar : Glass {
+        x: -ToolbarMetrics.reach;
+        y: -ToolbarMetrics.reach;
+        width: parent.width + 2 * ToolbarMetrics.reach;
+        height: parent.height + 2 * ToolbarMetrics.reach;
+        shadow-blur: 12px;
+        shadow-y: 2px;
+    }
 
     @children
 }

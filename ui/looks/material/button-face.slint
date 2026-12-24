@@ -3,12 +3,16 @@ import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a Button looks like in the Material look (docs/design-system.md,
 // Looks): Material 3's button, a pill 40 px tall (ButtonSmallTokens). The main
 // action is the filled button, a destructive one the filled button in the
 // error colors, a toggle that's on the tonal button, and every other the
-// outlined button.
+// outlined button. A question's answers are text buttons (TextButtonTokens),
+// and one that destroys something has its label in the error color. They take
+// a finger 4 px above and below what is drawn
+// (minimumInteractiveComponentSize in Compose).
 export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -22,30 +26,40 @@ export component ButtonFace inherits Rectangle {
     // The variant.
     in property <bool> primary;
     in property <bool> destructive;
+    // It stands in a toolbar. This look draws it as any other.
+    in property <bool> toolbar;
+    // It answers a question, as a text button.
+    in property <bool> dialog-answer;
     // The state.
     in property <bool> selected;
     in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // The width that shows the whole label, and the height the label needs at
     // the face's width.
     public pure function content-width() -> length { label-row.preferred-width }
     public pure function label-height() -> length { label-row.preferred-height }
 
-    private property <bool> filled: root.primary || root.destructive;
-    private property <bool> tonal: root.selected || root.chosen;
+    private property <bool> filled: !root.dialog-answer && (root.primary || root.destructive);
+    private property <bool> tonal: !root.dialog-answer && (root.selected || root.chosen);
     private property <bool> contained: root.filled || root.tonal;
     // FilledButtonTokens, FilledTonalButtonTokens and OutlinedButtonTokens:
     // the container, and the label and icon on it.
-    private property <color> container: root.destructive ? M3.error
+    private property <color> container: root.dialog-answer ? transparent
+        : root.destructive ? M3.error
         : root.primary ? M3.primary
         : root.tonal ? M3.secondary-container : transparent;
-    private property <color> content: root.destructive ? M3.on-error
+    private property <color> content: root.dialog-answer ? (root.destructive ? M3.error : M3.primary)
+        : root.destructive ? M3.on-error
         : root.primary ? M3.on-primary
         : root.tonal ? M3.on-secondary-container : M3.on-surface-variant;
-    private property <bool> held: root.pressed || root.focus-visible;
+
+    private property <length> reach: root.dialog-answer && root.height >= LayoutMetrics.touch-target ? 4px : 0px;
 
     // The button hands its own corners to this box, which draws nothing: a
     // Material button's shape is the pill in it. Filling the control by
@@ -54,13 +68,15 @@ export component ButtonFace inherits Rectangle {
     height: 100%;
 
     Rectangle {
+        y: root.reach;
+        height: parent.height - 2 * root.reach;
         // ContainerShapeRound: CornerFull.
         border-radius: min(self.height, LayoutMetrics.touch-target) / 2;
         background: !root.enabled ? (root.contained ? M3.disabled-container : transparent)
-            : root.contained ? M3.with-layer(root.container, root.content, root.hovered, root.held)
-            : M3.layer(root.content, root.hovered, root.held);
+            : root.contained ? M3.with-layer(root.container, root.content, root.hovered, root.focus-visible)
+            : M3.layer(root.content, root.hovered, root.focus-visible);
         // OutlinedOutlineWidth and OutlineColor.
-        border-width: root.contained ? 0px : 1px;
+        border-width: root.contained || root.dialog-answer ? 0px : 1px;
         border-color: M3.outline-variant;
         // HoveredContainerElevation: a filled button lifts to level 1 under
         // the pointer.
@@ -68,6 +84,14 @@ export component ButtonFace inherits Rectangle {
         drop-shadow-offset-y: 1px;
         drop-shadow-color: root.filled && root.enabled && root.hovered && !root.pressed ? M3.shadow-1 : transparent;
         animate background, drop-shadow-color { duration: 100ms; enabled: MotionSettings.enabled; }
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.content;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y - root.reach;
+        }
 
         // The focus indicator follows the pill.
         if root.focus-visible : FocusRing {
@@ -78,9 +102,10 @@ export component ButtonFace inherits Rectangle {
     }
 
     label-row := HorizontalBox {
-        // LeadingSpace, TrailingSpace and IconLabelSpace.
-        padding-left: LayoutMetrics.button-padding;
-        padding-right: LayoutMetrics.button-padding + root.trailing-space;
+        // LeadingSpace, TrailingSpace and IconLabelSpace. A text button's
+        // sides are narrower (TextButtonContentPadding).
+        padding-left: root.dialog-answer ? 12px : LayoutMetrics.button-padding;
+        padding-right: root.dialog-answer ? 12px : LayoutMetrics.button-padding + root.trailing-space;
         spacing: 8px;
         alignment: root.trailing-space > 0px ? start : center;
         cross-axis-alignment: center;

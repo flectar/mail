@@ -902,6 +902,10 @@ public class SlintAndroidJavaHelper {
         });
     }
 
+    public void hide_cursor_handles() {
+        mActivity.runOnUiThread(() -> mInputView.hideCursor());
+    }
+
     // Called from Rust when an OnBackInvokedCallback fires and Slint's key
     // dispatch reports the Back key as unhandled — preserves the legacy
     // Back-closes-the-activity default.

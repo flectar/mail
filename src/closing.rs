@@ -29,14 +29,54 @@ pub(crate) fn finish() {
 
 #[cfg(all(look_library, target_os = "macos"))]
 pub(crate) use macos::as_appkit_ends_the_app;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::stay_open_while;
 
 #[cfg(target_os = "macos")]
 mod macos {
     use block2::RcBlock;
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSApplicationWillTerminateNotification};
+    use objc2::runtime::{AnyObject, Sel};
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationTerminateReply, NSApplicationWillTerminateNotification,
+    };
     use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::cell::RefCell;
     use std::ptr::NonNull;
+
+    thread_local! {
+        static STAYS: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    }
+
+    /// Have AppKit ask `stays` before it ends the app, which stays open while
+    /// the answer is yes, as an app with an unsaved document does.
+    pub(crate) fn stay_open_while(stays: impl Fn() -> bool + 'static) {
+        extern "C-unwind" fn should_terminate(
+            _delegate: *mut AnyObject,
+            _selector: Sel,
+            _app: *mut AnyObject,
+        ) -> NSApplicationTerminateReply {
+            let stays = STAYS.with_borrow(|stays| stays.as_ref().is_some_and(|stays| stays()));
+            if stays {
+                NSApplicationTerminateReply::TerminateCancel
+            } else {
+                NSApplicationTerminateReply::TerminateNow
+            }
+        }
+
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return;
+        };
+        STAYS.set(Some(Box::new(stays)));
+        // SAFETY: AppKit takes this reply for its question.
+        unsafe {
+            crate::platform::app_delegate::answer(
+                main_thread,
+                sel!(applicationShouldTerminate:),
+                should_terminate,
+            );
+        }
+    }
 
     /// Call `work` when AppKit is about to end the process.
     pub(crate) fn as_appkit_ends_the_app(work: impl Fn() + 'static) {

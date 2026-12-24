@@ -322,7 +322,10 @@ fn open_row(
     windows.next_id.set(id);
     copy_appearance(&app, &window);
     #[cfg(system_symbols)]
-    crate::look::apple::show(&window);
+    {
+        crate::look::apple::show(&window);
+        crate::look::apple::serve(&window);
+    }
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
@@ -726,6 +729,12 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
 /// it moves, and how messages are colored.
 fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     crate::theme::copy_look(app, window);
+    #[cfg(system_material)]
+    crate::look::windows::settings::copy(app, window);
+    #[cfg(appkit_look)]
+    crate::look::apple::settings::copy(window);
+    #[cfg(target_os = "windows")]
+    crate::window_chrome::follow_theme(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
     window.set_print_supported(app.get_print_supported());
@@ -932,6 +941,18 @@ fn watch(window: &ReaderWindow, id: u64) {
                 .flatten()
                 .unwrap_or(false);
             minimized_changed(id, minimized);
+        }
+        #[cfg(appkit_look)]
+        if let WindowEvent::Focused(focused) = event
+            && let Some(window) = help.upgrade()
+        {
+            crate::look::apple::settings::set_in_front(&window, *focused);
+        }
+        #[cfg(system_material)]
+        if let WindowEvent::CursorMoved { .. } = event
+            && let Some(window) = help.upgrade()
+        {
+            crate::look::windows::settings::pointer_moved(&window);
         }
         if matches!(event, WindowEvent::Resized(_))
             && let Some(window) = help.upgrade()

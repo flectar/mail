@@ -1,4 +1,4 @@
-import { LayoutMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, TabFace, TabTrackFace } from "../look.slint";
@@ -12,6 +12,8 @@ component TabTrigger inherits TabFace {
 
     hovered: touch.has-hover;
     pressed: touch.pressed;
+    press-x: touch.pressed-x;
+    press-y: touch.pressed-y;
     // A row keeps each label whole. A stacked tab takes the whole width and
     // wraps a label that is longer still.
     min-width: root.stacked ? 0px : root.content-width + 2 * root.padding-x;
@@ -32,7 +34,7 @@ component TabTrigger inherits TabFace {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.activate(); }
     }
 }
@@ -54,6 +56,8 @@ export component Tabs inherits TabTrackFace {
     out property <bool> stacked: root.stack-when-narrow && root.width < row-measure.preferred-width - 0.5px;
     out property <bool> focus-visible: scope.focus-visible;
     callback chosen(index: int);
+
+    touch: root.row-height >= LayoutMetrics.touch-target;
 
     function choose(index: int) {
         if index != root.current {
@@ -128,6 +132,7 @@ export component Tabs inherits TabTrackFace {
                     index: index;
                     current: index == root.current;
                     view-switch: root.view-switch;
+                    touch: root.touch;
                     padding-x: root.padding-x;
                     focus-visible: self.current && scope.focus-visible;
                     activate => {
@@ -145,6 +150,7 @@ export component Tabs inherits TabTrackFace {
                     index: index;
                     current: index == root.current;
                     stacked: true;
+                    touch: root.touch;
                     padding-x: root.padding-x;
                     focus-visible: self.current && scope.focus-visible;
                     activate => {

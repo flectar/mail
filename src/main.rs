@@ -70,6 +70,7 @@ mod folder_visibility;
 mod gpu_start;
 mod han_fallback;
 mod import_controller;
+mod input_method;
 mod installed_fonts;
 mod invitation;
 mod kept_messages;
@@ -97,6 +98,10 @@ mod mail_window_tests;
 mod mail_work;
 mod mailto_links;
 mod memory;
+#[cfg(any(target_os = "macos", all(test, desktop)))]
+mod menu_bar;
+#[cfg(any(target_os = "macos", uikit_look, test))]
+mod menu_titles;
 mod message_appearance;
 mod message_source;
 mod motion;
@@ -227,6 +232,11 @@ slint::include_modules!();
 
 mod tray_ui {
     include!(concat!(env!("OUT_DIR"), "/tray.rs"));
+}
+
+#[cfg(target_os = "macos")]
+mod menu_bar_ui {
+    include!(concat!(env!("OUT_DIR"), "/menu_bar.rs"));
 }
 
 use account_controller::*;
@@ -1636,6 +1646,8 @@ fn apply_language(app: &AppWindow, preference: &str) {
     date_format::reload(app);
     notifications::ui::language_changed(app);
     translation::language_changed(app, selected, language_mode != "system");
+    #[cfg(target_os = "macos")]
+    menu_bar::reload();
 }
 
 impl InboxState {
@@ -2443,9 +2455,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     #[cfg(desktop)]
     gpu_start::returned();
     #[cfg(system_symbols)]
-    look::apple::show(&app);
+    {
+        look::apple::show(&app);
+        look::apple::serve(&app);
+        look::apple::follow(&app);
+    }
     #[cfg(system_material)]
     look::windows::follow(&app);
+    #[cfg(wallpaper_colors)]
+    if let Some(schemes) = platform::wallpaper_schemes() {
+        look::material::show(&app, schemes);
+    }
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
@@ -2472,6 +2492,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Some(settings) = startup_presentation.settings.take() {
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
     }
+    // Nobody hears of the saved light or dark yet. The main window isn't made
+    // either, and gets its frame right as it is.
+    #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
+    window_chrome::appearance_changed(&app);
+    #[cfg(mobile)]
+    platform::watch_edge_swipes(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
     let privacy_consent = platform.privacy_consent.clone();
@@ -2539,6 +2565,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     #[cfg(mobile)]
     let (start_in_background, start_for_reader) = (false, false);
     let start_hidden = start_in_background || start_for_reader;
+    #[cfg(target_os = "macos")]
+    menu_bar::install(&app);
     // A window that stays hidden starts its GPU when it is first shown.
     #[cfg(desktop)]
     if start_hidden {
@@ -2859,6 +2887,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .set_thread_messages(Rc::clone(&initial_state.conversation_rows).into());
     app.set_sidebar_rows(Rc::clone(&initial_state.sidebar_rows).into());
     let state = Rc::new(RefCell::new(initial_state));
+    #[cfg(target_os = "macos")]
+    menu_bar::connect(&state);
     let app_language = platform.app_language.clone();
     let language_state = Rc::downgrade(&state);
     app.on_app_language_changed(move |mode, selected| {
@@ -8137,14 +8167,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mailto_links::install(&app, composers);
     // Composer and conversation windows have their own globals, and follow
-    // the main window's look through here.
-    #[cfg(desktop)]
+    // the main window's look through here, as the system's own parts do.
     {
         let app_weak = app.as_weak();
         app.on_appearance_changed(move || {
             if let Some(app) = app_weak.upgrade() {
-                composer::appearance_changed(&app);
-                reader_window::appearance_changed(&app);
+                #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
+                window_chrome::appearance_changed(&app);
+                #[cfg(desktop)]
+                {
+                    composer::appearance_changed(&app);
+                    reader_window::appearance_changed(&app);
+                }
             }
         });
     }
@@ -9911,6 +9945,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let closing_runtime = runtime.clone();
     let closing_notifications = platform.notifications.clone();
     closing::prepare(move || {
+        // An app that ends before its first frame started well enough.
+        #[cfg(desktop)]
+        gpu_start::abandoned();
         let (Some(app), Some(state)) = (closing_app.upgrade(), closing_state.upgrade()) else {
             return;
         };
@@ -9932,6 +9969,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // The runtime ends with `run`, or with the process.
         notifications::core_closed();
     });
+    #[cfg(target_os = "macos")]
+    {
+        let app = app.as_weak();
+        closing::stay_open_while(move || {
+            app.upgrade().is_some_and(|app| {
+                window_controller::ask_about_unsaved_event(&app, window_controller::quit)
+            })
+        });
+    }
+
     // iOS may keep the app waiting here before it runs it, with nothing
     // guarded meanwhile (src/system_look.rs).
     system_look::entering_event_loop();

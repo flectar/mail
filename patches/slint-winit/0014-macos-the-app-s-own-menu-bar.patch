@@ -1,0 +1,47 @@
+diff --git a/crates/i-slint-backend-winit/Cargo.toml b/crates/i-slint-backend-winit/Cargo.toml
+index c6e02363..d884a33d 100644
+--- a/crates/i-slint-backend-winit/Cargo.toml
++++ b/crates/i-slint-backend-winit/Cargo.toml
+@@ -441,8 +441,10 @@ version = "0.6.3"
+ version = "0.3.2"
+ features = [
+     "std",
++    "NSApplication",
+     "NSColor",
+     "NSEvent",
++    "NSMenu",
+     "NSView",
+     "NSWindow",
+     "NSResponder",
+diff --git a/crates/i-slint-backend-winit/muda.rs b/crates/i-slint-backend-winit/muda.rs
+index 3ae8e3e6..f5b86323 100644
+--- a/crates/i-slint-backend-winit/muda.rs
++++ b/crates/i-slint-backend-winit/muda.rs
+@@ -608,6 +608,15 @@ impl MudaAdapter {
+     }
+ }
+ 
++/// Whether there is a main menu already, such as one the application made in
++/// AppKit, which the default menu bar would take the place of.
++#[cfg(target_os = "macos")]
++pub(crate) fn app_has_main_menu() -> bool {
++    objc2::MainThreadMarker::new().is_some_and(|main_thread| {
++        objc2_app_kit::NSApplication::sharedApplication(main_thread).mainMenu().is_some()
++    })
++}
++
+ /// Used to check if these menu items look the same
+ fn menu_entry_looks_same(a: &MenuEntry, b: &MenuEntry) -> bool {
+     // There are two things stopping us from using the normal `Eq` trait
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index 3a84243c..9c35d84b 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -1672,6 +1672,7 @@ impl WinitWindowAdapter {
+                 if muda_adapter.borrow().is_none()
+                     && self.muda_enable_default_menu_bar
+                     && self.menubar().is_none()
++                    && !crate::muda::app_has_main_menu()
+                 {
+                     *muda_adapter.borrow_mut() =
+                         Some(crate::muda::MudaAdapter::setup_default_menu_bar()?);

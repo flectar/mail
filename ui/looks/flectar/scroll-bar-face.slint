@@ -1,0 +1,29 @@
+// A bar of the scroll view in ui/components/scroll-view.slint, which this look
+// doesn't use (scroll-view.slint).
+export component ScrollBarFace inherits Rectangle {
+    in property <bool> horizontal;
+    in property <bool> enabled;
+    in property <bool> shown;
+    in property <bool> fixed;
+    in property <bool> hovered;
+    in property <bool> thumb-hovered;
+    in property <bool> pressed;
+    in property <bool> used;
+    // The bar's button under the pointer and the one that is held, -1 at the
+    // bar's start and 1 at its end.
+    in property <int> button;
+    in property <int> button-pressed;
+    in property <length> thumb-start;
+    in property <length> thumb-length;
+    out property <length> end-inset: 0px;
+    out property <length> least-thumb: 16px;
+    out property <float> most-thumb: 1;
+    out property <duration> linger: 500ms;
+    out property <bool> greets: false;
+    out property <bool> wakes: false;
+    out property <bool> jumps: false;
+    out property <bool> fingers: false;
+    out property <bool> follows-pointer: false;
+    out property <length> steps: 0px;
+    out property <duration> step-delay: 250ms;
+}

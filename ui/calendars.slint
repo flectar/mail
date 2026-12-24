@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "scroll-view.slint";
 import { AccountRow } from "models.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
@@ -8,7 +8,8 @@ import { CalendarAgendaStyle } from "components/calendar-agenda.slint";
 import { IconButton, Switch } from "components/controls.slint";
 import { PopupMenu } from "components/popup-menu.slint";
 import { ProfileColorChoice } from "components/profile-controls.slint";
-import { Icons } from "look.slint";
+import { DialogSurface, FormTitle, Icons } from "look.slint";
+import { FormAnswers } from "look-parts.slint";
 
 // One calendar of a JMAP account (#910).
 export struct CalendarRow {
@@ -86,8 +87,8 @@ export component CalendarsDialog inherits Rectangle {
     // Up to the content's height; taller content scrolls.
     out property <length> content-height: content.preferred-height;
 
-    // A step names a calendar, colors it or confirms its deletion in a
-    // dialog of its own, and the keyboard comes back from it, for Escape.
+    // A step names a calendar or colors it in a dialog of its own, or asks
+    // before one is deleted, and the keyboard comes back from it, for Escape.
     private property <bool> step-open: CalendarsUi.step != "";
     changed step-open => {
         if !self.step-open {
@@ -103,17 +104,11 @@ export component CalendarsDialog inherits Rectangle {
         CalendarsUi.step = step;
     }
 
-    face := Rectangle {
-        // Hidden, not removed, while a step is open, as the Move dialog's
-        // list is: Cancel comes back to the list as it was.
-        visible: !root.step-open;
-        background: AppTheme.surface;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border-subtle;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+    face := DialogSurface {
+        // Hidden, not removed, while one is named or colored, as the Move
+        // dialog's list is: Cancel comes back to the list as it was.
+        visible: !root.step-open || CalendarsUi.step == "delete";
+        edge: AppTheme.border-subtle;
         clip: true;
 
         // Takes the keyboard when it opens, so Escape closes it.
@@ -140,11 +135,9 @@ export component CalendarsDialog inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         spacing: 1px;
-                        Text {
+                        FormTitle {
                             text: @tr("Calendars");
                             color: AppTheme.title;
-                            font-size: TypeScale.heading;
-                            font-weight: 700;
                             overflow: elide;
                         }
                         Text {
@@ -285,6 +278,7 @@ export component CalendarsDialog inherits Rectangle {
                                     tooltip-text: @tr("Actions for {}", calendar.name);
                                     accessible-expandable: true;
                                     accessible-expanded: calendar-menu.is-open && root.menu-index == index;
+                                    opens-menu: true;
                                     clicked => {
                                         root.menu-index = index;
                                         calendar-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
@@ -307,7 +301,7 @@ export component CalendarsDialog inherits Rectangle {
 
                 if CalendarsUi.error != "" && CalendarsUi.account-id == root.account.id : Text {
                     text: CalendarsUi.error;
-                    color: AppTheme.destructive;
+                    color: AppTheme.destructive-text;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
@@ -397,15 +391,13 @@ export component CalendarColorDialog inherits Rectangle {
         }
 
         // As a name is asked for, in FolderDialog's card.
-        Rectangle {
+        DialogSurface {
             width: min(420px, parent.width - 32px);
             height: card.preferred-height;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: LayoutMetrics.corner-base * 1.2;
-            border-width: 1px;
-            border-color: AppTheme.border;
-            background: AppTheme.surface;
+            foot: color-answers.foot;
+            flat: true;
 
             card := VerticalLayout {
                 padding-top: 20px;
@@ -413,12 +405,10 @@ export component CalendarColorDialog inherits Rectangle {
                 padding-bottom: 22px;
                 padding-left: 22px;
 
-                heading := Text {
+                heading := FormTitle {
                     height: max(28px, self.preferred-height);
                     text: @tr("Calendar color");
                     color: AppTheme.title;
-                    font-size: TypeScale.heading;
-                    font-weight: 700;
                     overflow: elide;
                 }
                 Rectangle { height: 6px; }
@@ -457,23 +447,16 @@ export component CalendarColorDialog inherits Rectangle {
                     }
                 }
                 Rectangle { height: 26px; }
-                HorizontalLayout {
-                    height: LayoutMetrics.medium-control-height;
-                    spacing: 8px;
-                    Rectangle { horizontal-stretch: 1; }
-                    Button {
-                        min-width: max(64px, self.content-width);
-                        text: @tr("Cancel");
-                        enabled: !root.busy;
-                        clicked => { root.cancel(); }
-                    }
-                    Button {
-                        min-width: max(64px, self.content-width);
-                        text: @tr("Save");
-                        primary: true;
-                        enabled: !root.busy && root.color-index >= 0;
-                        clicked => { root.submit(); }
-                    }
+                color-answers := FormAnswers {
+                    above: 26px;
+                    below: 22px;
+                    grows: true;
+                    cancel-label: @tr("Cancel");
+                    can-cancel: !root.busy;
+                    confirm-label: @tr("Save");
+                    can-confirm: !root.busy && root.color-index >= 0;
+                    cancelled => { root.cancel(); }
+                    confirmed => { root.submit(); }
                 }
             }
         }
