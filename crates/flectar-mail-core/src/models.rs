@@ -2191,12 +2191,14 @@ pub struct MessageSummary {
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
-    /// Verified addresses owned by this account, including send-as aliases.
-    pub account_addresses: Vec<String>,
     pub subject: String,
     pub snippet: String,
     pub from: Address,
     pub to: Vec<Address>,
+    /// Whom a message the account sent went to, or a draft is for: its To,
+    /// else its Cc, else its Bcc, without the account's own addresses. Empty
+    /// for mail from someone else and for mail to oneself.
+    pub sent_to: Vec<Address>,
     pub date: i64,
     pub is_read: bool,
     pub is_starred: bool,

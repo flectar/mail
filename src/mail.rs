@@ -5370,8 +5370,8 @@ fn display_people(people: &[&Address]) -> (String, String) {
 }
 
 /// One message as its own mail-list row. A row is named by the other side of
-/// the exchange: the sender, or for mail sent from the account, its
-/// recipients. The subject keeps its reply prefixes, which tell messages of a
+/// the exchange: the sender, or for mail sent from the account, the people it
+/// went to. The subject keeps its reply prefixes, which tell messages of a
 /// conversation apart.
 fn message_summary_to_message(
     message: MessageSummary,
@@ -5379,17 +5379,10 @@ fn message_summary_to_message(
     folder: &str,
 ) -> Option<MailMessage> {
     let id = i32::try_from(message.id).ok()?;
-    let own = |person: &Address| {
-        message
-            .account_addresses
-            .iter()
-            .any(|address| address.eq_ignore_ascii_case(&person.email))
-    };
-    let sent = message.is_outgoing || message.is_draft || own(&message.from);
-    let people = if sent && !message.to.is_empty() {
-        message.to.iter().collect::<Vec<_>>()
-    } else {
+    let people = if message.sent_to.is_empty() {
         vec![&message.from]
+    } else {
+        message.sent_to.iter().collect::<Vec<_>>()
     };
     let (sender, address) = display_people(&people);
     let message_account = accounts
@@ -6294,20 +6287,20 @@ mod tests {
         assert_eq!(lines, ["Hi Tomas,", "Earlier reply", "Older reply"]);
     }
 
-    fn message_summary(from: &str, to: &[&str], outgoing: bool) -> MessageSummary {
+    fn message_summary(from: &str, sent_to: &[&str], outgoing: bool) -> MessageSummary {
         MessageSummary {
             id: 41,
             thread_id: 22,
             account_id: 1,
             account_email: Some("person@example.com".into()),
-            account_addresses: vec!["person@example.com".into()],
             subject: "Re: Launch review".into(),
             snippet: "Tuesday works.".into(),
             from: Address {
                 name: None,
                 email: from.into(),
             },
-            to: to
+            to: Vec::new(),
+            sent_to: sent_to
                 .iter()
                 .map(|email| Address {
                     name: None,
@@ -6336,7 +6329,7 @@ mod tests {
     #[test]
     fn a_message_row_shows_that_message_and_acts_on_it_alone() {
         let row = message_summary_to_message(
-            message_summary("maya@example.com", &["person@example.com"], false),
+            message_summary("maya@example.com", &[], false),
             &[test_account()],
             "Inbox",
         )
@@ -6362,7 +6355,8 @@ mod tests {
             ActionTarget::Messages(vec![41])
         );
 
-        // Mail the account sent is named by its recipients.
+        // Mail the account sent is named by the people it went to, also when
+        // its To names none of them (#1395).
         let sent = message_summary(
             "person@example.com",
             &["maya@example.com", "alex@example.com"],
@@ -6371,6 +6365,9 @@ mod tests {
         let row = message_summary_to_message(sent, &[test_account()], "Sent").unwrap();
         assert_eq!(row.sender, "maya@example.com, alex@example.com");
         assert_eq!(row.address, "maya@example.com");
+        let to_oneself = message_summary("person@example.com", &[], true);
+        let row = message_summary_to_message(to_oneself, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "person@example.com");
     }
 
     /// A scheduled draft says when it goes out, why it hasn't yet while its
