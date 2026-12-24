@@ -2230,6 +2230,138 @@ mod tests {
         );
     }
 
+    /// The mailbox of a team that the server of the account `owner` shares
+    /// with it, once it is added.
+    async fn team_mailbox(core: &Core, owner: i64) -> i64 {
+        const TEAM: &str = "team@example.test";
+        let shared = [listed("t1", TEAM, false, sends(&[TEAM]))];
+        core.follow_jmap_shared_accounts(owner, &shared)
+            .await
+            .unwrap();
+        core.db
+            .read(|conn| repo::accounts::find_by_mailbox(conn, TEAM))
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    /// The form of me@example.test, edited to sign in as `username` to the
+    /// JMAP server at `jmap_url`.
+    fn sign_in_at(jmap_url: &str, username: &str) -> AddPasswordAccountArgs {
+        AddPasswordAccountArgs {
+            email: "me@example.test".into(),
+            display_name: None,
+            username: username.into(),
+            password: "owner-secret".into(),
+            mail_protocol: MailProtocol::Jmap,
+            jmap_url: jmap_url.into(),
+            ews_url: String::new(),
+            incoming_host: String::new(),
+            incoming_port: 0,
+            smtp_host: String::new(),
+            smtp_port: 0,
+            smtp_password: None,
+            connection: MailConnectionSettings::new(
+                ConnectionSecurity::Tls,
+                ConnectionSecurity::Tls,
+            ),
+        }
+    }
+
+    /// Another user of a mailbox's server may see other calendars of it,
+    /// which no change since tells of, also when their name came from another
+    /// device, which leaves the account here the one of the user before.
+    #[tokio::test]
+    async fn a_mailboxs_calendars_list_again_for_another_user_of_its_server() {
+        for (username, account_id) in [("me@example.test", "a1"), ("other@example.test", "a2")] {
+            let directory = tempfile::tempdir().unwrap();
+            let origin = sharing_server().await;
+            let (core, owner) = jmap_owner(&directory, &origin).await;
+            let mailbox = team_mailbox(&core, owner).await;
+            for id in [owner, mailbox] {
+                core.stop_actor(id).await;
+            }
+            core.db
+                .write(move |conn| {
+                    conn.execute(
+                        "UPDATE accounts SET username = ?2, jmap_account_id = ?3 WHERE id = ?1",
+                        rusqlite::params![owner, username, account_id],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let url = origin.clone();
+            core.calendar_db
+                .write(move |conn| {
+                    repo::jmap_calendars::offer(conn, mailbox, &url, "t1")?;
+                    conn.execute(
+                        "UPDATE calendar_connections
+                         SET calendar_state = 's1', event_state = 's2'",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            core.add_account_password(sign_in_at(&origin, "other@example.test"))
+                .await
+                .unwrap();
+            let listed: i64 = core
+                .calendar_db
+                .read(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT count(*) FROM calendar_connections
+                         WHERE calendar_state IS NOT NULL OR event_state IS NOT NULL",
+                        [],
+                        |row| row.get(0),
+                    )?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(listed, 0, "{username}");
+            core.remove_account(owner).await.unwrap();
+        }
+    }
+
+    /// A mailbox's worker signs in as the account that opens it, so one that
+    /// ran before that account's server or password changed stops with the
+    /// account's, and another starts with it.
+    #[tokio::test]
+    async fn a_mailboxs_worker_starts_again_when_its_opener_is_edited() {
+        use crate::sync::engine::AccountHandle;
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+        let directory = tempfile::tempdir().unwrap();
+        let (before, after) = (sharing_server().await, sharing_server().await);
+        let (core, owner) = jmap_owner(&directory, &before).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        core.stop_actor(mailbox).await;
+        let (tx, mut commands) = tokio::sync::mpsc::channel(4);
+        core.handles
+            .write()
+            .await
+            .insert(mailbox, AccountHandle::for_test(mailbox, tx));
+        assert_eq!(config_of(&core, mailbox).await.jmap_url, before);
+
+        core.add_account_password(sign_in_at(&after, "me@example.test"))
+            .await
+            .unwrap();
+        let stopped = async { while commands.recv().await.is_some() {} };
+        tokio::time::timeout(WAIT, stopped)
+            .await
+            .expect("the worker of before still runs");
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while config_of(&core, mailbox).await.jmap_url != after {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the mailbox still reads from the old server"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        core.remove_account(owner).await.unwrap();
+    }
+
     /// A shared mailbox stays when the server lets the user send from it, or
     /// no longer does, and sends or not as it says. It goes once none of its
     /// mail is shared.

@@ -2278,6 +2278,28 @@ impl Core {
         }
     }
 
+    /// [`Core::restart_actor`] for the shared mailboxes `opened`, whose
+    /// workers read from the server of the account that opens them, with its
+    /// sign-in.
+    async fn restart_opened(&self, opened: &[AccountConfig]) {
+        for mailbox in opened {
+            self.restart_actor(mailbox.id).await;
+        }
+    }
+
+    /// The shared mailboxes that open with the sign-in of account
+    /// `account_id`.
+    async fn mailboxes_opened_by(&self, account_id: i64) -> Result<Vec<AccountConfig>> {
+        self.db
+            .read(
+                move |conn| match repo::accounts::get_config(conn, account_id)? {
+                    Some(config) => repo::accounts::shared_mailboxes_of(conn, &config),
+                    None => Ok(Vec::new()),
+                },
+            )
+            .await
+    }
+
     /// Calendar sync tasks for accounts with a syncing calendar connection,
     /// once older CalDAV passwords have moved to theirs. Each checks its
     /// calendars right away, as reminders need events changed elsewhere.
@@ -3588,6 +3610,8 @@ impl Core {
             )));
         }
 
+        // Who an edited account was to its server until now.
+        let mut before = None;
         // An edit keeps the account's own proxy, which the Network page of
         // Settings sets and the form doesn't show, and checks the servers
         // through it.
@@ -3599,6 +3623,7 @@ impl Core {
                     .read(move |conn| repo::accounts::get_config(conn, id))
                     .await?
                 {
+                    before = Some((config.username, config.jmap_account_id));
                     args.connection.proxy = config.settings.connection.proxy;
                     // So does its server timeout, set on its card (#252).
                     args.connection.server_timeout_secs =
@@ -3679,6 +3704,7 @@ impl Core {
         let is_new_account = existing.is_none();
 
         let mut released = Vec::new();
+        let mut opened = Vec::new();
         let id = if let Some(existing) = existing {
             // An Exchange account that signed in with the computer's
             // Kerberos sign-in signs in with the password from now on, as
@@ -3695,14 +3721,20 @@ impl Core {
                 )));
             }
 
-            // Stop every worker before changing the persisted remote identity.
-            // Otherwise a request already in flight against the old server
-            // could commit its result after the reset transaction below.
-            // Bodies it was to fetch are asked for again once the new one
-            // runs.
-            released = self.stop_actor(existing.id).await;
-            // What the old server asked of sync doesn't hold for the new one.
-            self.pace.forget(existing.id);
+            // Stop every worker before changing the persisted remote identity,
+            // those of the shared mailboxes it opens as well. Otherwise a
+            // request already in flight against the old server could commit
+            // its result after the reset transaction below. Bodies they were
+            // to fetch are asked for again once the new ones run.
+            opened = self.mailboxes_opened_by(existing.id).await?;
+            let mut moving = vec![existing.id];
+            moving.extend(opened.iter().map(|mailbox| mailbox.id));
+            for id in moving {
+                released.extend(self.stop_actor(id).await);
+                // What the old server asked of sync doesn't hold for the new
+                // one.
+                self.pace.forget(id);
+            }
 
             let a = args.clone();
             let remote_account = jmap_account_id.clone();
@@ -3750,6 +3782,7 @@ impl Core {
                     .await
                 {
                     self.spawn_actor(cfg).await;
+                    self.restart_opened(&opened).await;
                     self.announce_released(released);
                 }
                 return Err(error);
@@ -3776,6 +3809,19 @@ impl Core {
                     Err(error) => {
                         tracing::warn!(account_id = id, %error, "JMAP calendars stayed after the account left JMAP")
                     }
+                }
+            } else if before != Some((args.username.clone(), jmap_account_id.clone()))
+                && !opened.is_empty()
+            {
+                let mailboxes: Vec<i64> = opened.iter().map(|mailbox| mailbox.id).collect();
+                let listed_again = self.calendar_db.write(move |conn| {
+                    for mailbox in mailboxes {
+                        repo::jmap_calendars::list_again(conn, mailbox)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = listed_again.await {
+                    tracing::warn!(account_id = id, %error, "shared calendars aren't listed again");
                 }
             }
 
@@ -3865,6 +3911,7 @@ impl Core {
                 // authentication error state instead of remaining inert until
                 // the next app restart.
                 self.spawn_actor(cfg).await;
+                self.restart_opened(&opened).await;
                 self.announce_released(released);
             }
             return Err(error);
@@ -3888,6 +3935,7 @@ impl Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
+        self.restart_opened(&opened).await;
         self.announce_released(released);
         // The JMAP shared mailboxes that open with its password, waiting for
         // it, go on with it.
@@ -5513,14 +5561,7 @@ impl Core {
         }
         // Shared mailboxes open with the account's sign-in, so they go with
         // it, first, so that none is left without one.
-        let shared = self
-            .db
-            .read(move |conn| match config {
-                Some(config) => repo::accounts::shared_mailboxes_of(conn, &config),
-                None => Ok(Vec::new()),
-            })
-            .await?;
-        for mailbox in shared {
+        for mailbox in self.mailboxes_opened_by(account_id).await? {
             self.remove_one_account(mailbox.id).await?;
         }
         self.remove_one_account(account_id).await

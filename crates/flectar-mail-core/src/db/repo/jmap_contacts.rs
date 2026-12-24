@@ -217,6 +217,18 @@ pub fn set_card_state(conn: &Connection, account_id: i64, state: Option<&str>) -
     Ok(())
 }
 
+/// Has the next sync of the account's contacts list its address books and
+/// their cards again, as someone else signs in to its server, who may see
+/// others there.
+pub fn list_again(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE jmap_contact_accounts SET book_state = NULL, card_state = NULL
+         WHERE account_id = ?1",
+        [account_id],
+    )?;
+    Ok(())
+}
+
 /// Records the outcome of a sync: when it finished, or why it failed.
 pub fn finish(conn: &Connection, account_id: i64, error: Option<&str>, at: i64) -> Result<()> {
     conn.execute(
@@ -1637,11 +1649,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn contacts_stay_on_this_device_when_the_account_moves_server() {
-        let conn = testutil::conn();
-        testutil::seed_account(&conn);
-        let jmap = |url| accounts::NewAccount {
+    /// Has the account `me@test.dev` read its mail from the JMAP server at
+    /// `url`.
+    fn move_server(conn: &Connection, url: &str) {
+        let account = accounts::NewAccount {
             email: "me@test.dev",
             display_name: None,
             avatar_url: None,
@@ -1657,7 +1668,14 @@ mod tests {
             smtp_host: "",
             smtp_port: 465,
         };
-        accounts::update_password(&conn, 1, &jmap("https://old.test.dev")).unwrap();
+        accounts::update_password(conn, 1, &account).unwrap();
+    }
+
+    #[test]
+    fn contacts_stay_on_this_device_when_the_account_moves_server() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        move_server(&conn, "https://old.test.dev");
         open(&conn, 1, "remote").unwrap();
         put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
         let ada = card("ada", "Ada");
@@ -1665,7 +1683,7 @@ mod tests {
         let kept = entry(&conn, 1, "c1").unwrap();
         // The new server's cards are other cards, so its sync starts over,
         // and finds out whether that server offers contacts.
-        accounts::update_password(&conn, 1, &jmap("https://new.test.dev")).unwrap();
+        move_server(&conn, "https://new.test.dev");
         assert!(card_ids(&conn, 1).unwrap().is_empty());
         assert!(known_books(&conn, 1).unwrap().is_empty());
         assert!(offered(&conn).unwrap().is_empty());
@@ -1676,6 +1694,42 @@ mod tests {
         put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
         put_card(&conn, 1, "n1", "{}", &books(&["personal"]), Ok(&ada)).unwrap();
         assert_eq!(entry(&conn, 1, "n1"), Some(kept));
+    }
+
+    #[test]
+    fn a_shared_mailboxs_contacts_go_when_its_account_moves_server() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        move_server(&conn, "https://old.test.dev");
+        add_account(&conn, 2, "team@test.dev");
+        conn.execute(
+            "UPDATE accounts SET settings_json = json_set(settings_json,
+                 '$.connection.oauthLoginEmail', 'me@test.dev') WHERE id = 2",
+            [],
+        )
+        .unwrap();
+        open(&conn, 2, "remote").unwrap();
+        put_books(&conn, 2, &[book("team", "Team", true)]).unwrap();
+        for (id, uid) in [("c1", "ada"), ("c2", "bob")] {
+            put_card(&conn, 2, id, "{}", &books(&["team"]), Ok(&card(uid, uid))).unwrap();
+        }
+        let (ada, bob) = (
+            entry(&conn, 2, "c1").unwrap(),
+            entry(&conn, 2, "c2").unwrap(),
+        );
+        // A change that never reached the server is all there is of it.
+        rename(&conn, bob, "Robert");
+        // The same server, signed in to again, still has them.
+        move_server(&conn, "https://old.test.dev");
+        assert!(contacts::get_record(&conn, ada).unwrap().is_some());
+        move_server(&conn, "https://new.test.dev");
+        assert!(offered(&conn).unwrap().is_empty());
+        assert!(contacts::get_record(&conn, ada).unwrap().is_none());
+        let record = contacts::get_record(&conn, bob).unwrap().unwrap();
+        assert_eq!(
+            (record.name.as_str(), record.details.sync),
+            ("Robert", ContactSync::Detached)
+        );
     }
 
     #[test]

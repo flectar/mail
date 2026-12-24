@@ -484,6 +484,18 @@ pub fn set_event_state(conn: &Connection, connection_id: i64, state: Option<&str
     Ok(())
 }
 
+/// Has the next sync of the account's calendars list them and their events
+/// again, as someone else signs in to its server: which calendars they see,
+/// and what they may do there, may differ, and no change tells of that.
+pub fn list_again(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_connections SET calendar_state = NULL, event_state = NULL
+         WHERE kind = 'jmap' AND account_id = ?1",
+        [account_id],
+    )?;
+    Ok(())
+}
+
 /// Records that the connection's calendars synced at `at`.
 pub fn synced(conn: &Connection, connection_id: i64, at: i64) -> Result<()> {
     conn.execute(
@@ -1955,6 +1967,24 @@ mod tests {
         put_calendars(&conn, &connection, &[theirs], Removed::Unlisted).unwrap();
         assert!(listed(&conn).is_empty());
         assert_eq!(calendars(&conn, connection.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn calendars_list_again_for_another_user_of_their_server() {
+        let conn = testutil::calendar_conn();
+        for account in [1, 2] {
+            offer(&conn, account, URL, "team").unwrap();
+            let connection = of_account(&conn, account).unwrap().unwrap();
+            set_calendar_state(&conn, connection.id, "s1").unwrap();
+            set_event_state(&conn, connection.id, Some("s2")).unwrap();
+        }
+        let states = |account: i64| {
+            let connection = of_account(&conn, account).unwrap().unwrap();
+            (connection.calendar_state, connection.event_state)
+        };
+        list_again(&conn, 1).unwrap();
+        assert_eq!(states(1), (None, None));
+        assert_eq!(states(2), (Some("s1".into()), Some("s2".into())));
     }
 
     #[test]
