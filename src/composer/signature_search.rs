@@ -392,12 +392,16 @@ mod tests {
             let session = open_draft(&setup, &core);
             preferences_arrive(&session, 1, true);
             assert_eq!(shown(&session), LAYOUT, "{has_picture}");
-            assert_eq!(
-                session.document.borrow().layouts().count(),
-                usize::from(has_picture)
-            );
+            assert_eq!(session.document.borrow().layouts().count(), 1);
+            let block = session.document.borrow().layouts().next().unwrap().clone();
+            let (_, styles) = block
+                .styled_text(&crate::rich_compose::CharacterStyle::default())
+                .unwrap();
+            let pictures = styles.iter().filter(|run| run.style.image().is_some());
+            assert_eq!(pictures.count(), usize::from(has_picture));
             session.choose_signature(PLAIN);
-            assert_eq!(text(&session), "Hi\n\n-- \nAlex");
+            // Below a table there is always a line to write on.
+            assert_eq!(text(&session).trim_end(), "Hi\n\n-- \nAlex");
             session.close();
         }
     }

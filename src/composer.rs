@@ -17,6 +17,9 @@ use std::rc::Weak;
 
 #[cfg(all(test, desktop))]
 mod cursor_tests;
+mod draft_text;
+#[cfg(all(test, desktop))]
+mod foreign_draft_tests;
 mod forward;
 mod kept;
 #[cfg(all(test, desktop))]
@@ -158,6 +161,8 @@ pub(super) struct ComposeSession {
     changing_elsewhere: Cell<bool>,
     /// The text field has yet to hear where its cursor went.
     field_behind: Cell<bool>,
+    /// The draft another app wrote that this composer opened.
+    foreign_draft: RefCell<Option<std::sync::Arc<draft_text::ForeignDraft>>>,
     /// Files dropped on the message, which go in together once the drop ends.
     dropped: RefCell<Vec<documents::ImportedDocument>>,
     /// The signature block this composer inserted, while the user has not
@@ -1204,6 +1209,7 @@ impl Composers {
             replaced_late: Cell::default(),
             changing_elsewhere: Cell::new(false),
             field_behind: Cell::new(false),
+            foreign_draft: RefCell::default(),
             dropped: RefCell::default(),
             signature: RefCell::default(),
             signatures: RefCell::default(),
@@ -1964,37 +1970,12 @@ impl Composers {
             })
             .collect();
         apply_compose_files(&ui, &session.files.borrow());
-        // A draft saved as plain text has text and no HTML of its own.
-        let plain = crate::mail::own_html(draft.body_html.as_deref(), Some(&draft.body_text))
-            .is_none()
-            && !draft.body_text.trim().is_empty();
-        let quote = {
-            let mut document = session.document.borrow_mut();
-            // Files the draft sends by link come back as such.
-            let html = session.restore_links(draft.body_html.as_deref().unwrap_or_default());
-            let html = html.as_str();
-            // The HTML keeps the draft's formatting and the original it
-            // quotes; HTML that holds other text than the draft's opens as
-            // the plain text.
-            let split = ComposeQuote::split_saved(html, &draft.body_text, |own| {
-                if own.trim().is_empty() {
-                    document.load("", 0, 0);
-                    return Some(0);
-                }
-                document.load_html_start(own, &draft.body_text)
-            });
-            if split.is_none() && document.load_html(html, &draft.body_text).is_none() {
-                // Images the HTML no longer holds leave no mark in the text.
-                let text = draft
-                    .body_text
-                    .replace(crate::rich_compose::OBJECT_PLACEHOLDER, "");
-                let cursor = i32::try_from(text.len()).unwrap_or(i32::MAX);
-                document.load(&text, cursor, cursor);
-            }
-            split
-        };
-        session.set_quote(&ui, quote);
-        session.start_format(plain);
+        // Files the draft sends by link come back as such.
+        let html = session.restore_links(draft.body_html.as_deref().unwrap_or_default());
+        let opened = draft_text::open(&mut session.document.borrow_mut(), &html, &draft.body_text);
+        *session.foreign_draft.borrow_mut() = opened.foreign.map(std::sync::Arc::new);
+        session.set_quote(&ui, opened.quote);
+        session.start_format(opened.plain);
         *session.intent.borrow_mut() = ComposeIntent {
             mode: draft.mode,
             in_reply_to_message_id: draft.in_reply_to_message_id,
@@ -2666,6 +2647,7 @@ impl ComposeSession {
         self.stop_keeping();
         self.end_translation();
         self.waiting_changes.borrow_mut().clear();
+        *self.foreign_draft.borrow_mut() = None;
         self.files.borrow_mut().clear();
         self.attaching.set(0);
         self.own_files.set(0);
@@ -5037,11 +5019,22 @@ impl ComposeSession {
         if document.text() != body {
             document.synchronize(body, body.len() as i32, body.len() as i32);
         }
+        let quote = self.quote.borrow();
+        let foreign = self.foreign_draft.borrow();
         written_parts(
             &document,
             &Around {
                 html: None,
-                quote: self.quote.borrow().as_ref(),
+                kept: foreign
+                    .as_ref()
+                    // Photos that go out shrunk aren't in it.
+                    .filter(|_| {
+                        document
+                            .images()
+                            .all(|image| self.photos.shrunk(image).is_none())
+                    })
+                    .and_then(|foreign| foreign.html_if_unchanged(&document, quote.as_ref())),
+                quote: quote.as_ref(),
                 links: links.as_ref(),
                 signature: self.signature.borrow().as_deref(),
                 rich: !self.plain_text.get(),
@@ -5175,6 +5168,17 @@ impl ComposeSession {
         };
         // What is being written of it goes first, so that the save takes it over.
         self.settle_kept();
+        // A draft of another app in which nothing changed stays as it is on its server.
+        let foreign = self.foreign_draft.borrow().is_some();
+        let draft_id = self.intent.borrow().draft_id.filter(|_| foreign && !send);
+        if let Some(draft_id) = draft_id
+            && self.is_as_opened(&host) == Some(true)
+        {
+            self.dispose();
+            app.set_sync_status(UiMessage::detail("Draft saved locally (#{}).", draft_id));
+            mailto_links::open_pending_soon(&app);
+            return;
+        }
         let kept = self.kept_key();
         let kept = kept.as_deref();
         let attachments = self.draft_attachments();
@@ -6104,6 +6108,8 @@ struct SignatureTarget {
 struct Around<'a> {
     /// Writes the HTML in place of the document, whose text it has.
     html: Option<&'a RichComposeDocument>,
+    /// The HTML of a draft another app wrote, in which nothing changed. It goes out as it is.
+    kept: Option<&'a str>,
     quote: Option<&'a ComposeQuote>,
     /// The block of files sent by link, in HTML and in plain text.
     links: Option<&'a (String, String)>,
@@ -6162,6 +6168,10 @@ fn written_parts(
             (text, Some(html))
         }
         None => (body, body_html),
+    };
+    let body_html = match around.kept.filter(|_| around.links.is_none()) {
+        Some(kept) => Some(kept.to_owned()),
+        None => body_html,
     };
     // A plain-text message goes out, and saves, without HTML.
     let body_html = body_html.filter(|_| around.rich);
@@ -6896,7 +6906,7 @@ mod tests {
         assert!(!window.global::<MotionSettings>().get_reduced());
     }
 
-    fn plain_draft(id: i64, body_text: &str, body_html: Option<&str>) -> SaveDraftArgs {
+    pub(super) fn plain_draft(id: i64, body_text: &str, body_html: Option<&str>) -> SaveDraftArgs {
         SaveDraftArgs {
             draft_id: Some(id),
             account_id: 1,
@@ -6920,7 +6930,7 @@ mod tests {
     }
 
     /// What `session` saves or sends, by way of the arguments the core gets.
-    fn saved(session: &ComposeSession, send: bool) -> SaveDraftArgs {
+    pub(super) fn saved(session: &ComposeSession, send: bool) -> SaveDraftArgs {
         let body = session.host().unwrap().ui().get_body();
         let (body, body_html) = session.saved_parts(&body, send);
         let message = ComposeMessage {
@@ -7034,7 +7044,8 @@ mod tests {
         }
         // Up to 0.1.0-beta.1 it was saved with HTML made from the text as Markdown. That HTML
         // reads differently, so the text opens, and what goes out is made from it.
-        let made_up = "<html><body style=\"margin:0\"><p>Dear Ben,\nline two</p>\n\
+        let made_up = "<html><body style=\"margin:0;padding:0;font-family:Arial,sans-serif;\
+                       font-size:14px;line-height:1.55;color:#202124\"><p>Dear Ben,\nline two</p>\n\
                        <h1>not a heading</h1>\n<p>Vec x\n<em>stars</em>\nRegards,\nAnna</p>\
                        </body></html>";
         composers.show_draft(&app, plain_draft(9, PLAIN_LINES, Some(made_up)));
@@ -7043,6 +7054,13 @@ mod tests {
         let html = saved(&session, true).body_html.unwrap();
         assert!(html.contains("<div># not a heading</div>"), "{html}");
         assert!(html.contains("<div>Vec&lt;String&gt; x</div>"), "{html}");
+        // Another app's own HTML opens as it is, whatever its body starts with.
+        let theirs = "<html><body style=\"margin:0\"><p>Dear <b>Ben</b></p></body></html>";
+        composers.show_draft(&app, plain_draft(10, "Dear Ben", Some(theirs)));
+        let session = composers.holding_draft(10).unwrap();
+        assert!(!session.plain_text.get());
+        let html = session.document.borrow().body_html().unwrap();
+        assert!(html.contains("<strong>Ben</strong>"), "{html}");
     }
 
     /// The item of `window` that `wanted` picks.

@@ -186,6 +186,7 @@ struct Moment {
     /// Without its text, and without the copies the composer added.
     written: OpenedDraft,
     quote: Option<(u64, Arc<ComposeQuote>)>,
+    foreign: Option<Arc<draft_text::ForeignDraft>>,
     links: Option<(String, String)>,
     signature: Option<String>,
     shrunk: HashMap<u64, Arc<[u8]>>,
@@ -828,6 +829,7 @@ impl ComposeSession {
             now,
             written: self.fields_now(&ui),
             quote,
+            foreign: self.foreign_draft.borrow().clone(),
             links: self.link_blocks(true),
             signature: self.signature.borrow().clone(),
             shrunk,
@@ -959,11 +961,21 @@ impl Moment {
             }
             name.into()
         });
+        let kept = self.kept_html().map(|html| {
+            let name = format!("[{}:draft]", self.key);
+            if !known.contains(&name) {
+                parts.push((name.clone(), html.to_owned()));
+            }
+            name
+        });
         let pictures = RefCell::new(parts);
         let base64 = base64::engine::general_purpose::STANDARD;
         // The composer writes a picture as the base64 of its file, so the name stands in
         // place of the file's bytes, and its base64 for that of the file.
-        let (text, html) = self.parts(named.as_ref(), quote.as_ref(), |image| {
+        let (text, html) = self.parts(named.as_ref(), kept.as_deref(), quote.as_ref(), |image| {
+            if image.on_the_web.is_some() {
+                return None;
+            }
             let shrunk = self.shrunk.get(&image.id);
             let kind = if shrunk.is_some() { "shrunk" } else { "asitis" };
             let name = format!("[{}:{kind}:{:016x}]", self.key, image.id);
@@ -1004,7 +1016,9 @@ impl Moment {
             None => None,
         };
         let quote = self.quote.as_ref().map(|(_, quote)| &**quote);
-        let (text, html) = self.parts(None, quote, |image| self.shrunk.get(&image.id).cloned());
+        let (text, html) = self.parts(None, self.kept_html(), quote, |image| {
+            self.shrunk.get(&image.id).cloned()
+        });
         let message = self.message(&text, html.as_deref())?;
         let what_for = match self.upload {
             Upload::In(wait) => OpenSave::StaysOpenFor(wait),
@@ -1022,9 +1036,19 @@ impl Moment {
         Ok(())
     }
 
+    /// The HTML of a draft another app wrote, in which nothing changed.
+    fn kept_html(&self) -> Option<&str> {
+        let quote = self.quote.as_ref().map(|(_, quote)| &**quote);
+        self.foreign
+            .as_ref()
+            .filter(|_| self.shrunk.is_empty())?
+            .html_if_unchanged(&self.now.document, quote)
+    }
+
     fn parts(
         &self,
         html: Option<&RichComposeDocument>,
+        kept: Option<&str>,
         quote: Option<&ComposeQuote>,
         file: impl Fn(&crate::rich_compose::InlineImage) -> Option<Arc<[u8]>>,
     ) -> (String, Option<String>) {
@@ -1032,6 +1056,7 @@ impl Moment {
             &self.now.document,
             &Around {
                 html,
+                kept,
                 quote,
                 links: self.links.as_ref(),
                 signature: self.signature.as_deref(),
