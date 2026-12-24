@@ -43,6 +43,9 @@ export component SearchPicker inherits Rectangle {
     private property <int> opened-rows: 0;
     // Everything on the card but the rows.
     private property <length> chrome-height: root.compact ? 160px : 148px;
+    // Beside the keyboard of a phone held sideways, the search field takes the
+    // title's place.
+    private property <bool> short: root.compact && root.height < 240px;
 
     background: AppTheme.scrim;
     forward-focus: search-field;
@@ -96,7 +99,7 @@ export component SearchPicker inherits Rectangle {
 
     card := DialogSurface {
         width: root.compact ? root.width - 24px : min(460px, root.width - 32px);
-        height: min(root.height - (root.compact ? 48px : 64px),
+        height: min(root.height - (root.short ? 8px : root.compact ? 48px : 64px),
             root.chrome-height + max(4, min(root.opened-rows, 9)) * root.row-height);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
@@ -138,13 +141,17 @@ export component SearchPicker inherits Rectangle {
             }
 
             VerticalLayout {
-                padding: 12px;
-                padding-bottom: 10px;
-                spacing: 10px;
+                padding: root.short ? 16px : 12px;
+                padding-top: root.short ? 6px : 12px;
+                padding-bottom: root.short ? 4px : 10px;
+                spacing: root.short ? 4px : 10px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    FormTitle {
+                GridLayout {
+                    spacing-horizontal: 8px;
+                    spacing-vertical: 10px;
+                    if !root.short : FormTitle {
+                        row: 0;
+                        col: 0;
                         text: root.title;
                         color: AppTheme.title;
                         vertical-alignment: center;
@@ -152,6 +159,8 @@ export component SearchPicker inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     ToolbarIconButton {
+                        row: 0;
+                        col: 1;
                         compact: root.compact;
                         icon: Icons.x;
                         icon-color: AppTheme.secondary;
@@ -159,17 +168,19 @@ export component SearchPicker inherits Rectangle {
                         tooltip-text: @tr("Close");
                         clicked => { root.close(); }
                     }
-                }
-
-                search-field := LineEdit {
-                    height: root.compact ? LayoutMetrics.touch-target : 36px;
-                    text <=> root.query;
-                    placeholder-text: root.search-label;
-                    input-label: root.search-label;
-                    show-leading-icon: true;
-                    leading-icon: Icons.search;
-                    leading-icon-color: AppTheme.muted;
-                    edited(value) => { root.search(value); }
+                    search-field := LineEdit {
+                        row: root.short ? 0 : 1;
+                        col: 0;
+                        colspan: root.short ? 1 : 2;
+                        height: root.compact ? LayoutMetrics.touch-target : 36px;
+                        text <=> root.query;
+                        placeholder-text: root.search-label;
+                        input-label: root.search-label;
+                        show-leading-icon: true;
+                        leading-icon: Icons.search;
+                        leading-icon-color: AppTheme.muted;
+                        edited(value) => { root.search(value); }
+                    }
                 }
 
                 Rectangle {

@@ -4,8 +4,9 @@
 //! on a phone held sideways too.
 
 use flectar_mail::{
-    AccountImport, AccountRow, AppWindow, CalendarEventRow, ComposerUi, ContactRow, EmailRow,
-    FileRow, FilesUi, ImportAccountRow, MailListEntry, MailboxRow, MotionSettings, SavedSearchUi,
+    AccountImport, AccountRow, AppWindow, CalendarEventRow, CompanyDirectory, ComposerUi,
+    ContactRow, DirectoryRow, DirectoryStatus, EmailRow, FileRow, FilesUi, ImportAccountRow,
+    MailListEntry, MailboxRow, MotionSettings, MovePickerUi, MoveTargetRow, SavedSearchUi,
     SidebarRow, SidebarRowKind, WindowChrome,
 };
 use i_slint_core::InternalToken;
@@ -13,7 +14,7 @@ use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::Flickable;
-use i_slint_core::lengths::{LogicalEdges, LogicalPoint};
+use i_slint_core::lengths::{LogicalEdges, LogicalPoint, LogicalRect};
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -192,20 +193,28 @@ impl Phone {
         })
     }
 
-    /// From which side to which the scroll view reaches that has the element
+    /// The part of the screen that the scroll view takes which has the element
     /// with this accessible label in it.
-    fn scrolls_across(&self, label: &str) -> Range<f32> {
+    fn scrolls_in(&self, label: &str) -> LogicalRect {
         let mut item = Some(self.item(label));
-        let mut across = None;
+        let mut place = None;
         while let Some(around) = item {
             if around.downcast::<Flickable>().is_some() {
                 let geometry = around.geometry();
-                let start = around.map_to_window(geometry.origin).x;
-                across = Some(start..start + geometry.width());
+                place = Some(LogicalRect::new(
+                    around.map_to_window(geometry.origin),
+                    geometry.size,
+                ));
             }
             item = around.parent_item(ParentItemTraversalMode::StopAtPopups);
         }
-        across.unwrap_or_else(|| panic!("{label:?} doesn't scroll"))
+        place.unwrap_or_else(|| panic!("{label:?} doesn't scroll"))
+    }
+
+    /// From which side to which that is.
+    fn scrolls_across(&self, label: &str) -> Range<f32> {
+        let place = self.scrolls_in(label);
+        place.min_x()..place.max_x()
     }
 
     /// What is called `label` goes along with a finger that comes down at
@@ -493,6 +502,76 @@ fn send_stays_above_a_small_phones_keyboard() {
         text.start + 36.0 <= send.start && send.end <= above,
         "a line of the text at {text:?} and Send at {send:?} show above {above}"
     );
+    phone.app.hide().unwrap();
+}
+
+#[test]
+fn an_events_field_stays_above_a_small_phones_keyboard() {
+    let phone = Phone::small_and_turned();
+    phone.app.set_active_view("calendar".into());
+    phone.app.set_calendar_editor_open(true);
+    phone.picture();
+    let above = phone.keyboard_of_android();
+    phone.type_key("a");
+    assert_eq!(phone.app.get_calendar_event_title(), "a");
+    let title = phone.place_of("Event title");
+    let shown = phone.scrolls_in("Event title");
+    assert!(
+        title.start >= shown.min_y() && title.end <= shown.max_y().min(above),
+        "the title at {title:?} is in view in {shown:?} and above {above}"
+    );
+    phone.app.hide().unwrap();
+}
+
+/// What a search finds first shows beside the field, so it can be chosen
+/// without closing the keyboard.
+#[test]
+fn a_searchs_first_match_stays_above_a_small_phones_keyboard() {
+    let phone = Phone::small_and_turned();
+    let shows = |label: &str, line: f32, above: f32| {
+        let (row, list) = (phone.place_of(label), phone.scrolls_in(label));
+        let end = row.start + line;
+        assert!(
+            row.start >= list.min_y() && end <= list.max_y().min(above),
+            "the name in {row:?} ends at {end}, in view in {list:?} and above {above}"
+        );
+    };
+
+    let folders = phone.app.global::<MovePickerUi>();
+    folders.set_rows(ModelRc::new(VecModel::from(vec![MoveTargetRow {
+        key: 1,
+        kind: "folder".into(),
+        label: "Receipts".into(),
+        ..Default::default()
+    }])));
+    folders.set_open(true);
+    phone.picture();
+    let above = phone.keyboard_of_android();
+    phone.type_key("r");
+    assert_eq!(folders.get_query(), "r");
+    shows("Receipts", 31.0, above);
+    folders.set_open(false);
+    phone.keyboard(0);
+
+    let people = phone.app.global::<CompanyDirectory>();
+    people.set_accounts(ModelRc::new(VecModel::from(vec![
+        "one@example.com".into(),
+        "two@example.com".into(),
+    ])));
+    people.set_connected(true);
+    people.set_status(DirectoryStatus::Ready);
+    people.set_rows(ModelRc::new(VecModel::from(vec![DirectoryRow {
+        name: "Ann".into(),
+        email: "ann@example.com".into(),
+        detail: "Sales".into(),
+        ..Default::default()
+    }])));
+    people.set_account_id(1);
+    phone.picture();
+    phone.keyboard_of_android();
+    phone.type_key("a");
+    assert_eq!(people.get_query(), "a");
+    shows("Ann, ann@example.com, Sales", 26.0, above);
     phone.app.hide().unwrap();
 }
 
