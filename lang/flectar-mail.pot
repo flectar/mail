@@ -1058,6 +1058,12 @@ msgid "New mail without sound"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/sidebar.slint
+#: ui/views/mail-list-pane.slint
+msgid "New email"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/invitation-card.slint
 msgctxt "a button that opens an online meeting"
 msgid "Join"
@@ -8869,11 +8875,6 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "Hide until the next version"
-msgstr ""
-
-#: ui/components/sidebar.slint
-#: ui/views/mail-list-pane.slint
-msgid "New email"
 msgstr ""
 
 #: ui/components/sidebar.slint

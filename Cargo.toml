@@ -287,10 +287,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# The Microsoft Store build's startup task and new-mail toasts are WinRT
-# APIs, as are the accent colours of the taskbar's unread count and the
-# connection's cost (src/platform/metered); the toast activator is a COM
-# server. Slint and wgpu already build
+# The Microsoft Store build's startup task and jump list and the new-mail
+# toasts are WinRT APIs, as are the accent colours of the taskbar's unread
+# count and the connection's cost (src/platform/metered); the toast activator
+# is a COM server. Slint and wgpu already build
 # this version of the crate.
 windows = { version = "0.62", default-features = false, features = [
     "std",
@@ -300,6 +300,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Foundation_Collections",
     "Networking_Connectivity",
     "UI_Notifications",
+    "UI_StartScreen",
     "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -310,6 +311,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_System_Variant",
     "Win32_UI_Notifications",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }

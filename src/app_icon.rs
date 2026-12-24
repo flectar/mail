@@ -29,7 +29,7 @@ use slint::ComponentHandle;
 #[cfg(any(target_os = "windows", test))]
 mod taskbar;
 #[cfg(target_os = "windows")]
-pub(crate) use taskbar::notification_picture;
+pub(crate) use taskbar::{notification_picture, set_string};
 
 /// Lets Settings describe where this platform shows the icon.
 #[cfg(desktop)]

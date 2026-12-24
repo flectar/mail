@@ -793,9 +793,10 @@ pub fn shown(conn: &Connection) -> Result<Withdrawal> {
 
 /// Whether the notification `account_id` showed for `message_id` is still
 /// about that message: its row is there, it is the row the notification was
-/// shown for, and that notification went to the system on its own. A number
-/// of a row that is gone is given to another row, which a notification still
-/// on screen knows nothing of, so a button on it acts only where this holds.
+/// shown for, and that notification went to the system on its own. After
+/// a start over ([`crate::start_over`]) other rows get the numbers of those
+/// before it, which a notification still on screen knows nothing of, so a
+/// button on it acts only where this holds.
 ///
 /// The system shows one notification for an account's message of a number,
 /// the last it was given, so the one on screen is this message's once the

@@ -512,3 +512,22 @@ fn credentials_never_show_the_password() {
     assert!(shown.contains("EXAMPLE\\\\ana"), "{shown}");
     assert!(!shown.contains("s3cret"), "{shown}");
 }
+
+#[tokio::test]
+async fn a_failure_tells_whether_a_connection_was_made() {
+    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let url = format!("https://127.0.0.1:{closed}/EWS/Exchange.asmx");
+    let client = Client::new(&endpoint(&url), credentials()).unwrap();
+    let error = client.check_sign_in().await.unwrap_err();
+    assert!(error.never_connected(), "{error:?}");
+    assert_eq!(error.code(), "network");
+
+    let server = FakeExchange::start(Setup::ntlm()).await;
+    let untrusted = Endpoint {
+        trusted_certificate_pem: String::new(),
+        ..endpoint(&server.url())
+    };
+    let client = Client::new(&untrusted, credentials()).unwrap();
+    let error = client.check_sign_in().await.unwrap_err();
+    assert!(!error.never_connected(), "{error:?}");
+}

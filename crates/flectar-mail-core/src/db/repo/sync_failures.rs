@@ -1,6 +1,13 @@
 use crate::error::{CoreError, Result};
 use crate::models::now_ms;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashSet;
+
+/// The `next_retry_at` of another copy that isn't to be fetched (see
+/// [`note_copy`]).
+const NOT_WANTED: i64 = i64::MAX;
+/// The `next_retry_at` of another copy to fetch with this check or the next.
+const WANTED: i64 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFailure {
@@ -169,7 +176,7 @@ fn due(
         "SELECT id, account_id, stage, folder_id, message_id, uid, attempts,
                 next_retry_at, last_error, created_at, updated_at, notify_min_uid
          FROM sync_failures
-         WHERE account_id = ?1 AND stage = ?2
+         WHERE account_id = ?1 AND stage = ?2 AND attempts > 0
            AND (next_retry_at IS NULL OR next_retry_at <= ?3)
          ORDER BY updated_at, id LIMIT ?4",
     )?;
@@ -222,16 +229,110 @@ pub fn due_new_mail(
     Ok(rows)
 }
 
-/// The UIDs of `folder_id` whose headers the ledger tries again by itself.
-pub fn header_uids(conn: &Connection, folder_id: i64) -> Result<std::collections::HashSet<i64>> {
+/// The UIDs of `folder_id` that need no fetching when the folder is
+/// compared: those whose headers the ledger tries again by itself, and the
+/// other copies of messages the app has with their place on the server.
+pub fn header_uids(conn: &Connection, folder_id: i64) -> Result<HashSet<i64>> {
     let mut stmt = conn.prepare(
-        "SELECT uid FROM sync_failures
-         WHERE stage = 'header' AND folder_id = ?1 AND uid IS NOT NULL",
+        "SELECT uid FROM sync_failures sf
+         WHERE stage = 'header' AND folder_id = ?1 AND uid IS NOT NULL
+           AND (attempts > 0
+                OR EXISTS (SELECT 1 FROM messages m
+                           WHERE m.account_id = sf.account_id
+                             AND m.message_id = sf.last_error
+                             AND m.uid IS NOT NULL))",
     )?;
     let uids = stmt
         .query_map(params![folder_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(uids)
+}
+
+/// Note that `uid` of `folder_id` is another copy of the message
+/// `message_id`, which the app has elsewhere. Should that one leave its
+/// folder, this one is fetched (see [`want_copies`]). Nothing failed, so a
+/// copy has no attempts, which tells it from the ledger's other headers, and
+/// it keeps the Message-ID in place of an error.
+pub fn note_copy(conn: &Connection, folder_id: i64, uid: i64, message_id: &str) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO sync_failures (
+             account_id, stage, folder_id, uid, attempts, next_retry_at, last_error,
+             created_at, updated_at
+         )
+         SELECT account_id, 'header', id, ?2, 0, ?3, ?4, ?5, ?5
+         FROM folders WHERE id = ?1
+         ON CONFLICT(folder_id, uid) WHERE stage = 'header' DO UPDATE SET
+             attempts = 0,
+             next_retry_at = excluded.next_retry_at,
+             last_error = excluded.last_error,
+             updated_at = excluded.updated_at,
+             notify_min_uid = NULL",
+    )?
+    .execute(params![folder_id, uid, NOT_WANTED, message_id, now_ms()])?;
+    Ok(())
+}
+
+/// Have the account's other copies of `message_ids` fetched, which just left
+/// the folders the app had them in.
+pub fn want_copies(conn: &Connection, account_id: i64, message_ids: &[String]) -> Result<()> {
+    if message_ids.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE sync_failures SET next_retry_at = ?3
+         WHERE account_id = ?1 AND stage = 'header' AND attempts = 0
+           AND last_error IN (SELECT value FROM json_each(?2))",
+        params![account_id, serde_json::to_string(message_ids)?, WANTED],
+    )?;
+    Ok(())
+}
+
+/// The copies [`want_copies`] asked for, as folder and UID.
+pub fn wanted_copies(conn: &Connection, account_id: i64) -> Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT folder_id, uid FROM sync_failures
+         WHERE account_id = ?1 AND stage = 'header' AND next_retry_at = ?2 AND attempts = 0
+         ORDER BY folder_id, uid",
+    )?;
+    Ok(stmt
+        .query_map(params![account_id, WANTED], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The wanted copies of messages the app has again need no fetching.
+pub fn settle_copies(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE sync_failures SET next_retry_at = ?3
+         WHERE account_id = ?1 AND stage = 'header' AND next_retry_at = ?2 AND attempts = 0
+           AND EXISTS (SELECT 1 FROM messages m
+                       WHERE m.account_id = ?1 AND m.message_id = sync_failures.last_error)",
+    )?
+    .execute(params![account_id, WANTED, NOT_WANTED])?;
+    Ok(())
+}
+
+/// Forget the noted copies of `folder_id` that `keep` turns down, such as
+/// those the server no longer has.
+pub fn forget_copies(
+    conn: &Connection,
+    folder_id: i64,
+    mut keep: impl FnMut(i64) -> bool,
+) -> Result<()> {
+    let uids = conn
+        .prepare(
+            "SELECT uid FROM sync_failures
+             WHERE stage = 'header' AND folder_id = ?1 AND attempts = 0",
+        )?
+        .query_map(params![folder_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    for uid in uids {
+        if !keep(uid) {
+            clear_header(conn, folder_id, uid)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn clear_header(conn: &Connection, folder_id: i64, uid: i64) -> Result<bool> {
@@ -338,6 +439,45 @@ mod tests {
         assert_eq!(due(3, 10), [first, later]);
         assert_eq!(due(3, 1), [first]);
         assert_eq!(due(4, 10), [first, later, worn]);
+    }
+
+    /// Another copy of a message waits without being tried until the message
+    /// leaves its folder. Once tried and failed, it is a failure like others.
+    #[test]
+    fn another_copy_is_fetched_once_the_message_left() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        note_copy(&c, 1, 42, "one@test.dev").unwrap();
+        note_copy(&c, 1, 43, "two@test.dev").unwrap();
+        assert!(due_headers(&c, 1, i64::MAX, 10).unwrap().is_empty());
+        assert!(wanted_copies(&c, 1).unwrap().is_empty());
+        // Neither message is here, so comparing the folder fetches them.
+        assert!(header_uids(&c, 1).unwrap().is_empty());
+
+        want_copies(&c, 1, &["two@test.dev".into(), "three@test.dev".into()]).unwrap();
+        settle_copies(&c, 1).unwrap();
+        assert_eq!(wanted_copies(&c, 1).unwrap(), [(1, 43)]);
+        assert!(due_headers(&c, 1, i64::MAX, 10).unwrap().is_empty());
+
+        // The app has the message again.
+        let (_, message) = testutil::seed_message(&c, "a@test.dev", "Two", false);
+        c.execute(
+            "UPDATE messages SET message_id = 'two@test.dev', uid = 7 WHERE id = ?1",
+            [message],
+        )
+        .unwrap();
+        settle_copies(&c, 1).unwrap();
+        assert!(wanted_copies(&c, 1).unwrap().is_empty());
+        assert_eq!(header_uids(&c, 1).unwrap(), [43].into());
+
+        want_copies(&c, 1, &["two@test.dev".into()]).unwrap();
+        record_header_at(&c, 1, 43, Some(200), "NO", None, 100).unwrap();
+        assert!(wanted_copies(&c, 1).unwrap().is_empty());
+        assert_eq!(due_headers(&c, 1, 200, 10).unwrap()[0].uid, Some(43));
+
+        forget_copies(&c, 1, |_| false).unwrap();
+        want_copies(&c, 1, &["one@test.dev".into()]).unwrap();
+        assert!(wanted_copies(&c, 1).unwrap().is_empty());
     }
 
     #[test]
