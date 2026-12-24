@@ -1119,21 +1119,22 @@ jobs:
       matrix:
         include:
           - name: Apple silicon
-            runner: macos-15
             architecture: arm64
           - name: Intel
-            runner: macos-15-intel
             architecture: x64
     # GitHub-hosted runners only: a self-hosted machine would keep what a
-    # signing job leaves behind.
-    runs-on: ${{ matrix.runner }}
+    # signing job leaves behind. An Intel Mac signs, notarizes and checks the
+    # Apple silicon app as well, since nothing here runs it, and GitHub has one
+    # free sooner. A job that gets no machine needs a new approval. GitHub
+    # keeps this Intel image until August 2027 (actions/runner-images#13045).
+    runs-on: macos-15-intel
     # The certificate and notary key are secrets of this environment alone,
     # which admits only the default branch and release tags. No job that can
     # see them runs the app or anything else from the build: this one only
     # signs, notarizes, staples and checks signatures, and macos-release-check
     # runs the app afterwards without any secret.
     environment: macos-release
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1228,6 +1229,17 @@ jobs:
           app="target/macos-check/Flectar Mail.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --display --verbose=2 "$app"
+          # macos-release asks Gatekeeper on an Intel Mac. Ask here as well,
+          # on the kind of Mac each app is for.
+          if [[ "$(cat target/macos-release/macos-signing.txt)" == developer-id ]]; then
+            bash scripts/retry-apple-service.sh xcrun stapler validate "$app"
+            assessment="$(spctl --assess --type execute --verbose=4 "$app" 2>&1)" || true
+            printf '%s\n' "$assessment"
+            if [[ "$assessment" != *"accepted"* || "$assessment" != *"source=Notarized Developer ID"* ]]; then
+              echo "::error::Gatekeeper does not accept the app from the ZIP as notarized."
+              exit 1
+            fi
+          fi
           python3 scripts/test-pdf-preview.py "$app/Contents/MacOS/flectar-mail"
           python3 scripts/test-macos-look.py "$app"
           python3 scripts/test-look-start-guard.py "$app"

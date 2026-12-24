@@ -38,11 +38,18 @@ dependency. For each architecture, `scripts/sign-macos-release.sh`:
    the ZIP, type open with the primary signature for the disk image). Any
    failure fails the job, and the release with it.
 
+Fetching a timestamp or checking a ticket can fail when the connection to Apple
+drops. The script tries again for about eight minutes, and any other failure
+stops it at once (`scripts/retry-apple-service.sh`). It also starts an upload
+to the notary service again, up to six times within 15 minutes, unless Apple
+refused it. Then it waits up to 60 minutes for Apple's answer.
+
 A ticket can't be stapled to a ZIP, which is why the app is stapled before it
 is zipped. The two notarizations usually take a few minutes each.
 
 Then the `macos-release-check` job, which can't see any secret, unpacks each
-ZIP as people get it and runs the PDF preview test on the app inside. No job
+ZIP as people get it, checks the ticket and asks Gatekeeper again on the kind
+of Mac the app is for, and runs the PDF preview test on the app inside. No job
 that holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
@@ -164,7 +171,7 @@ outside the checkout.
 
    Apple usually answers within 15 minutes, but it can hold the first
    submissions of a new team or a new app for a day or two. The job then stops
-   after 45 minutes with "Apple has not finished with submission …". Nothing
+   after 60 minutes with "Apple has not finished with submission …". Nothing
    is wrong with the setup. Wait a day before you start it again.
 
    If the notary service answers 403 with "A required agreement is missing or
