@@ -2384,10 +2384,36 @@ fn line_tzid(line: &str) -> Option<String> {
     })
 }
 
+/// The RECURRENCE-ID of the occurrence that `series` has start at
+/// `original`, on the clock of its start. None unless that is in a time zone
+/// the calendar defines.
+fn zoned_recurrence_id(
+    series: &Component,
+    zones: &HashMap<String, Vec<TzObservance>>,
+    original: i64,
+) -> Option<String> {
+    let start = series
+        .own_lines()
+        .find(|line| property_is(line, &["DTSTART"]))?;
+    let (_, value) = split_value(start)?;
+    if !value.contains('T') || value.trim().ends_with('Z') {
+        return None;
+    }
+    let id = line_tzid(start)?;
+    let wall = zone_wall(zones.get(&id)?, original)?;
+    Some(format!(
+        "RECURRENCE-ID;TZID={}:{}",
+        param_value(&id),
+        wall.format("%Y%m%dT%H%M%S")
+    ))
+}
+
 /// Build a METHOD:REPLY calendar answering an invitation. Only one ATTENDEE
 /// goes back, the invited address answering, and the event's details are the
 /// invitation's own lines: rewriting them would be a change, which only a
-/// COUNTER may propose.
+/// COUNTER may propose. An occurrence is named on the clock of its series,
+/// as Exchange knows it by the day in its RECURRENCE-ID ([MS-OXCICAL]
+/// 2.1.3.1.1.20.26), which in UTC may be another.
 pub fn build_reply_ics(spec: &ReplySpec) -> String {
     let invitation = spec
         .invitation
@@ -2427,6 +2453,10 @@ pub fn build_reply_ics(spec: &ReplySpec) -> String {
         })
     };
 
+    let zoned = spec
+        .recurrence_id_ms
+        .zip(master)
+        .and_then(|(original, (_, series))| zoned_recurrence_id(series, &zones, original));
     let mut copied: Vec<String> = Vec::new();
     let mut organizer_line = None;
     let mut attendee_line = None;
@@ -2439,9 +2469,26 @@ pub fn build_reply_ics(spec: &ReplySpec) -> String {
             } else if (whole && property_is(line, REPLY_COPIED))
                 || (!whole && property_is(line, &["UID", "SEQUENCE", "SUMMARY"]))
             {
-                copied.push(line.to_string());
+                // One answered here before may have it in UTC (see
+                // [`occurrence_component`]).
+                let in_utc = property_is(line, &["RECURRENCE-ID"]) && line.trim().ends_with('Z');
+                copied.push(match &zoned {
+                    Some(zoned) if in_utc => zoned.clone(),
+                    _ => line.to_string(),
+                });
             }
         }
+    }
+    if let Some(original) = spec.recurrence_id_ms
+        && !whole
+    {
+        copied.push(match zoned {
+            Some(zoned) => zoned,
+            None if spec.all_day => {
+                format!("RECURRENCE-ID;VALUE=DATE:{}", fmt_utc_date(original))
+            }
+            None => format!("RECURRENCE-ID:{}", fmt_utc(original)),
+        });
     }
     let mut needed_zones: Vec<String> = Vec::new();
     for line in &copied {
@@ -2473,7 +2520,7 @@ pub fn build_reply_ics(spec: &ReplySpec) -> String {
         }
     }
     push_prop(&mut out, "BEGIN", "VEVENT");
-    if copied.is_empty() {
+    if source.is_none() {
         push_prop(&mut out, "UID", spec.uid);
         push_prop(&mut out, "SEQUENCE", &spec.sequence.to_string());
         if let Some(summary) = spec.summary {
@@ -2482,16 +2529,6 @@ pub fn build_reply_ics(spec: &ReplySpec) -> String {
     }
     for line in &copied {
         fold(line, &mut out);
-    }
-    if let Some(original) = spec.recurrence_id_ms
-        && !whole
-    {
-        let value = if spec.all_day {
-            format!("RECURRENCE-ID;VALUE=DATE:{}", fmt_utc_date(original))
-        } else {
-            format!("RECURRENCE-ID:{}", fmt_utc(original))
-        };
-        fold(&value, &mut out);
     }
     push_prop(&mut out, "DTSTAMP", &fmt_utc(spec.dtstamp_ms));
     match organizer_line {
@@ -3343,20 +3380,66 @@ mod tests {
     #[test]
     fn an_occurrence_the_invitation_does_not_list_is_named_by_its_start() {
         let me = bob();
-        // The third week's 10:00 in Madrid (UTC+1) is 09:00 UTC.
-        let third = parse_dt("20261116T090000Z").map(|(ms, _)| ms);
-        let ics = build_reply_ics(&ReplySpec {
-            recurrence_id_ms: third,
-            partstat: "DECLINED",
-            ..answer(Some(INVITATION), &me)
-        });
-        let lines = unfolded(&ics);
-        assert!(lines.iter().any(|l| l == "RECURRENCE-ID:20261116T090000Z"));
-        assert!(
-            !ics.contains("DTSTART"),
-            "the series' start isn't this occurrence's"
-        );
-        assert!(lines.iter().any(|l| l == "SEQUENCE:3"));
+        let zoned = "DTSTART;TZID=Europe/Madrid:20261102T100000";
+        for (start, third, named) in [
+            (
+                zoned,
+                "20261116T090000Z",
+                "RECURRENCE-ID;TZID=Europe/Madrid:20261116T100000",
+            ),
+            // In UTC it is on the day before.
+            (
+                "DTSTART;TZID=Asia/Tokyo:20261102T080000",
+                "20261115T230000Z",
+                "RECURRENCE-ID;TZID=Asia/Tokyo:20261116T080000",
+            ),
+            (
+                "DTSTART:20261102T090000Z",
+                "20261116T090000Z",
+                "RECURRENCE-ID:20261116T090000Z",
+            ),
+            // The calendar doesn't define this one.
+            (
+                "DTSTART;TZID=Europe/Lisbon:20261102T090000",
+                "20261116T090000Z",
+                "RECURRENCE-ID:20261116T090000Z",
+            ),
+        ] {
+            let invitation = INVITATION.replace(zoned, start);
+            let third = parse_dt(third).unwrap().0;
+            let ics = build_reply_ics(&ReplySpec {
+                recurrence_id_ms: Some(third),
+                partstat: "DECLINED",
+                ..answer(Some(&invitation), &me)
+            });
+            let lines = unfolded(&ics);
+            let has = |line: &str| lines.iter().any(|l| l == line);
+            assert!(has(named), "{named} in\n{ics}");
+            let zone = named
+                .strip_prefix("RECURRENCE-ID;TZID=")
+                .map(|rest| rest.split_once(':').unwrap().0);
+            for defined in ["Europe/Madrid", "Asia/Tokyo"] {
+                assert_eq!(has(&format!("TZID:{defined}")), zone == Some(defined));
+            }
+            assert!(
+                !ics.contains("DTSTART;") && !ics.contains(start),
+                "the series' start isn't this occurrence's"
+            );
+            assert!(has("SEQUENCE:3"));
+
+            // Answered once, the calendar has it on its own.
+            let answered =
+                with_occurrence_partstat(&invitation, third, "bob@example.com", "DECLINED", third)
+                    .unwrap();
+            let again = build_reply_ics(&ReplySpec {
+                recurrence_id_ms: Some(third),
+                ..answer(Some(&answered), &me)
+            });
+            assert!(
+                unfolded(&again).iter().any(|line| line == named),
+                "{named} in\n{again}"
+            );
+        }
 
         let ics = build_reply_ics(&ReplySpec {
             recurrence_id_ms: parse_dt("20261116").map(|(ms, _)| ms),
