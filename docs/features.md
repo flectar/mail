@@ -846,8 +846,8 @@ sender avatars. You can also give the app icon a different color: on the
 taskbar or Dock, in the system tray, in the Linux app launcher, and on Android
 and iOS home screens. On Windows, Flectar Mail's Start menu shortcut, taskbar
 pins and desktop shortcuts change color with it. On macOS, the color shows in the
-Dock and the menu bar while Flectar Mail is running. Notifications and the
-Finder keep the default icon.
+Dock, the app switcher and the menu bar while Flectar Mail is running.
+Notifications and the Finder keep the default icon.
 
 The full workspace keeps your folders, message list, and selected email visible
 together. The minimal layout reduces visual noise and gives each part of your
