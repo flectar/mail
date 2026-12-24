@@ -5709,6 +5709,7 @@ msgid "Account settings"
 msgstr ""
 
 #: ui/components/account-status.slint
+#: ui/views/files-view.slint
 msgid "Sign in again"
 msgstr ""
 

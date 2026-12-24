@@ -240,10 +240,17 @@ fn onedrive_is_connected_opened_and_changed() {
     stage.draw();
     stage.press("Connect OneDrive");
     assert_eq!(sent.take(), ["connect  onedrive"]);
+    assert_eq!((count("Sign in again"), count("Disconnect")), (0, 0));
+
+    // Connected, it offers a new sign-in, for when the old one has expired.
     files.set_onedrive(true);
     files.set_connected(true);
     stage.draw();
+    assert_eq!((count("Connect OneDrive"), count("Sign in again")), (0, 1));
+    assert!(!stage.says("Connect OneDrive to browse"));
     stage.picture("dialog-connected");
+    stage.press("Sign in again");
+    assert_eq!(sent.take(), ["connect  onedrive"]);
     stage.press("Disconnect");
     assert_eq!(sent.take(), ["disconnect  "]);
     files.set_setup_open(false);

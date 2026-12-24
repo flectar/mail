@@ -1121,7 +1121,7 @@ export component FilesView inherits Rectangle {
                     label: account.email; selected: FilesUi.selected-account-id == account.id;
                     clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
                 }
-                Text { text: FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
+                if !FilesUi.onedrive : Text { text: FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
                 if FilesUi.account-is-microsoft : VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
                     if FilesUi.signing-in : OneDriveSignIn {
@@ -1145,7 +1145,7 @@ export component FilesView inherits Rectangle {
                     above: 12px;
                     below: 16px;
                     fills: true;
-                    confirm-label: FilesUi.account-is-microsoft ? @tr("Connect OneDrive") : @tr("Connect");
+                    confirm-label: FilesUi.onedrive ? @tr("Sign in again") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive") : @tr("Connect");
                     can-confirm: FilesUi.account > 0 && !FilesUi.busy;
                     cancel-label: FilesUi.signing-in ? @tr("Cancel") : "";
                     cancelled => { FilesUi.command("cancel", "", ""); }
