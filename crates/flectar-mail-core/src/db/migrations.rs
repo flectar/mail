@@ -142,6 +142,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!(
         "migrations/115_copied_authentication_results.sql"
     )),
+    Migration::Plain(include_str!(
+        "migrations/116_contacts_escaped_line_ends.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -161,6 +164,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         }
         91 => rekey_labels(conn),
         94 | 95 => super::repo::contact_entries::read_again(conn),
+        116 => super::repo::contact_entries::read_again_with_kept(conn),
         _ => Ok(()),
     }
 }
@@ -583,6 +587,75 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         upgrade_to(&mut conn, version).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_contacts_note_loses_the_stray_r_and_stays_as_the_server_has_it() {
+        use crate::db::repo::{contact_entries, contacts};
+        // As beta 1 left a profile, and the version before the step.
+        for version in [80, 115] {
+            let mut conn = staged(version);
+            let card = |note: &str| {
+                crate::carddav::vcard::Card::parse(format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada\r\nTEL:111\r\nNOTE:{note}\r\nEND:VCARD\r\n"
+            ))
+            .unwrap()
+            };
+            let as_sent = r"NOTE:Code 1234\r\n\r\nRing four\r\nor her\nfor beer\r\n";
+            let read = contact_entries::store(&conn, None, &card(&as_sent[5..])).unwrap();
+            // Its note was edited here: the card has the edit already.
+            let edited = contact_entries::store(&conn, None, &card(r"My other\nCall her")).unwrap();
+            // As the note was read before.
+            conn.execute(
+                "UPDATE contact_entries SET notes = ?2 WHERE id = ?1",
+                rusqlite::params![read, "Code 1234r\nr\nRing fourr\nor her\nfor beerr"],
+            )
+            .unwrap();
+
+            let own_revision: i64 = conn
+                .query_row(
+                    "SELECT revision FROM contact_entries WHERE id = ?1",
+                    [edited],
+                    |row| row.get(0),
+                )
+                .unwrap();
+
+            run(&mut conn).unwrap();
+
+            let mut contact = contacts::get_record(&conn, read).unwrap().unwrap();
+            assert_eq!(contact.notes, "Code 1234\n\nRing four\nor her\nfor beer");
+            let own = contacts::get_record(&conn, edited).unwrap().unwrap();
+            assert_eq!(own.notes, "My other\nCall her");
+            assert_eq!(own.details.revision, own_revision);
+            // Another field's edit leaves the server's note as it is.
+            contact.details.phones[0].value = "222".into();
+            contact_entries::save(&conn, &contact).unwrap();
+            let document: String = conn
+                .query_row(
+                    "SELECT document FROM contact_entries WHERE id = ?1",
+                    [read],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(document.contains("222"), "{document}");
+            assert!(document.contains(as_sent), "{document}");
+            // It runs once.
+            let revision = || {
+                contacts::get_record(&conn, read)
+                    .unwrap()
+                    .unwrap()
+                    .details
+                    .revision
+            };
+            let before = revision();
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                LATEST_VERSION
+            );
+            contact_entries::read_again(&conn).unwrap();
+            assert_eq!(revision(), before);
+        }
     }
 
     fn application_tables(conn: &Connection) -> BTreeSet<String> {
