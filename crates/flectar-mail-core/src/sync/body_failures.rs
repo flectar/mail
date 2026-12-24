@@ -41,7 +41,7 @@ impl BodyFailure {
     /// nothing came in time.
     pub fn of(error: &CoreError) -> Self {
         match error {
-            CoreError::Offline => Self::Unreachable,
+            CoreError::Offline | CoreError::NotConnected(_) => Self::Unreachable,
             CoreError::Network(reason) if never_answered(reason) => Self::Unreachable,
             CoreError::Imap(reason) | CoreError::Jmap(reason)
                 if crate::queue::is_connection_failure(reason) =>

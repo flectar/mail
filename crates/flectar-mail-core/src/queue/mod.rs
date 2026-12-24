@@ -19,8 +19,9 @@ mod imap_changes;
 
 pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
-pub(crate) const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
+/// The wait before a send goes again whose connection opened and then failed.
 const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
 /// How long an action waits when the server asked to slow down without
 /// saying for how long. The account's own backoff decides when it asks again.
 const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
@@ -210,6 +211,9 @@ async fn execute_actions(
         processed += 1;
 
         let outcome = execute_one(ctx, &mut target, &action).await;
+        if action.kind == "send" && !matches!(&outcome, Err(e) if e.never_connected()) {
+            ctx.pace.account(account_id).forget_send(action_id);
+        }
         match outcome {
             Ok(()) => {
                 ctx.db
@@ -279,16 +283,20 @@ async fn execute_actions(
                 let msg = e.to_string();
                 if action.kind == "send"
                     && !matches!(e, CoreError::ExchangeRefused(_))
-                    && (matches!(e, CoreError::Offline) || is_connection_failure(&msg))
+                    && (e.never_connected() || is_connection_failure(&msg))
                 {
                     // SMTP has no shared session whose successful connection
                     // can gate this independent worker. A refused/timed-out
                     // connection means the transport is unavailable, not that
                     // the durable send is invalid, so preserve its full retry
                     // budget while the device or relay is offline.
-                    let retry_at = now_ms().saturating_add(
-                        i64::try_from(OFFLINE_SEND_RETRY_DELAY.as_millis()).unwrap_or(i64::MAX),
-                    );
+                    let wait = if e.never_connected() {
+                        ctx.pace.account(account_id).send_unreached(action_id)
+                    } else {
+                        OFFLINE_SEND_RETRY_DELAY
+                    };
+                    let retry_at = now_ms()
+                        .saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
                     let saved = msg.clone();
                     ctx.db
                         .write(move |conn| {
