@@ -11216,14 +11216,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/webbrowser/webbrowser-1.2.4.crate",
-        "sha256": "62c35be770821a214dbc362fc26908c853e776c0004294d0b10b8a6bad582f94",
-        "dest": "cargo/vendor/webbrowser-1.2.4"
+        "url": "https://static.crates.io/crates/webbrowser/webbrowser-1.2.6.crate",
+        "sha256": "fe8d20d0214027baf11b8b0cc307c1da7657d8f4db9aa956f7de27a6fb1acbd5",
+        "dest": "cargo/vendor/webbrowser-1.2.6"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"62c35be770821a214dbc362fc26908c853e776c0004294d0b10b8a6bad582f94\", \"files\": {}}",
-        "dest": "cargo/vendor/webbrowser-1.2.4",
+        "contents": "{\"package\": \"fe8d20d0214027baf11b8b0cc307c1da7657d8f4db9aa956f7de27a6fb1acbd5\", \"files\": {}}",
+        "dest": "cargo/vendor/webbrowser-1.2.6",
         "dest-filename": ".cargo-checksum.json"
     },
     {
