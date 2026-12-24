@@ -139,7 +139,7 @@ impl SidebarModel {
     }
 }
 
-fn collapse_new_account_sections(
+pub(crate) fn collapse_new_account_sections(
     account_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
     collapsed: &mut HashSet<String>,
@@ -204,7 +204,7 @@ pub(super) fn toggle_all_accounts(state: &mut InboxState) {
     SidebarAccounts::for_view(state).toggle_all(&mut state.collapsed_sidebar_sections);
 }
 
-fn collapse_new_folder_sections(
+pub(crate) fn collapse_new_folder_sections(
     folder_ids: impl IntoIterator<Item = i64>,
     initialized: &mut HashSet<i64>,
     collapsed: &mut HashSet<i64>,
@@ -467,6 +467,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         );
     }
     set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
+    crate::sidebar_state::changed(&state);
     // Model notifications can synchronously inspect application state.
     let model = Rc::clone(&state.sidebar_rows);
     let animation = Rc::clone(&state.sidebar_animation);

@@ -194,6 +194,7 @@ pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
+mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
@@ -2504,6 +2505,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_places::install(&platform.paths.data_dir, &runtime);
         window_places::restore(window_places::Kind::Main, &app);
     }
+    sidebar_state::install(&platform.paths.data_dir, &runtime);
     motion::watch(&app, &runtime);
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
@@ -2650,6 +2652,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    sidebar_state::restore(&mut initial_state);
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
@@ -9982,6 +9985,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // And where the windows were.
         #[cfg(desktop)]
         window_places::flush();
+        // And which sidebar folders and sections were open.
+        sidebar_state::flush();
         // So are the messages still being written.
         composer::save_open_messages();
         // Messages sent with an undo delay leave now, not at the next start.
