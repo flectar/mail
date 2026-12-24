@@ -16,10 +16,20 @@ Android cancels once it takes the swipe for Back. Slint passed the touch on at
 once, and its press outside an open menu or list closed it, as a tap outside
 does, so the Back that followed found nothing open and stepped back past it.
 
+Android reports the button of a mouse as a touch that has the button in its
+state, and as an event of the button too. Slint passes both on, so one click
+presses twice, once as a finger and once as the mouse. In text that can make a
+double click, which selects the word, and a right click can tap what is under
+it as well.
+
 An Android keyboard can keep a word open for corrections. Slint 1.19.1
 removes that word from the editable text and displays it at the cursor.
 A period can then land before the word, and Backspace can delete the
 preceding space or do nothing. A late keyboard update can undo a key.
+
+The keyboard also marks the word a click puts the cursor in, a moment later.
+Slint took the cursor that came back with the mark as well, which undid a
+double click that had selected the word by then.
 
 Turning a device takes the focus from the window for a moment. Slint then told
 Android that there is no text to edit and hid the keyboard, which didn't always
@@ -28,7 +38,7 @@ come back.
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus five local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seven local patches
 and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -86,12 +96,15 @@ an edit lives in `ime.rs` so the field tests can run it on the host.
 The connection sends pending text before a key, even inside a batch.
 Both go through Slint's event loop. Selection updates to the keyboard
 wait until the outermost batch ends. System keys such as Back keep
-Android's usual dispatch. A replaced connection cannot edit the field,
-even if the keyboard restarted in the same field.
+Android's usual dispatch. A closed connection cannot edit the field,
+even if the keyboard restarted in the same field. An open one can, even
+if it isn't the newest. After it has bound a keyboard, Android asks for a
+connection that it
+[drops](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/java/android/view/inputmethod/InputMethodManager.java#2705).
 
-The keyboard may also finish composition *after* sending the key. For
-that order, the composition backport tells Rust whether Android actually
-changed the text. If only a range changed and the field already has newer
+The keyboard may also move the cursor *after* sending the key. For that
+order, the composition backport tells Rust whether Android actually changed
+the text. If only the selection changed and the field already has newer
 text, the old copy cannot overwrite the key.
 
 `0006-keep-the-input-of-a-window-without-the-focus.patch` leaves the input
@@ -114,6 +127,21 @@ meanwhile gives up its connection when the focus is back.
 properties before the event loop waits, as `patches/slint-winit` does on the
 desktop. Back over an open question asks the question to close in such a
 handler, and nothing else happens then, so it closed only at the next touch.
+
+`0008-mouse-is-no-finger.patch` takes a touch with a mouse button in its state
+as the mouse's, with its moves and its release. Android sets
+[these buttons](https://developer.android.com/reference/android/view/MotionEvent#BUTTON_PRIMARY)
+only when the user pushes one, never for a finger or the tip of a stylus. The
+first event that has the button counts, as touchpads send no event of the
+button
+[before Android 14](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-13.0.0_r1/services/inputflinger/reader/mapper/TouchInputMapper.cpp).
+Two fingers that scroll on a touchpad press no button and stay a touch.
+
+`0009-marked-word-selection.patch` keeps the marked word, Android's composing
+region, on the Java side. As in Android's own text fields, only the keyboard
+moves the mark while the text stays the same. Slint no longer hears of a mark
+that moves alone, and a selection made in Slint no longer brings an older mark
+back, whose word the next letter would have replaced.
 
 ## Verification and removal
 
@@ -140,10 +168,13 @@ release leaves a popup open for a touch that Android cancels. Drop
 `0006-keep-the-input-of-a-window-without-the-focus.patch` when a Slint release
 keeps the keyboard of a device that is turned while someone writes, and
 `0007-run-change-handlers-before-waiting.patch` when one runs these handlers
-before it waits. When no patch is left, because Flectar Mail also takes
-Back as a key itself, remove the vendored crate, this directory, the manifest
-patch, the root workspace exclusion, the `.gitignore` and `.gitattributes`
-entries, the verifier, its CI step, and its paragraph in
+before it waits. Drop `0008-mouse-is-no-finger.patch` when a Slint release
+passes the button of a mouse on once. Drop `0009-marked-word-selection.patch`
+when a Slint release keeps a selection made while the keyboard marks a word,
+which its main branch didn't in December 2026. When no patch is left, because
+Flectar Mail also takes Back as a key itself, remove the vendored crate, this
+directory, the manifest patch, the root workspace exclusion, the `.gitignore`
+and `.gitattributes` entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the Android lockfile. The
 `android:enableOnBackInvokedCallback` attribute in `AndroidManifest.xml` stays
 until a Slint release takes one Back press once on Android 16.

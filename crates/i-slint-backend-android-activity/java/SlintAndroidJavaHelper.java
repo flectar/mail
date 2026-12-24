@@ -176,14 +176,8 @@ class SlintInputView extends View {
             this.composingEnd = hasComposing ? composingEnd : -1;
         }
 
-        boolean hasComposing() {
-            return composingStart >= 0;
-        }
-
-        boolean matchesRanges(SlintEditable e) {
-            return e.getSelectionStart() == selectionStart
-                    && e.getSelectionEnd() == selectionEnd && e.getComposingStart() == composingStart
-                    && e.getComposingEnd() == composingEnd;
+        boolean matchesSelection(SlintEditable e) {
+            return e.getSelectionStart() == selectionStart && e.getSelectionEnd() == selectionEnd;
         }
     }
 
@@ -245,9 +239,13 @@ class SlintInputView extends View {
 
         void setEditingState(EditState state) {
             beginBatchEdit();
-            replace(0, length(), state.text);
+            // As in Android's own text fields, a new selection leaves the composing region to the
+            // input method. Slint doesn't know it.
+            if (!toString().equals(state.text)) {
+                replace(0, length(), state.text);
+                setComposingRange(state.composingStart, state.composingEnd);
+            }
             Selection.setSelection(this, state.selectionStart, state.selectionEnd);
-            setComposingRange(state.composingStart, state.composingEnd);
             endBatchEdit();
         }
 
@@ -307,6 +305,7 @@ class SlintInputView extends View {
         private CursorAnchorInfo.Builder mCursorAnchorInfoBuilder;
         private final ExtractedText mExtractedText = new ExtractedText();
         private int mBatchEditNestDepth = 0;
+        private boolean mClosed = false;
 
         SlintInputConnection() {
             super(SlintInputView.this, true);
@@ -314,9 +313,16 @@ class SlintInputView extends View {
             mImm = getContext().getSystemService(InputMethodManager.class);
         }
 
-        // A restart can replace the connection even when the field and its text stay the same.
+        // A restart can replace the connection even when the field and its text stay the same, and
+        // Android closes the old one then. After it has bound a keyboard, it also asks for one that
+        // it drops, so the newest isn't always in use.
         private boolean isCurrent() {
-            return mHasClient && mInputConnection == this && mConnectionEditable == mEditable;
+            if (!mHasClient || mClosed || mConnectionEditable != mEditable) {
+                return false;
+            }
+            // The keyboard calls the one in use, which has to report to it.
+            mInputConnection = this;
+            return true;
         }
 
         private ExtractedText getExtractedText(ExtractedTextRequest request) {
@@ -438,13 +444,14 @@ class SlintInputView extends View {
 
         @Override
         public void closeConnection() {
+            SlintInputConnection latest = mInputConnection;
+            // Ends the composition, like a call of the keyboard.
             super.closeConnection();
             for (; mBatchEditNestDepth > 0; mBatchEditNestDepth--) {
                 mConnectionEditable.endBatchEdit();
             }
-            if (mInputConnection == this) {
-                mInputConnection = null;
-            }
+            mClosed = true;
+            mInputConnection = latest == this ? null : latest;
         }
 
         @Override
@@ -536,8 +543,7 @@ class SlintInputView extends View {
     }
 
     void sendTextToSlint(EditState state, boolean textChanged) {
-        SlintAndroidJavaHelper.updateText(state.text, state.selectionEnd, state.selectionStart,
-                state.composingStart, state.composingEnd, textChanged);
+        SlintAndroidJavaHelper.updateText(state.text, state.selectionEnd, state.selectionStart, textChanged);
     }
 
     private void didChangeEditingState(SlintEditable editable) {
@@ -547,7 +553,9 @@ class SlintInputView extends View {
         if (mLastKnownSlintState != null) {
             String text = editable.toString();
             boolean textChanged = !mLastKnownSlintState.text.equals(text);
-            if (textChanged || !mLastKnownSlintState.matchesRanges(editable)) {
+            // Input methods mark the word that a tap puts the cursor in as composing. That changes
+            // nothing for Slint, which may have selected something else by then.
+            if (textChanged || !mLastKnownSlintState.matchesSelection(editable)) {
                 mLastKnownSlintState = new EditState(text, editable.getSelectionStart(),
                         editable.getSelectionEnd(), editable.getComposingStart(), editable.getComposingEnd());
                 sendTextToSlint(mLastKnownSlintState, textChanged);
@@ -579,10 +587,10 @@ class SlintInputView extends View {
     }
 
     public void setTextInputEditingState(EditState state) {
-        if (!mRestartInputPending && mLastKnownSlintState != null && mLastKnownSlintState.hasComposing()) {
+        if (mEditable.getComposingStart() >= 0 && !mEditable.toString().equals(state.text)) {
             // Input methods don't expect the editor to change the composition, and only reset their
             // state on a restart.
-            mRestartInputPending = composingChanged(mLastKnownSlintState, state);
+            mRestartInputPending = true;
         }
         mLastKnownSlintState = state;
         mEditable.setEditingState(state);
@@ -590,19 +598,6 @@ class SlintInputView extends View {
             getContext().getSystemService(InputMethodManager.class).restartInput(this);
             mRestartInputPending = false;
         }
-    }
-
-    private static boolean composingChanged(EditState before, EditState after) {
-        int composingLength = before.composingEnd - before.composingStart;
-        if (composingLength != after.composingEnd - after.composingStart) {
-            return true;
-        }
-        for (int i = 0; i < composingLength; i++) {
-            if (before.text.charAt(i + before.composingStart) != after.text.charAt(i + after.composingStart)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     @Override
@@ -913,8 +908,7 @@ public class SlintAndroidJavaHelper {
         mActivity.runOnUiThread(mActivity::finish);
     }
 
-    public static native void updateText(String text, int cursorPosition, int anchorPosition, int preeditStart,
-            int preeditEnd, boolean textChanged);
+    public static native void updateText(String text, int cursorPosition, int anchorPosition, boolean textChanged);
 
     public static native void inputMethodKeyEvent(int keyCode, int unicodeChar, int action, int repeatCount);
 
