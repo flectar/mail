@@ -2045,7 +2045,11 @@ async fn an_expired_cursor_reads_the_drive_again() {
     );
     sync::account(&profile.core, profile.account).await.unwrap();
     // Opening the shared folder keeps its list as well.
-    profile.run(&mut files, "enter", "", "").await.unwrap();
+    let chosen = files.selection(0);
+    files
+        .execute(&profile.core, "enter", "", "", chosen.as_ref(), None, None)
+        .await
+        .unwrap();
     assert_eq!(names(&files), ["note.txt"]);
     let team = Some("drive:other-drive:team");
     assert_eq!(profile.cached(&files, team).await, ["note.txt"]);
