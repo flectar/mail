@@ -23,6 +23,15 @@ pub fn usable_email(value: &str) -> bool {
         && value.parse::<lettre::Address>().is_ok()
 }
 
+/// Whether an escaped "r" with `rest` after it is half of a line end that a
+/// server wrote as `\r\n`. The rules know no such escape, only `\n` for a
+/// line break (RFC 5545 section 3.3.11, RFC 6350 section 3.4). On its own an
+/// escaped "r" stays a letter, as in a path whose backslashes a server left
+/// unescaped.
+pub(crate) fn escaped_line_end(rest: &str) -> bool {
+    rest.starts_with("\\n") || rest.starts_with("\\N")
+}
+
 pub(crate) fn unescape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
@@ -30,6 +39,7 @@ pub(crate) fn unescape(value: &str) -> String {
         if ch == '\\' {
             match chars.next() {
                 Some('n' | 'N') => out.push('\n'),
+                Some('r') if escaped_line_end(chars.as_str()) => {}
                 Some(ch) => out.push(ch),
                 None => out.push('\\'),
             }
@@ -902,6 +912,23 @@ mod tests {
         assert_eq!(parsed.email, "ada@example.test");
         assert_eq!(parsed.company, "Analytical Engines");
         assert!(parsed.postal_address.contains("London"));
+    }
+
+    #[test]
+    fn escaped_line_ends_leave_no_stray_r() {
+        let notes = |note: &str| {
+            let card = format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada\r\nNOTE:{note}\r\nEND:VCARD\r\n"
+            );
+            parse(&card).unwrap().notes
+        };
+        assert_eq!(
+            notes(r"Door code 1234\r\n\r\nRing twice\r\NThen wait"),
+            "Door code 1234\n\nRing twice\nThen wait"
+        );
+        // On its own it stays a letter, and an escaped backslash stays text.
+        assert_eq!(notes(r"C:\reports"), "C:reports");
+        assert_eq!(notes(r"Ends in \\r\\n"), r"Ends in \r\n");
     }
 
     #[test]

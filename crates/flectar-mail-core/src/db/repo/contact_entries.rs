@@ -865,30 +865,32 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 /// reads keeps its fields.
 pub fn read_again(conn: &Connection) -> Result<()> {
     type Value = (i64, String, String, String, u8);
-    let entries = conn
-        .prepare(
-            "SELECT id, document, name, email, phone, company, job_title, website, birthday,
-                    postal_address, notes, tags, uid
-             FROM contact_entries",
-        )?
-        .query_map([], |row| {
-            let mut fields = Vec::with_capacity(10);
-            for column in 2..12 {
-                fields.push(row.get::<_, String>(column)?);
-            }
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                fields,
-                row.get::<_, Option<String>>(12)?,
-            ))
-        })?
+    // One card at a time, as each may hold a photo.
+    let ids = conn
+        .prepare("SELECT id FROM contact_entries")?
+        .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut entry = conn.prepare(
+        "SELECT document, name, email, phone, company, job_title, website, birthday,
+                postal_address, notes, tags, uid
+         FROM contact_entries WHERE id = ?1",
+    )?;
     let mut stored_values = conn.prepare(
         "SELECT line, kind, value, label, preference FROM contact_values
          WHERE contact_id = ?1 ORDER BY line, kind",
     )?;
-    for (id, document, fields, uid) in entries {
+    for id in ids {
+        let (document, fields, uid) = entry.query_row([id], |row| {
+            let mut fields = Vec::with_capacity(10);
+            for column in 1..11 {
+                fields.push(row.get::<_, String>(column)?);
+            }
+            Ok((
+                row.get::<_, String>(0)?,
+                fields,
+                row.get::<_, Option<String>>(11)?,
+            ))
+        })?;
         let Ok(card) = Card::parse(document) else {
             continue;
         };
@@ -936,6 +938,23 @@ pub fn read_again(conn: &Connection) -> Result<()> {
             continue;
         }
         store(conn, Some(id), &card)?;
+    }
+    Ok(())
+}
+
+/// [`read_again`] once contacts can be kept from an account that was removed
+/// (migration 98): one that didn't change here since still counts as such, or
+/// it would conflict with its server's when the account is back.
+pub fn read_again_with_kept(conn: &Connection) -> Result<()> {
+    let unchanged = conn
+        .prepare("SELECT id FROM contact_entries WHERE detached_revision = revision")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    read_again(conn)?;
+    let mut follow =
+        conn.prepare("UPDATE contact_entries SET detached_revision = revision WHERE id = ?1")?;
+    for id in unchanged {
+        follow.execute([id])?;
     }
     Ok(())
 }
