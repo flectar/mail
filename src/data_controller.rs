@@ -10,6 +10,7 @@ use chrono::Utc;
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
     MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
+    normalized_workspace_sidebar_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -442,6 +443,12 @@ fn restore_preferences(
         .and_then(|value| value.as_i64())
     {
         settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
+    }
+    if let Some(width) = preferences
+        .get("workspaceSidebarWidth")
+        .and_then(|value| value.as_i64())
+    {
+        settings.workspace_sidebar_width = normalized_workspace_sidebar_width(width);
     }
     if let Some(language) = preferences.get("language").and_then(|value| value.as_str())
         && language.len() <= 32
@@ -1402,6 +1409,7 @@ pub(super) fn register_data_management_callbacks(
                     "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
                     "workspaceListPaneWidth": settings.workspace_list_pane_width,
+                    "workspaceSidebarWidth": settings.workspace_sidebar_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
                     "sidebarViews": settings.sidebar_views,
                     "appIcon": settings.app_icon,

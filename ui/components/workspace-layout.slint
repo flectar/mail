@@ -122,8 +122,10 @@ export component WorkspaceSidebarSurface inherits SidebarSurface {
 // min/max constraints made the previous mail-only implementation jump.
 export component CollapsibleWorkspaceSidebar inherits WorkspaceSidebarSurface {
     in-out property <bool> collapsed: false;
+    // Mail remembers a custom width; other workspaces keep the look default.
+    in-out property <length> extent-width: LayoutMetrics.sidebar-width;
     out property <length> current-width: animated-width;
-    private property <length> animated-width: root.collapsed ? 0px : LayoutMetrics.sidebar-width;
+    private property <length> animated-width: root.collapsed ? 0px : root.extent-width;
 
     width: root.animated-width;
     clip: true;
