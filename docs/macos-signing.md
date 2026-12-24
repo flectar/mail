@@ -31,8 +31,9 @@ dependency. For each architecture, `scripts/sign-macos-release.sh`:
    every nested code item first, deepest first, then the app, with the
    hardened runtime and a secure timestamp (`scripts/sign-macos-app.sh`). It
    doesn't use `codesign --deep` to sign;
-3. notarizes the app with `xcrun notarytool submit --wait`, prints the notary
-   log, and staples the ticket to the app;
+3. uploads the app with `xcrun notarytool submit`, waits for Apple's answer with
+   `xcrun notarytool wait`, prints the notary log, and staples the ticket to the
+   app;
 4. builds the ZIP and the disk image from the stapled app, signs the disk
    image, notarizes it and staples it;
 5. checks both downloads: `codesign --verify --strict`, `xcrun stapler
