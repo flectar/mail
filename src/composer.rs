@@ -585,11 +585,16 @@ pub(super) fn accounts_changed(app: &AppWindow) {
             let account_id = app.get_compose_account_id();
             ui.set_account_id(account_id);
             ui.set_from_label(app.get_compose_from_label());
+            // The address went with its account.
+            host.preferences().set_composer_sender_email("".into());
             if account_id > 0 {
                 host.preferences()
                     .invoke_composer_account_changed(account_id);
             } else {
+                // The signature stays known, for the next account's to take its place.
+                let signature = session.signature.take();
                 session.reset_preferences();
+                *session.signature.borrow_mut() = signature;
             }
         }
     });
@@ -7481,9 +7486,7 @@ mod tests {
     /// then the caret, then the signature under its line, none of it an edit to undo.
     #[test]
     fn a_reply_below_the_original_ends_with_the_signature_line() {
-        use flectar_mail_core::models::{
-            AccountSettings, ConnectionSecurity, MailConnectionSettings, SignatureDefaults,
-        };
+        use flectar_mail_core::models::SignatureDefaults;
         let Setup {
             app,
             composers,
@@ -7509,28 +7512,7 @@ mod tests {
             signature_defaults: [("1".to_owned(), defaults)].into(),
             ..Default::default()
         };
-        let mut config = AccountConfig {
-            id: 1,
-            email: "me@example.test".into(),
-            display_name: None,
-            name: None,
-            avatar_url: None,
-            provider: Provider::Generic,
-            auth_kind: flectar_mail_core::models::AuthKind::Password,
-            mail_protocol: MailProtocol::Imap,
-            username: "me@example.test".into(),
-            jmap_url: String::new(),
-            jmap_account_id: None,
-            ews_url: String::new(),
-            incoming_host: "imap.example.test".into(),
-            incoming_port: 993,
-            smtp_host: "smtp.example.test".into(),
-            smtp_port: 465,
-            settings: AccountSettings::new(MailConnectionSettings::new(
-                ConnectionSecurity::Tls,
-                ConnectionSecurity::Tls,
-            )),
-        };
+        let mut config = config(1, "me@example.test");
         config.settings.reply_below_quote = true;
 
         session.apply_preferences(1, Ok((settings, vec![config], Vec::new())));
@@ -7545,6 +7527,173 @@ mod tests {
         assert!(session.quote.borrow().is_none());
         session.history("undo");
         assert_eq!(document().text(), format!("{quoted}\n\n-- \nAlex"));
+    }
+
+    /// Account `id` as the core gives its settings, for [`ComposeSession::apply_preferences`].
+    fn config(id: i64, email: &str) -> AccountConfig {
+        use flectar_mail_core::models::{
+            AccountSettings, ConnectionSecurity, MailConnectionSettings,
+        };
+        AccountConfig {
+            id,
+            email: email.into(),
+            display_name: None,
+            name: None,
+            avatar_url: None,
+            provider: Provider::Generic,
+            auth_kind: flectar_mail_core::models::AuthKind::Password,
+            mail_protocol: MailProtocol::Imap,
+            username: email.into(),
+            jmap_url: String::new(),
+            jmap_account_id: None,
+            ews_url: String::new(),
+            incoming_host: "imap.example.test".into(),
+            incoming_port: 993,
+            smtp_host: "smtp.example.test".into(),
+            smtp_port: 465,
+            settings: AccountSettings::new(MailConnectionSettings::new(
+                ConnectionSecurity::Tls,
+                ConnectionSecurity::Tls,
+            )),
+        }
+    }
+
+    /// An account's own address and another one it sends from.
+    fn identities(account_id: i64, emails: [&str; 2]) -> Vec<SenderIdentity> {
+        emails
+            .iter()
+            .enumerate()
+            .map(|(index, email)| SenderIdentity {
+                account_id,
+                email: (*email).into(),
+                display_name: None,
+                reply_to_email: None,
+                is_primary: index == 0,
+                is_provider_default: index == 0,
+                verification_status: "accepted".into(),
+                last_synced_at: 0,
+                source: Default::default(),
+                delivery_status: Default::default(),
+                delivery_error: None,
+                bcc: Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Another account that comes or goes leaves a message as it is. Once its own account is
+    /// gone, the message takes the next one's sender and signature, and nothing of the old
+    /// account's stays behind (#1572).
+    #[test]
+    fn a_message_keeps_its_sender_and_signature_while_its_account_is_there() {
+        use flectar_mail_core::models::SignatureDefaults;
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        let state = &composers.state;
+        state.borrow_mut().account_configs =
+            vec![config(1, "me@example.test"), config(2, "sasha@example.test")];
+        account_mail_preferences::register(&app, state, _runtime.handle());
+        account_controller::refresh_connected_accounts(&app, state);
+        app.invoke_open_compose("ben@example.test".into());
+        let session = composers.in_app().unwrap();
+        let ui = app.global::<ComposerUi>();
+        let preferences = app.global::<AccountMailPreferences>();
+        let settings = Settings {
+            signature_list: vec![
+                signature("<div>Alex</div>"),
+                Signature {
+                    id: "home".into(),
+                    account_id: 2,
+                    name: "Home".into(),
+                    html: "<div>Sasha</div>".into(),
+                },
+            ],
+            signature_defaults: [("1", "work"), ("2", "home")]
+                .map(|(account, id)| {
+                    let defaults = SignatureDefaults {
+                        new_id: Some(id.into()),
+                        ..Default::default()
+                    };
+                    (account.to_owned(), defaults)
+                })
+                .into(),
+            ..Default::default()
+        };
+        let mut work = config(1, "me@example.test");
+        work.settings.security.sign_by_default = true;
+        let loaded = (
+            settings,
+            vec![work, config(2, "sasha@example.test")],
+            identities(1, ["me@example.test", "team@example.test"]),
+        );
+        session.apply_preferences(1, Ok(loaded.clone()));
+        session.choose_sender(1);
+        let as_it_is = || {
+            (
+                ui.get_account_id(),
+                preferences.get_composer_sender_email().to_string(),
+                preferences.get_composer_sender_names().row_count(),
+                preferences.get_composer_signature_index(),
+                preferences.get_composer_signature_names().row_count(),
+                preferences.get_composer_security().to_string(),
+                preferences.get_composer_preferences_ready(),
+                session.document.borrow().text().to_owned(),
+            )
+        };
+        let before = as_it_is();
+        assert_eq!(
+            before,
+            (
+                1,
+                "team@example.test".to_owned(),
+                2,
+                1,
+                2,
+                "signed".to_owned(),
+                true,
+                "\n\n-- \nAlex".to_owned()
+            )
+        );
+
+        // One account more, and one less.
+        let own = state.borrow().connected_accounts[0].clone();
+        let other = Account {
+            id: 2,
+            email: "sasha@example.test".into(),
+            ..own.clone()
+        };
+        let accounts_are = |accounts: Vec<Account>| {
+            state.borrow_mut().connected_accounts = accounts;
+            account_controller::refresh_connected_accounts(&app, state);
+        };
+        accounts_are(vec![own.clone(), other.clone()]);
+        assert_eq!(as_it_is(), before);
+        accounts_are(vec![own]);
+        assert_eq!(as_it_is(), before);
+
+        // Its own account goes, and for a while there is none at all.
+        accounts_are(Vec::new());
+        assert_eq!(preferences.get_composer_sender_email(), "");
+        assert!(!preferences.get_composer_preferences_ready());
+        accounts_are(vec![other]);
+        assert_eq!(ui.get_account_id(), 2);
+        session.apply_preferences(
+            2,
+            Ok((
+                loaded.0,
+                loaded.1,
+                identities(2, ["sasha@example.test", "home@example.test"]),
+            )),
+        );
+        assert_eq!(
+            preferences.get_composer_sender_email(),
+            "sasha@example.test"
+        );
+        assert_eq!(preferences.get_composer_security(), "");
+        assert_eq!(session.document.borrow().text(), "\n\n-- \nSasha");
     }
 
     #[test]

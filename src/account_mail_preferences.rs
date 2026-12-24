@@ -519,7 +519,8 @@ pub(super) fn register(
         ui.set_key_inventory("".into());
         ui.set_status("".into());
         ui.invoke_close_reader();
-        ui.invoke_composer_reset();
+        // Messages being written keep their sender, signature and security as long as their
+        // own account is there (`composer::accounts_changed`).
     });
     let weak = app.as_weak();
     let state_load = state.clone();
