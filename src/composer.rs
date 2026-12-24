@@ -1534,6 +1534,10 @@ impl Composers {
                 originals::files_of(source.message_id, source.attachments),
             );
         }
+        // Until something in it changes, a message edited as new is the one it came from.
+        if action == "edit_as_new" {
+            session.opened_whole(&host);
+        }
         Some(session)
     }
 
@@ -1943,7 +1947,7 @@ impl Composers {
         if session.intent.borrow().draft_id.is_some()
             && let Some(host) = session.host()
         {
-            session.opened_saved_draft(&host);
+            session.opened_whole(&host);
         }
         Some(session)
     }
@@ -2680,6 +2684,14 @@ impl ComposeSession {
     }
 
     fn should_save_on_quit(&self, ui: &ComposerUi<'_>, body: &str) -> bool {
+        // A saved draft is one already, and a message edited as new leaves nothing behind
+        // until something in it changes, its formatting too.
+        if ui.get_mode() == "edit_as_new"
+            && self.document.borrow().text() == body
+            && let Some(as_opened) = self.host().and_then(|host| self.is_as_opened(&host))
+        {
+            return !as_opened;
+        }
         let current = self.current_draft_snapshot(ui, body);
         let opened = self.opened_draft.borrow();
         should_save_on_quit(&current, opened.as_ref())
@@ -5346,8 +5358,12 @@ impl ComposeSession {
         let first = !self.sender_chosen.replace(true);
         if first && mode == "draft" {
             *self.added_copies.borrow_mut() = automatic_copies::adopt(&cc, &bcc, &copies);
-            self.saved_draft_sender(sender);
+            self.opened_with_sender(sender);
             return;
+        }
+        if first && mode == "edit_as_new" {
+            self.opened_with_sender(sender);
+            self.opened_with_copies(&copies);
         }
         let (new_cc, new_bcc, added) =
             automatic_copies::apply(&to, &cc, &bcc, &self.added_copies.borrow(), &copies);

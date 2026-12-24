@@ -62,8 +62,8 @@ pub(super) struct Kept {
     /// Counts the originals the message had below it, and the current one for the writer.
     quotes: Cell<u64>,
     quote: RefCell<Option<Arc<ComposeQuote>>>,
-    /// A reopened draft as it opened.
-    draft: RefCell<Option<Arc<DraftAsOpened>>>,
+    /// A reopened draft, or a message edited as new, as it opened.
+    opened: RefCell<Option<Arc<AsOpened>>>,
     job: RefCell<Option<tokio::task::JoinHandle<()>>>,
     /// How many notes in a row failed, when the next may be tried, and what the composer says
     /// about it.
@@ -132,9 +132,10 @@ struct Stamp {
     shrinking: bool,
 }
 
-/// A saved draft as its composer opened it: until it differs, there is nothing to keep.
+/// A saved draft, or a message edited as new, as its composer opened it: until it differs,
+/// there is nothing to keep.
 #[derive(Clone)]
-struct DraftAsOpened {
+struct AsOpened {
     /// The recipients with the sender's automatic copies, which are told apart only once the
     /// account's preferences are here.
     fields: [String; 4],
@@ -150,7 +151,7 @@ struct DraftAsOpened {
     document: Arc<RichComposeDocument>,
 }
 
-impl DraftAsOpened {
+impl AsOpened {
     fn is_as(&self, other: &Self) -> bool {
         self.fields
             .iter()
@@ -173,14 +174,15 @@ impl DraftAsOpened {
 enum Start {
     /// A reply, a forward or a message of the user's own.
     Written(Option<OpenedDraft>),
-    Draft(Arc<DraftAsOpened>),
+    /// A saved draft, or a message edited as new.
+    Opened(Arc<AsOpened>),
 }
 
 /// A message as it was at one moment, for the writer.
 struct Moment {
     key: String,
     start: Start,
-    now: DraftAsOpened,
+    now: AsOpened,
     /// Without its text, and without the copies the composer added.
     written: OpenedDraft,
     quote: Option<(u64, Arc<ComposeQuote>)>,
@@ -270,17 +272,46 @@ impl ComposeSession {
         }
     }
 
-    /// The composer opened a saved draft, which is as it was until something differs.
-    pub(super) fn opened_saved_draft(&self, host: &HostRef) {
-        *self.kept.draft.borrow_mut() = Some(Arc::new(self.as_now(host)));
+    /// The composer opened a saved draft, or a message to edit as new, which is as it was until
+    /// something differs.
+    pub(super) fn opened_whole(&self, host: &HostRef) {
+        *self.kept.opened.borrow_mut() = Some(Arc::new(self.as_now(host)));
     }
 
-    /// The account's preferences are here, with the sender the draft opens with: another one
-    /// than it was saved with when that can't send any more.
-    pub(super) fn saved_draft_sender(&self, sender: &str) {
-        if let Some(draft) = self.kept.draft.borrow_mut().as_mut() {
-            Arc::make_mut(draft).sender = sender.to_owned();
+    /// The account's preferences are here, with the sender the message opens with: another one
+    /// than it had when that can't send any more.
+    pub(super) fn opened_with_sender(&self, sender: &str) {
+        self.also_opened_with(|opened| opened.sender = sender.to_owned());
+    }
+
+    /// The copies mail from its sender starts with went into the message, which is how it
+    /// opens too.
+    pub(super) fn opened_with_copies(&self, copies: &flectar_mail_core::models::AutomaticCopies) {
+        self.also_opened_with(|opened| {
+            let [to, cc, bcc, _] = &mut opened.fields;
+            (*cc, *bcc, _) =
+                automatic_copies::apply(to, cc, bcc, &automatic_copies::Added::default(), copies);
+        });
+    }
+
+    /// The files of the message edited as new that `arrived`, of which it took `added`.
+    pub(super) fn opened_with_files(&self, arrived: &[MissingFile], added: Vec<(PathBuf, u64)>) {
+        self.also_opened_with(|opened| {
+            opened.missing_files.retain(|file| !arrived.contains(file));
+            opened.files.extend(added);
+        });
+    }
+
+    fn also_opened_with(&self, with: impl FnOnce(&mut AsOpened)) {
+        if let Some(opened) = self.kept.opened.borrow_mut().as_mut() {
+            with(Arc::make_mut(opened));
         }
+    }
+
+    /// Whether the message is as it opened, for one that remembers all of that.
+    pub(super) fn is_as_opened(&self, host: &HostRef) -> Option<bool> {
+        let opened = self.kept.opened.borrow();
+        Some(self.as_now(host).is_as(opened.as_ref()?))
     }
 
     /// The key a save takes the message over by, if any of it is kept.
@@ -728,9 +759,9 @@ impl ComposeSession {
         }
     }
 
-    fn as_now(&self, host: &HostRef) -> DraftAsOpened {
+    fn as_now(&self, host: &HostRef) -> AsOpened {
         let ui = host.ui();
-        DraftAsOpened {
+        AsOpened {
             fields: [ui.get_to(), ui.get_cc(), ui.get_bcc(), ui.get_subject()]
                 .map(|field| field.to_string()),
             files: self
@@ -759,8 +790,8 @@ impl ComposeSession {
         note: OpenNote,
     ) -> Moment {
         let ui = host.ui();
-        let start = match &*self.kept.draft.borrow() {
-            Some(draft) => Start::Draft(Arc::clone(draft)),
+        let start = match &*self.kept.opened.borrow() {
+            Some(opened) => Start::Opened(Arc::clone(opened)),
             None => Start::Written(self.opened_draft.borrow().clone()),
         };
         let quote = self.quote.borrow().as_ref().map(|quote| {
@@ -809,7 +840,7 @@ impl Moment {
                 let written = written.normalized(self.signature.as_deref());
                 !should_save_on_quit(&written, opened.as_ref())
             }
-            Start::Draft(opened) => self.now.is_as(opened),
+            Start::Opened(opened) => self.now.is_as(opened),
         }
     }
 

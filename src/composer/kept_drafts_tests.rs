@@ -432,7 +432,7 @@ fn a_direction_chosen_for_an_empty_last_line_is_kept() {
     let session = reopened(&setup, &core, "ben@example.test", "Bring the plan");
     let text = "Bring the plan\n";
     session.edit(|document| document.load(text, 0, 0));
-    session.opened_saved_draft(&session.host().unwrap());
+    session.opened_whole(&session.host().unwrap());
     pause(&session);
     assert_eq!(kept(&setup, &core), 0);
     let end = text.len() as i32;
@@ -453,7 +453,7 @@ fn a_draft_with_automatic_copies_is_untouched_when_it_is_only_opened() {
     let host = session.host().unwrap();
     // As it was saved with them, before the account's preferences are here.
     host.ui().set_cc("archive@example.test".into());
-    session.opened_saved_draft(&host);
+    session.opened_whole(&host);
     session.sender_chosen.set(false);
     session.copies.borrow_mut().insert(
         "me@example.test".into(),
@@ -916,4 +916,132 @@ fn a_draft_opens_once_its_text_came_from_the_server() {
     assert!(Rc::ptr_eq(&open, &still));
     let beside = composers.holding_draft(62).unwrap();
     assert!(!beside.is_in_app());
+}
+
+/// Puts a message the user sent in the store, with a file that isn't here, and shows it.
+fn a_sent_message(setup: &Setup, core: &CoreMailSource) {
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(|conn| {
+            Ok(conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role) VALUES (50, 1, 'Sent', 'sent');
+                 INSERT INTO threads (id, account_id, subject_norm, last_message_at, message_count)
+                   VALUES (50, 1, 'plans', 5, 1);
+                 INSERT INTO messages (id, account_id, thread_id, folder_id, uid, subject,
+                                       from_addr, to_json, date, is_read, is_outgoing, body_state)
+                   VALUES (50, 1, 50, 50, 5, 'Plans', 'me@example.test',
+                           '[{\"email\":\"ben@example.test\"}]', 5, 1, 1, 'cached');
+                 INSERT INTO message_bodies (message_id, text_body, html_body)
+                   VALUES (50, 'Bring the plan', '<div>Bring the <b>plan</b></div>');
+                 INSERT INTO attachments (id, message_id, filename, mime_type, size, is_inline)
+                   VALUES (70, 50, 'report.pdf', 'application/pdf', 9, 0);",
+            )?)
+        }))
+        .unwrap();
+    show_the_sent_message(setup);
+}
+
+/// Shows that message, also after a saved draft had the list read again.
+fn show_the_sent_message(setup: &Setup) {
+    let mut state = setup.composers.state.borrow_mut();
+    state.messages = vec![crate::mail::MailMessage {
+        id: 50,
+        thread_id: Some(50),
+        message_id: Some(50),
+        account_id: 1,
+        ..Default::default()
+    }];
+    state.selected_id = Some(50);
+}
+
+/// A message edited as new leaves nothing behind until something in it changes, also with
+/// what goes into it by itself, and any one change is kept (#1508).
+#[test]
+fn a_message_edited_as_new_is_kept_only_once_it_changes() {
+    let (setup, core) = setup_with_core();
+    a_sent_message(&setup, &core);
+    let report = setup._dir.path().join("report.pdf");
+    std::fs::write(&report, "the report").unwrap();
+    let open = || {
+        show_the_sent_message(&setup);
+        let session = setup
+            .composers
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_as_new")
+            .unwrap();
+        assert_eq!(session.host().unwrap().ui().get_to(), "ben@example.test");
+        // The account adds its copies, and the file arrives.
+        session.copies.borrow_mut().insert(
+            "me@example.test".into(),
+            flectar_mail_core::models::AutomaticCopies {
+                cc: vec![Address {
+                    name: None,
+                    email: "archive@example.test".into(),
+                }],
+                bcc: Vec::new(),
+            },
+        );
+        session
+            .host()
+            .unwrap()
+            .preferences()
+            .set_composer_sender_email("me@example.test".into());
+        session.apply_copies("me@example.test");
+        assert_eq!(
+            session.host().unwrap().ui().get_cc(),
+            "archive@example.test"
+        );
+        let missing = session.missing_files();
+        assert_eq!(missing.len(), 1);
+        pause(&session);
+        assert_eq!(kept(&setup, &core), 0, "its file is on its way");
+        let file = flectar_mail_core::missing_files::FetchedFile {
+            path: report.clone(),
+            filename: "report.pdf".into(),
+            size: 10,
+            temporary: None,
+        };
+        session.originals_fetched(vec![(missing[0].clone(), Ok(vec![file]))], false);
+        assert_eq!(session.files.borrow().len(), 1);
+        session
+    };
+
+    let session = open();
+    pause(&session);
+    assert_eq!(kept(&setup, &core), 0, "it was only opened");
+    session.keep_now(Upload::Now);
+    session.settle_kept();
+    save_open_messages();
+    assert!(drafts(&setup, &core).is_empty());
+    session.close();
+    slint::platform::update_timers_and_animations();
+
+    type Change<'a> = &'a dyn Fn(&ComposeSession);
+    let changes: [(&str, Change); 6] = [
+        ("bold", &|session| {
+            session.edit(|document| document.format("bold", "Bring the plan", 0, 5));
+        }),
+        ("text", &|session| {
+            session.edit(|document| document.insert_text("Please "));
+        }),
+        ("importance", &|session| {
+            session.host().unwrap().ui().set_importance(1);
+        }),
+        ("receipt", &|session| {
+            session.host().unwrap().ui().set_request_receipt(true);
+        }),
+        ("copy", &|session| {
+            session.host().unwrap().ui().set_cc("".into());
+        }),
+        ("file", &|session| session.files.borrow_mut().clear()),
+    ];
+    for (number, (what, change)) in changes.into_iter().enumerate() {
+        let session = open();
+        change(&session);
+        pause(&session);
+        assert_eq!(kept(&setup, &core), 1, "{what}");
+        save_open_messages();
+        assert_eq!(drafts(&setup, &core).len(), number + 1, "{what}");
+        assert!(session.disposed.get(), "{what}");
+        slint::platform::update_timers_and_animations();
+    }
 }
