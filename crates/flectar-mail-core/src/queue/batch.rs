@@ -140,7 +140,11 @@ impl<'a> Turn<'a> {
             }
             let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
             let saved = message.clone();
+            let unsure = may_have_run(&error);
             note_each(self.ctx, &ids, move |conn, id| {
+                if unsure {
+                    repo::actions::note_may_have_run(conn, id)?;
+                }
                 repo::actions::bump_attempt(conn, id, retry_at, &saved)
             })
             .await?;

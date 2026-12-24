@@ -373,3 +373,33 @@ async fn a_whole_mailbox_is_marked_read_in_its_turn() {
     assert_eq!(states(&ctx).await, [("done".to_owned(), 3)]);
     mock.task.abort();
 }
+
+/// The server makes a change, and its answer is lost. Undo takes it back there
+/// too, though the change still waits here to go out again.
+#[tokio::test]
+async fn undo_reaches_the_server_after_a_lost_answer() {
+    for kind in [ActionKind::Archive, ActionKind::MarkRead, ActionKind::Star] {
+        let trouble = Arc::<std::sync::Mutex<Option<Trouble>>>::default();
+        let server = MockJmap {
+            trouble: trouble.clone(),
+            ..MockJmap::default()
+        };
+        let (_dir, ctx, config, mock, _) = many(server, 1, INBOX).await;
+        let place = || mock.places.lock().unwrap()["E0"].clone();
+        let before = place();
+        let id = act(&ctx, "E0", kind, NOWHERE).await;
+        *trouble.lock().unwrap() = Some(Trouble::AnswerLost);
+        run_due(&ctx, &config, &mock).await;
+        *trouble.lock().unwrap() = None;
+        assert_ne!(place(), before, "{kind:?}");
+        let undone = ctx.db.write(move |conn| {
+            let undone = crate::revert_actions(conn, &[id])?;
+            Ok(undone.any)
+        });
+        assert!(undone.await.unwrap());
+        retry_now(&ctx).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(place(), before, "{kind:?}");
+        mock.task.abort();
+    }
+}

@@ -361,12 +361,13 @@ async fn actor(
             set_state(&ctx, config.id, "syncing").await;
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
-            run_actions(&ctx, &config, &session.client).await?;
-            let pass = sync_mail(
+            let misplaced = run_actions(&ctx, &config, &session.client).await?;
+            let everything = misplaced.then_some(Scope::Everything);
+            let mut pass = sync_mail(
                 &ctx,
                 &config,
                 &mut session,
-                &this,
+                everything.as_ref().unwrap_or(&this),
                 live_since,
                 &checks,
                 &mut counted,
@@ -378,7 +379,7 @@ async fn actor(
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
             // Those that rules queued on mail the pass brought, and those
             // made meanwhile.
-            run_actions(&ctx, &config, &session.client).await?;
+            pass.misplaced = run_actions(&ctx, &config, &session.client).await?;
             Ok::<_, CoreError>((session, pass))
         })
         .await;
@@ -410,7 +411,10 @@ async fn actor(
                     due = interval
                         .map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
                 }
-                let delay = if pass.more {
+                let delay = if pass.misplaced {
+                    unfinished = Some(Scope::Everything);
+                    Some(std::time::Duration::ZERO)
+                } else if pass.more {
                     // The tree was read.
                     unfinished = Some(match this {
                         Scope::Everything => Scope::Everything,
@@ -523,9 +527,13 @@ async fn actor(
                 Wake::Actions => match &connected {
                     Some(session) => {
                         let actions = run_actions(&ctx, &config, &session.client);
-                        if let Err(error) = large_step(actions).await {
-                            tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
-                            break;
+                        match large_step(actions).await {
+                            Ok(false) => {}
+                            Ok(true) => break,
+                            Err(error) => {
+                                tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
+                                break;
+                            }
                         }
                     }
                     None => break,
@@ -549,12 +557,15 @@ enum Wake {
 }
 
 /// Carries out the changes queued on the account's mail, all that are due,
-/// but its sends, which its submission worker makes.
-async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<()> {
+/// but its sends, which its submission worker makes. Returns whether only a
+/// sync of every folder shows where some of the mail is.
+async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<bool> {
+    let mut misplaced = false;
     loop {
-        let slice = crate::queue::execute_due_on_exchange(ctx, config, client).await?;
+        let (slice, some) = crate::queue::execute_due_on_exchange(ctx, config, client).await?;
+        misplaced |= some;
         if !slice.due_remaining || slice.processed == 0 {
-            return Ok(());
+            return Ok(misplaced);
         }
     }
 }
@@ -603,6 +614,9 @@ struct Pass {
     inbox_current: bool,
     /// Folders left out that were checked and have more to read.
     unfinished_checks: Vec<i64>,
+    /// Changes made after it left mail that only another pass, of every
+    /// folder, shows where it is.
+    misplaced: bool,
 }
 
 /// One pass: the folder tree, then each folder this device syncs, the Inbox
@@ -1499,9 +1513,11 @@ async fn apply_page(
                     ItemChange::Deleted { id } => {
                         // Only what the server deleted where it had it: a
                         // message that moved keeping its id is in another
-                        // folder now.
+                        // folder now. A move whose answer never came may
+                        // be why, and its next try finds the message.
                         if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
                             && repo::ews::server_folder(&tx, &kept)? == Some(folder.id)
+                            && !repo::actions::has_unsure_move(&tx, kept.id)?
                         {
                             removed.extend(repo::ews::forget(&tx, kept.id)?);
                         }
@@ -1585,7 +1601,7 @@ fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bo
 
 /// The properties of the items `wanted`, by their ids. Items gone since, or
 /// whose properties can't be read, are left out.
-async fn read_items(
+pub(crate) async fn read_items(
     client: &Client,
     wanted: &[(String, ItemKind)],
 ) -> Result<HashMap<String, crate::exchange::mail::Item>> {

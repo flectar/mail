@@ -44,6 +44,8 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, ids: &[i64], error: &CoreError)
     let message = error.to_string();
     let saved = message.clone();
     note_each(ctx, ids, move |conn, id| {
+        // A limit can also come as a gateway's 5xx answer.
+        repo::actions::note_may_have_run(conn, id)?;
         repo::actions::defer_offline(conn, id, retry_at, &saved)
     })
     .await?;
@@ -78,6 +80,24 @@ pub(crate) async fn note_each(
             .await?;
     }
     Ok(())
+}
+
+/// Whether the server may have made a change whose try ended with `error`. It
+/// can't have when no connection came about, nor when its answer says no to
+/// this very change. Anything else can also be a change that went through and
+/// lost its answer. `Offline` counts as that, as Gmail's timeouts read so too.
+pub(crate) fn may_have_run(error: &CoreError) -> bool {
+    !matches!(
+        error,
+        CoreError::NotConnected(_)
+            | CoreError::NeedsReauth
+            | CoreError::Auth(_)
+            | CoreError::NotFound(_)
+            | CoreError::NotAllowed(_)
+            | CoreError::ImapRefused(_)
+            | CoreError::JmapRefused(_)
+            | CoreError::ExchangeRefused(_)
+    )
 }
 
 /// Tell the UI why each Empty Trash in `ended` did not run (see
@@ -124,11 +144,14 @@ pub async fn execute_due(
 
 /// Carry out the due actions of an Exchange account, but its sends, which
 /// its submission worker makes.
+///
+/// Also returns whether mail wasn't where it was looked for, so that only a
+/// sync of its folders shows where it is.
 pub(crate) async fn execute_due_on_exchange(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &crate::sync::exchange::Mailbox,
-) -> Result<ActionSliceResult> {
+) -> Result<(ActionSliceResult, bool)> {
     exchange_changes::execute(ctx, config, client).await
 }
 
@@ -335,8 +358,12 @@ async fn execute_actions(
                     let moved = action
                         .message_id
                         .filter(|_| on_imap && is_move_kind(&action.kind));
+                    let unsure = may_have_run(&e);
                     ctx.db
                         .write(move |conn| {
+                            if unsure {
+                                repo::actions::note_may_have_run(conn, action_id)?;
+                            }
                             if let Some(message_id) = moved {
                                 repo::actions::note_server_moved(conn, message_id)?;
                             }

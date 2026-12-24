@@ -5487,7 +5487,11 @@ async fn settle(
             + (1_i64 << tries.unwrap_or_default().min(8)) * 1_000
             + first.id.rem_euclid(997);
         let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
+        let unsure = crate::queue::may_have_run(&error);
         crate::queue::note_each(ctx, &ids, move |conn, id| {
+            if unsure {
+                repo::actions::note_may_have_run(conn, id)?;
+            }
             repo::actions::bump_attempt(conn, id, retry_at, &message)
         })
         .await?;

@@ -14,17 +14,24 @@
 //! here, and its folder's sync brings it back from wherever it is now.
 //! Graph keeps the same id across moves, so a queued deletion must also
 //! match the folder the user acted on.
+//!
+//! When the answer to a move never comes, nobody knows whether the server
+//! made it (#1365). So before that move is tried again or taken back, the
+//! server is asked where the message is. EWS gave it a new id if it moved.
+//! It is found by its Message-ID, its sender, date and subject then, and only
+//! if one message alone has them all. Otherwise nothing moves.
 
 use super::batch::{self, actions_of, in_parts, put_off, release};
 use super::*;
 use crate::db::repo::actions::{PendingAction, marks_mail};
 use crate::db::repo::ews::Removed;
-use crate::exchange::changes::{CHANGED_MOST, FolderRef, Marks};
+use crate::exchange::changes::{CHANGED_MOST, FolderRef, Marks, SAME_ID_MOST};
+use crate::exchange::mail::{BATCH, ItemKind};
 use crate::exchange::{Client, Problem};
 use crate::graph::mail::{BATCH_MOST, Mail};
-use crate::sync::exchange::{Mailbox, publish};
-use crate::sync::exchange_actions::{ITEM_NOT_FOUND, server_id};
-use std::collections::{BTreeMap, HashMap};
+use crate::sync::exchange::{Mailbox, publish, read_items};
+use crate::sync::exchange_actions::{FOLDER_NOT_FOUND, ITEM_NOT_FOUND, server_id};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The actions planned at once.
 const PLANNED_MOST: i64 = 1_000;
@@ -39,6 +46,26 @@ type Changed = batch::Changed<Ids>;
 struct Ids {
     here: i64,
     there: String,
+}
+
+/// A message that a move may have taken elsewhere without an answer.
+struct Lost {
+    ids: Ids,
+    /// The move that waits: that one, to be tried again, or the one that takes
+    /// it back.
+    next: PendingAction,
+}
+
+/// Where the server has a message now.
+enum Place {
+    /// In the folder with this id. A message that moved has a new id, too.
+    In {
+        folder: String,
+        new_id: Option<String>,
+    },
+    /// It isn't where it was, and either nothing or more than one message is
+    /// where it could have gone.
+    Unknown,
 }
 
 /// What a request does to the messages it names, in the order it goes out: a
@@ -80,6 +107,8 @@ struct Plan {
     /// The changes to mail sent here, by its id here. Where the server has it
     /// isn't known yet.
     sent: Vec<batch::Changed<i64>>,
+    /// The changes to mail that has to be looked for first.
+    lost: Vec<batch::Changed<Lost>>,
     /// Mail that failed to change before has a place of its own, by how often,
     /// so that it doesn't make the others fail.
     changes: BTreeMap<(Change, i64), Vec<Changed>>,
@@ -93,11 +122,15 @@ pub(super) async fn execute(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &Mailbox,
-) -> Result<ActionSliceResult> {
-    let turn = batch::Turn::begin(ctx, config);
-    let mut on_exchange = OnExchange { turn, client };
+) -> Result<(ActionSliceResult, bool)> {
+    let mut on_exchange = OnExchange {
+        turn: batch::Turn::begin(ctx, config),
+        client,
+        misplaced: false,
+    };
     on_exchange.run().await?;
-    on_exchange.turn.end().await
+    let misplaced = on_exchange.misplaced;
+    Ok((on_exchange.turn.end().await?, misplaced))
 }
 
 /// The marks that `actions` give a message. The later one of two counts.
@@ -159,6 +192,20 @@ fn plan(conn: &rusqlite::Connection, account_id: i64, on_graph: bool) -> Result<
     }
 
     for (here, mut actions) in messages {
+        let message = repo::ews::server_message(conn, here)?;
+        // Even what comes before that move needs the message's id. Only the
+        // first move counts: one behind it, such as an Undo made while it was
+        // tried, looks once that has gone out.
+        let mut waiting = repo::actions::waiting_on(conn, here)?.into_iter();
+        let next = waiting.find(|action| is_move_kind(&action.kind));
+        if let Some(there) = message.as_ref().and_then(|message| message.ews_id.clone())
+            && let Some(next) = next.filter(looks_first)
+        {
+            let ids = Ids { here, there };
+            let id = Lost { ids, next };
+            plan.lost.push(batch::Changed { id, actions });
+            continue;
+        }
         let mut last = None;
         if let Some(action) = actions.pop_if(|last| takes_away(&last.kind)) {
             if deletes(&action.kind) {
@@ -174,7 +221,6 @@ fn plan(conn: &rusqlite::Connection, account_id: i64, on_graph: bool) -> Result<
                 }
             }
         }
-        let message = repo::ews::server_message(conn, here)?;
         let Some(there) = message.as_ref().and_then(|message| message.ews_id.clone()) else {
             actions.extend(last.map(|(_, action)| action));
             let sent = |message: repo::ews::ServerMessage| {
@@ -206,6 +252,8 @@ fn plan(conn: &rusqlite::Connection, account_id: i64, on_graph: bool) -> Result<
 struct OnExchange<'a> {
     turn: batch::Turn<'a>,
     client: &'a Mailbox,
+    /// Some mail wasn't where it was looked for.
+    misplaced: bool,
 }
 
 impl OnExchange<'_> {
@@ -223,7 +271,17 @@ impl OnExchange<'_> {
             self.turn.done(nothing).await?;
             let nowhere = self.turn.claim_each(plan.nowhere).await?;
             let error = CoreError::NotFound("the folder to move the message to".into());
-            self.turn.failed(nowhere, error).await?;
+            self.failed(nowhere, error).await?;
+            for mut some in in_parts(plan.lost, BATCH) {
+                if self.turn.is_over() {
+                    return Ok(());
+                }
+                if on_graph {
+                    // A deletion waits for the move's next try, as below.
+                    some = put_off(self.turn.ctx, some).await?;
+                }
+                self.find_lost(some).await?;
+            }
             for mail in plan.sent {
                 if self.turn.is_over() {
                     return Ok(());
@@ -266,12 +324,227 @@ impl OnExchange<'_> {
         match server_id(self.turn.ctx, self.client, message_id).await {
             Ok(Some(_)) => release(self.turn.ctx, mail).await,
             Ok(None) => self.turn.done(actions_of(mail)).await,
-            Err(error) => self.turn.failed(actions_of(mail), error).await,
+            Err(error) => self.failed(actions_of(mail), error).await,
         }
     }
 
+    /// Looks where the server has mail whose move may have gone through. Once
+    /// that is known, its changes go out with the next plan.
+    async fn find_lost(&mut self, mail: Vec<batch::Changed<Lost>>) -> Result<()> {
+        let mail = self.turn.claim(mail).await?;
+        if mail.is_empty() {
+            return Ok(());
+        }
+        let ids = mail.iter().map(|mail| mail.id.ids.there.clone());
+        let ids = ids.collect::<Vec<_>>();
+        let known = match self.client {
+            Mailbox::Ews(client) => {
+                let items = client.items(ItemKind::Item, &ids).await;
+                items.map(|items| {
+                    let folders = items.into_iter().map(|item| match item {
+                        Ok(item) => item.folder_id.map(Some).ok_or_else(|| {
+                            CoreError::Exchange("the server named no folder for a message".into())
+                        }),
+                        Err(problem) if problem.code() == ITEM_NOT_FOUND => Ok(None),
+                        Err(problem) => Err(client.refusal(problem)),
+                    });
+                    folders.collect()
+                })
+            }
+            Mailbox::Graph(graph) => graph.message_parents(&ids).await,
+        };
+        let known: Vec<Result<Option<String>>> = match known {
+            Ok(known) => known,
+            Err(error) => return self.failed(actions_of(mail), error).await,
+        };
+        let mut rest = mail.into_iter().zip(known);
+        while let Some((mail, folder)) = rest.next() {
+            let place = match folder {
+                Ok(Some(folder)) => Ok(Place::In {
+                    folder,
+                    new_id: None,
+                }),
+                Ok(None) => self.search(&mail.id).await,
+                Err(error) => Err(error),
+            };
+            let went = match place {
+                Ok(place) => self.settle_lost(mail, place).await,
+                Err(error) => self.failed(mail.actions, error).await,
+            };
+            if went.is_err() {
+                // The rest would meet the same error.
+                release(self.turn.ctx, rest.map(|(mail, _)| mail).collect()).await?;
+                return went;
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks for a message that the server no longer has under its id. A move
+    /// that takes one back can have lost its answer as well, so the message
+    /// can be on either side of it.
+    async fn search(&self, lost: &Lost) -> Result<Place> {
+        // Graph's ids stay the same, so there it is gone.
+        let Mailbox::Ews(client) = self.client else {
+            return Ok(Place::Unknown);
+        };
+        let (here, account_id) = (lost.ids.here, self.turn.config.id);
+        let mut sides = vec![lost.next.payload["targetFolderId"].as_i64()];
+        if undoes(&lost.next) {
+            sides.push(lost.next.payload["srcFolderId"].as_i64());
+        }
+        let known = self.turn.ctx.db.read(move |conn| {
+            let folders = sides.into_iter().flatten();
+            let folders = folders.map(|id| repo::ews::folder_ews_id(conn, account_id, id));
+            let folders = folders.collect::<Result<Vec<_>>>()?;
+            Ok((repo::ews::identity(conn, here)?, folders))
+        });
+        let (Some(sought), folders) = known.await? else {
+            return Ok(Place::Unknown);
+        };
+        let mut found = Vec::new();
+        for folder in folders.into_iter().flatten() {
+            let place = FolderRef::Id(&folder);
+            let ids = match client.with_message_id(place, &sought.message_id).await? {
+                Ok(ids) => ids,
+                Err(problem) if problem.code() == FOLDER_NOT_FOUND => continue,
+                Err(problem) => return Err(client.refusal(problem)),
+            };
+            let wanted = ids.into_iter().map(|id| (id, ItemKind::Message));
+            let wanted = wanted.collect::<Vec<_>>();
+            let items = read_items(client, &wanted).await?;
+            // It can be one of those that didn't fit or can't be read.
+            if wanted.len() >= SAME_ID_MOST || items.len() < wanted.len() {
+                return Ok(Place::Unknown);
+            }
+            let same = items.into_iter().filter(|(_, item)| is(item, &sought));
+            found.extend(same.map(|(id, _)| (folder.clone(), id)));
+        }
+        let twins = lost.next.payload["twins"].as_array();
+        let twins = twins.into_iter().flatten().filter_map(|id| id.as_i64());
+        let twins = twins.collect::<HashSet<_>>();
+        let found = self.turn.ctx.db.read(move |conn| {
+            let mut others = Vec::new();
+            for (folder, id) in found {
+                let known = repo::ews::message(conn, account_id, &id)?;
+                if !known.is_some_and(|known| twins.contains(&known.id)) {
+                    others.push((folder, id));
+                }
+            }
+            Ok(others)
+        });
+        Ok(match <[_; 1]>::try_from(found.await?) {
+            Ok([(folder, id)]) => Place::In {
+                folder,
+                new_id: Some(id),
+            },
+            Err(_) => Place::Unknown,
+        })
+    }
+
+    /// Notes where the server has the claimed `mail`.
+    async fn settle_lost(&mut self, mail: batch::Changed<Lost>, place: Place) -> Result<()> {
+        let batch::Changed { id, actions } = mail;
+        let Lost { ids, next } = id;
+        let (here, account_id) = (ids.here, self.turn.config.id);
+        let found = match place {
+            Place::In { folder, new_id } => Some((folder, new_id)),
+            Place::Unknown => None,
+        };
+        let undos = if found.is_none() {
+            self.misplaced = true;
+            self.not_taken_back(vec![here]).await?
+        } else {
+            HashSet::new()
+        };
+        let removed = self.turn.ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut removed = Removed::default();
+            let there = if let Some((folder, new_id)) = &found {
+                if let Some(new_id) = new_id {
+                    removed.extend(repo::ews::found_again(&tx, account_id, here, new_id)?);
+                }
+                repo::actions::forget_unsure(&tx, next.id)?;
+                let to = next.payload["targetFolderId"].as_i64();
+                let to = to.map(|to| repo::ews::folder_ews_id(&tx, account_id, to));
+                to.transpose()?.flatten().as_ref() == Some(folder)
+            } else {
+                removed.extend(repo::ews::forget(&tx, here)?);
+                false
+            };
+            // They go out with the next plan, if there is something to change.
+            let state = if found.is_some() { "pending" } else { "done" };
+            for action in actions.iter().filter(|action| !undos.contains(&action.id)) {
+                repo::actions::set_state(&tx, action.id, state, None)?;
+            }
+            if there {
+                repo::actions::set_state(&tx, next.id, "done", None)?;
+            }
+            for thread_id in &removed.thread_ids {
+                repo::threads::recompute(&tx, *thread_id)?;
+            }
+            tx.commit()?;
+            Ok(removed)
+        });
+        let removed = removed.await?;
+        publish(self.turn.ctx, removed.thread_ids, removed.paths).await;
+        Ok(())
+    }
+
+    /// The server doesn't have `messages` where they were, or they can't be
+    /// told from others. So what takes back their moves fails, and an Empty
+    /// Trash that waited for it. Returns the ids of those actions.
+    async fn not_taken_back(&mut self, messages: Vec<i64>) -> Result<HashSet<i64>> {
+        let undos = self.turn.ctx.db.read(move |conn| {
+            let mut undos = Vec::new();
+            for message_id in messages {
+                let waiting = repo::actions::waiting_on(conn, message_id)?;
+                undos.extend(waiting.into_iter().filter(undoes));
+            }
+            Ok(undos)
+        });
+        let undos = undos.await?;
+        self.misplaced |= !undos.is_empty();
+        let error = CoreError::NotFound("the message to move back".into()).to_string();
+        for undo in &undos {
+            fail_action(self.turn.ctx, undo, error.clone()).await?;
+        }
+        Ok(undos.into_iter().map(|undo| undo.id).collect())
+    }
+
+    /// Notes that the claimed `actions` failed together with `error` (see
+    /// [`batch::Turn::failed`]). Where the server has mail whose move is given
+    /// up without an answer, only listing both folders again tells.
+    async fn failed(&mut self, actions: Vec<PendingAction>, error: CoreError) -> Result<()> {
+        let unsure = may_have_run(&error);
+        let moves = actions
+            .iter()
+            .filter(|action| is_move_kind(&action.kind) && (unsure || looks_first(action)));
+        let moves = moves.map(|action| (action.id, repo::actions::move_sides(&action.payload)));
+        let moves = moves.collect::<Vec<_>>();
+        let went = self.turn.failed(actions, error).await;
+        if !moves.is_empty() {
+            let listed = self.turn.ctx.db.write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut folders = std::collections::BTreeSet::new();
+                for (id, sides) in moves {
+                    if repo::actions::get(&tx, id)?.is_some_and(|it| it.state == "failed") {
+                        folders.extend(sides.into_iter().flatten());
+                    }
+                }
+                for folder in &folders {
+                    repo::ews::list_again(&tx, *folder)?;
+                }
+                tx.commit()?;
+                Ok(!folders.is_empty())
+            });
+            self.misplaced |= listed.await?;
+        }
+        went
+    }
+
     /// Makes `change` to the claimed `mail`, and notes what became of it.
-    async fn send(&self, change: &Change, mail: Vec<Changed>) -> Result<()> {
+    async fn send(&mut self, change: &Change, mail: Vec<Changed>) -> Result<()> {
         if mail.is_empty() {
             return Ok(());
         }
@@ -281,7 +554,7 @@ impl OnExchange<'_> {
         };
         match outcomes {
             Ok(outcomes) => self.settle(change, mail, outcomes).await,
-            Err(error) => self.turn.failed(actions_of(mail), error).await,
+            Err(error) => self.failed(actions_of(mail), error).await,
         }
     }
 
@@ -365,7 +638,7 @@ impl OnExchange<'_> {
 
     /// Notes what became of `mail` with `change`.
     async fn settle(
-        &self,
+        &mut self,
         change: &Change,
         mail: Vec<Changed>,
         outcomes: Vec<Outcome>,
@@ -399,16 +672,23 @@ impl OnExchange<'_> {
         release(self.turn.ctx, stopped).await?;
         let mut ended = Ok(());
         for (error, actions) in failed.into_values() {
-            ended = ended.and(self.turn.failed(actions, error).await);
+            ended = ended.and(self.failed(actions, error).await);
         }
         ended
     }
 
     /// Notes where the server has mail once `change` is done.
-    async fn note(&self, change: &Change, mail: Vec<(Changed, Outcome)>) -> Result<()> {
+    async fn note(&mut self, change: &Change, mail: Vec<(Changed, Outcome)>) -> Result<()> {
         if mail.is_empty() {
             return Ok(());
         }
+        // Someone else moved or deleted the message meanwhile, so nothing was
+        // taken back.
+        let gone = mail
+            .iter()
+            .filter(|(_, outcome)| matches!(outcome, Outcome::Gone));
+        let gone = gone.map(|(mail, _)| mail.id.here).collect::<Vec<_>>();
+        let undos = self.not_taken_back(gone).await?;
         let account_id = self.turn.config.id;
         let (moves, from) = match change {
             Change::Mark => (false, None),
@@ -444,7 +724,9 @@ impl OnExchange<'_> {
                     _ => {}
                 }
                 for action in actions {
-                    repo::actions::set_state(&tx, action.id, "done", None)?;
+                    if !undos.contains(&action.id) {
+                        repo::actions::set_state(&tx, action.id, "done", None)?;
+                    }
                 }
             }
             for thread_id in &removed.thread_ids {
@@ -457,6 +739,29 @@ impl OnExchange<'_> {
         publish(self.turn.ctx, removed.thread_ids, removed.paths).await;
         Ok(())
     }
+}
+
+/// Whether the server has to be asked where the message is before the move
+/// `action` goes out.
+fn looks_first(action: &PendingAction) -> bool {
+    action.payload["lookFirst"].as_bool() == Some(true)
+}
+
+/// Whether `action` takes a move back.
+fn undoes(action: &PendingAction) -> bool {
+    action.payload["undoes"].as_bool() == Some(true)
+}
+
+/// Whether `item` is the message `sought`. Exchange writes times to the second.
+fn is(item: &crate::exchange::mail::Item, sought: &repo::ews::Identity) -> bool {
+    let headers = item.headers();
+    let from = headers.from.map(|from| from.email).unwrap_or_default();
+    let date = headers.date_ms.or(item.received_ms);
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    headers.message_id.as_deref() == Some(sought.message_id.as_str())
+        && from.eq_ignore_ascii_case(&sought.from)
+        && words(&headers.subject) == words(&sought.subject)
+        && date.is_some_and(|date| date.div_euclid(1000) == sought.date.div_euclid(1000))
 }
 
 fn ids(mail: &[Changed]) -> Vec<String> {

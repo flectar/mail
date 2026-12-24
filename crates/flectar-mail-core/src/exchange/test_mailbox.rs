@@ -274,6 +274,8 @@ struct State {
     damaged: HashMap<String, Damage>,
     /// Requests to hang up on, by operation, once read.
     hang_ups: Vec<String>,
+    /// Requests whose answer never arrives, by operation.
+    lost_answers: Vec<String>,
     sent: Vec<Sent>,
     /// The read receipts the server sent itself, by item.
     receipts: Vec<String>,
@@ -624,6 +626,12 @@ impl Mailbox {
         self.state().hang_ups.push(operation.into());
     }
 
+    /// Carries out the next request for `operation`, and hangs up instead of
+    /// answering it.
+    pub(crate) fn lose_answer_to(&self, operation: &str) {
+        self.state().lost_answers.push(operation.into());
+    }
+
     /// What the mailbox sent.
     pub(crate) fn sent(&self) -> Vec<Sent> {
         self.state().sent.clone()
@@ -794,6 +802,11 @@ impl Mailbox {
             "DeleteFolder" => vec![state.delete_folder(&operation)],
             other => panic!("the fake mailbox doesn't answer {other}"),
         };
+        let mut lost = state.lost_answers.iter();
+        if let Some(index) = lost.position(|name| *name == operation.name) {
+            state.lost_answers.remove(index);
+            return Reply::hang_up();
+        }
         Reply::new(200, &envelope_of(&operation.name, &messages.concat()))
     }
 }

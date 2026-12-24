@@ -15,6 +15,8 @@ use tokio::sync::broadcast;
 
 #[path = "exchange_changes_tests.rs"]
 mod exchange_changes_tests;
+#[path = "exchange_undo_tests.rs"]
+mod exchange_undo_tests;
 #[path = "graph_tests.rs"]
 mod graph_tests;
 
@@ -290,6 +292,34 @@ impl<T> Fixture<T> {
         run_actions(&self.ctx, &self.config, &self.session.client)
             .await
             .unwrap();
+    }
+
+    /// Takes back the last action, and returns whether that worked here.
+    async fn undo(&self) -> bool {
+        let undone = self.ctx.db.write(|conn| {
+            let last = "SELECT MAX(id) FROM pending_actions WHERE kind <> 'empty_trash'";
+            let last = conn.query_row(last, [], |row| row.get(0))?;
+            Ok(crate::revert_actions(conn, &[last])?.any)
+        });
+        undone.await.unwrap()
+    }
+
+    /// Carries out the queued work over `client`, and takes back the move in it
+    /// once the worker has that in hand, before any answer comes.
+    async fn undo_meanwhile(&self, client: &super::Mailbox) -> Result<bool> {
+        let mut work = std::pin::pin!(run_actions(&self.ctx, &self.config, client));
+        loop {
+            // It only goes on while it is polled.
+            assert!(futures::poll!(work.as_mut()).is_pending());
+            // What it asked to be written until now is.
+            self.ctx.db.write(|_| Ok(())).await.unwrap();
+            let states = self.unfinished().await;
+            if states.iter().any(|(_, state, _)| state == "inflight") {
+                break;
+            }
+        }
+        assert!(self.undo().await);
+        work.await
     }
 
     /// The queued work not done, as (kind, state, error).
