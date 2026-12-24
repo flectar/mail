@@ -1043,6 +1043,13 @@ calendars and default you chose. A CalDAV server signed in as someone else,
 such as a team's account, keeps syncing beside them. [Calendars over
 JMAP](jmap-calendars.md) describes how they sync.
 
+When you connect a CalDAV server rather than the address of one calendar, its
+list of calendars is followed. One you add there, or that someone shares with
+you, shows up here by itself. One that is deleted there goes here too once it
+has been missing for at least ten minutes, in case the server lost it only for a
+moment, unless it was the last one. Events you added or edited in it before the
+server heard of it stay as events on this device.
+
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
