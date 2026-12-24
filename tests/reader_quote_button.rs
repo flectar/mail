@@ -98,6 +98,15 @@ fn button(window: &slint::Window) -> Option<ItemRc> {
     })
 }
 
+/// The name of what has the keyboard focus.
+fn focused(window: &slint::Window) -> Option<SharedString> {
+    let item = WindowInner::from_pub(window)
+        .focus_item
+        .borrow()
+        .upgrade()?;
+    item.accessible_string_property(AccessibleStringProperty::Label)
+}
+
 fn press(window: &slint::Window, key: impl Into<SharedString>) {
     let text = key.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -194,18 +203,16 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
         item.accessible_action(&AccessibilityAction::Default);
         assert_eq!(toggled.take(), [3], "phone {phone}: a screen reader");
 
-        // Tab comes to it, and Enter and Space activate it.
-        let mut reached = false;
-        for _ in 0..80 {
+        // Tab alone comes to it, and Space and Enter activate it then.
+        let reached = (0..80).any(|_| {
             press(&window, Key::Tab);
             settle();
-            press(&window, " ");
-            if !toggled.take().is_empty() {
-                reached = true;
-                break;
-            }
-        }
+            focused(&window).as_deref() == Some(NAME)
+        });
         assert!(reached, "phone {phone}: Tab never came to the button");
+        assert!(toggled.take().is_empty(), "phone {phone}: Tab only moves");
+        press(&window, " ");
+        assert_eq!(toggled.take(), [3], "phone {phone}: Space");
         press(&window, Key::Return);
         assert_eq!(toggled.take(), [3], "phone {phone}: Enter");
 
