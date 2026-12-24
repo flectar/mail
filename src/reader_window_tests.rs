@@ -704,6 +704,9 @@ fn the_reader_finds_every_end_that_the_core_finds() {
         "<p>One</p><blockquote><p>Two</p><blockquote>Three</blockquote></blockquote>",
         "<ul><li>One</li><li>Two</li></ul><pre>a  b\n&gt; c</pre>",
         "<div dir=\"rtl\">هل يناسبك يوم الثلاثاء؟</div>",
+        "<ol start=\"3\"><li>One</li><li value=\"7\">Two</li></ol><p>a<br>b  c</p>",
+        "<p>我们星期二\n在车站见面。</p><p dir=\"auto\">x <span style=\"letter-spacing:3px\">y</span></p>",
+        "<p>a <s style=\"text-decoration:none\">b</s> <i>c</i>d</p>",
     ]
     .map(|ben| {
         let ana = format!("<p>Yes!</p><blockquote>{ben}</blockquote>");
@@ -718,7 +721,16 @@ fn the_reader_finds_every_end_that_the_core_finds() {
         let ana = format!("Yes!\n\nBen wrote:\n{quote}");
         [(None, Some(ben.to_owned())), (None, Some(ana))]
     });
-    for (number, bodies) in html.into_iter().chain(text).enumerate() {
+    // An answer in HTML to a message of plain text.
+    let mixed = [
+        (None, Some("Would Tuesday\nsuit you?\n".to_owned())),
+        (
+            Some("<p>Yes!</p><blockquote>Would Tuesday<br>suit you?</blockquote>".to_owned()),
+            None,
+        ),
+    ];
+    let all = html.into_iter().chain(text).chain([mixed]);
+    for (number, bodies) in all.enumerate() {
         let quoted = format!("{:?}", bodies[0]);
         assert!(folds(&inbox, number as i64, "Re: Plan", bodies), "{quoted}");
     }
