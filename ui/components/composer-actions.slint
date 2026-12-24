@@ -1239,6 +1239,8 @@ export component ComposerPhotos inherits Rectangle {
 
 export component ComposerFooter inherits Rectangle {
     in property <bool> compact: false;
+    // As low as its buttons, where there is no more room.
+    in property <bool> short: false;
     in property <bool> attachment-picker-supported: true;
     // How many files are attached, and their size in all, which the label beside the
     // paperclip gives.
@@ -1295,7 +1297,7 @@ export component ComposerFooter inherits Rectangle {
     // all, as the paperclip says it too, 12 px before what follows it.
     private property <length> attach-label-room: (root.save-draft-in-bar ? save-draft.x : more-area.x) - attach-label.x - 12px;
 
-            height: 54px;
+            height: root.short ? 44px : 54px;
             background: root.raised-color;
 
             Rectangle {
@@ -1345,7 +1347,7 @@ export component ComposerFooter inherits Rectangle {
             schedule-button := IconButton {
                 visible: !root.signature;
                 x: send-button.x + send-button.width + (root.compact ? 4px : 6px);
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
                 icon: Icons.clock;
@@ -1378,7 +1380,7 @@ export component ComposerFooter inherits Rectangle {
                 visible: root.attachment-picker-supported && !root.signature;
                 x: (remind-button.visible ? remind-button.x + remind-button.width : schedule-button.x + schedule-button.width)
                     + (root.compact ? 4px : 8px);
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
                 icon: Icons.paperclip;
@@ -1433,7 +1435,7 @@ export component ComposerFooter inherits Rectangle {
             more-area := Rectangle {
                 visible: !root.signature;
                 x: root.compact ? parent.width - 48px : discard.x - 2px - self.width;
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
 
@@ -1491,7 +1493,7 @@ export component ComposerFooter inherits Rectangle {
             discard := IconButton {
                 visible: !root.signature && !root.compact;
                 x: parent.width - (root.compact ? 48px : 78px);
-                y: root.compact ? 5px : 11px;
+                y: (parent.height - self.height) / 2;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
                 icon: Icons.trash;

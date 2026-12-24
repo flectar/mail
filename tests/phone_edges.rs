@@ -58,6 +58,11 @@ impl Phone {
         Self::of_size(WIDTH, HEIGHT, system)
     }
 
+    /// A small Android phone held sideways, with a line for gestures.
+    fn small_and_turned() -> Self {
+        Self::of_size(640, 360, LogicalEdges::new(24.0, 24.0, 0.0, 0.0))
+    }
+
     /// `system` is what the system's own bars and the screen's corners take.
     fn of_size(width: u32, height: u32, system: LogicalEdges) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -106,6 +111,14 @@ impl Phone {
             InternalToken,
         );
         self.picture();
+    }
+
+    /// Opens Android's own keyboard as high as it is on a small phone held
+    /// sideways, and says where it starts.
+    fn keyboard_of_android(&self) -> f32 {
+        const HEIGHT: u32 = 239;
+        self.keyboard(HEIGHT);
+        (self.height - HEIGHT) as f32
     }
 
     /// Opens a reply, which starts with the cursor in its text.
@@ -460,6 +473,26 @@ fn a_message_can_be_written_on_a_phone_held_sideways() {
     phone.keyboard(0);
     assert_eq!(phone.end_of("Send"), at_rest);
     phone.place_of("Close");
+    phone.app.hide().unwrap();
+}
+
+/// A small Android phone held sideways has less than 100 px left beside its
+/// keyboard.
+#[test]
+fn send_stays_above_a_small_phones_keyboard() {
+    let phone = Phone::small_and_turned();
+    let composer = phone.reply();
+    let above = phone.keyboard_of_android();
+    phone.type_key("a");
+    assert_eq!(composer.get_body(), "a");
+    let (text, send) = (
+        phone.place_of("Write your message…"),
+        phone.place_of("Send"),
+    );
+    assert!(
+        text.start + 36.0 <= send.start && send.end <= above,
+        "a line of the text at {text:?} and Send at {send:?} show above {above}"
+    );
     phone.app.hide().unwrap();
 }
 
