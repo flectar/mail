@@ -5268,6 +5268,22 @@ pub struct ReadReceipt<'a> {
     pub reporting_domain: &'a str,
 }
 
+/// `address` as a header of a message has it: without a name, the address
+/// alone in angle brackets (RFC 5322 section 3.4), and not an empty name that
+/// its readers would see.
+fn header_address(address: &Address) -> mail_builder::headers::address::Address<'_> {
+    let name = address.name.as_deref();
+    mail_builder::headers::address::Address::new_address(
+        name.filter(|name| !name.trim().is_empty()),
+        address.email.as_str(),
+    )
+}
+
+fn header_addresses(addresses: &[Address]) -> mail_builder::headers::address::Address<'_> {
+    let addresses = addresses.iter().map(header_address).collect();
+    mail_builder::headers::address::Address::new_list(addresses)
+}
+
 /// A read receipt: multipart/report with a sentence for people and the
 /// message/disposition-notification part for programs. The message was
 /// "displayed", which RFC 8098 is careful to say doesn't mean read or
@@ -5325,22 +5341,8 @@ pub fn build_read_receipt(receipt: &ReadReceipt) -> Result<(String, Vec<u8>)> {
     };
     let mut builder = mail_builder::MessageBuilder::new()
         .message_id(msg_id.clone())
-        .from((
-            receipt.recipient.name.as_deref().unwrap_or_default(),
-            receipt.recipient.email.as_str(),
-        ))
-        .to(mail_builder::headers::address::Address::new_list(
-            receipt
-                .to
-                .iter()
-                .map(|address| {
-                    mail_builder::headers::address::Address::from((
-                        address.name.as_deref().unwrap_or_default(),
-                        address.email.as_str(),
-                    ))
-                })
-                .collect(),
-        ))
+        .from(header_address(receipt.recipient))
+        .to(header_addresses(receipt.to))
         .subject(format!("Read: {}", header_text(receipt.original_subject)))
         .body(MimePart::new(
             ContentType::new("multipart/report")
@@ -5425,40 +5427,17 @@ fn build_message_with_attachments<'a>(
         .map(|value| format!("<{value}>"))
         .unwrap_or_else(|| new_message_id(out.message_id_domain));
 
-    let addresses = |items: &'a [Address]| {
-        mail_builder::headers::address::Address::new_list(
-            items
-                .iter()
-                .map(|address| {
-                    mail_builder::headers::address::Address::from((
-                        address.name.as_deref().unwrap_or_default(),
-                        address.email.as_str(),
-                    ))
-                })
-                .collect(),
-        )
-    };
-
     let mut builder = mail_builder::MessageBuilder::new()
         .message_id(msg_id.trim_matches(['<', '>']))
         .header(
             SUBMISSION_ID_HEADER,
             mail_builder::headers::raw::Raw::new(msg_id.trim_matches(['<', '>'])),
         )
-        .from((
-            out.from.name.as_deref().unwrap_or_default(),
-            out.from.email.as_str(),
-        ))
+        .from(header_address(&out.from))
         .subject(header_text(out.subject).into_owned());
     builder.text_body = Some(plain_text_part(out.body_text));
     if let Some(reply_to) = &out.reply_to {
-        builder = builder.reply_to(mail_builder::headers::address::Address::new_address(
-            reply_to
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty()),
-            reply_to.email.as_str(),
-        ));
+        builder = builder.reply_to(header_address(reply_to));
     }
 
     let mut html_body = None;
@@ -5481,7 +5460,7 @@ fn build_message_with_attachments<'a>(
     }
 
     if !out.to.is_empty() {
-        builder = builder.to(addresses(out.to));
+        builder = builder.to(header_addresses(out.to));
     } else if out.cc.is_empty() && !out.bcc.is_empty() {
         // Sent only to Bcc, the message says its recipients aren't shown
         // (RFC 5322 appendix A.1.3) rather than leave out the To field that
@@ -5492,13 +5471,16 @@ fn build_message_with_attachments<'a>(
         );
     }
     if !out.cc.is_empty() {
-        builder = builder.cc(addresses(out.cc));
+        builder = builder.cc(header_addresses(out.cc));
     }
     if !out.bcc.is_empty() {
-        builder = builder.bcc(addresses(out.bcc));
+        builder = builder.bcc(header_addresses(out.bcc));
     }
     if !out.receipt_to.is_empty() {
-        builder = builder.header("Disposition-Notification-To", addresses(out.receipt_to));
+        builder = builder.header(
+            "Disposition-Notification-To",
+            header_addresses(out.receipt_to),
+        );
     }
     // Importance for Outlook, X-Priority for Thunderbird and webmail, which
     // read only that. Normal needs neither.
@@ -7550,6 +7532,64 @@ mod tests {
             assert_eq!(headers.from.as_ref(), Some(person));
             assert_eq!(headers.to, one);
         }
+    }
+
+    /// An empty name would go out as `""`, for everyone to see (#1519).
+    #[test]
+    fn an_address_without_a_name_goes_out_alone() {
+        let header = |raw: &[u8], field: &str| {
+            // A long one goes on in the next line.
+            let text = std::str::from_utf8(raw).unwrap().replace("\r\n\t", "");
+            let start = format!("{field}: ");
+            let line = text.lines().find_map(|line| line.strip_prefix(&start));
+            line.unwrap_or_default().to_owned()
+        };
+        let mut wrong = Vec::new();
+        for name in [None, Some(""), Some("  ")] {
+            let person = |email: &str| Address {
+                name: name.map(str::to_owned),
+                email: email.into(),
+            };
+            let me = person("me@example.com");
+            let two = [person("ana@example.com"), person("bo@example.com")];
+            let (_, message) = build_message(&OutgoingMessage {
+                from: me.clone(),
+                reply_to: Some(me.clone()),
+                to: &two,
+                cc: &two,
+                bcc: &two,
+                receipt_to: &two,
+                ..outgoing("Hi", None)
+            })
+            .unwrap();
+            let (_, receipt) = build_read_receipt(&ReadReceipt {
+                recipient: &me,
+                to: &two,
+                original_subject: "Plan",
+                original_message_id: None,
+                user_agreed: true,
+                reporting_domain: "example.com",
+            })
+            .unwrap();
+            let one = "<me@example.com>";
+            let both = "<ana@example.com>, <bo@example.com>";
+            for (raw, field, expected) in [
+                (&message, "From", one),
+                (&message, "Reply-To", one),
+                (&message, "To", both),
+                (&message, "Cc", both),
+                (&message, "Bcc", both),
+                (&message, "Disposition-Notification-To", both),
+                (&receipt, "From", one),
+                (&receipt, "To", both),
+            ] {
+                let found = header(raw, field);
+                if found != expected {
+                    wrong.push(format!("{name:?} {field}: {found}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

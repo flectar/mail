@@ -1196,7 +1196,7 @@ fn param_value(v: &str) -> Cow<'_, str> {
 
 fn organizer_prop(out: &mut String, addr: &Address) {
     match &addr.name {
-        Some(name) if !name.is_empty() => {
+        Some(name) if !name.trim().is_empty() => {
             let name = param_value(name);
             fold_parts(
                 [
@@ -1216,7 +1216,7 @@ fn attendee_prop(out: &mut String, attendee: &Address, parameters: &[&str]) {
     let name = attendee
         .name
         .as_deref()
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.trim().is_empty())
         .map(param_value);
     let prefix = if name.is_some() { "CN=" } else { "" };
     let suffix = if name.is_some() { ";" } else { "" };
@@ -2552,7 +2552,7 @@ pub fn build_reply_ics(spec: &ReplySpec) -> String {
                 .attendee
                 .name
                 .as_deref()
-                .filter(|name| !name.is_empty())
+                .filter(|name| !name.trim().is_empty())
             {
                 line.push_str(";CN=");
                 line.push_str(&param_value(name));
@@ -3128,6 +3128,46 @@ mod tests {
         assert_eq!(parse_duration("PT"), None);
         assert_eq!(parse_duration("PT1D"), None);
         assert_eq!(parse_duration("1H"), None);
+    }
+
+    /// Nor does an invitation or its answer name people with spaces only
+    /// (#1519).
+    #[test]
+    fn a_blank_name_stays_out_of_an_invitation_and_its_answer() {
+        let blank = |email: &str| Address {
+            name: Some("  ".into()),
+            email: email.into(),
+        };
+        let ana = blank("ana@example.com");
+        let request = build_request_ics(&InviteSpec {
+            uid: "a@example.com",
+            sequence: 0,
+            summary: "Plan",
+            description: None,
+            location: None,
+            join_url: None,
+            organizer: &blank("bo@example.com"),
+            attendees: std::slice::from_ref(&ana),
+            starts_at_ms: 1_784_124_000_000,
+            ends_at_ms: 1_784_127_600_000,
+            dtstamp_ms: 1_784_000_000_000,
+        });
+        let reply = build_reply_ics(&ReplySpec {
+            invitation: None,
+            uid: "a@example.com",
+            recurrence_id_ms: None,
+            all_day: false,
+            sequence: 0,
+            summary: None,
+            organizer: "bo@example.com",
+            attendee: &ana,
+            sent_by: None,
+            partstat: "ACCEPTED",
+            comment: None,
+            dtstamp_ms: 1_784_000_000_000,
+        });
+        assert!(!request.contains("CN="), "{request}");
+        assert!(!reply.contains("CN="), "{reply}");
     }
 
     #[test]
