@@ -65,6 +65,20 @@ fn base_form(card: &Card) -> Result<Card, Error> {
     entry_form(&to_vcard(&card)?)
 }
 
+/// The vCard an entry shows `card` as, with the media of `document`, which
+/// holds the server's blobs as data.
+pub fn shown(card: &Card, document: &str) -> Result<String, Error> {
+    let mut card = card.clone();
+    for member in ACCOUNT_MEMBERS.iter().chain(&["media"]) {
+        card.remove(*member);
+    }
+    let media = media(document);
+    if !media.is_empty() {
+        card.insert("media".into(), Value::Object(media));
+    }
+    to_vcard(&card)
+}
+
 /// The card to create on a server for an entry holding `document`, before
 /// it names the address books that hold it (RFC 9610 section 3).
 pub fn creation(document: &str) -> Result<Card, Error> {

@@ -19,8 +19,9 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     export { MotionSettings } from "../ui/design-system.slint";
     import { AppTheme } from "../ui/design-system.slint";
-    import { ContactRow, ContactValueRow } from "../ui/models.slint";
-    export { ContactNameForm } from "../ui/contact-editor.slint";
+    import { ContactRow, ContactSyncState, ContactValueRow } from "../ui/models.slint";
+    export { ContactEditor, ContactNameForm } from "../ui/contact-editor.slint";
+    export { UnsavedChanges, UnsavedForm } from "../ui/unsaved-changes.slint";
     import { ContactsView } from "../ui/views/contacts-view.slint";
 
     export component ContactFormHarness inherits Window {
@@ -30,6 +31,8 @@ slint::slint! {
         in property <[ContactRow]> contacts;
         in-out property <bool> detail;
         in-out property <string> name;
+        in property <ContactSyncState> sync;
+        out property <string> asked;
         in-out property <[ContactValueRow]> emails: [{ value: "anna@example.com" }];
         in-out property <[ContactValueRow]> phones: [{ value: "+49 30 555 0100" }];
         background: AppTheme.surface;
@@ -43,6 +46,7 @@ slint::slint! {
             compact: root.compact;
             detail-page-visible <=> root.detail;
             contacts: root.contacts;
+            sync: root.sync;
             has-selected: true;
             selected-id: 1;
             edit-name <=> root.name;
@@ -65,6 +69,9 @@ slint::slint! {
             surface: AppTheme.surface;
             surface-raised: AppTheme.surface-raised;
             title-color: AppTheme.title;
+            select-contact(id) => { root.asked = "contact " + id; }
+            new-contact => { root.asked = "new"; }
+            close-contact => { root.asked = "close"; }
         }
     }
 }
@@ -271,8 +278,47 @@ fn the_fields_and_their_labels_fit() {
     }
 }
 
+/// The question about unsaved changes takes the focus away with it.
 #[test]
-fn an_edit_reports_what_was_typed_in() {
+fn the_form_has_the_focus_after_keep_editing() {
+    let (ui, draw) = form(1280, 900, false);
+    anna(&ui);
+    ui.global::<ContactEditor>().on_unsaved(|| true);
+    let changes = ui.global::<UnsavedChanges>();
+    changes.set_form(UnsavedForm::Contact);
+    changes.set_asking(true);
+    draw("");
+    changes.set_asking(false);
+    draw("");
+    type_key(&ui, slint::platform::Key::Tab);
+    draw("");
+    type_key(&ui, "x");
+    assert!(ui.global::<ContactNameForm>().get_given().contains('x'));
+}
+
+/// The choice between two versions is at the top, and what was saved may
+/// have been further down.
+#[test]
+fn a_conflict_shows_its_choice() {
+    let (ui, draw) = form(390, 700, true);
+    anna(&ui);
+    draw("");
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(200.0, 400.0),
+        delta_x: 0.0,
+        delta_y: -400.0,
+    });
+    draw("");
+    let scrolled = place(&ui, "FIRST NAME").is_none_or(|[_, y, ..]| y < 60.0);
+    assert!(scrolled, "it is out of sight");
+    ui.set_sync(ContactSyncState::Conflict);
+    draw("conflict");
+    let [_, y, ..] = place(&ui, "Keep my version").unwrap();
+    assert!((60.0..700.0).contains(&y), "at {y}");
+}
+
+#[test]
+fn typing_in_a_part_tells_the_app() {
     let (ui, draw) = form(1280, 900, false);
     anna(&ui);
     draw("");
@@ -294,4 +340,21 @@ fn an_edit_reports_what_was_typed_in() {
         .dispatch_event(WindowEvent::KeyPressed { text: "s".into() });
     assert_eq!(*edits.borrow(), 1);
     assert_eq!(name.get_surname().len(), 5);
+}
+
+/// The app asks about unsaved changes, so the view only says what was
+/// pressed.
+#[test]
+fn the_view_leaves_the_form_open_until_the_app_closes_it() {
+    let (ui, draw) = form(390, 800, true);
+    click(&ui, "Back to contacts");
+    draw("");
+    assert_eq!(ui.get_asked(), "close");
+    assert!(ui.get_detail(), "the form stays until the app closes it");
+    ui.set_detail(false);
+    draw("");
+    click(&ui, "Open Bob");
+    draw("");
+    assert_eq!(ui.get_asked(), "contact 2");
+    assert!(!ui.get_detail());
 }

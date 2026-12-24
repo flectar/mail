@@ -789,6 +789,34 @@ pub fn attach_contact_made_here(conn: &Connection, account_id: i64, entry_id: i6
     attach_new_contact(conn, account_id, entry_id)
 }
 
+/// The server's version of a contact that has no change waiting to upload.
+pub(super) fn server_version(conn: &Connection, entry: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT e.document FROM carddav_objects o JOIN contact_entries e ON e.id=o.entry_id
+             WHERE o.entry_id=?1 AND o.dirty=0 AND o.deleted=0 AND o.remote_exists=1",
+            [entry],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Keep `server`, the version this contact had before an edit, beside the
+/// edit for the user to choose. Returns false when it isn't in an address
+/// book here.
+pub(super) fn keep_server_version(conn: &Connection, entry: i64, server: &str) -> Result<bool> {
+    let kept = conn.execute(
+        "UPDATE carddav_objects SET conflict_vcard=?2,conflict_etag=etag,conflict_deleted=0,
+           dirty=1
+         WHERE entry_id=?1 AND deleted=0",
+        params![entry, server],
+    )? > 0;
+    if kept {
+        bump_entry_revision(conn, Some(entry))?;
+    }
+    Ok(kept)
+}
+
 /// Keep one complete version of a conflicting contact. Keeping the local
 /// version uploads it over the server's current version on the next sync.
 pub fn resolve_conflict(

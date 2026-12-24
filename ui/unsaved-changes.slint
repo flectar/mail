@@ -1,0 +1,21 @@
+// The forms that closing them, or ending the app, would take changes from.
+// Each asks first, with the same question (ui/dialogs/discard-question.slint).
+export enum UnsavedForm { event, contact }
+
+export global UnsavedChanges {
+    // The question the main window asks about a form in one of its views.
+    // The event editor asks in its own place.
+    in-out property <bool> asking;
+    in-out property <UnsavedForm> form;
+    // The question about a form was answered. The app that asked before it
+    // ended goes on with that once the changes are discarded
+    // (src/window_controller.rs).
+    callback answered(form: UnsavedForm, discarded: bool);
+
+    public function ask(form: UnsavedForm) {
+        // An end that waited for an answer about this form is off.
+        root.answered(form, false);
+        root.form = form;
+        root.asking = true;
+    }
+}

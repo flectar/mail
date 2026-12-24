@@ -42,7 +42,10 @@ export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
-export { ContactNameForm } from "contact-editor.slint";
+import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
+export { ContactEditor, ContactNameForm }
+import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+export { UnsavedChanges }
 export { ContactImport } from "contact-import.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
@@ -106,6 +109,7 @@ import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { StartOverQuestion, StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
+import { DiscardQuestion } from "dialogs/discard-question.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
 import { BlockSender } from "block-sender.slint";
@@ -796,6 +800,7 @@ export global I18n {
         if (key == "Contact deleted.") { return @tr("Contact deleted."); }
         if (key == "Could not load contacts: {}") { return @tr("Could not load contacts: {}", argument); }
         if (key == "Local contact storage is still starting…") { return @tr("Local contact storage is still starting…"); }
+        if (key == "This contact was deleted meanwhile. Save it to add it as a new contact.") { return @tr("This contact was deleted meanwhile. Save it to add it as a new contact."); }
         if (key == "Loading contacts…") { return @tr("Loading contacts…"); }
         return "";
     }
@@ -1729,7 +1734,7 @@ export component AppWindow inherits Window {
             // The event can go under the editor's question, and while another
             // view is shown, where the editor isn't there to close it.
             CalendarEditorForm.confirm-discard = false;
-            CalendarEditorForm.discard-answered(false);
+            UnsavedChanges.answered(UnsavedForm.event, false);
             CalendarEditorForm.closed();
         }
     }
@@ -1857,12 +1862,47 @@ export component AppWindow inherits Window {
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }
+    // Leaves the contact in the form for contact `id`, a new one, the list
+    // `scope`, or just the list on a phone. Unsaved changes ask first, with
+    // the form they are in on screen.
+    function leave-contact(exit: ContactExit, id: int, scope: string) {
+        if !ContactEditor.unsaved() {
+            root.go-from-contact(exit, id, scope);
+            return;
+        }
+        root.contacts-detail-visible = true;
+        if exit != ContactExit.contact || id != root.contact_id {
+            ContactEditor.ask();
+            ContactEditor.exit = exit;
+            ContactEditor.to-contact = id;
+            ContactEditor.to-scope = scope;
+        }
+    }
+    // The question's answer: the form's changes go, and what was asked for
+    // instead of them comes.
+    function discard-changes(form: UnsavedForm) {
+        if form == UnsavedForm.contact {
+            ContactEditor.discard();
+            root.go-from-contact(ContactEditor.exit, ContactEditor.to-contact, ContactEditor.to-scope);
+        }
+        UnsavedChanges.answered(form, true);
+    }
+    function go-from-contact(exit: ContactExit, id: int, scope: string) {
+        root.contacts-detail-visible = exit == ContactExit.contact || exit == ContactExit.new;
+        if exit == ContactExit.contact {
+            root.select-contact(id);
+        } else if exit == ContactExit.new {
+            root.new-contact();
+        } else if exit == ContactExit.scope {
+            root.select-contact-scope(scope);
+        }
+    }
     // A tab shown in a single-pane layout opens on its list or its reader.
     private property <int> tab-shown: TabsUi.shown;
     changed tab-shown => {
         root.mail-compact-page = TabsUi.shown-conversation ? "message" : "list";
         root.mail-folders-open = false;
-        root.contacts-detail-visible = false;
+        root.contacts-detail-visible = ContactEditor.unsaved();
     }
     changed active_view => {
         if CompanyDirectory.account-id > 0 { CompanyDirectory.close(); }
@@ -2155,6 +2195,7 @@ export component AppWindow inherits Window {
         || AutoReplies.question-open
         || ExchangeSetup.question-open
         || SavedSearchUi.stage == "delete"
+        || UnsavedChanges.asking
         || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
@@ -2545,7 +2586,7 @@ export component AppWindow inherits Window {
             root.mail-compact-page = "list";
             root.close_preview_for_back();
         } else if step == "contact" {
-            root.contacts-detail-visible = false;
+            root.leave-contact(ContactExit.close, 0, "");
         } else {
             return false;
         }
@@ -3109,17 +3150,18 @@ export component AppWindow inherits Window {
             surface: root.surface;
             surface-raised: root.surface-raised;
             title-color: root.title-color;
-            select-contact(id) => { root.select-contact(id); }
+            select-contact(id) => { root.leave-contact(ContactExit.contact, id, ""); }
+            close-contact => { root.leave-contact(ContactExit.close, 0, ""); }
             search(query) => { root.search-contacts(query); }
             refreshing: root.contacts-refreshing;
             refresh => { root.refresh-contacts(); }
             load-more => { root.load-more-contacts(); }
             select-filter(filter) => {
-                root.select-contact-scope(filter == "favorites" ? "Favorites"
+                root.leave-contact(ContactExit.scope, 0, filter == "favorites" ? "Favorites"
                     : filter == "suggestions" ? "Suggestions"
                     : filter == "all" ? "All contacts" : filter);
             }
-            new-contact => { root.new-contact(); }
+            new-contact => { root.leave-contact(ContactExit.new, 0, ""); }
             save-contact => { root.save-contact(); }
             delete-contact(id) => { root.delete-contact(id); }
             usable-email(email) => { root.usable-contact-email(email) }
@@ -3958,6 +4000,18 @@ export component AppWindow inherits Window {
         muted-color: root.muted-text;
         confirmed => { ExchangeSetup.answer(true); }
         cancelled => { ExchangeSetup.answer(false); }
+    }
+
+    // Last, over the other questions, as the app may ask while one is open.
+    if UnsavedChanges.asking : DiscardQuestion {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> UnsavedChanges.asking;
+        form: UnsavedChanges.form;
+        confirmed => { root.discard-changes(self.form); }
     }
 
     if AccountImport.open : ImportDialog {

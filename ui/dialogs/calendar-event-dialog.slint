@@ -1,5 +1,7 @@
 import { ScrollView } from "../scroll-view.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { DiscardQuestion } from "discard-question.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { AddressField, CheckBox, LineEdit } from "../components/controls.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
@@ -329,7 +331,7 @@ export component CalendarEventDialog inherits FocusScope {
     private property <bool> question-open: root.asking-series || CalendarEditorForm.confirm-discard;
     changed question-open => {
         if root.calendar_editor_open && !root.question-open {
-            CalendarEditorForm.discard-answered(false);
+            UnsavedChanges.answered(UnsavedForm.event, false);
             tab-start.focus();
         }
     }
@@ -641,23 +643,14 @@ export component CalendarEventDialog inherits FocusScope {
             confirmed => { root.calendar-save-event(CalendarEditorForm.recurrence-changed()); }
             alternative-confirmed => { root.calendar-save-event(true); }
         }
-        if CalendarEditorForm.confirm-discard : ConfirmationDialog {
+        if CalendarEditorForm.confirm-discard : DiscardQuestion {
             z: 1000;
             width: parent.width; height: parent.height;
             open <=> CalendarEditorForm.confirm-discard;
-            title: @tr("Discard event changes?");
-            description: @tr("The event has not been saved.");
-            detail: "";
-            confirm-label: @tr("Discard changes");
-            cancel-label: @tr("Keep editing");
-            icon: Icons.calendar;
-            dialog-border-color: root.border-subtle;
-            title-color: root.title-color;
-            body-color: root.title-color;
-            muted-color: root.muted-text;
+            form: UnsavedForm.event;
             confirmed => {
                 root.calendar_editor_open = false;
-                CalendarEditorForm.discard-answered(true);
+                UnsavedChanges.answered(UnsavedForm.event, true);
             }
         }
         link-start := FocusScope {

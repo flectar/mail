@@ -42,9 +42,9 @@ struct Lifecycle {
     /// read in their own windows; the application ends when the last one
     /// closes.
     quit_after_composers: Cell<bool>,
-    /// What ends the app once an event's unsaved changes are discarded, while
-    /// it asks whether they are.
-    ends_after_event: Cell<Option<fn(&AppWindow)>>,
+    /// The form whose unsaved changes are asked about before the app ends,
+    /// and what ends it once they are discarded.
+    ends_after: Cell<Option<(UnsavedForm, fn(&AppWindow))>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -135,7 +135,7 @@ pub(super) fn create_and_register_window_lifecycle(
             ask_to_quit(&app);
         }
     });
-    end_once_an_event_is_discarded(app);
+    end_once_changes_are_discarded(app);
 
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
@@ -170,7 +170,7 @@ pub(super) fn create_and_register_window_lifecycle(
             #[cfg(feature = "flatpak")]
             describe_background(&app, &runtime);
             slint::CloseRequestResponse::HideWindow
-        } else if ask_about_unsaved_event(&app, close) {
+        } else if ask_about_unsaved_changes(&app, close) {
             slint::CloseRequestResponse::KeepWindowShown
         } else if other_windows() > 0 {
             quit_after_last_window();
@@ -193,9 +193,9 @@ pub(super) fn quit(app: &AppWindow) {
 }
 
 /// End the app from Settings, the tray menu, the keyboard or the desktop, once
-/// an event being written may go.
+/// the unsaved changes in its forms may go.
 pub(super) fn ask_to_quit(app: &AppWindow) {
-    if !ask_about_unsaved_event(app, quit) {
+    if !ask_about_unsaved_changes(app, quit) {
         quit(app);
     }
 }
@@ -206,34 +206,61 @@ fn close(app: &AppWindow) {
         .dispatch_event(slint::platform::WindowEvent::CloseRequested);
 }
 
-/// Before the app ends: show an event with unsaved changes, and ask whether
-/// to discard them. Once they are, `end` goes on with it, as an app does that
-/// asks about a document. Returns whether there is such an event.
-pub(super) fn ask_about_unsaved_event(app: &AppWindow, end: fn(&AppWindow)) -> bool {
-    let unsaved = crate::calendar_form::unsaved(app);
-    if unsaved {
+/// Before the app ends: show a form with unsaved changes, and ask whether to
+/// discard them. Once they are, the next such form is asked about, and after
+/// the last one `end` goes on, as an app does that asks about its documents.
+/// Returns whether there is such a form. Messages being written go to Drafts
+/// instead.
+pub(super) fn ask_about_unsaved_changes(app: &AppWindow, end: fn(&AppWindow)) -> bool {
+    let asked = ask_about_first_form(app);
+    if let Some(form) = asked {
+        LIFECYCLE.with(|lifecycle| lifecycle.ends_after.set(Some((form, end))));
+    }
+    asked.is_some()
+}
+
+fn ask_about_first_form(app: &AppWindow) -> Option<UnsavedForm> {
+    if crate::calendar_form::unsaved(app) {
         activate(app, None);
         app.set_active_view("calendar".into());
         app.global::<CalendarEditorForm>().set_confirm_discard(true);
-        LIFECYCLE.with(|lifecycle| lifecycle.ends_after_event.set(Some(end)));
+        return Some(UnsavedForm::Event);
     }
-    unsaved
+    crate::input_method::finish_word(app.window());
+    let contact = app.global::<ContactEditor>();
+    if contact.invoke_unsaved() {
+        activate(app, None);
+        app.set_active_view("contacts".into());
+        app.invoke_show_contact_editor();
+        contact.invoke_ask();
+        return Some(UnsavedForm::Contact);
+    }
+    None
 }
 
-/// Follow the answers to that question. Changes that are kept keep the app
+/// Follow the answers to those questions. Changes that are kept keep the app
 /// open too.
-pub(super) fn end_once_an_event_is_discarded(app: &AppWindow) {
+pub(super) fn end_once_changes_are_discarded(app: &AppWindow) {
     let weak = app.as_weak();
-    app.global::<CalendarEditorForm>()
-        .on_discard_answered(move |discarded| {
-            let end = LIFECYCLE.with(|lifecycle| lifecycle.ends_after_event.take());
+    app.global::<UnsavedChanges>()
+        .on_answered(move |form, discarded| {
+            let end = LIFECYCLE.with(|lifecycle| {
+                let waiting = lifecycle.ends_after.get();
+                let answered = waiting.filter(|(asked, _)| *asked == form);
+                if answered.is_some() {
+                    lifecycle.ends_after.set(None);
+                }
+                answered.map(|(_, end)| end)
+            });
             if let Some(end) = end
                 && discarded
             {
                 let weak = weak.clone();
                 // Once the question itself is done with its answer.
                 slint::Timer::single_shot(Duration::ZERO, move || {
-                    if let Some(app) = weak.upgrade() {
+                    if let Some(app) = weak.upgrade()
+                        && !ask_about_unsaved_changes(&app, end)
+                    {
                         end(&app);
                     }
                 });

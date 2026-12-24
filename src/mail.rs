@@ -3216,10 +3216,11 @@ impl CoreMailSource {
 
     pub async fn save_contact(
         &self,
+        opened: flectar_mail_core::models::ContactRecord,
         contact: flectar_mail_core::models::ContactRecord,
-    ) -> Result<flectar_mail_core::models::ContactRecord, String> {
+    ) -> Result<Option<flectar_mail_core::models::ContactRecord>, String> {
         self.core
-            .save_contact(contact)
+            .save_edited_contact(Some(opened), contact)
             .await
             .map_err(|error| error.to_string())
     }

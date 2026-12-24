@@ -35,6 +35,11 @@ given name too, as clients that show N alone would show no name otherwise. The
 form shows such a contact's whole name as its first name, where it can be
 corrected. An imported vCard keeps the name parts its file has, even none.
 
+`contact_entries::save_edit` puts an edit on top of what a sync changed in the
+contact while it was open. Where the server changed the same field to something
+else, both versions are kept as a conflict for the user to choose, as when a
+pending upload meets a newer version on the server.
+
 `contacts` keeps only per-address mail history for suggestions and ranking.
 Mail never changes a saved contact.
 
