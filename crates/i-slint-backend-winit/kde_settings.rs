@@ -15,3 +15,8 @@ pub fn cursor_blink_time(entry: &str) -> Option<Duration> {
     }
     Some(Duration::from_millis(ms.clamp(200, 2000) as u64))
 }
+
+/// How many lines a step of the wheel scrolls, from `WheelScrollLines`.
+pub fn wheel_lines(entry: &str) -> Option<u32> {
+    entry.trim().parse().ok()
+}

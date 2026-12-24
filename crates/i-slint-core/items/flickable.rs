@@ -733,6 +733,15 @@ impl FlickableDataInner {
             return InputEventResult::EventIgnored;
         }
 
+        if self.capture_events.is_none() && matches!(phase, TouchPhase::Moved) {
+            // A step of a mouse wheel. It goes no further than what is in view, or the content
+            // between would never be seen.
+            let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+            let (width, height) = (geo.width().max(0 as Coord), geo.height().max(0 as Coord));
+            delta.x = delta.x.clamp(-width, width);
+            delta.y = delta.y.clamp(-height, height);
+        }
+
         if self.capture_events.is_none()
             && matches!(phase, TouchPhase::Moved)
             && let Some(RunningSimulation {

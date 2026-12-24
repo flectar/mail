@@ -400,6 +400,17 @@ cursor still when it is 0, as KDE's platform theme does. Slint's main branch
 asks only for GNOME's settings. KDE's portal doesn't announce a change of it, so
 one counts from the next start of the application.
 
+`0026-scroll-as-far-as-the-system-says.patch` turns a step of a mouse wheel into
+lines of a third of 100 pixels, instead of 60 pixels a step. Windows says how
+many lines or characters a step has, or that it is a page, and KDE's portal has
+`WheelScrollLines`. Elsewhere on Linux it is three lines. winit reads the
+setting on Windows as well from 0.31 on
+([winit commit 317d62fb](https://github.com/rust-windowing/winit/commit/317d62fb)),
+but gives a page as three lines. A Mac keeps its 60 pixels, because it sends
+more lines the faster the wheel turns. A touchpad on Windows and X11 arrives in
+parts of a step and goes as far as the wheel, as in GTK and Qt. The core's patch
+0024 keeps a step in view.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -425,6 +436,7 @@ cargo test --locked --test fades
 cargo test --locked --test control_click
 cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
+cargo test --locked --test wheel_step
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -473,5 +485,7 @@ keyboard's place, and patch 0023 until one runs these handlers before it waits.
 Patch 0024 stays until a Slint release takes the space key's text, and its test,
 `tests/accent_keys.rs`, uses the patched module too. So does
 `tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
-KDE's setting.
+KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
+the number of lines on Windows would count twice. Its tests are
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`.
 Remove the vendored crate when none is left.
