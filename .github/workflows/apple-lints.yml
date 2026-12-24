@@ -72,7 +72,8 @@ jobs:
     # it has twice the memory, and GitHub has one free sooner.
     name: Lint macOS and iOS
     runs-on: macos-15-intel
-    timeout-minutes: 140
+    # Without a cache, as on a release tag, a slow Intel Mac can need over two hours.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Check that the merge group is still queued
