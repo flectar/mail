@@ -674,11 +674,40 @@ fn unescape(v: &str) -> String {
         }
         match chars.next() {
             Some('n') | Some('N') => out.push('\n'),
+            Some('r') if crate::carddav::vcard::escaped_line_end(chars.as_str()) => {}
             Some(other) => out.push(other),
             None => {}
         }
     }
     out
+}
+
+/// `raw` written so that it reads as it did when the escaped "r" of a line
+/// end written as `\r\n` was read as a letter, or None when it has none. It
+/// tells the stored text that was read so from text changed here since.
+pub(crate) fn with_stray_r(raw: &str) -> Option<String> {
+    let mut found = false;
+    let mut out = String::with_capacity(raw.len());
+    for line in unfold(raw) {
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            if c != '\\' {
+                continue;
+            }
+            match chars.next() {
+                Some('r') if crate::carddav::vcard::escaped_line_end(chars.as_str()) => {
+                    found = true;
+                    out.pop();
+                    out.push('r');
+                }
+                Some(escaped) => out.push(escaped),
+                None => {}
+            }
+        }
+        out.push_str("\r\n");
+    }
+    found.then_some(out)
 }
 
 /// Video-call services, by the host their meeting links are on, which also
@@ -2950,6 +2979,37 @@ mod tests {
             ev.join_url.as_deref(),
             Some("https://meet.google.com/abc-defg-hij")
         );
+    }
+
+    #[test]
+    fn escaped_line_ends_leave_no_stray_r() {
+        let read = |description: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:evt-7\r\nDTSTART:20260720T090000Z\r\n\
+                 DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0)
+        };
+        let invitation = read(
+            r"Join: https://teams.microsoft.com/meet/123456789?p=AbCdEf\r\n\r\nPasscode: Xy12Zw\r\NSee you\, all\r\n",
+        );
+        assert_eq!(
+            invitation.description.as_deref(),
+            Some(
+                "Join: https://teams.microsoft.com/meet/123456789?p=AbCdEf\n\nPasscode: Xy12Zw\nSee you, all\n"
+            )
+        );
+        assert_eq!(
+            invitation.join_url.as_deref(),
+            Some("https://teams.microsoft.com/meet/123456789?p=AbCdEf")
+        );
+        // On its own it stays a letter, and an escaped backslash stays text.
+        for (written, text) in [
+            (r"C:\reports", "C:reports"),
+            (r"Ends in \\r\\n", r"Ends in \r\n"),
+        ] {
+            assert_eq!(read(written).description.as_deref(), Some(text));
+        }
     }
 
     #[test]

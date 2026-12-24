@@ -1246,15 +1246,17 @@ fn labels_to_change(labels: &Labels) -> Value {
     json!({ "addLabelIds": turned(true), "removeLabelIds": turned(false) })
 }
 
+/// The address stays out of the error: it may hold the id of a message, or
+/// the Message-ID a search looks for.
 fn network_error(error: reqwest::Error) -> CoreError {
     // A failed TLS handshake reached the server, so the device isn't
     // offline, though the HTTP client counts it as a failure to connect.
     if crate::net::tls::is_handshake_failure(&error) {
-        CoreError::Network(crate::jmap::client::transport_failure(&error))
+        CoreError::Network(crate::jmap::client::transport_failure(error))
     } else if error.is_timeout() || error.is_connect() {
         CoreError::Offline
     } else {
-        CoreError::Network(error.to_string())
+        CoreError::Network(error.without_url().to_string())
     }
 }
 
@@ -9298,6 +9300,13 @@ mod body_retry_tests {
         let error = network_error(crate::net::tls::failed_handshake().await);
         assert!(!matches!(error, CoreError::Offline), "{error}");
         assert_eq!(BodyFailure::of(&error), BodyFailure::Failed, "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_its_address_out_of_the_error() {
+        let request = "gmail/v1/users/me/messages/18c?q=rfc822msgid:hidden";
+        let error = network_error(crate::net::unanswered_request(request).await).to_string();
+        assert_eq!(error, "network error: error sending request");
     }
 
     /// When Gmail asks to wait, the reader stops asking, the account

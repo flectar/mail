@@ -607,7 +607,14 @@ jobs:
               exit 1
             fi
           done
-          flatpak run --command=sh --env=EXPECTED_VERSION="$EXPECTED_VERSION" com.flectar.mail -c '
+          flatpak run --command=sh --env=EXPECTED_VERSION="$EXPECTED_VERSION" com.flectar.mail -s <<'CHECK'
+            # Google Sans Flex relies on fallback for Arabic. fc-match can
+            # return a face even when none covers the requested characters.
+            # Check the greeting, vowel marks and digits from arabic_fonts.rs.
+            if ! fc-list --quiet ':lang=ar:charset=627 633 639 643-645 64a 64e-652 660-669'; then
+              echo "::error::No Arabic font covers the mail sample inside the Flatpak"
+              exit 1
+            fi
             test -x /app/bin/flectar-mail
             test -f /app/lib/flectar-mail/libpdfium.so
             test -x /usr/bin/gpg
@@ -615,7 +622,7 @@ jobs:
             test -f /app/share/metainfo/com.flectar.mail.metainfo.xml
             ! grep -q X-AppImage /app/share/applications/com.flectar.mail.desktop
             grep -q "version=\"$EXPECTED_VERSION\"" /app/share/metainfo/com.flectar.mail.metainfo.xml
-          '
+          CHECK
           flatpak info --user --show-permissions com.flectar.mail
           set +e
           timeout 15s dbus-run-session -- xvfb-run -a flatpak run com.flectar.mail \

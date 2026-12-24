@@ -1,5 +1,17 @@
 use super::*;
-use style::computed_values::visibility::T as Visibility;
+use crate::email_document::append_escaped;
+use style::computed_values::{unicode_bidi::T as UnicodeBidi, visibility::T as Visibility};
+
+fn reads_rtl(node: &blitz_dom::Node) -> bool {
+    if let Some(inline) = node
+        .element_data()
+        .and_then(|e| e.inline_layout_data.as_ref())
+    {
+        return inline.layout.is_rtl();
+    }
+    node.primary_styles()
+        .is_some_and(|s| !s.writing_mode.is_bidi_ltr())
+}
 
 pub(super) fn visible(node: &blitz_dom::Node) -> bool {
     node.primary_styles().is_none_or(|style| {
@@ -132,27 +144,13 @@ fn text_under(
 }
 
 /// Whether the rows that are no links hold all of the text that shows, once.
-fn hold_all<'a>(rows: impl Iterator<Item = &'a crate::ReaderItem>, shown: &str) -> bool {
-    let rows = rows
-        .filter(|item| item.url.is_empty())
-        .map(|item| item.name.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    shown.is_empty() || normalized(&rows) == normalized(shown)
-}
-
-/// One row with all of the text, and those of links and sections.
-fn put_all_first(rows: &mut Vec<crate::ReaderItem>, shown: String) {
-    rows.retain(is_action);
-    rows.insert(
-        0,
-        crate::ReaderItem {
-            name: shown.into(),
-            kind: "text".into(),
-            ..Default::default()
-        },
-    );
+fn hold_all<'a>(rows: impl IntoIterator<Item = &'a crate::ReaderItem>, shown: &str) -> bool {
+    shown.is_empty()
+        || rows
+            .into_iter()
+            .filter(|item| item.url.is_empty())
+            .flat_map(|item| item.name.as_str().split_whitespace())
+            .eq(shown.split_whitespace())
 }
 
 fn is_action(item: &crate::ReaderItem) -> bool {
@@ -198,6 +196,7 @@ impl GpuEmailRenderer {
                         subtree_text(&email.document, id).into()
                     },
                     kind: "section".into(),
+                    rtl: reads_rtl(node),
                     section: sections
                         .iter()
                         .position(|&listed| listed == section)
@@ -231,7 +230,9 @@ impl GpuEmailRenderer {
                 .inline_layout_data
                 .as_ref()
                 .filter(|inline| !inline.text.trim().is_empty());
-            if !semantic && inline_root.is_none() {
+            // A quote made up of blocks already has one row per child.
+            // Adding its whole subtree again would lose their directions.
+            if (!semantic || tag == "blockquote") && inline_root.is_none() {
                 return;
             }
             // Nested anchors are separate actionable records; paragraphs keep
@@ -239,8 +240,11 @@ impl GpuEmailRenderer {
             let name = if semantic {
                 subtree_text(&email.document, id)
             } else {
-                // Inline elements' edges are laid out as invisible characters.
-                blitz_dom::node::without_inline_edges(&inline_root.unwrap().text).into_owned()
+                let inline = inline_root.unwrap();
+                inline
+                    .document_text(0..inline.text.len())
+                    .unwrap()
+                    .into_owned()
             };
             if name.is_empty() {
                 return;
@@ -256,6 +260,7 @@ impl GpuEmailRenderer {
             quoted += usize::from(quote.is_some_and(|quote| chain.contains(&quote)));
             items.push(crate::ReaderItem {
                 name: name.into(),
+                rtl: reads_rtl(node),
                 url: url.into(),
                 kind: (if tag.starts_with('h') {
                     "heading"
@@ -269,18 +274,12 @@ impl GpuEmailRenderer {
                 ..Default::default()
             });
         });
-        // Mixed inline/block containers can leave visible text in an
-        // anonymous layout box with no semantic element of its own. A reader
-        // projection built only from retained element layouts would silently
-        // omit that text. Verify that the non-action rows partition the
-        // complete shown text; if they do not, use the authoritative text
-        // projection and retain link and section actions.
         let document = &email.document;
         let root = document.root_node().id;
         let Some((quote, button)) = quote.zip(button) else {
             let shown = subtree_text(document, root);
             if !hold_all(items.iter(), &shown) {
-                put_all_first(&mut items, shown);
+                self.put_all_first(document, &mut items, &shown, |_| true);
             }
             return items;
         };
@@ -292,16 +291,65 @@ impl GpuEmailRenderer {
         let shown = text_under(document, root, Some(quote), false);
         if !hold_all(items.iter().chain(&after), &shown) {
             after.retain(is_action);
-            put_all_first(&mut items, shown);
+            self.put_all_first(document, &mut items, &shown, |id| {
+                !document.node_chain(id).contains(&quote)
+            });
         }
         let shown = subtree_text(document, quote);
         if !hold_all(repeated.iter(), &shown) {
-            put_all_first(&mut repeated, shown);
+            self.put_all_first(document, &mut repeated, &shown, |id| {
+                document.node_chain(id).contains(&quote)
+            });
         }
         items.extend(button);
         items.append(&mut repeated);
         items.append(&mut after);
         items
+    }
+    /// Puts one row for each paragraph that `within` takes before the rows of
+    /// links and sections, which are all that is left of the others. Mixed
+    /// inline/block containers can leave visible text in an anonymous layout
+    /// box with no semantic element of its own, and rows built only from
+    /// retained element layouts would silently omit that text.
+    fn put_all_first(
+        &self,
+        document: &HtmlDocument,
+        rows: &mut Vec<crate::ReaderItem>,
+        shown: &str,
+        within: impl Fn(NodeId) -> bool,
+    ) {
+        let mut paragraphs: Vec<_> = self
+            .unit_order
+            .iter()
+            .filter(|&&id| within(id))
+            .filter_map(|&id| {
+                let inline = text::inline(document, id)?;
+                let name = inline.document_text(0..inline.text.len())?;
+                (!name.trim().is_empty()).then(|| crate::ReaderItem {
+                    name: name.as_ref().into(),
+                    rtl: inline.layout.is_rtl(),
+                    kind: "text".into(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        if !hold_all(&paragraphs, shown) {
+            // Image descriptions and list markers may have no layout
+            // text. Keep them and resolve each line independently.
+            paragraphs = shown
+                .lines()
+                .filter(|s| !s.trim().is_empty())
+                .map(|line| crate::ReaderItem {
+                    rtl: unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl,
+                    name: line.into(),
+                    kind: "text".into(),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        rows.retain(is_action);
+        paragraphs.append(rows);
+        *rows = paragraphs;
     }
     pub fn plain_text(&self) -> String {
         self.email
@@ -474,6 +522,73 @@ impl GpuEmailRenderer {
     }
 }
 
+/// The only inline markup emitted to the clipboard. Use computed
+/// directions, including resolved auto direction, even for partial copies.
+#[derive(PartialEq)]
+enum CopyTag {
+    Isolate(bool),
+    Link(String),
+    Bold,
+    Italic,
+}
+
+impl CopyTag {
+    fn open(&self, out: &mut String) {
+        match self {
+            Self::Isolate(true) => out.push_str(r#"<bdi dir="rtl">"#),
+            Self::Isolate(false) => out.push_str(r#"<bdi dir="ltr">"#),
+            Self::Link(url) => {
+                out.push_str(r#"<a href=""#);
+                append_escaped(out, url);
+                out.push_str(r#"">"#);
+            }
+            Self::Bold => out.push_str("<strong>"),
+            Self::Italic => out.push_str("<em>"),
+        }
+    }
+
+    fn close(&self, out: &mut String) {
+        out.push_str(match self {
+            Self::Isolate(_) => "</bdi>",
+            Self::Link(_) => "</a>",
+            Self::Bold => "</strong>",
+            Self::Italic => "</em>",
+        });
+    }
+}
+
+fn copy_tags(document: &HtmlDocument, root: NodeId, source: NodeId) -> Vec<(NodeId, CopyTag)> {
+    let mut tags = Vec::new();
+    for id in document.node_chain(source).into_iter().rev() {
+        let Some(node) = document.get_node(id) else {
+            continue;
+        };
+        let Some(element) = node.element_data() else {
+            continue;
+        };
+        if id != root
+            && node.primary_styles().is_some_and(|style| {
+                style.clone_display().outside()
+                    == style::values::specified::box_::DisplayOutside::Inline
+                    && style.clone_unicode_bidi() != UnicodeBidi::Normal
+            })
+        {
+            tags.push((id, CopyTag::Isolate(reads_rtl(node))));
+        }
+        match element.name.local.as_str() {
+            "a" => {
+                if let Some(url) = node.data.attr(local_name!("href")).and_then(browser_url) {
+                    tags.push((id, CopyTag::Link(url)));
+                }
+            }
+            "b" | "strong" => tags.push((id, CopyTag::Bold)),
+            "i" | "em" => tags.push((id, CopyTag::Italic)),
+            _ => {}
+        }
+    }
+    tags
+}
+
 impl GpuEmailRenderer {
     /// Build a small passive clipboard fragment in logical text order. Never
     /// copy email CSS, event attributes, or remote image references.
@@ -481,92 +596,47 @@ impl GpuEmailRenderer {
         let Some(email) = &self.email else {
             return String::new();
         };
+        let doc = &email.document;
         let mut html = String::new();
-        for (id, start, end) in email.document.get_text_selection_ranges() {
-            let Some(inline) = email
-                .document
-                .get_node(id)
-                .and_then(|n| n.element_data())
-                .and_then(|e| e.inline_layout_data.as_ref())
-            else {
+        for (root, start, end) in doc.get_text_selection_ranges() {
+            let Some(inline) = text::inline(doc, root) else {
                 continue;
             };
-            let mut spans = BTreeMap::new();
-            for line in inline.layout.lines() {
-                for item in line.items() {
-                    if let PositionedLayoutItem::GlyphRun(run) = item {
-                        let range = run.run().text_range();
-                        let a = range.start.max(start);
-                        let b = range.end.min(end);
-                        if a < b {
-                            spans.insert(a, (b, run.style().brush.id));
-                        }
-                    }
-                }
-            }
-            html.push_str(r#"<p style="white-space:pre-wrap">"#);
-            let mut cursor = start;
-            for (a, (b, node_id)) in spans {
-                if a > cursor
-                    && let Some(text) = inline.text.get(cursor..a)
-                {
-                    html.push_str(&crate::email_document::escape(
-                        &blitz_dom::node::without_inline_edges(text),
-                    ));
-                }
-                let a = a.max(cursor);
-                if a >= b {
+            let mut open: Vec<(NodeId, CopyTag)> = Vec::new();
+            let before = html.len();
+            for (range, source) in text::spans(inline, start..end) {
+                if !doc.get_node(source).is_some_and(visible) {
                     continue;
                 }
-                if let Some(text) = inline.text.get(a..b) {
-                    let url = anchor_url_for_node(&email.document, node_id);
-                    if let Some(url) = &url {
-                        html.push_str(&format!(
-                            r#"<a href="{}">"#,
-                            crate::email_document::escape(url)
-                        ));
-                    }
-                    let tags: Vec<_> = email
-                        .document
-                        .node_chain(node_id)
-                        .iter()
-                        .filter_map(|id| {
-                            email
-                                .document
-                                .get_node(*id)
-                                .and_then(|n| n.element_data())
-                                .map(|e| e.name.local.to_string())
-                        })
-                        .collect();
-                    let bold = tags.iter().any(|t| matches!(t.as_str(), "b" | "strong"));
-                    let italic = tags.iter().any(|t| matches!(t.as_str(), "i" | "em"));
-                    if bold {
-                        html.push_str("<strong>");
-                    }
-                    if italic {
-                        html.push_str("<em>");
-                    }
-                    html.push_str(&crate::email_document::escape(
-                        &blitz_dom::node::without_inline_edges(text),
-                    ));
-                    if italic {
-                        html.push_str("</em>");
-                    }
-                    if bold {
-                        html.push_str("</strong>");
-                    }
-                    if url.is_some() {
-                        html.push_str("</a>");
-                    }
+                let Some(content) = inline.document_text(range).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                if html.len() == before {
+                    html.push_str(if inline.layout.is_rtl() {
+                        r#"<p dir="rtl" style="white-space:pre-wrap">"#
+                    } else {
+                        r#"<p dir="ltr" style="white-space:pre-wrap">"#
+                    });
                 }
-                cursor = b;
+                // A direction boundary or a link can enclose several styles.
+                // Keep its scope intact across those changes.
+                let tags = copy_tags(doc, root, source);
+                let common = open.iter().zip(&tags).take_while(|(a, b)| a == b).count();
+                for (_, tag) in open[common..].iter().rev() {
+                    tag.close(&mut html);
+                }
+                for (_, tag) in &tags[common..] {
+                    tag.open(&mut html);
+                }
+                open = tags;
+                append_escaped(&mut html, &content);
             }
-            if let Some(text) = inline.text.get(cursor..end) {
-                html.push_str(&crate::email_document::escape(
-                    &blitz_dom::node::without_inline_edges(text),
-                ));
+            if html.len() != before {
+                for (_, tag) in open.iter().rev() {
+                    tag.close(&mut html);
+                }
+                html.push_str("</p>");
             }
-            html.push_str("</p>");
         }
         html
     }

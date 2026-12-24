@@ -161,6 +161,7 @@ impl ConnectedClient {
         match session.await {
             Ok(session) => submission_delay(&session, &self.account_id),
             Err(error) => {
+                let error = error.without_url();
                 tracing::debug!(%error, "could not read the JMAP session's delayed send");
                 0
             }
@@ -1152,6 +1153,21 @@ async fn discover_session_url(base_url: &Url, owner: Owner) -> Result<Url> {
     resolve_session_url(start, base_url.scheme() == "http", owner).await
 }
 
+/// Why discovery failed at `host`, which the person may not have typed: it can
+/// come from the mail address or a redirect. A host such as
+/// connect.example.com is left out where its name alone would make the text
+/// read as a lost connection, which decides how the queue tries again.
+fn discovery_failure(host: &str, reason: &str) -> String {
+    let named = format!("JMAP discovery at {host} failed: {reason}");
+    let unnamed = format!("JMAP discovery failed: {reason}");
+    let lost = crate::queue::is_connection_failure;
+    if lost(&named) == lost(&unnamed) {
+        named
+    } else {
+        unnamed
+    }
+}
+
 async fn resolve_session_url(
     mut current: Url,
     allow_local_http: bool,
@@ -1164,10 +1180,8 @@ async fn resolve_session_url(
         .map_err(|error| CoreError::Network(format!("JMAP discovery client failed: {error}")))?;
     for redirect_count in 0..=MAX_DISCOVERY_REDIRECTS {
         let response = http.get(current.clone()).send().await.map_err(|error| {
-            CoreError::Network(format!(
-                "JMAP discovery failed: {}",
-                transport_failure(&error)
-            ))
+            let host = current.host_str().unwrap_or_default();
+            CoreError::Network(discovery_failure(host, &transport_failure(error)))
         })?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(current);
@@ -1404,7 +1418,7 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
     if let Some(limited) = limit(&error) {
         return limited;
     }
-    match &error {
+    match error {
         _ if is_authentication_rejection(&error) => {
             CoreError::Auth("JMAP rejected the password, app password, or API token".into())
         }
@@ -1437,26 +1451,24 @@ pub(crate) fn is_refusal(error: &jmap_client::Error) -> bool {
 /// sending request": no answer in time, or the innermost cause, such as a
 /// refused connection, a failed DNS lookup or an untrusted certificate. A
 /// failed TLS handshake isn't worded as a failure to connect, which the
-/// reader would take for a connection problem (#1116).
-pub(crate) fn transport_failure(error: &reqwest::Error) -> String {
-    let url = error
-        .url()
-        .map(|url| format!(" ({url})"))
-        .unwrap_or_default();
+/// reader would take for a connection problem (#1116). The address stays out:
+/// it may hold the ids of the account and its mail.
+pub(crate) fn transport_failure(error: reqwest::Error) -> String {
     if error.is_timeout() {
-        return format!("the server did not answer in time{url}");
+        return "the server did not answer in time".into();
     }
-    let mut cause: &(dyn std::error::Error + 'static) = error;
+    let error = error.without_url();
+    let mut cause: &(dyn std::error::Error + 'static) = &error;
     let mut nested = false;
     while let Some(source) = cause.source() {
         cause = source;
         nested = true;
     }
-    if crate::net::tls::is_handshake_failure(error) {
+    if crate::net::tls::is_handshake_failure(&error) {
         // The server was reached: this isn't a failure to connect.
-        format!("the TLS handshake failed{url}: {cause}")
+        format!("the TLS handshake failed: {cause}")
     } else if error.is_connect() {
-        format!("could not connect{url}: {cause}")
+        format!("could not connect: {cause}")
     } else if nested {
         format!("{error}: {cause}")
     } else {
@@ -2011,14 +2023,10 @@ pub(crate) mod tests {
             std::future::pending::<()>().await;
         });
         let error = http.post(&silent_url).send().await.unwrap_err();
-        assert_eq!(
-            transport_failure(&error),
-            format!("the server did not answer in time ({silent_url})")
-        );
         assert!(matches!(
             map_error(jmap_client::Error::Transport(error)),
             CoreError::Network(message)
-                if message == format!("JMAP request failed: the server did not answer in time ({silent_url})")
+                if message == "JMAP request failed: the server did not answer in time"
         ));
         held.abort();
 
@@ -2033,7 +2041,6 @@ pub(crate) mod tests {
             .send()
             .await
             .unwrap_err();
-        let failure = transport_failure(&error);
         // The OS words the refusal in the system language, so check that the
         // message carries the root cause and that the cause is a refusal,
         // rather than looking for the English word.
@@ -2042,16 +2049,14 @@ pub(crate) mod tests {
             cause = source;
         }
         assert_eq!(
-            failure,
-            format!("could not connect ({closed_url}): {cause}")
-        );
-        assert_eq!(
             cause
                 .downcast_ref::<std::io::Error>()
                 .map(std::io::Error::kind),
             Some(std::io::ErrorKind::ConnectionRefused),
-            "{failure}"
+            "{error:?}"
         );
+        let expected = format!("could not connect: {cause}");
+        assert_eq!(transport_failure(error), expected);
     }
 
     /// A TLS handshake that fails reached the server, so it isn't worded
@@ -2062,13 +2067,63 @@ pub(crate) mod tests {
         use crate::sync::body_failures::BodyFailure;
         let error = crate::net::tls::failed_handshake().await;
         assert!(crate::net::tls::is_handshake_failure(&error), "{error:?}");
-        let failure = transport_failure(&error);
-        assert!(
-            failure.starts_with("the TLS handshake failed ("),
-            "{failure}"
-        );
         let mapped = map_error(jmap_client::Error::Transport(error));
+        assert!(
+            mapped.to_string().contains("the TLS handshake failed: "),
+            "{mapped}"
+        );
         assert_eq!(BodyFailure::of(&mapped), BodyFailure::Failed, "{mapped}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_its_address_out_of_the_error() {
+        let error = crate::net::unanswered_request("jmap/A1/blob?accept=hidden").await;
+        let error = map_error(jmap_client::Error::Transport(error)).to_string();
+        assert!(error.contains("error sending request: "), "{error}");
+        assert!(
+            !error.contains("A1") && !error.contains("hidden"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_discovery_names_the_host_but_no_path() {
+        // A server that takes the request and never answers it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/me/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = read_request_head(&mut stream).await;
+            }
+        });
+        let failed = discover_session_url(&base.parse().unwrap(), Owner::App).await;
+        let error = failed.unwrap_err().to_string();
+        server.abort();
+        assert!(
+            error.contains("JMAP discovery at 127.0.0.1 failed: error sending request"),
+            "{error}"
+        );
+        assert!(!error.contains("/me"), "{error}");
+    }
+
+    /// The queue takes "connect", "closed" and "broken" in a text for a lost
+    /// connection, so a host with such a name must not bring them in.
+    #[test]
+    fn the_host_of_a_failed_discovery_decides_nothing() {
+        use crate::queue::is_connection_failure;
+        let refused = "could not connect: refused";
+        let silent = "the server did not answer in time";
+        for host in ["connect.example.com", "closed.example", "unbroken.example"] {
+            let error = discovery_failure(host, refused);
+            assert!(error.contains(host) && is_connection_failure(&error));
+            let error = discovery_failure(host, silent);
+            assert_eq!(error, format!("JMAP discovery failed: {silent}"));
+            assert!(!is_connection_failure(&error));
+        }
+        assert_eq!(
+            discovery_failure("mail.example.com", silent),
+            format!("JMAP discovery at mail.example.com failed: {silent}")
+        );
     }
 
     async fn answer_once(status: &'static str, headers: &'static str) -> String {

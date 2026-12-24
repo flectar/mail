@@ -632,6 +632,7 @@ fn format(composer: HostRef, tool: &str) -> Option<Command> {
         "size" => ui.get_active_size() == value,
         "color" => ui.get_active_color() == value,
         "align" => ui.get_active_align() == value,
+        "direction" => ui.get_active_direction() == value,
         "heading" => ui.get_active_heading().to_string() == value,
         _ => false,
     };

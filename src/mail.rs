@@ -5784,16 +5784,20 @@ fn initials(name: &str) -> String {
 }
 
 fn text_to_html(text: &str) -> String {
-    text_to_html_in(text, false)
+    crate::plain_text_view::document(text, crate::plain_text_view::look())
 }
 
-/// A text body as the reader shows it (#544), written right to left when its
-/// language is, as a translation into Arabic or Hebrew is (#240).
+/// Translated text follows the target language, even when a paragraph
+/// starts with a name in another script (#240).
 pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
     crate::plain_text_view::document(
         text,
         crate::plain_text_view::Look {
-            right_to_left,
+            direction: if right_to_left {
+                parley::BaseDirection::Rtl
+            } else {
+                parley::BaseDirection::Ltr
+            },
             ..crate::plain_text_view::look()
         },
     )
@@ -6300,11 +6304,13 @@ mod tests {
     fn gmail_text_bodies_show_as_plain_text() {
         // The Gmail sync stores a message that has only text as that text in
         // a `<pre>`, which reads like plain-text mail from other accounts.
-        let text = "Hi <Ana> & team,\n\n> Earlier reply";
-        let stored = "<pre>Hi &lt;Ana&gt; &amp; team,\n\n&gt; Earlier reply</pre>";
+        let text = "مرحباً <Ana> & team,\n\n> Earlier reply";
+        let stored = "<pre>مرحباً &lt;Ana&gt; &amp; team,\n\n&gt; Earlier reply</pre>";
+        let plain = readable_message_html(None, Some(text), "preview");
+        assert!(plain.contains("unicode-bidi:plaintext"));
         assert_eq!(
             readable_message_html(Some(stored), Some(text), "preview"),
-            readable_message_html(None, Some(text), "preview")
+            plain
         );
         // A sender's own preformatted HTML is left as it is.
         let authored = "<pre style=\"color:#333\">Hi</pre>";
@@ -6324,8 +6330,8 @@ mod tests {
 
         assert!(html.contains("white-space:pre-wrap"));
         assert!(html.contains(
-            "<div>Hi Tomas,</div><div><br></div><blockquote><div>Earlier reply</div>\
-             <blockquote><div>Older reply</div></blockquote></blockquote>"
+            "<div>Hi Tomas,</div><div><br></div><blockquote dir=\"ltr\"><div>Earlier reply</div>\
+             <blockquote dir=\"ltr\"><div>Older reply</div></blockquote></blockquote>"
         ));
         let lines: Vec<&str> = prepared
             .plain_text

@@ -1636,6 +1636,56 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_contact_read_again_takes_the_servers_version() {
+        // (whether its note was read with the stray "r", edited here since)
+        for (stray, edited) in [(false, false), (true, false), (true, true)] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            open(&conn, 1, "remote").unwrap();
+            put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+            let with_note = |name: &str| {
+                Card::parse(format!(
+                    "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:{name}\r\n\
+                     NOTE:Code\\r\\nRing\r\nEND:VCARD\r\n"
+                ))
+                .unwrap()
+            };
+            let personal = books(&["personal"]);
+            put_card(&conn, 1, "c1", "{}", &personal, Ok(&with_note("Ada"))).unwrap();
+            let ada = entry(&conn, 1, "c1").unwrap();
+            accounts::delete(&conn, 1).unwrap();
+            if edited {
+                let mut record = contacts::get_record(&conn, ada).unwrap().unwrap();
+                record.name = "Ada Byron".into();
+                contact_entries::save(&conn, &record).unwrap();
+            }
+            if stray {
+                conn.execute(
+                    "UPDATE contact_entries SET notes = ?2 WHERE id = ?1",
+                    params![ada, "Coder\nRing"],
+                )
+                .unwrap();
+            }
+            contact_entries::read_again_with_kept(&conn).unwrap();
+            add_account(&conn, 3, "me@test.dev");
+            open(&conn, 3, "remote").unwrap();
+            put_books(&conn, 3, &[book("personal", "Personal", true)]).unwrap();
+            put_card(&conn, 3, "c1", "{}", &personal, Ok(&with_note("Ada King"))).unwrap();
+            let record = contacts::get_record(&conn, ada).unwrap().unwrap();
+            let expected = if edited {
+                ("Ada Byron", ContactSync::Conflict)
+            } else {
+                ("Ada King", ContactSync::Synced)
+            };
+            assert_eq!(
+                (record.name.as_str(), record.details.sync),
+                expected,
+                "stray {stray}, edited {edited}"
+            );
+        }
+    }
+
+    #[test]
     fn contacts_stay_on_this_device_when_the_account_moves_server() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);

@@ -5127,6 +5127,10 @@ pub(super) fn identity_matches(identity: &str, from: &str) -> bool {
 }
 
 pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
+    let error = match error {
+        jmap_client::Error::Transport(error) => jmap_client::Error::Transport(error.without_url()),
+        error => error,
+    };
     let uncertain = match &error {
         jmap_client::Error::Transport(_) | jmap_client::Error::Parse(_) => true,
         jmap_client::Error::Internal(_) => true,
@@ -5472,7 +5476,7 @@ pub(crate) async fn download_message_bounded(
     let response = c.get(url).send().await.map_err(|error| {
         CoreError::Network(format!(
             "JMAP message download failed: {}",
-            client::transport_failure(&error)
+            client::transport_failure(error)
         ))
     })?;
     let status = response.status();
@@ -5504,7 +5508,7 @@ pub(crate) async fn download_message_bounded(
         let chunk = chunk.map_err(|error| {
             CoreError::Network(format!(
                 "JMAP message download failed: {}",
-                client::transport_failure(&error)
+                client::transport_failure(error)
             ))
         })?;
         if bytes.len().saturating_add(chunk.len()) > MAX_JMAP_MESSAGE_BYTES {
