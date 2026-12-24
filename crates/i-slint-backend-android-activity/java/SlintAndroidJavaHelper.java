@@ -305,6 +305,7 @@ class SlintInputView extends View {
         private CursorAnchorInfo.Builder mCursorAnchorInfoBuilder;
         private final ExtractedText mExtractedText = new ExtractedText();
         private int mBatchEditNestDepth = 0;
+        private boolean mClosed = false;
 
         SlintInputConnection() {
             super(SlintInputView.this, true);
@@ -312,9 +313,16 @@ class SlintInputView extends View {
             mImm = getContext().getSystemService(InputMethodManager.class);
         }
 
-        // A restart can replace the connection even when the field and its text stay the same.
+        // A restart can replace the connection even when the field and its text stay the same, and
+        // Android closes the old one then. After it has bound a keyboard, it also asks for one that
+        // it drops, so the newest isn't always in use.
         private boolean isCurrent() {
-            return mHasClient && mInputConnection == this && mConnectionEditable == mEditable;
+            if (!mHasClient || mClosed || mConnectionEditable != mEditable) {
+                return false;
+            }
+            // The keyboard calls the one in use, which has to report to it.
+            mInputConnection = this;
+            return true;
         }
 
         private ExtractedText getExtractedText(ExtractedTextRequest request) {
@@ -436,13 +444,14 @@ class SlintInputView extends View {
 
         @Override
         public void closeConnection() {
+            SlintInputConnection latest = mInputConnection;
+            // Ends the composition, like a call of the keyboard.
             super.closeConnection();
             for (; mBatchEditNestDepth > 0; mBatchEditNestDepth--) {
                 mConnectionEditable.endBatchEdit();
             }
-            if (mInputConnection == this) {
-                mInputConnection = null;
-            }
+            mClosed = true;
+            mInputConnection = latest == this ? null : latest;
         }
 
         @Override

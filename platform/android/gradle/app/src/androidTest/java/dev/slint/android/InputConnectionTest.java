@@ -164,6 +164,26 @@ public final class InputConnectionTest {
         });
     }
 
+    // After it has bound another keyboard, Android asks for a connection that it drops.
+    @Test
+    public void aConnectionWorksBesideANewerOneUntilItIsClosed() throws Exception {
+        onMainThread(() -> {
+            RecordingView view = new RecordingView();
+            InputConnection input = view.onCreateInputConnection(new EditorInfo());
+            view.onCreateInputConnection(new EditorInfo());
+            input.setComposingText("hello", 1);
+            input.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PERIOD));
+            InputConnection next = view.onCreateInputConnection(new EditorInfo());
+            input.closeConnection();
+            input.commitText("lost", 1);
+            next.commitText("!", 1);
+            assertEquals(Arrays.asList(
+                    "edit hello selection 5..5 composing 0..5",
+                    KeyEvent.keyCodeToString(KeyEvent.KEYCODE_PERIOD) + " " + KeyEvent.ACTION_DOWN,
+                    "edit hello! selection 6..6 composing -1..-1"), view.events);
+        });
+    }
+
     @Test
     public void aRestartedConnectionIgnoresKeysAndEditsFromTheOldOne() throws Exception {
         onMainThread(() -> {

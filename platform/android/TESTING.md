@@ -108,8 +108,9 @@ default image.
 Slint's Java input view on the main thread and records the events it
 would send to Rust. It covers both orders of a key and the end of
 composition, nested batches, direct text commits and deletions, a word
-marked for corrections, a connection restart in the same field and
-switching to read-only text.
+marked for corrections, a connection restart in the same field, a
+connection that Android asks for and drops, and switching to read-only
+text.
 The host tests in `search_fields` and `composer_opening_focus` apply the
 Android edits to Slint fields and the message editor.
 
@@ -133,6 +134,8 @@ Keyboard where available, with suggestions enabled.
    stays selected, also when another field had the cursor before. Then drag
    from its end to the left and type a letter, which should replace just what
    is selected.
+7. With the cursor in Subject, switch to another keyboard and type. The text
+   should arrive.
 
 ## Sign-in acceptance check
 
