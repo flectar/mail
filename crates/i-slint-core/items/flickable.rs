@@ -45,7 +45,7 @@ use crate::lengths::{
 use crate::once_box::OnceBox;
 #[cfg(feature = "rtti")]
 use crate::rtti::*;
-use crate::window::WindowAdapter;
+use crate::window::{WindowAdapter, WindowInner};
 use crate::{Callback, Coord, Property};
 use alloc::boxed::Box;
 use alloc::rc::{Rc, Weak};
@@ -1586,6 +1586,9 @@ impl FlickableData {
         drop(inner);
         if flicked {
             (Flickable::FIELD_OFFSETS.flicked()).apply_pin(flick).call(&());
+        }
+        if matches!(event, MouseEvent::Wheel { .. }) {
+            WindowInner::from_pub(window_adapter.window()).content_scrolled(flick_rc);
         }
         result
     }
