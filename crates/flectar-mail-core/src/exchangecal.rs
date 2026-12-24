@@ -28,6 +28,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::caldav::push::sync_failure;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::error_text;
 use crate::calendar::{iana_wall, lone_occurrence, parse_ics_on};
@@ -157,10 +158,10 @@ pub(crate) async fn sync_connection(
             }
             Err(error) => {
                 tracing::warn!("Exchange calendar {} sync failed: {error}", calendar.id);
-                let name = calendar.display_name.unwrap_or(calendar.url);
+                let name = calendar.display_name.as_deref();
                 synced
                     .calendar_error
-                    .get_or_insert(format!("{name}: {error}"));
+                    .get_or_insert_with(|| sync_failure(name, &error));
             }
         }
     }

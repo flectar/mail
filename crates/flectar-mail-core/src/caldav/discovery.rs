@@ -57,8 +57,11 @@ fn join(base: &str, href: &str) -> Result<(url::Url, url::Url)> {
     Ok((base, joined))
 }
 
+/// PROPFIND `url`. `step` names what is there, such as the principal, in the
+/// error, which leaves the address out.
 async fn propfind(
     t: &dyn Transport,
+    step: &str,
     url: &str,
     depth: &str,
     body: String,
@@ -67,36 +70,43 @@ async fn propfind(
         .request("PROPFIND", url, Some(depth), &[], Some(body))
         .await?;
     if resp.status != 207 {
-        return Err(err(propfind_error_message(url, resp.status, &resp.body)));
+        return Err(err(propfind_error_message(
+            step,
+            url,
+            resp.status,
+            &resp.body,
+        )));
     }
     xml::parse_multistatus(&resp.body)
 }
 
-fn propfind_error_message(url: &str, status: u16, body: &str) -> String {
+/// Google's reply is quoted, as it says which API is off. Another server's
+/// may name the calendar's path.
+fn propfind_error_message(step: &str, url: &str, status: u16, body: &str) -> String {
+    if !url.starts_with(super::GOOGLE_CALDAV_BASE) {
+        return format!("PROPFIND {step}: HTTP {status}");
+    }
     let detail = response_excerpt(body);
     let suffix = if detail.is_empty() {
         String::new()
     } else {
         format!(" Google response: {detail}")
     };
-    if url.starts_with(super::GOOGLE_CALDAV_BASE) {
-        return match status {
-            403 => format!(
-                "Enable CalDAV API (caldav.googleapis.com) in the OAuth project's Google Cloud API Library; Google rejected calendar access with HTTP 403.{suffix}"
-            ),
-            404 => format!(
-                "Google could not find this calendar (HTTP 404). Use the account's primary Google email as its Calendar ID and confirm Calendar is available for that user.{suffix}"
-            ),
-            429 => format!(
-                "Google Calendar is temporarily rate-limiting this account (HTTP 429). Retry after a short wait.{suffix}"
-            ),
-            500..=599 => format!(
-                "Google Calendar is temporarily unavailable (HTTP {status}). Retry automatically or try again later.{suffix}"
-            ),
-            _ => format!("Google CalDAV PROPFIND failed with HTTP {status}.{suffix}"),
-        };
+    match status {
+        403 => format!(
+            "Enable CalDAV API (caldav.googleapis.com) in the OAuth project's Google Cloud API Library; Google rejected calendar access with HTTP 403.{suffix}"
+        ),
+        404 => format!(
+            "Google could not find this calendar (HTTP 404). Use the account's primary Google email as its Calendar ID and confirm Calendar is available for that user.{suffix}"
+        ),
+        429 => format!(
+            "Google Calendar is temporarily rate-limiting this account (HTTP 429). Retry after a short wait.{suffix}"
+        ),
+        500..=599 => format!(
+            "Google Calendar is temporarily unavailable (HTTP {status}). Retry automatically or try again later.{suffix}"
+        ),
+        _ => format!("Google CalDAV PROPFIND failed with HTTP {status}.{suffix}"),
     }
-    format!("PROPFIND {url}: HTTP {status}.{suffix}")
 }
 
 fn response_excerpt(body: &str) -> String {
@@ -148,7 +158,14 @@ pub async fn scheduling(
             addresses: Vec::new(),
         });
     };
-    let ms = propfind(t, principal_url, "0", xml::propfind_scheduling()).await?;
+    let ms = propfind(
+        t,
+        "principal",
+        principal_url,
+        "0",
+        xml::propfind_scheduling(),
+    )
+    .await?;
     let addresses = ms
         .items
         .iter()
@@ -187,7 +204,7 @@ pub async fn access(
     calendar_url: &str,
     principal_url: Option<&str>,
 ) -> Result<Access> {
-    let ms = propfind(t, calendar_url, "0", xml::propfind_access()).await?;
+    let ms = propfind(t, "calendar", calendar_url, "0", xml::propfind_access()).await?;
     let Some(item) = ms.items.first() else {
         return Ok(Access::default());
     };
@@ -252,7 +269,7 @@ fn same_resource(base: &str, a: &str, b: &str) -> bool {
 /// Whether the server keeps a Schedule-Tag for the event at `url` (RFC 6638
 /// §3.2.10): one that changes it only for what changes the meeting.
 pub async fn keeps_schedule_tag(t: &dyn Transport, url: &str) -> Result<bool> {
-    let ms = propfind(t, url, "0", xml::propfind_schedule_tag()).await?;
+    let ms = propfind(t, "event", url, "0", xml::propfind_schedule_tag()).await?;
     Ok(ms.items.iter().any(|item| item.schedule_tag.is_some()))
 }
 
@@ -261,7 +278,7 @@ pub async fn keeps_schedule_tag(t: &dyn Transport, url: &str) -> Result<bool> {
 pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     super::http::validated_dav_url(base_url)?;
     // Shortcut: the URL is itself a calendar collection.
-    if let Ok(ms) = propfind(t, base_url, "0", xml::propfind_collections()).await
+    if let Ok(ms) = propfind(t, "address", base_url, "0", xml::propfind_collections()).await
         && let Some(item) = ms.items.first()
         && item.is_vevent_calendar()
     {
@@ -283,7 +300,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         base_url.to_string(),
         resolve(base_url, "/.well-known/caldav")?,
     ] {
-        match propfind(t, &candidate, "0", xml::propfind_principal()).await {
+        match propfind(t, "address", &candidate, "0", xml::propfind_principal()).await {
             Ok(ms) => {
                 if let Some(p) = ms
                     .items
@@ -303,7 +320,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     let principal = principal.ok_or_else(|| err("no current-user-principal found"))?;
 
     // Principal -> calendar home set.
-    let ms = propfind(t, &principal, "0", xml::propfind_home_set()).await?;
+    let ms = propfind(t, "principal", &principal, "0", xml::propfind_home_set()).await?;
     let home = ms
         .items
         .iter()
@@ -313,7 +330,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     t.follow_home_set(&home)?;
 
     // Home set -> collections.
-    let ms = propfind(t, &home, "1", xml::propfind_collections()).await?;
+    let ms = propfind(t, "home set", &home, "1", xml::propfind_collections()).await?;
     let calendars: Vec<DiscoveredCalendar> = ms
         .items
         .iter()
@@ -348,7 +365,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
 /// Google collection with a misleading `no current-user-principal` error.
 pub async fn discover_known_collection(t: &dyn Transport, url: &str) -> Result<Discovery> {
     super::http::validated_dav_url(url)?;
-    let ms = propfind(t, url, "0", xml::propfind_collections()).await?;
+    let ms = propfind(t, "calendar", url, "0", xml::propfind_collections()).await?;
     let item = ms
         .items
         .iter()
@@ -528,6 +545,27 @@ mod tests {
         // Without a principal from anywhere, nothing is the user's.
         let t = MockTransport::new(vec![answer(&owner("/principals/me/"))]);
         assert!(!access(&t, calendar, None).await.unwrap().private);
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_keeps_its_address_out_of_the_error() {
+        // What sabre/dav answers names the calendar's path.
+        let reply = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns">
+  <s:exception>Sabre\DAV\Exception\NotFound</s:exception>
+  <s:message>Could not find node at path: calendars/me/work</s:message>
+</d:error>"#;
+        let t = MockTransport::new(vec![DavResponse {
+            status: 404,
+            body: reply.into(),
+            ..Default::default()
+        }]);
+        let calendar = "https://dav.example.com/calendars/me/work/?sync=hidden";
+        let refused = propfind(&t, "calendar", calendar, "0", String::new()).await;
+        assert_eq!(
+            refused.err().unwrap().to_string(),
+            "caldav error: PROPFIND calendar: HTTP 404"
+        );
     }
 
     #[tokio::test]
