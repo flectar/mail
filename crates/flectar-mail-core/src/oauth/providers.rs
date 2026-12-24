@@ -458,6 +458,27 @@ mod tests {
 
     #[test]
     fn resolve_uses_configured_values_and_clears() {
+        const CHILD: &str = "FLECTAR_TEST_CONFIGURED_CREDENTIALS";
+        if std::env::var_os(CHILD).is_none() {
+            // The registration is process-wide, and every core that another
+            // test starts sets it. So this runs in a process of its own.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "oauth::providers::tests::resolve_uses_configured_values_and_clears",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         // Explicit settings always win, including in a release build that has
         // an official registration compiled into it.
         set_configured(
