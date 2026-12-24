@@ -14,10 +14,12 @@ look_library="${4:-}"
 case "$architecture" in
   arm64|aarch64)
     asset_architecture="arm64"
+    mach_architecture="arm64"
     pdfium_target="mac-arm64"
     ;;
   x64|x86_64|amd64)
     asset_architecture="x64"
+    mach_architecture="x86_64"
     pdfium_target="mac-x64"
     ;;
   *)
@@ -36,6 +38,15 @@ if [[ -n "$look_library" && ! -f "$look_library" ]]; then
   printf 'Missing library of the Apple-style look: %s\n' "$look_library" >&2
   exit 1
 fi
+# One kind of Mac may build for the other, and Rosetta would run an Intel app
+# on Apple silicon without a word.
+for built in "$binary_path" ${look_library:+"$look_library"}; do
+  built_architecture="$(lipo -archs "$built")"
+  if [[ "$built_architecture" != "$mach_architecture" ]]; then
+    printf '%s is built for %s, not %s.\n' "$built" "$built_architecture" "$mach_architecture" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$app_dir"
 mkdir -p \

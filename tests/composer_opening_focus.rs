@@ -2,13 +2,19 @@
 //! new message in To (#704). The main window creates its composer as it
 //! opens, and a composer window has its own from the start, so both are
 //! checked, on a desktop and on a phone. A message opened in place of a
-//! minimized one starts there too (#1134).
+//! minimized one starts there too (#1134). Cc and Bcc open ready to type in
+//! as well (#1506). While a message is open, nothing behind it can be pressed,
+//! and a narrow window still moves.
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Key, Platform, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Rgb8Pixel, SharedString};
-use std::rc::Rc;
+use slint::{ComponentHandle, LogicalPosition, Rgb8Pixel, SharedString};
+use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 #[path = "../crates/i-slint-backend-android-activity/ime.rs"]
 mod android_ime;
@@ -26,13 +32,22 @@ slint::slint! {
     import { BoundComposer, ComposerUi } from "../ui/components/composer-ui.slint";
     import { RecipientChip, RecipientChips } from "../ui/models.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+    export { WindowChrome } from "../ui/window-chrome.slint";
     export { ComposerUi, RecipientChip, RecipientChips }
 
-    // The composer as the main window shows it, created as it opens.
+    // The composer as the main window shows it, created as it opens, and the
+    // app behind it.
     export component MainWindowComposer inherits Window {
         in property <bool> compact;
+        out property <int> presses-behind;
         preferred-width: 1320px;
         preferred-height: 800px;
+
+        TouchArea {
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { root.presses-behind += 1; }
+            }
+        }
 
         if ComposerUi.open : ComposeDialog {
             compact: root.compact;
@@ -230,9 +245,8 @@ fn android_period_and_backspace_edit_the_domain_in_to() {
     open(&composer, message("new", ""));
     draw();
     let address = "ann@example";
-    android_ime::ImeEditState::new(address.into(), 11, 11, 4, 11).apply(ui.window(), true);
+    android_ime::ImeEditState::new(address.into(), 11, 11).apply(ui.window(), true);
     draw();
-    android_ime::ImeEditState::new(address.into(), 11, 11, -1, -1).apply(ui.window(), false);
     type_key(ui.window(), &draw, ".");
     assert_eq!(composer.get_to(), "ann@example.");
     type_key(ui.window(), &draw, Key::Backspace);
@@ -260,7 +274,7 @@ fn android_composition_keeps_the_reply_caret_before_the_signature() {
         },
     );
     draw();
-    android_ime::ImeEditState::new("Hello\n\n-- \nAnn".into(), 5, 5, 0, 5).apply(ui.window(), true);
+    android_ime::ImeEditState::new("Hello\n\n-- \nAnn".into(), 5, 5).apply(ui.window(), true);
     draw();
     type_key(ui.window(), &draw, ".");
     assert_eq!(composer.get_body(), "Hello.\n\n-- \nAnn");
@@ -291,6 +305,59 @@ fn a_message_in_its_own_window_starts_where_it_is_written() {
     for (message, goes_to, expected) in opened_twice(own_window) {
         assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
     }
+}
+
+/// Next to its fields too, where a swipe would archive a message in the list.
+#[test]
+fn a_message_on_a_phone_lets_no_press_through() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    draw();
+    let press = |x: usize, y: usize| {
+        let position = LogicalPosition::new(x as f32, y as f32);
+        let button = PointerEventButton::Left;
+        let before = ui.get_presses_behind();
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerExited);
+        ui.get_presses_behind() > before
+    };
+    assert!(press(200, 400), "the app is there");
+    open(&ui.global::<ComposerUi>(), message("new", ""));
+    draw();
+    let through: Vec<_> = (5..844)
+        .step_by(10)
+        .flat_map(|y| (5..390).step_by(10).map(move |x| (x, y)))
+        .filter(|&(x, y)| press(x, y))
+        .collect();
+    assert!(through.is_empty(), "at {through:?}");
+}
+
+/// A narrow window on the desktop has the same layout. The composer covers the
+/// band that moves the window there, and its header takes over.
+#[test]
+fn a_message_in_a_narrow_window_has_a_title_bar() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    let chrome = ui.global::<WindowChrome>();
+    chrome.set_platform("linux".into());
+    chrome.set_integrated(true);
+    chrome.set_compact(true);
+    chrome.set_window_width(390.0);
+    let gestures = Rc::new(RefCell::new(Vec::new()));
+    let log = gestures.clone();
+    chrome.on_title_bar_gesture(move |gesture, _, _| log.borrow_mut().push(gesture.to_string()));
+    open(&ui.global::<ComposerUi>(), message("new", ""));
+    draw();
+    let position = LogicalPosition::new(60.0, 26.0);
+    let button = PointerEventButton::Left;
+    for _ in 0..2 {
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+    assert_eq!(gestures.take(), ["double"]);
+    assert_eq!(ui.get_presses_behind(), 0);
 }
 
 /// A message minimized in the main window, then replaced in one go by
@@ -352,4 +419,96 @@ fn a_minimized_message_comes_back_in_its_body() {
             message.mode, message.caret
         );
     }
+}
+
+/// Clicks the button that shows or hides Cc or Bcc.
+fn toggle(window: &slint::Window, draw: &impl Fn(), label: &str) {
+    let root = ItemRc::new_root(WindowInner::from_pub(window).component());
+    let button = root
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Button
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("no button {label}"));
+    let geometry = button.geometry();
+    let at = button.map_to_window(geometry.origin);
+    let position = slint::LogicalPosition::new(
+        at.x + geometry.width() / 2.0,
+        at.y + geometry.height() / 2.0,
+    );
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    draw();
+}
+
+fn cc_and_bcc_take_the_cursor(compact: bool) {
+    let (width, height) = if compact { (390, 844) } else { (1320, 800) };
+    let (ui, draw) = shown!(MainWindowComposer, width, height);
+    ui.set_compact(compact);
+    let composer = ui.global::<ComposerUi>();
+    let window = ui.window();
+    let fields = || [composer.get_to(), composer.get_cc(), composer.get_bcc()].map(String::from);
+    open(&composer, message("new", ""));
+    draw();
+
+    // An address typed in To is finished as the cursor leaves it.
+    type_key(window, &draw, "a");
+    toggle(window, &draw, "Cc");
+    type_key(window, &draw, "c");
+    assert_eq!(fields(), ["a", "c", ""], "Cc opened with the cursor in it");
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "b");
+    assert_eq!(fields(), ["a", "c", "b"], "so did Bcc");
+
+    // A field without the cursor leaves it where it is as it closes.
+    toggle(window, &draw, "Cc");
+    type_key(window, &draw, "b");
+    assert_eq!(
+        fields(),
+        ["a", "c", "bb"],
+        "Cc closed, the cursor is in Bcc"
+    );
+    // One with the cursor gives it back to To, and keeps what it has.
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "t");
+    assert_eq!(
+        fields(),
+        ["a, t", "c", "bb"],
+        "Bcc closed, To has the cursor"
+    );
+
+    // From the message's text the cursor goes there too, and stays there as
+    // the field closes from elsewhere.
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "x");
+    assert_eq!(
+        fields(),
+        ["a, t", "c", "bb, x"],
+        "opened again, after its chip"
+    );
+    type_key(window, &draw, Key::Tab);
+    type_key(window, &draw, "S");
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "S");
+    assert_eq!(fields(), ["a, t", "c", "bb, x"], "the cursor stayed below");
+}
+
+#[test]
+fn cc_and_bcc_open_with_the_cursor_in_them() {
+    cc_and_bcc_take_the_cursor(false);
+}
+
+#[test]
+fn cc_and_bcc_open_with_the_cursor_in_them_on_a_phone() {
+    cc_and_bcc_take_the_cursor(true);
 }

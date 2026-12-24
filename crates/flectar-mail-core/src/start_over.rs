@@ -104,6 +104,9 @@ const LEFT: &[&str] = &[
     "message_refs",
     "message_translations",
     "messages",
+    // A new store numbers its messages from the start, and the numbers the
+    // calendar store still names are cleared: see `Aftermath::mail_links`.
+    "message_id_floor",
     "notification_outbox",
     // Read aside, and the cancels of sends a server holds made again: see
     // `cancels_asked`.

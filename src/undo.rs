@@ -193,7 +193,8 @@ pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatc
 /// and puts their mail back.
 pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
     with_undo(|undo| {
-        let message = UiMessage::detail("Blocked {}.", &address);
+        let shown = flectar_mail_core::link_safety::shown_email(&address);
+        let message = UiMessage::detail("Blocked {}.", shown);
         undo.show(
             app,
             Shown::Block {

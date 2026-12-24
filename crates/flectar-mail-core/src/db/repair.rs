@@ -2817,4 +2817,31 @@ pub(crate) mod tests {
         assert!(matches!(finished, Err(Stop::Failed(_))));
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
+
+    #[test]
+    fn rebuilt_mail_store_keeps_the_message_id_floor() {
+        let fixture = fixture();
+        let highest: i64 = {
+            let conn = crate::db::open_connection(&fixture.store, StoreKind::Mail).unwrap();
+            let newest: i64 = conn
+                .query_row("SELECT MAX(id) FROM messages", [], |row| row.get(0))
+                .unwrap();
+            conn.execute("DELETE FROM messages WHERE id = ?1", [newest])
+                .unwrap();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+            newest
+        };
+        lose(&fixture.store, root(&fixture.store, "idx_messages_thread"));
+        whole(rebuild(&fixture.store, StoreKind::Mail).unwrap());
+        let conn = crate::db::open_connection(&fixture.store, StoreKind::Mail).unwrap();
+        let floor: i64 = conn
+            .query_row(
+                "SELECT highest_deleted FROM message_id_floor WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(floor, highest);
+    }
 }

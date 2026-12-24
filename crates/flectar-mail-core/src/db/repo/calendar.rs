@@ -1,10 +1,13 @@
 use crate::calendar::IcsEvent;
+use crate::calendar::lone_occurrence::Named;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{CalendarConnectionKind, CalendarEvent, EventAttendee, UpdateEventArgs};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_json_column;
+
+pub(crate) mod lone_occurrences;
 
 macro_rules! event_select {
     ($tail:literal) => {
@@ -719,6 +722,10 @@ fn apply_request(conn: &Connection, invitation: &Invitation, own: &OwnAddresses)
         return Ok(());
     }
     let Some(ev) = invitation.whole() else {
+        // The calendar may have them already, without the series.
+        if lone_occurrences::link(conn, invitation, own)? && existing.is_none() {
+            return Ok(());
+        }
         return apply_occurrences(conn, invitation, &raw, existing, false);
     };
     let attendee_json = attendees_json(ev)?;
@@ -2194,9 +2201,32 @@ pub struct CalendarVersion {
 
 /// The calendar's version of `uid` in the account, if it has one.
 pub fn version(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<CalendarVersion>> {
-    let Some(id) = preferred_mail_row(conn, account_id, uid)? else {
-        return Ok(None);
-    };
+    match preferred_mail_row(conn, account_id, uid)? {
+        Some(id) => version_of_row(conn, id),
+        None => Ok(None),
+    }
+}
+
+/// The calendar's version of what a message is about: the event `uid`, or
+/// its occurrence `occurrence`, should the calendar have that without its
+/// series.
+pub(crate) fn version_about(
+    conn: &Connection,
+    account_id: i64,
+    uid: &str,
+    occurrence: Option<Named>,
+) -> Result<Option<CalendarVersion>> {
+    if let Some(occurrence) = occurrence
+        && let Some(alone) = lone_occurrences::version(conn, account_id, uid, occurrence)?
+        && !alone.deleted
+    {
+        return Ok(Some(alone));
+    }
+    version(conn, account_id, uid)
+}
+
+/// The version of its event that the row `id` is.
+fn version_of_row(conn: &Connection, id: i64) -> Result<Option<CalendarVersion>> {
     let Some(event) = get(conn, id)? else {
         return Ok(None);
     };
@@ -2243,15 +2273,20 @@ pub fn keep_message_calendar(
     Ok(())
 }
 
-/// The calendar a message carries, if it carried one.
-pub fn message_calendar(conn: &Connection, message_id: i64) -> Result<Option<String>> {
+/// The calendar a message carries together with its owning account.
+pub fn message_calendar_entry(conn: &Connection, message_id: i64) -> Result<Option<(i64, String)>> {
     Ok(conn
         .query_row(
-            "SELECT calendar FROM message_calendars WHERE message_id = ?1",
+            "SELECT account_id, calendar FROM message_calendars WHERE message_id = ?1",
             params![message_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)
+}
+
+/// The calendar a message carries, if it carried one.
+pub fn message_calendar(conn: &Connection, message_id: i64) -> Result<Option<String>> {
+    Ok(message_calendar_entry(conn, message_id)?.map(|(_, calendar)| calendar))
 }
 
 /// The UID of the event a message's invitation left in the calendar. Mail

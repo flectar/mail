@@ -138,6 +138,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::TableRebuild(include_str!("migrations/111_device_sign_in.sql")),
     Migration::Plain(include_str!("migrations/112_gmail_refused_changes.sql")),
     Migration::Plain(include_str!("migrations/113_folder_mail_rights.sql")),
+    Migration::Plain(include_str!("migrations/114_message_id_floor.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -707,6 +708,7 @@ mod tests {
             "message_bodies",
             "message_embeddings",
             "message_folders",
+            "message_id_floor",
             "message_labels",
             "message_refs",
             "message_translations",

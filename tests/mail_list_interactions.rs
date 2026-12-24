@@ -20,6 +20,7 @@ slint::slint! {
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../ui/models.slint";
     export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     export { MailLimits } from "../ui/mail-limits.slint";
+    export { TabsUi } from "../ui/components/workspace-navigation.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
 
@@ -34,13 +35,17 @@ slint::slint! {
         in-out property <bool> spans-accounts: true;
         in-out property <int> selection-count: 0;
         in-out property <bool> trash-view: false;
+        in-out property <string> scope: "Unified Inbox";
+        out property <length> offset: -pane.scroll-y;
         callback selected(int);
         callback row-action(int, string);
+        public function follow-layout() { pane.follow-layout(); }
         init => { MotionSettings.enabled = false; }
 
-        MailListPane {
+        pane := MailListPane {
             width: parent.width;
             height: parent.height;
+            selected_scope: root.scope;
             emails: root.emails;
             list_entries: root.entries;
             dense: root.dense-rows;
@@ -59,6 +64,23 @@ slint::slint! {
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
             message_action_for_email(id, action) => { root.row-action(id, action); }
+        }
+    }
+
+    // The list on a phone, with its bars over the first row's room.
+    export component PhoneListHarness inherits Window {
+        preferred-width: 397px;
+        preferred-height: 480px;
+        in-out property <[MailListEntry]> entries: [];
+        out property <length> offset: -pane.scroll-y;
+        init => { MotionSettings.enabled = false; }
+
+        pane := MailListPane {
+            width: parent.width;
+            height: parent.height;
+            compact: true;
+            list_entries: root.entries;
+            surface: #18191a;
         }
     }
 
@@ -435,6 +457,140 @@ fn another_folder_lays_out_its_rows_before_paging() {
         settle(&window, Duration::from_millis(2));
     }
     assert_eq!(pages.get(), 0, "25 rows fill the list");
+}
+
+/// A day's header and its two messages, and then the rest under another
+/// header, as an inbox starts.
+fn dated_entries() -> ModelRc<MailListEntry> {
+    let header = |kind: &str| MailListEntry {
+        is_header: true,
+        group_key: kind.into(),
+        group_kind: kind.into(),
+        group_count: 2,
+        expanded: true,
+        ..Default::default()
+    };
+    let message = |id| MailListEntry {
+        email_index: id - 1,
+        email: EmailRow {
+            id,
+            sender: format!("Sender {id}").into(),
+            subject: format!("Subject {id}").into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut entries = vec![header("today"), message(1), message(2), header("yesterday")];
+    entries.extend((3..=40).map(message));
+    ModelRc::new(VecModel::from(entries))
+}
+
+/// Where the list's first row starts, if the list has it laid out.
+fn first_header(window: &slint::Window) -> Option<f32> {
+    let root = ItemRc::new_root(WindowInner::from_pub(window).component());
+    root.visit_descendants(|item| {
+        let label = item.accessible_string_property(AccessibleStringProperty::Label);
+        if label.is_some_and(|label| label.starts_with("Today")) {
+            ControlFlow::Break(item.map_to_window(item.geometry().origin).y)
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// Going back to the top puts the first row right at the top, however far down
+/// the list was: after the wheel, with the list replaced once or twice before
+/// its rows are laid out, and with an open message further down in view, as
+/// after a start (#1500).
+#[test]
+fn the_list_goes_back_to_its_first_row() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = DesktopListHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(|_, _, _, _| MailNavigationTarget {
+            id: 5,
+            entry_index: 6,
+            ..Default::default()
+        });
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    ui.set_entries(dated_entries());
+    ui.show().unwrap();
+    let wait = || {
+        for _ in 0..4 {
+            settle(&window, Duration::from_millis(250));
+        }
+    };
+    wait();
+    let top = first_header(ui.window()).expect("the first header");
+    let tabs = ui.global::<TabsUi>();
+    let replace = || tabs.set_list_replaced(tabs.get_list_replaced() + 1);
+    let at_top = |case: &str| {
+        wait();
+        assert_eq!(first_header(ui.window()), Some(top), "{case}");
+        assert_eq!(ui.get_offset(), 0.0, "{case}");
+    };
+    for steps in 1..12 {
+        let down = || {
+            for _ in 0..steps {
+                ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(200.0, 300.0),
+                    delta_x: 0.0,
+                    delta_y: -60.0,
+                });
+                wait();
+            }
+            assert!(ui.get_offset() > 0.0);
+        };
+        down();
+        replace();
+        at_top(&format!("the same mailbox after {steps} steps"));
+        down();
+        ui.set_scope(format!("Folder:{steps}").into());
+        slint::platform::update_timers_and_animations();
+        replace();
+        at_top(&format!("another mailbox after {steps} steps"));
+    }
+    ui.invoke_follow_layout();
+    wait();
+    assert!(ui.get_offset() > 0.0, "the open message is in view");
+    replace();
+    at_top("the list of a start");
+}
+
+/// The same on a phone, where the first row has the room for the bars above it.
+#[test]
+fn a_phones_list_replaced_twice_goes_back_to_its_first_row() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = PhoneListHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    ui.set_entries(dated_entries());
+    ui.show().unwrap();
+    let wait = || {
+        for _ in 0..4 {
+            settle(&window, Duration::from_millis(250));
+        }
+    };
+    wait();
+    let top = first_header(ui.window()).expect("the first header");
+    let tabs = ui.global::<TabsUi>();
+    for _ in 0..6 {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(200.0, 300.0),
+            delta_x: 0.0,
+            delta_y: -60.0,
+        });
+        wait();
+    }
+    assert!(ui.get_offset() > 0.0);
+    for _ in 0..2 {
+        tabs.set_list_replaced(tabs.get_list_replaced() + 1);
+        slint::platform::update_timers_and_animations();
+    }
+    wait();
+    assert_eq!(first_header(ui.window()), Some(top));
+    assert_eq!(ui.get_offset(), 0.0);
 }
 
 fn label(id: i32, name: &str) -> MailLabelRow {
