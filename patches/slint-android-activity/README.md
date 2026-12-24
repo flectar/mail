@@ -98,8 +98,8 @@ Both go through Slint's event loop. Selection updates to the keyboard
 wait until the outermost batch ends. System keys such as Back keep
 Android's usual dispatch. A closed connection cannot edit the field,
 even if the keyboard restarted in the same field. An open one can, even
-if it isn't the newest. After it has bound another keyboard, Android asks
-for a connection that it
+if it isn't the newest. After it has bound a keyboard, Android asks for a
+connection that it
 [drops](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/java/android/view/inputmethod/InputMethodManager.java#2705).
 
 The keyboard may also move the cursor *after* sending the key. For that

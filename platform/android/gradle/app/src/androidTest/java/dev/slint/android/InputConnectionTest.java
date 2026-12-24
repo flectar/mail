@@ -3,6 +3,7 @@ package dev.slint.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.view.KeyEvent;
@@ -12,6 +13,7 @@ import android.view.inputmethod.InputConnection;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -49,6 +51,17 @@ public final class InputConnectionTest {
         FutureTask<Void> task = new FutureTask<>(test, null);
         InstrumentationRegistry.getInstrumentation().runOnMainSync(task);
         task.get();
+    }
+
+    /** The connection that tells the keyboard about changes. Nothing else shows which one it is. */
+    private static Object reporting(SlintInputView view) {
+        try {
+            Field connection = SlintInputView.class.getDeclaredField("mInputConnection");
+            connection.setAccessible(true);
+            return connection.get(view);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     @Test
@@ -164,7 +177,7 @@ public final class InputConnectionTest {
         });
     }
 
-    // After it has bound another keyboard, Android asks for a connection that it drops.
+    // After it has bound a keyboard, Android asks for a connection that it drops.
     @Test
     public void aConnectionWorksBesideANewerOneUntilItIsClosed() throws Exception {
         onMainThread(() -> {
@@ -173,8 +186,10 @@ public final class InputConnectionTest {
             view.onCreateInputConnection(new EditorInfo());
             input.setComposingText("hello", 1);
             input.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PERIOD));
+            assertSame(input, reporting(view));
             InputConnection next = view.onCreateInputConnection(new EditorInfo());
             input.closeConnection();
+            assertSame(next, reporting(view));
             input.commitText("lost", 1);
             next.commitText("!", 1);
             assertEquals(Arrays.asList(
