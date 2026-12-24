@@ -729,7 +729,7 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     }
 }
 
-/// Keeps the user's version of `row`, an edit its server's copy won over,
+/// Keeps the user's version of `row`, an edit that a server's copy won over,
 /// as a new event of its own that only this device has, titled as the
 /// conflict copy it is.
 pub(crate) fn keep_conflict_copy(tx: &rusqlite::Connection, row: &SyncRow) -> Result<()> {
@@ -795,11 +795,13 @@ async fn resolve_conflict(
             let tx = conn.transaction()?;
             // Preserve the user's edit as a new local-only event first.
             keep_conflict_copy(&tx, &row2)?;
-            // Then let the server version replace the original row.
+            // Then let the server version replace the original row, which a
+            // new event finds by its calendar.
             tx.execute(
-                "UPDATE calendar_events SET dirty = 0, edited_fields = 0, deleted = 0
+                "UPDATE calendar_events
+                 SET dirty = 0, edited_fields = 0, deleted = 0, calendar_id = ?2
                  WHERE id = ?1",
-                rusqlite::params![event_id],
+                rusqlite::params![event_id, calendar_id],
             )?;
             repo::calendar::upsert_remote(
                 &tx,
@@ -2108,6 +2110,44 @@ mod tests {
         assert_eq!(summaries.len(), 2, "{summaries:?}");
         assert!(summaries.iter().any(|s| s == "Review by others"));
         assert!(summaries.iter().any(|s| s.contains("(conflict copy)")));
+    }
+
+    /// An event without a calendar that the server has after all, as when
+    /// the answer to its first copy got lost, becomes the server's.
+    #[tokio::test]
+    async fn a_new_event_the_server_has_already_leaves_one_conflict_copy() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let mut told = bus.subscribe();
+        let id = db
+            .write(|c| {
+                c.execute(
+                    "INSERT INTO calendar_events
+                     (account_id, ical_uid, summary, starts_at, is_local, dirty)
+                     VALUES (1, 'meeting@server', 'Mine', 1000, 1, 1)",
+                    [],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+        let t = MockTransport::new(vec![put_answer(412), server_copy(MEETING.into(), "\"m1\"")]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        let events = db
+            .read(|c| repo::calendar::list_range(c, 0, i64::MAX / 2))
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        let row = row_of(&db, id).await;
+        assert_eq!(row.event.calendar_id, Some(10));
+        assert_eq!(row.etag.as_deref(), Some("\"m1\""));
+        assert!(events.iter().any(|event| {
+            event.id != id && event.summary.as_deref() == Some("Mine (conflict copy)")
+        }));
+        assert!(matches!(
+            told.try_recv(),
+            Ok(CoreEvent::CalendarConflict { event_id, .. }) if event_id == id
+        ));
     }
 
     #[tokio::test]

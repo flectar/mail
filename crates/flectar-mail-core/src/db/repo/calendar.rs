@@ -1162,6 +1162,30 @@ pub fn message_link_of_remote(
         .filter(|url| crate::mid_url::message_id(url).is_some()))
 }
 
+/// Have the events `uid` that only this device has step aside for a
+/// server's copy: a change that outlived its calendar (see
+/// [`super::caldav::forget_calendar`]) becomes a conflict copy once another
+/// calendar has the event. Until then it keeps its UID, by which its guests
+/// answer.
+pub(super) fn set_kept_apart(conn: &Connection, account_id: i64, uid: &str) -> Result<()> {
+    let kept = conn
+        .prepare_cached(
+            "SELECT id FROM calendar_events
+             WHERE account_id = ?1 AND ical_uid = ?2 AND calendar_id IS NULL
+               AND is_local = 1 AND message_id IS NULL AND switched_to IS NULL
+               AND dirty = 0 AND deleted = 0",
+        )?
+        .query_map(params![account_id, uid], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    for id in kept {
+        if let Some(row) = sync_row_for(conn, id)? {
+            crate::caldav::push::keep_conflict_copy(conn, &row)?;
+            hard_delete(conn, id)?;
+        }
+    }
+    Ok(())
+}
+
 /// Upsert an event pulled from a CalDAV collection, keyed by (calendar_id,
 /// href), then by UID within that same collection (resource renames), with an
 /// unfiled UID fallback that adopts rows which arrived first as mail invites,
@@ -1169,7 +1193,8 @@ pub fn message_link_of_remote(
 /// [`super::caldav::hand_over_calendar`]).
 /// A same-UID row in a different provider calendar is deliberately distinct.
 /// Rows with local unsynced edits (dirty/deleted) are never clobbered - the
-/// push path resolves them via If-Match.
+/// push path resolves them via If-Match - and neither are events that only
+/// this device has (see [`set_kept_apart`]).
 ///
 /// Returns `true` when a brand-new row was inserted (not an update of an
 /// existing event), so the pull can surface genuinely-new events to the user.
@@ -1183,6 +1208,7 @@ pub fn upsert_remote(
     ical_raw: &str,
     ev: &IcsEvent,
 ) -> Result<bool> {
+    set_kept_apart(conn, account_id, &ev.uid)?;
     let existing: Option<(i64, i64, i64, Option<i64>, bool)> = conn
         .query_row(
             "SELECT id, dirty, deleted, calendar_id,

@@ -2992,6 +2992,52 @@ async fn guests_of_a_meeting_made_here_hear_of_its_edits() {
     );
 }
 
+/// A change that outlived its calendar is a copy beside the meeting the
+/// guests know, so an edit of it invites nobody to another one.
+#[tokio::test]
+async fn no_one_hears_of_an_edit_to_a_conflict_copy() {
+    let (_temp, core, _) = core_without_guests().await;
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    let copy = core
+        .calendar_db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO calendars (id, account_id, connection_id, url)
+                 VALUES (2, 1, 1, 'https://dav.calendar.example/moved/');
+                 INSERT INTO calendar_events
+                     (account_id, ical_uid, summary, starts_at, calendar_id, caldav_href)
+                 SELECT 1, ical_uid, summary, starts_at, 2, '/moved/a.ics'
+                 FROM calendar_events WHERE summary = 'Planning';",
+            )?;
+            repo::caldav::forget_calendar(conn, 1)?;
+            let id = conn.query_row(
+                "SELECT id FROM calendar_events WHERE account_id = 0",
+                [],
+                |row| row.get(0),
+            )?;
+            repo::calendar::get(conn, id)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy.summary.as_deref(), Some("Planning (conflict copy)"));
+    assert_eq!(copy.attendees.len(), event.attendees.len());
+    let before = mailed(&core).await.len();
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        ..edit(&copy)
+    })
+    .await
+    .unwrap();
+    assert_eq!(mailed(&core).await.len(), before);
+    let waiting = core
+        .calendar_db
+        .read(|conn| repo::calendar::dirty_rows(conn, 1))
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
+}
+
 /// A meeting made here with a guest and the organizer, who is no guest to
 /// invite, in the calendar `calendar_id` or else the account's default.
 fn planning(calendar_id: Option<i64>) -> CreateEventArgs {
