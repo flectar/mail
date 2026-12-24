@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="832" height="582" viewBox="0 0 832 582">
+<style>text{font:13px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;fill:#1f2328}.title{font-size:15px;font-weight:600}.small{font-size:12px}text.muted{fill:#59636e}.ours{font-weight:600}.bar{fill:#b6bec7}.bar-ours{fill:#0969da}.line{stroke:#d1d9e0}</style>
+<text class="title" x="0" y="14">Private memory</text>
+<text class="muted small" x="0" y="32">MB, with a newsletter open</text>
+<text class="ours" text-anchor="end" x="91" y="65">Flectar Mail</text>
+<path class="bar-ours" d="M100 53h3.7a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-3.7z"/>
+<text class="ours" x="113.7" y="65">13.9</text>
+<text class="muted" text-anchor="end" x="91" y="90">Geary</text>
+<path class="bar" d="M100 78h53.8a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-53.8z"/>
+<text class="value" x="163.8" y="90">118</text>
+<text class="muted small" text-anchor="end" x="400" y="90">+751%</text>
+<text class="muted" text-anchor="end" x="91" y="115">Evolution</text>
+<path class="bar" d="M100 103h84.5a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-84.5z"/>
+<text class="value" x="194.5" y="115">182</text>
+<text class="muted small" text-anchor="end" x="400" y="115">+1,210%</text>
+<text class="muted" text-anchor="end" x="91" y="140">Hyperbox</text>
+<path class="bar" d="M100 128h106.2a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-106.2z"/>
+<text class="value" x="216.2" y="140">227</text>
+<text class="muted small" text-anchor="end" x="400" y="140">+1,535%</text>
+<text class="muted" text-anchor="end" x="91" y="165">Nimbra</text>
+<path class="bar" d="M100 153h115.7a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-115.7z"/>
+<text class="value" x="225.7" y="165">247</text>
+<text class="muted small" text-anchor="end" x="400" y="165">+1,678%</text>
+<text class="muted" text-anchor="end" x="91" y="190">Betterbird</text>
+<path class="bar" d="M100 178h116.6a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-116.6z"/>
+<text class="value" x="226.6" y="190">248</text>
+<text class="muted small" text-anchor="end" x="400" y="190">+1,691%</text>
+<text class="muted" text-anchor="end" x="91" y="215">Thunderbird</text>
+<path class="bar" d="M100 203h122.9a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-122.9z"/>
+<text class="value" x="232.9" y="215">261</text>
+<text class="muted small" text-anchor="end" x="400" y="215">+1,785%</text>
+<text class="muted" text-anchor="end" x="91" y="240">Mailspring</text>
+<path class="bar" d="M100 228h168.8a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-168.8z"/>
+<text class="value" x="278.8" y="240">357</text>
+<text class="muted small" text-anchor="end" x="400" y="240">+2,472%</text>
+<text class="muted" text-anchor="end" x="91" y="265">Aerion</text>
+<path class="bar" d="M100 253h191a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-191z"/>
+<text class="value" x="301" y="265">403</text>
+<text class="muted small" text-anchor="end" x="400" y="265">+2,805%</text>
+<path class="line" d="M99.5 48V273"/>
+<text class="title" x="432" y="14">Start until the mail list shows</text>
+<text class="muted small" x="432" y="32">Milliseconds</text>
+<text class="ours" text-anchor="end" x="523" y="65">Flectar Mail</text>
+<path class="bar-ours" d="M532 53h10.1a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-10.1z"/>
+<text class="ours" x="552.1" y="65">82</text>
+<text class="muted" text-anchor="end" x="523" y="90">Nimbra</text>
+<path class="bar" d="M532 78h36.5a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-36.5z"/>
+<text class="value" x="578.5" y="90">247</text>
+<text class="muted small" text-anchor="end" x="832" y="90">+202%</text>
+<text class="muted" text-anchor="end" x="523" y="115">Geary</text>
+<path class="bar" d="M532 103h75.5a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-75.5z"/>
+<text class="value" x="617.5" y="115">491</text>
+<text class="muted small" text-anchor="end" x="832" y="115">+500%</text>
+<text class="muted" text-anchor="end" x="523" y="140">Hyperbox</text>
+<path class="bar" d="M532 128h150.9a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-150.9z"/>
+<text class="value" x="692.9" y="140">962</text>
+<text class="muted small" text-anchor="end" x="832" y="140">+1,076%</text>
+<text class="muted" text-anchor="end" x="523" y="165">Evolution</text>
+<path class="bar" d="M532 153h167.3a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-167.3z"/>
+<text class="value" x="709.3" y="165">1065</text>
+<text class="muted small" text-anchor="end" x="832" y="165">+1,202%</text>
+<text class="muted" text-anchor="end" x="523" y="190">Betterbird</text>
+<path class="bar" d="M532 178h180.4a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-180.4z"/>
+<text class="value" x="722.4" y="190">1147</text>
+<text class="muted small" text-anchor="end" x="832" y="190">+1,302%</text>
+<text class="muted" text-anchor="end" x="523" y="215">Aerion</text>
+<path class="bar" d="M532 203h182a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-182z"/>
+<text class="value" x="724" y="215">1157</text>
+<text class="muted small" text-anchor="end" x="832" y="215">+1,315%</text>
+<text class="muted" text-anchor="end" x="523" y="240">Mailspring</text>
+<path class="bar" d="M532 228h184.4a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-184.4z"/>
+<text class="value" x="726.4" y="240">1172</text>
+<text class="muted small" text-anchor="end" x="832" y="240">+1,333%</text>
+<text class="muted" text-anchor="end" x="523" y="265">Thunderbird</text>
+<path class="bar" d="M532 253h191a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-191z"/>
+<text class="value" x="733" y="265">1213</text>
+<text class="muted small" text-anchor="end" x="832" y="265">+1,383%</text>
+<path class="line" d="M531.5 48V273"/>
+<text class="title" x="0" y="319">Click until the whole message shows</text>
+<text class="muted small" x="0" y="337">Milliseconds</text>
+<text class="ours" text-anchor="end" x="91" y="370">Flectar Mail</text>
+<path class="bar-ours" d="M100 358h29.9a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-29.9z"/>
+<text class="ours" x="139.9" y="370">45</text>
+<text class="muted" text-anchor="end" x="91" y="395">Hyperbox</text>
+<path class="bar" d="M100 383h40.2a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-40.2z"/>
+<text class="value" x="150.2" y="395">59</text>
+<text class="muted small" text-anchor="end" x="400" y="395">+31%</text>
+<text class="muted" text-anchor="end" x="91" y="420">Nimbra</text>
+<path class="bar" d="M100 408h92.9a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-92.9z"/>
+<text class="value" x="202.9" y="420">131</text>
+<text class="muted small" text-anchor="end" x="400" y="420">+190%</text>
+<text class="muted" text-anchor="end" x="91" y="445">Mailspring</text>
+<path class="bar" d="M100 433h95.1a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-95.1z"/>
+<text class="value" x="205.1" y="445">134</text>
+<text class="muted small" text-anchor="end" x="400" y="445">+197%</text>
+<text class="muted" text-anchor="end" x="91" y="470">Evolution</text>
+<path class="bar" d="M100 458h146.3a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-146.3z"/>
+<text class="value" x="256.3" y="470">204</text>
+<text class="muted small" text-anchor="end" x="400" y="470">+353%</text>
+<text class="muted" text-anchor="end" x="91" y="495">Betterbird</text>
+<path class="bar" d="M100 483h177.8a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-177.8z"/>
+<text class="value" x="287.8" y="495">247</text>
+<text class="muted small" text-anchor="end" x="400" y="495">+447%</text>
+<text class="muted" text-anchor="end" x="91" y="520">Thunderbird</text>
+<path class="bar" d="M100 508h185.1a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-185.1z"/>
+<text class="value" x="295.1" y="520">257</text>
+<text class="muted small" text-anchor="end" x="400" y="520">+470%</text>
+<text class="muted" text-anchor="end" x="91" y="545">Aerion</text>
+<path class="bar" d="M100 533h185.9a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-185.9z"/>
+<text class="value" x="295.9" y="545">258</text>
+<text class="muted small" text-anchor="end" x="400" y="545">+474%</text>
+<text class="muted" text-anchor="end" x="91" y="570">Geary</text>
+<path class="bar" d="M100 558h191a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-191z"/>
+<text class="value" x="301" y="570">265</text>
+<text class="muted small" text-anchor="end" x="400" y="570">+489%</text>
+<path class="line" d="M99.5 353V578"/>
+<text class="title" x="432" y="319">Processor time at rest</text>
+<text class="muted small" x="432" y="337">Milliseconds per second</text>
+<text class="ours" text-anchor="end" x="523" y="370">Flectar Mail</text>
+<path class="bar-ours" d="M532 358h1a1 1 0 0 1 1 1v13a1 1 0 0 1 -1 1h-1z"/>
+<text class="ours" x="541" y="370">0.08</text>
+<text class="muted" text-anchor="end" x="523" y="395">Geary</text>
+<path class="bar" d="M532 383h1a1 1 0 0 1 1 1v13a1 1 0 0 1 -1 1h-1z"/>
+<text class="value" x="541" y="395">0.48</text>
+<text class="muted" text-anchor="end" x="523" y="420">Evolution</text>
+<path class="bar" d="M532 408h1a1 1 0 0 1 1 1v13a1 1 0 0 1 -1 1h-1z"/>
+<text class="value" x="541" y="420">0.49</text>
+<text class="muted" text-anchor="end" x="523" y="445">Aerion</text>
+<path class="bar" d="M532 433h1.2a1.2 1.2 0 0 1 1.2 1.2v12.6a1.2 1.2 0 0 1 -1.2 1.2h-1.2z"/>
+<text class="value" x="541.4" y="445">1.2</text>
+<text class="muted" text-anchor="end" x="523" y="470">Betterbird</text>
+<path class="bar" d="M532 458h2.6a2.6 2.6 0 0 1 2.6 2.6v9.8a2.6 2.6 0 0 1 -2.6 2.6h-2.6z"/>
+<text class="value" x="544.2" y="470">2.6</text>
+<text class="muted" text-anchor="end" x="523" y="495">Hyperbox</text>
+<path class="bar" d="M532 483h2.8a2.8 2.8 0 0 1 2.8 2.8v9.4a2.8 2.8 0 0 1 -2.8 2.8h-2.8z"/>
+<text class="value" x="544.6" y="495">2.9</text>
+<text class="muted" text-anchor="end" x="523" y="520">Thunderbird</text>
+<path class="bar" d="M532 508h3.6a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-3.6z"/>
+<text class="value" x="545.6" y="520">3.4</text>
+<text class="muted" text-anchor="end" x="523" y="545">Nimbra</text>
+<path class="bar" d="M532 533h6.2a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-6.2z"/>
+<text class="value" x="548.2" y="545">4.7</text>
+<text class="muted" text-anchor="end" x="523" y="570">Mailspring</text>
+<path class="bar" d="M532 558h191a3 3 0 0 1 3 3v9a3 3 0 0 1 -3 3h-191z"/>
+<text class="value" x="733" y="570">98</text>
+<path class="line" d="M531.5 353V578"/>
+</svg>
