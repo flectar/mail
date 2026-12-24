@@ -33,9 +33,9 @@ slint::slint! {
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
         background: AppTheme.surface;
         FilesView {
-            width: root.width;
-            height: root.height;
-            available-width: root.width;
+            width: root.phone ? 390px : 1200px;
+            height: root.phone ? 780px : 800px;
+            available-width: root.phone ? 390px : 1200px;
             compact: root.phone;
             account-model: root.accounts;
             oauth-authorization-url: root.address;
