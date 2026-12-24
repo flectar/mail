@@ -185,7 +185,8 @@ msgstr "Padrão"
 msgid "Shared"
 msgstr "Compartilhado"
 
-#: ui/address-books.slint ui/calendars.slint ui/views/contacts-view.slint
+#: ui/address-books.slint ui/calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr "Somente leitura"
 
@@ -485,6 +486,7 @@ msgstr ""
 "escreve é enviado até que você confirme o envio."
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/menu-bar.slint
 msgid "Orange"
 msgstr "Laranja"
 
@@ -498,17 +500,19 @@ msgid "Light"
 msgstr "Claro"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "Azul"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "Verde"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Purple"
 msgstr "Roxo"
 
@@ -925,7 +929,7 @@ msgid_plural "{n} interactions"
 msgstr[0] "{n} interação"
 msgstr[1] "{n} interações"
 
-#: ui/app.slint ui/components/composer-fields.slint
+#: ui/app.slint ui/components/composer-fields.slint ui/menu-bar.slint
 msgid "New message"
 msgstr "Nova mensagem"
 
@@ -951,8 +955,9 @@ msgstr[1] "{0} e mais {n}"
 msgid "Open"
 msgstr "Abrir"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Mark as read"
 msgstr "Marcar como lida"
 
@@ -968,16 +973,17 @@ msgid_plural "{n} unread conversations"
 msgstr[0] "{n} conversa não lida"
 msgstr[1] "{n} conversas não lidas"
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Archive"
 msgstr "Arquivar"
 
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/folder-dialog.slint ui/dialogs/saved-search-dialog.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
+#: ui/views/files-view.slint
 msgid "Delete"
 msgstr "Excluir"
 
@@ -2405,15 +2411,6 @@ msgstr ""
 "Compartilha {}."
 
 #: ui/app.slint
-msgid ""
-"The server shares {} with this account but doesn't let it send from that "
-"mailbox. Ask the server's administrator to allow sending from it."
-msgstr ""
-"O servidor compartilha {} com esta conta, mas não permite enviar a partir "
-"dessa caixa de correio. Peça ao administrador do servidor para permitir o "
-"envio a partir dela."
-
-#: ui/app.slint
 msgid "Connect an account before creating a backup."
 msgstr "Conecte uma conta antes de criar um backup."
 
@@ -2555,6 +2552,7 @@ msgstr "Calendário local"
 #: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Calendar"
 msgstr "Calendário"
 
@@ -3049,6 +3047,16 @@ msgstr ""
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
 msgstr "Falha na ação da mensagem: a mensagem não está mais disponível"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No other folder to move this mail to."
+msgid "You don't have permission to change this mail."
+msgstr "Nenhuma outra pasta para mover este e-mail."
+
+#: ui/app.slint
+msgid "You don't have permission to change some of this mail."
+msgstr ""
 
 #: ui/app.slint
 msgid "Label added."
@@ -4430,7 +4438,7 @@ msgid "WebDAV properties:"
 msgstr "Propriedades do WebDAV:"
 
 #: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/tray.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
@@ -4442,18 +4450,19 @@ msgstr "Marcadores globais (somente locais)"
 #. order is the one `src/shortcuts.rs` lists them in.
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Mail"
 msgstr "E-mail"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
+#: ui/menu-bar.slint ui/views/files-view.slint
 msgid "Files"
 msgstr "Arquivos"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/contacts-view.slint
+#: ui/menu-bar.slint ui/views/contacts-view.slint
 msgid "Contacts"
 msgstr "Contatos"
 
@@ -4666,18 +4675,21 @@ msgid_plural "This affects {0} messages in {1}."
 msgstr[0] "Isso afeta uma mensagem em {1}."
 msgstr[1] "Isso afeta {0} mensagens em {1}."
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Move to trash"
 msgstr "Mover para a lixeira"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Move to spam"
 msgstr "Mover para spam"
 
-#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/app.slint ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Mark as unread"
 msgstr "Marcar como não lida"
@@ -4692,7 +4704,7 @@ msgstr "Remover estrelas"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy"
 msgstr "Copiar"
@@ -4959,8 +4971,7 @@ msgstr "Escolha a cor em que “{}” aparece."
 #: ui/components/composer-actions.slint ui/components/confirmation-dialog.slint
 #: ui/components/email-composer.slint ui/components/email-templates.slint
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
-#: ui/device-sync.slint ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
+#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
@@ -5139,6 +5150,13 @@ msgstr[1] "{n} calendários"
 #: ui/views/onboarding-view.slint
 msgid "JMAP"
 msgstr "JMAP"
+
+#. The longest label, kept whole in one row.
+#: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr "Exchange"
 
 #: ui/components/account-calendars.slint ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5321,6 +5339,18 @@ msgstr "Editar endereço de remetente"
 #: ui/components/account-mail-preferences.slint
 msgid "Add a sender address"
 msgstr "Adicionar um endereço de remetente"
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to use "
+"“{}”."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to "
+"send with the address alone."
+msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -5960,7 +5990,8 @@ msgstr "Atividade recente"
 msgid "No agent has read your mail yet."
 msgstr "Nenhum agente leu seus e-mails ainda."
 
-#: ui/components/agent-access-page.slint ui/components/notice-toast.slint
+#: ui/components/agent-access-page.slint ui/components/composer-actions.slint
+#: ui/components/notice-toast.slint ui/menu-bar.slint
 msgid "Undo"
 msgstr "Desfazer"
 
@@ -6691,23 +6722,24 @@ msgid "Keep event"
 msgstr "Manter evento"
 
 #. Color names for screen readers, also in the names of their shades.
-#: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Red"
 msgstr "Vermelho"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Yellow"
 msgstr "Amarelo"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Cyan"
 msgstr "Ciano"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Magenta"
 msgstr "Magenta"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Black"
 msgstr "Preto"
 
@@ -6716,7 +6748,7 @@ msgstr "Preto"
 msgid "Dark gray {0}"
 msgstr "Cinza-escuro {0}"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Gray"
 msgstr "Cinza"
 
@@ -6759,73 +6791,82 @@ msgid "Edit prompts…"
 msgstr "Editar prompts…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Font"
 msgstr "Fonte"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Default"
 msgstr "Padrão"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Serif"
 msgstr "Com serifa"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Fixed width"
 msgstr "Monoespaçada"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Installed fonts…"
 msgstr "Fontes instaladas…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Text size"
 msgstr "Tamanho do texto"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Small"
 msgstr "Pequeno"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Normal"
 msgstr "Normal"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Large"
 msgstr "Grande"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Huge"
 msgstr "Enorme"
 
-#: ui/components/composer-actions.slint
-msgid "Bold · Ctrl+B"
-msgstr "Negrito · Ctrl+B"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Bold"
+msgstr "Negrito"
 
-#: ui/components/composer-actions.slint
-msgid "Italic · Ctrl+I"
-msgstr "Itálico · Ctrl+I"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Italic"
+msgstr "Itálico"
 
-#: ui/components/composer-actions.slint
-msgid "Underline · Ctrl+U"
-msgstr "Sublinhado · Ctrl+U"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Underline"
+msgstr "Sublinhado"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Strikethrough"
 msgstr "Tachado"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Text color"
 msgstr "Cor do texto"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgctxt "text color"
 msgid "Automatic"
 msgstr "Automático"
@@ -6838,71 +6879,71 @@ msgstr "Realce"
 msgid "No highlight"
 msgstr "Sem realce"
 
-#: ui/components/composer-actions.slint
-msgid "Remove formatting · Ctrl+\\"
-msgstr "Remover formatação · Ctrl+\\"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Remove formatting"
+msgstr "Remover formatação"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align"
 msgstr "Alinhar"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align left"
 msgstr "Alinhar à esquerda"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align center"
 msgstr "Centralizar"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align right"
 msgstr "Alinhar à direita"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
 msgstr "Estilo de parágrafo"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Normal text"
 msgstr "Texto normal"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 1"
 msgstr "Título 1"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 2"
 msgstr "Título 2"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 3"
 msgstr "Título 3"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Decrease indent"
 msgstr "Diminuir recuo"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Increase indent"
 msgstr "Aumentar recuo"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Bulleted list"
 msgstr "Lista com marcadores"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Numbered list"
 msgstr "Lista numerada"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Quote"
 msgstr "Citação"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Inline code"
 msgstr "Código em linha"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Add or edit link"
 msgstr "Adicionar ou editar link"
 
@@ -6914,11 +6955,11 @@ msgstr "Selecione o texto para adicionar um link"
 msgid "Insert"
 msgstr "Inserir"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Image…"
 msgstr "Imagem…"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Horizontal line"
 msgstr "Linha horizontal"
 
@@ -6939,22 +6980,6 @@ msgid "More tools"
 msgstr "Mais ferramentas"
 
 #: ui/components/composer-actions.slint
-msgid "Bold"
-msgstr "Negrito"
-
-#: ui/components/composer-actions.slint
-msgid "Italic"
-msgstr "Itálico"
-
-#: ui/components/composer-actions.slint
-msgid "Underline"
-msgstr "Sublinhado"
-
-#: ui/components/composer-actions.slint
-msgid "Remove formatting"
-msgstr "Remover formatação"
-
-#: ui/components/composer-actions.slint
 msgid "Formatted text"
 msgstr "Texto formatado"
 
@@ -6970,13 +6995,9 @@ msgstr "Escrever esta mensagem com formatação"
 msgid "Send this message as plain text only"
 msgstr "Enviar esta mensagem somente como texto simples"
 
-#: ui/components/composer-actions.slint
-msgid "Undo · Ctrl+Z"
-msgstr "Desfazer · Ctrl+Z"
-
-#: ui/components/composer-actions.slint
-msgid "Redo · Ctrl+Shift+Z"
-msgstr "Refazer · Ctrl+Shift+Z"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Redo"
+msgstr ""
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -7025,6 +7046,7 @@ msgid "Sending…"
 msgstr "Enviando…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/menu-bar.slint
 msgid "Send"
 msgstr "Enviar"
 
@@ -7071,7 +7093,7 @@ msgstr "Alta importância"
 msgid "Low importance"
 msgstr "Baixa importância"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 msgid "Discard"
 msgstr "Descartar"
 
@@ -7192,26 +7214,6 @@ msgstr "Traduzir para"
 msgid "Translating…"
 msgstr "Traduzindo…"
 
-#: ui/components/composer-actions.slint
-msgid "Discard changes to this signature?"
-msgstr "Descartar alterações nesta assinatura?"
-
-#: ui/components/composer-actions.slint
-msgid "Discard this draft?"
-msgstr "Descartar este rascunho?"
-
-#: ui/components/composer-actions.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr "As alterações feitas desde o último salvamento não serão mantidas."
-
-#: ui/components/composer-actions.slint
-msgid "The message and its attachments will be removed from this composer."
-msgstr "A mensagem e seus anexos serão removidos deste editor."
-
-#: ui/components/composer-actions.slint
-msgid "Keep"
-msgstr "Manter"
-
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr "Diretório"
@@ -7224,17 +7226,17 @@ msgstr "Selecionar {} no diretório da empresa"
 msgid "Edit address"
 msgstr "Editar endereço"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "Responder"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "Responder a todos"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward"
 msgstr "Encaminhar"
@@ -7243,11 +7245,12 @@ msgstr "Encaminhar"
 msgid "Edit draft"
 msgstr "Editar rascunho"
 
-#: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "Editar como nova mensagem"
 
-#: ui/components/composer-fields.slint ui/window-chrome.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/window-chrome.slint
 msgid "Minimize"
 msgstr "Minimizar"
 
@@ -7267,6 +7270,10 @@ msgstr "Abrir em uma nova janela"
 msgid "No signature"
 msgstr "Sem assinatura"
 
+#: ui/components/composer-fields.slint
+msgid "Choose another address…"
+msgstr "Escolher outro endereço…"
+
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "From"
@@ -7283,10 +7290,6 @@ msgstr "OpenPGP: criptografada"
 #: ui/components/composer-fields.slint
 msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP: assinada digitalmente, sem criptografia"
-
-#: ui/components/composer-fields.slint
-msgid "Choose another address…"
-msgstr "Escolher outro endereço…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
@@ -7427,20 +7430,21 @@ msgstr "Tamanho da imagem"
 msgid "Alt text…"
 msgstr "Texto alternativo…"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Cut"
 msgstr "Recortar"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste"
 msgstr "Colar"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste as plain text"
 msgstr "Colar como texto simples"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "Selecionar tudo"
 
@@ -7512,9 +7516,29 @@ msgstr "Enviar mesmo assim"
 msgid "Add a subject"
 msgstr "Adicionar assunto"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Attach files…"
 msgstr "Anexar arquivos…"
+
+#: ui/components/email-composer.slint
+msgid "Discard changes to this signature?"
+msgstr "Descartar alterações nesta assinatura?"
+
+#: ui/components/email-composer.slint
+msgid "Discard this draft?"
+msgstr "Descartar este rascunho?"
+
+#: ui/components/email-composer.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr "As alterações feitas desde o último salvamento não serão mantidas."
+
+#: ui/components/email-composer.slint
+msgid "The message and its attachments will be removed from this composer."
+msgstr "A mensagem e seus anexos serão removidos deste editor."
+
+#: ui/components/email-composer.slint
+msgid "Keep"
+msgstr "Manter"
 
 #: ui/components/email-composer.slint
 msgid "Send from"
@@ -8421,7 +8445,8 @@ msgstr "nenhum"
 msgid "Move to folder"
 msgstr "Mover para pasta"
 
-#: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
+#: ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "Marcar mensagem com estrela"
@@ -8522,7 +8547,8 @@ msgstr "Editar regra"
 msgid "Newsletters or Receipts"
 msgstr "Boletins informativos ou recibos"
 
-#: ui/components/rule-editor.slint ui/views/files-view.slint
+#: ui/components/rule-editor.slint ui/dialogs/company-directory-dialog.slint
+#: ui/views/files-view.slint
 msgid "Account"
 msgstr "Conta"
 
@@ -8672,16 +8698,16 @@ msgid "Runs while Flectar Mail is open."
 msgstr "Executada enquanto o Flectar Mail está aberto."
 
 #: ui/components/rule-editor.slint
+msgid "Save rule"
+msgstr "Salvar regra"
+
+#: ui/components/rule-editor.slint
 msgid "Run on Inbox…"
 msgstr "Executar na Caixa de entrada…"
 
 #: ui/components/rule-editor.slint
 msgid "Delete rule"
 msgstr "Excluir regra"
-
-#: ui/components/rule-editor.slint
-msgid "Save rule"
-msgstr "Salvar regra"
 
 #: ui/components/search-picker.slint
 msgid "Search by name or address"
@@ -8788,7 +8814,7 @@ msgstr "Redefinir para o padrão"
 msgid "Reset {} to default"
 msgstr "Redefinir {} para o padrão"
 
-#: ui/components/sidebar-controls.slint
+#: ui/components/sidebar-controls.slint ui/menu-bar.slint
 msgid "Mark all as read…"
 msgstr "Marcar tudo como lido…"
 
@@ -8887,7 +8913,7 @@ msgid "Checking for new mail…"
 msgstr "Verificando novas mensagens…"
 
 #: ui/components/sidebar-controls.slint ui/dialogs/settings-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Check for new mail"
 msgstr "Verificar novas mensagens"
 
@@ -9008,6 +9034,33 @@ msgstr "Novo marcador"
 msgid "No folders found"
 msgstr "Nenhuma pasta encontrada"
 
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Remove star"
+msgstr "Remover estrela"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to…"
+msgstr "Mover para…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Snooze…"
+msgstr "Adiar…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Unsnooze"
+msgstr "Cancelar adiamento"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Delete permanently…"
+msgstr "Excluir definitivamente…"
+
 #: ui/components/tab-overview.slint
 msgid "Show tabs"
 msgstr "Exibir abas"
@@ -9019,7 +9072,7 @@ msgstr[0] "{n} aba aberta"
 msgstr[1] "{n} abas abertas"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Close tab"
 msgstr "Fechar aba"
 
@@ -9035,12 +9088,12 @@ msgstr[0] "{n} aba"
 msgstr[1] "{n} abas"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Reopen closed tab"
 msgstr "Reabrir aba fechada"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "New tab"
 msgstr "Nova aba"
 
@@ -9121,6 +9174,7 @@ msgid "Palette"
 msgstr "Paleta"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Default"
 msgstr "Padrão"
 
@@ -9220,7 +9274,7 @@ msgstr "Fechar outras abas"
 msgid "Close tabs to the right"
 msgstr "Fechar abas à direita"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom out"
 msgstr "Diminuir zoom"
 
@@ -9232,7 +9286,7 @@ msgstr "Redefinir zoom ({}%)"
 msgid "Zoom percentage"
 msgstr "Porcentagem de zoom"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom in"
 msgstr "Aumentar zoom"
 
@@ -10017,10 +10071,6 @@ msgstr[1] ""
 "agora."
 
 #: ui/dialogs/block-sender-dialog.slint
-msgid "Blocking…"
-msgstr "Bloqueando…"
-
-#: ui/dialogs/block-sender-dialog.slint
 msgid "Block"
 msgstr "Bloquear"
 
@@ -10318,7 +10368,8 @@ msgstr "Conecte-se à internet para pesquisar o diretório."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Microsoft is limiting requests. Try again later."
-msgstr "A Microsoft está limitando as solicitações. Tente novamente mais tarde."
+msgstr ""
+"A Microsoft está limitando as solicitações. Tente novamente mais tarde."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Could not reach the company directory. Try again."
@@ -10383,12 +10434,12 @@ msgid "Enable directory search"
 msgstr "Ativar pesquisa no diretório"
 
 #: ui/dialogs/company-directory-dialog.slint
-msgid "Add to contacts"
-msgstr "Adicionar aos contatos"
-
-#: ui/dialogs/company-directory-dialog.slint
 msgid "Write email"
 msgstr "Escrever e-mail"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Add to contacts"
+msgstr "Adicionar aos contatos"
 
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
@@ -10445,6 +10496,81 @@ msgstr "Importando…"
 msgid "Import"
 msgstr "Importar"
 
+#: ui/dialogs/delete-question.slint
+msgid "Delete label?"
+msgstr "Excluir marcador?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete address book?"
+msgstr "Excluir catálogo de endereços?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete calendar?"
+msgstr "Excluir calendário?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete saved search?"
+msgstr "Excluir pesquisa salva?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete folder?"
+msgstr "Excluir pasta?"
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
+msgstr ""
+"Excluir “{}” e todos os sub-marcadores de “{}”? As mensagens não serão "
+"excluídas."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” from “{}”? Messages will not be deleted."
+msgstr "Excluir “{}” de “{}”? As mensagens não serão excluídas."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server, for everyone it's shared with "
+"too? Contacts also in another address book stay there. This can't be undone."
+msgstr ""
+"Excluir “{}” e seus contatos do servidor, também para todos com quem ele é "
+"compartilhado? Contatos que também estão em outro catálogo de endereços "
+"permanecem lá. Isso não pode ser desfeito."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server? Contacts also in another "
+"address book stay there. This can't be undone."
+msgstr ""
+"Excluir “{}” e seus contatos do servidor? Contatos que também estão em outro "
+"catálogo de endereços permanecem lá. Isso não pode ser desfeito."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its events from the server, for everyone it's shared with "
+"too? This can't be undone."
+msgstr ""
+"Excluir “{}” e seus eventos do servidor, também para todos com quem ele é "
+"compartilhado? Isso não pode ser desfeito."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its events from the server? This can't be undone."
+msgstr "Excluir “{}” e seus eventos do servidor? Isso não pode ser desfeito."
+
+#: ui/dialogs/delete-question.slint
+msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
+msgstr ""
+"“{}” será removida da barra lateral. Os e-mails encontrados permanecem onde "
+"estão."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgstr ""
+"Excluir “{}” e seu conteúdo deste dispositivo? Isso não pode ser desfeito."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from the mail server?"
+msgstr "Excluir “{}” e seu conteúdo do servidor de e-mail?"
+
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
 msgstr "Renomear marcador"
@@ -10456,71 +10582,6 @@ msgstr "Renomear catálogo de endereços"
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename calendar"
 msgstr "Renomear calendário"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete label?"
-msgstr "Excluir marcador?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete address book?"
-msgstr "Excluir catálogo de endereços?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete calendar?"
-msgstr "Excluir calendário?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete folder?"
-msgstr "Excluir pasta?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
-msgstr ""
-"Excluir “{}” e todos os sub-marcadores de “{}”? As mensagens não serão "
-"excluídas."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” from “{}”? Messages will not be deleted."
-msgstr "Excluir “{}” de “{}”? As mensagens não serão excluídas."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server, for everyone it's shared with "
-"too? Contacts also in another address book stay there. This can't be undone."
-msgstr ""
-"Excluir “{}” e seus contatos do servidor, também para todos com quem ele é "
-"compartilhado? Contatos que também estão em outro catálogo de endereços "
-"permanecem lá. Isso não pode ser desfeito."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server? Contacts also in another "
-"address book stay there. This can't be undone."
-msgstr ""
-"Excluir “{}” e seus contatos do servidor? Contatos que também estão em outro "
-"catálogo de endereços permanecem lá. Isso não pode ser desfeito."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its events from the server, for everyone it's shared with "
-"too? This can't be undone."
-msgstr ""
-"Excluir “{}” e seus eventos do servidor, também para todos com quem ele é "
-"compartilhado? Isso não pode ser desfeito."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its events from the server? This can't be undone."
-msgstr "Excluir “{}” e seus eventos do servidor? Isso não pode ser desfeito."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr ""
-"Excluir “{}” e seu conteúdo deste dispositivo? Isso não pode ser desfeito."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from the mail server?"
-msgstr "Excluir “{}” e seu conteúdo do servidor de e-mail?"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename this label in “{}”."
@@ -10910,14 +10971,7 @@ msgstr "Importar {}"
 msgid "Where to import {}"
 msgstr "Onde importar {}"
 
-#: ui/dialogs/import-dialog.slint
-msgid "Stopping…"
-msgstr "Interrompendo…"
-
-#: ui/dialogs/import-dialog.slint
-msgid "Stop"
-msgstr "Interromper"
-
+#. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
 msgid "Continue in background"
 msgstr "Continuar em segundo plano"
@@ -10926,6 +10980,15 @@ msgstr "Continuar em segundo plano"
 msgid "Choose folder…"
 msgstr "Escolher pasta…"
 
+#: ui/dialogs/import-dialog.slint
+msgid "Stopping…"
+msgstr "Interrompendo…"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Stop"
+msgstr "Interromper"
+
+#. With no folder chosen, the accounts chosen before are imported alone.
 #: ui/dialogs/import-dialog.slint
 msgid "Choose file…"
 msgstr "Escolher arquivo…"
@@ -11490,12 +11553,12 @@ msgstr ""
 "enviá-lo."
 
 #: ui/dialogs/rendering-info-dialog.slint
-msgid "Copy source"
-msgstr "Copiar código-fonte"
-
-#: ui/dialogs/rendering-info-dialog.slint
 msgid "Report issue"
 msgstr "Relatar problema"
+
+#: ui/dialogs/rendering-info-dialog.slint
+msgid "Copy source"
+msgstr "Copiar código-fonte"
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Save search"
@@ -11504,16 +11567,6 @@ msgstr "Salvar pesquisa"
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Edit saved search"
 msgstr "Editar pesquisa salva"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "Delete saved search?"
-msgstr "Excluir pesquisa salva?"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
-msgstr ""
-"“{}” será removida da barra lateral. Os e-mails encontrados permanecem onde "
-"estão."
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Search for"
@@ -11740,6 +11793,29 @@ msgstr "Após 2 segundos"
 #: ui/dialogs/settings-dialog.slint
 msgid "After 5 seconds"
 msgstr "Após 5 segundos"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr "Marcar como lida ou não lida"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr "Marcar com estrela ou remover estrela"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr "Mover para uma pasta"
+
+#: ui/dialogs/settings-dialog.slint ui/dialogs/when-dialog.slint
+msgid "Snooze"
+msgstr "Adiar"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "None"
+msgctxt "what a swipe does"
+msgid "None"
+msgstr "Nenhum"
 
 #: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
@@ -12044,7 +12120,7 @@ msgstr "Tamanho do texto da interface"
 msgid "Corners"
 msgstr "Cantos"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Workspace layout"
 msgstr "Layout da área de trabalho"
 
@@ -12111,6 +12187,23 @@ msgstr "Confirmações de leitura"
 #: ui/dialogs/settings-dialog.slint
 msgid "mark read opened delay receipts"
 msgstr "marcar lido aberto atraso confirmação de leitura"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Align left"
+msgid "Swipe left"
+msgstr "Alinhar à esquerda"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Align right"
+msgid "Swipe right"
+msgstr "Alinhar à direita"
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"swipe gesture actions archive trash delete read unread star move snooze spam"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -12220,7 +12313,7 @@ msgstr "Integração com o sistema"
 msgid "Keep running in the background"
 msgstr "Manter em execução em segundo plano"
 
-#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Quit Flectar Mail"
 msgstr "Sair do Flectar Mail"
 
@@ -12284,6 +12377,10 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "signature separator line dashes --"
 msgstr "assinatura linha separadora traços --"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "sender name your name display name full name"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
@@ -12443,7 +12540,7 @@ msgstr "Notificações"
 msgid "Shortcuts"
 msgstr "Atalhos"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Storage"
 msgstr "Armazenamento"
 
@@ -12583,7 +12680,7 @@ msgstr "Quadrados"
 msgid "Small"
 msgstr "Pequenos"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Minimal"
 msgstr "Minimalista"
 
@@ -12615,6 +12712,14 @@ msgstr "Combina mensagens recebidas de todas as contas conectadas."
 #: ui/dialogs/settings-dialog.slint
 msgid "Show collapsible date sections in the mail list."
 msgstr "Exibir seções de data recolhíveis na lista de e-mails."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the left in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the right in the list."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13936,7 +14041,7 @@ msgstr ""
 "Clicar em uma notificação de novo e-mail abre a conversa em uma janela "
 "própria, deixando a janela principal como está."
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Keyboard shortcuts"
 msgstr "Atalhos de teclado"
 
@@ -14182,9 +14287,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Email address or DOMAIN\\name"
-msgstr ""
-"Endereço de e-mail ou DOMAIN\\n"
-"ame"
+msgstr "Endereço de e-mail ou DOMAIN\\name"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -14206,11 +14309,6 @@ msgstr "IMAP"
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "POP3"
 msgstr "POP3"
-
-#. The longest label, kept whole in one row.
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Exchange"
-msgstr "Exchange"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
@@ -15283,10 +15381,6 @@ msgid "Remind me"
 msgstr "Lembrar-me"
 
 #: ui/dialogs/when-dialog.slint
-msgid "Snooze"
-msgstr "Adiar"
-
-#: ui/dialogs/when-dialog.slint
 msgid "Pick date and time"
 msgstr "Escolher data e horário"
 
@@ -15782,6 +15876,180 @@ msgstr "Lixeira unificada"
 msgid "Unified Drafts"
 msgstr "Rascunhos unificados"
 
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Quit Flectar Mail"
+msgid "About Flectar Mail"
+msgstr "Sair do Flectar Mail"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Settings"
+msgid "Settings…"
+msgstr "Configurações"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Services"
+msgctxt "submenu of the Mac's menu bar with what other apps offer"
+msgid "Services"
+msgstr "Serviços"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Flectar Mail"
+msgid "Hide Flectar Mail"
+msgstr "Flectar Mail"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Hide folders"
+msgctxt "hide the windows of every other app on a Mac"
+msgid "Hide others"
+msgstr "Ocultar pastas"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Show mail"
+msgctxt "show the hidden windows of every app on a Mac"
+msgid "Show all"
+msgstr "Exibir e-mails"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgctxt "kind of file"
+#| msgid "File"
+msgctxt "menu in a Mac's menu bar"
+msgid "File"
+msgstr "Arquivo"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+msgid "Open in new window"
+msgstr "Abrir em nova janela"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Close find"
+msgid "Close window"
+msgstr "Fechar busca"
+
+#: ui/menu-bar.slint
+msgid "Print…"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Edit"
+msgctxt "menu in a Mac's menu bar"
+msgid "Edit"
+msgstr "Editar"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "Localizar na mensagem"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+msgid "Search mail"
+msgstr "Pesquisar e-mails"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgctxt "text size"
+#| msgid "Normal"
+msgctxt "menu in a Mac's menu bar"
+msgid "Format"
+msgstr "Normal"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "View"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Hide folder"
+msgid "Hide sidebar"
+msgstr "Ocultar pasta"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Show in sidebar"
+msgid "Show sidebar"
+msgstr "Exibir na barra lateral"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Text size"
+msgid "Actual size"
+msgstr "Tamanho do texto"
+
+#: ui/menu-bar.slint
+msgid "Enter full screen"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Mail"
+msgctxt "menu in a Mac's menu bar"
+msgid "Mailbox"
+msgstr "E-mail"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Messages"
+msgctxt "menu in a Mac's menu bar"
+msgid "Message"
+msgstr "Mensagens"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Forward as attachment"
+msgstr "Encaminhar como anexo"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy to…"
+msgstr "Copiar para…"
+
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+msgid "Show message source"
+msgstr "Exibir código-fonte da mensagem"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Copied the message source"
+msgid "Hide message source"
+msgstr "Código-fonte da mensagem copiado"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Window"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Zoom in"
+msgctxt "make a Mac's window as large as its content needs"
+msgid "Zoom"
+msgstr "Aumentar zoom"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Previous tab"
+msgstr "Aba anterior"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Next tab"
+msgstr "Próxima aba"
+
+#: ui/menu-bar.slint
+msgid "Bring all to front"
+msgstr ""
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Help"
+msgstr ""
+
 #: ui/network.slint
 msgid "Kind of proxy"
 msgstr "Tipo de proxy"
@@ -16204,6 +16472,12 @@ msgid "Remove all…"
 msgstr "Remover tudo…"
 
 #: ui/shared-mailboxes.slint
+#, fuzzy
+#| msgid "Email address or DOMAIN\\name"
+msgid "Email address or name"
+msgstr "Endereço de e-mail ou DOMAIN\\name"
+
+#: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
@@ -16221,9 +16495,14 @@ msgstr ""
 "para valer."
 
 #: ui/shared-mailboxes.slint
+#, fuzzy
+#| msgid ""
+#| "Type the address your server shares the mailbox under, such as a team's. "
+#| "The server must let this account change it and send from it."
 msgid ""
-"Type the address your server shares the mailbox under, such as a team's. The "
-"server must let this account change it and send from it."
+"Type the address or name your server shares the mailbox under, such as a "
+"team's. The server decides what you can change in it and whether you can "
+"send from it."
 msgstr ""
 "Digite o endereço sob o qual o seu servidor compartilha a caixa de correio, "
 "como o de uma equipe. O servidor precisa permitir que esta conta a altere e "
@@ -16236,22 +16515,6 @@ msgstr "Adicionando…"
 #: ui/shortcuts.slint
 msgid "Compose a new message"
 msgstr "Escrever uma nova mensagem"
-
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-msgid "Search mail"
-msgstr "Pesquisar e-mails"
-
-#: ui/shortcuts.slint
-msgid "Mark as read or unread"
-msgstr "Marcar como lida ou não lida"
-
-#: ui/shortcuts.slint
-msgid "Star or remove star"
-msgstr "Marcar com estrela ou remover estrela"
-
-#: ui/shortcuts.slint
-msgid "Move to a folder"
-msgstr "Mover para uma pasta"
 
 #: ui/shortcuts.slint
 msgid "Copy to a folder"
@@ -16297,10 +16560,6 @@ msgstr "Selecionar mensagem"
 msgid "Switch between list and message"
 msgstr "Alternar entre a lista e a mensagem"
 
-#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "Localizar na mensagem"
-
 #: ui/shortcuts.slint
 msgid "Reset zoom"
 msgstr "Redefinir zoom"
@@ -16308,14 +16567,6 @@ msgstr "Redefinir zoom"
 #: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Caret browsing"
 msgstr "Navegação por cursor de texto"
-
-#: ui/shortcuts.slint
-msgid "Next tab"
-msgstr "Próxima aba"
-
-#: ui/shortcuts.slint
-msgid "Previous tab"
-msgstr "Aba anterior"
 
 #: ui/translation.slint
 msgid "Choose a translation service in Settings to translate messages."
@@ -16919,6 +17170,14 @@ msgid "Clear displayed activity"
 msgstr "Limpar atividade exibida"
 
 #: ui/views/files-view.slint
+msgid ""
+"This permanently deletes “{}” and all of its contents from storage. This "
+"cannot be undone."
+msgstr ""
+"Isso exclui definitivamente “{}” e todo o seu conteúdo do armazenamento. "
+"Esta ação não pode ser desfeita."
+
+#: ui/views/files-view.slint
 msgid "Share file or folder"
 msgstr "Compartilhar arquivo ou pasta"
 
@@ -16939,16 +17198,16 @@ msgid "Manage file"
 msgstr "Gerenciar arquivo"
 
 #: ui/views/files-view.slint
+msgid "Kind"
+msgstr "Tipo"
+
+#: ui/views/files-view.slint
 msgid "Files and folders"
 msgstr "Arquivos e pastas"
 
 #: ui/views/files-view.slint
 msgid "Size"
 msgstr "Tamanho"
-
-#: ui/views/files-view.slint
-msgid "Kind"
-msgstr "Tipo"
 
 #: ui/views/files-view.slint
 msgid "Descending order"
@@ -17009,14 +17268,6 @@ msgstr "Bloquear…"
 #: ui/views/files-view.slint
 msgid "Renew lock for 5 minutes"
 msgstr "Renovar bloqueio por 5 minutos"
-
-#: ui/views/files-view.slint
-msgid ""
-"This permanently deletes “{}” and all of its contents from storage. This "
-"cannot be undone."
-msgstr ""
-"Isso exclui definitivamente “{}” e todo o seu conteúdo do armazenamento. "
-"Esta ação não pode ser desfeita."
 
 #: ui/views/files-view.slint
 msgid ""
@@ -17325,32 +17576,6 @@ msgstr "Abrir em novas abas"
 msgid "Open in new tab"
 msgstr "Abrir em nova aba"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to…"
-msgstr "Mover para…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Copy to…"
-msgstr "Copiar para…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Forward as attachment"
-msgstr "Encaminhar como anexo"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Unsnooze"
-msgstr "Cancelar adiamento"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Snooze…"
-msgstr "Adiar…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Remove star"
-msgstr "Remover estrela"
-
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint
 msgctxt "state of one message"
@@ -17389,10 +17614,6 @@ msgstr "Conta: {}"
 msgid "No reply"
 msgstr "Sem resposta"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Delete permanently…"
-msgstr "Excluir definitivamente…"
-
 #: ui/views/mail-list-pane.slint
 msgid "Deselect {}"
 msgstr "Desmarcar {}"
@@ -17412,10 +17633,6 @@ msgstr "Tente outra pasta ou termo de pesquisa."
 #: ui/views/mail-list-pane.slint
 msgid "No mail on this device matches."
 msgstr "Nenhum e-mail neste dispositivo corresponde à pesquisa."
-
-#: ui/views/mail-list-pane.slint
-msgid "Open in new window"
-msgstr "Abrir em nova janela"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
@@ -17541,10 +17758,6 @@ msgstr "Exibir mensagem renderizada"
 #: ui/views/mail-reading-pane.slint
 msgid "Show HTML source"
 msgstr "Exibir código-fonte HTML"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Show message source"
-msgstr "Exibir código-fonte da mensagem"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show formatted message"
@@ -17934,6 +18147,35 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "Bold · Ctrl+B"
+#~ msgstr "Negrito · Ctrl+B"
+
+#~ msgid "Italic · Ctrl+I"
+#~ msgstr "Itálico · Ctrl+I"
+
+#~ msgid "Underline · Ctrl+U"
+#~ msgstr "Sublinhado · Ctrl+U"
+
+#~ msgid "Remove formatting · Ctrl+\\"
+#~ msgstr "Remover formatação · Ctrl+\\"
+
+#~ msgid "Undo · Ctrl+Z"
+#~ msgstr "Desfazer · Ctrl+Z"
+
+#~ msgid "Redo · Ctrl+Shift+Z"
+#~ msgstr "Refazer · Ctrl+Shift+Z"
+
+#~ msgid "Blocking…"
+#~ msgstr "Bloqueando…"
+
+#~ msgid ""
+#~ "The server shares {} with this account but doesn't let it send from that "
+#~ "mailbox. Ask the server's administrator to allow sending from it."
+#~ msgstr ""
+#~ "O servidor compartilha {} com esta conta, mas não permite enviar a partir "
+#~ "dessa caixa de correio. Peça ao administrador do servidor para permitir o "
+#~ "envio a partir dela."
 
 #~ msgid "Load sender favicons and images embedded in message bodies."
 #~ msgstr ""

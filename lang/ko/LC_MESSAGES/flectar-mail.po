@@ -176,7 +176,8 @@ msgstr "기본"
 msgid "Shared"
 msgstr "공유됨"
 
-#: ui/address-books.slint ui/calendars.slint ui/views/contacts-view.slint
+#: ui/address-books.slint ui/calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr "읽기 전용"
 
@@ -466,6 +467,7 @@ msgstr ""
 "표시합니다. 직접 보내야 상대방에게 전달됩니다."
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
+#: ui/menu-bar.slint
 msgid "Orange"
 msgstr "주황색"
 
@@ -479,17 +481,19 @@ msgid "Light"
 msgstr "밝게"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "파란색"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "녹색"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
-#: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
+#: ui/components/theme-editor.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Purple"
 msgstr "보라색"
 
@@ -905,7 +909,7 @@ msgid "{n} interaction"
 msgid_plural "{n} interactions"
 msgstr[0] "연락 {n}회"
 
-#: ui/app.slint ui/components/composer-fields.slint
+#: ui/app.slint ui/components/composer-fields.slint ui/menu-bar.slint
 msgid "New message"
 msgstr "새 메일"
 
@@ -929,8 +933,9 @@ msgstr[0] "{0} 외 {n}명"
 msgid "Open"
 msgstr "열기"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Mark as read"
 msgstr "읽음으로 표시"
 
@@ -944,16 +949,17 @@ msgid "{n} unread conversation"
 msgid_plural "{n} unread conversations"
 msgstr[0] "읽지 않은 대화 {n}개"
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Archive"
 msgstr "보관"
 
 #: ui/app.slint ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/folder-dialog.slint ui/dialogs/saved-search-dialog.slint
-#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/dialogs/delete-question.slint ui/views/contacts-view.slint
+#: ui/views/files-view.slint
 msgid "Delete"
 msgstr "삭제"
 
@@ -2297,7 +2303,8 @@ msgstr "공유 사서함의 이메일 주소를 입력하세요."
 #: ui/app.slint
 msgid ""
 "Only work or school Outlook accounts and JMAP accounts open shared mailboxes."
-msgstr "직장 또는 학교 Outlook 계정과 JMAP 계정에서만 공유 사서함을 열 수 있습니다."
+msgstr ""
+"직장 또는 학교 Outlook 계정과 JMAP 계정에서만 공유 사서함을 열 수 있습니다."
 
 #: ui/app.slint
 msgid "That's this account's own address. Enter the shared mailbox's."
@@ -2349,24 +2356,15 @@ msgid ""
 "The server doesn't share a mailbox at {} with {}. Check the address, or ask "
 "the server's administrator to share it."
 msgstr ""
-"서버가 {} 주소의 사서함을 {} 계정과 공유하지 않습니다. 주소를 확인하거나 "
-"서버 관리자에게 공유를 요청하십시오."
+"서버가 {} 주소의 사서함을 {} 계정과 공유하지 않습니다. 주소를 확인하거나 서"
+"버 관리자에게 공유를 요청하십시오."
 
 #: ui/app.slint
 msgid ""
 "The server doesn't share a mailbox at {} with this account. It shares {}."
 msgstr ""
-"서버가 {} 주소의 사서함을 이 계정과 공유하지 않습니다. 대신 {} 주소를 "
-"공유합니다."
-
-#: ui/app.slint
-msgid ""
-"The server shares {} with this account but doesn't let it send from that "
-"mailbox. Ask the server's administrator to allow sending from it."
-msgstr ""
-"서버가 이 계정에 {} 사서함을 공유하지만 그 사서함에서 보내는 것은 허용하지 "
-"않습니다. 서버 관리자에게 해당 사서함에서 보낼 수 있도록 허용해 달라고 "
-"요청하십시오."
+"서버가 {} 주소의 사서함을 이 계정과 공유하지 않습니다. 대신 {} 주소를 공유합"
+"니다."
 
 #: ui/app.slint
 msgid "Connect an account before creating a backup."
@@ -2507,6 +2505,7 @@ msgstr "기기 캘린더"
 #: ui/app.slint ui/components/calendar.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Calendar"
 msgstr "캘린더"
 
@@ -2989,6 +2988,16 @@ msgid "Message action failed: message is no longer available"
 msgstr "메일을 더 이상 사용할 수 없어 작업을 마치지 못했습니다"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "No other folder to move this mail to."
+msgid "You don't have permission to change this mail."
+msgstr "이 메일을 옮길 다른 폴더가 없습니다."
+
+#: ui/app.slint
+msgid "You don't have permission to change some of this mail."
+msgstr ""
+
+#: ui/app.slint
 msgid "Label added."
 msgstr "라벨을 추가했습니다."
 
@@ -3272,7 +3281,8 @@ msgstr "이 파일은 허용된 보낸 사람 목록으로 사용하기에 너�
 
 #: ui/app.slint
 msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
-msgstr "Flectar Mail에서 내보낸 유효한 JSON 허용 보낸 사람 목록을 선택하십시오."
+msgstr ""
+"Flectar Mail에서 내보낸 유효한 JSON 허용 보낸 사람 목록을 선택하십시오."
 
 #: ui/app.slint
 msgid "No new senders or domains to add."
@@ -3657,8 +3667,8 @@ msgid ""
 "Microsoft did not grant permission for {}. Try again or contact your "
 "administrator."
 msgstr ""
-"Microsoft가 {}에 권한을 부여하지 않았습니다. 다시 시도하거나 관리자에게 "
-"문의하십시오."
+"Microsoft가 {}에 권한을 부여하지 않았습니다. 다시 시도하거나 관리자에게 문의"
+"하십시오."
 
 #: ui/app.slint
 msgid "Draft saved locally (#{})."
@@ -3835,8 +3845,8 @@ msgid ""
 "Autodiscover signs in with your password. Enter it to find the Exchange "
 "server."
 msgstr ""
-"자동 검색은 사용자의 비밀번호로 로그인합니다. Exchange 서버를 찾으려면 "
-"비밀번호를 입력하십시오."
+"자동 검색은 사용자의 비밀번호로 로그인합니다. Exchange 서버를 찾으려면 비밀번"
+"호를 입력하십시오."
 
 #: ui/app.slint
 msgid "Finding your organization's sign-in page…"
@@ -4214,19 +4224,21 @@ msgstr "파일 크기는 0에서 4294967295 사이의 정수 바이트로 입력
 
 #: ui/app.slint
 msgid "This file is too large to preview. Download it to view locally."
-msgstr "이 파일은 미리보기에는 너무 큽니다. 다운로드하여 로컬에서 확인하십시오."
+msgstr ""
+"이 파일은 미리보기에는 너무 큽니다. 다운로드하여 로컬에서 확인하십시오."
 
 #: ui/app.slint
 msgid "This image is too large to preview. Download it to view locally."
-msgstr "이 이미지는 미리보기에는 너무 큽니다. 다운로드하여 로컬에서 확인하십시오."
+msgstr ""
+"이 이미지는 미리보기에는 너무 큽니다. 다운로드하여 로컬에서 확인하십시오."
 
 #: ui/app.slint
 msgid ""
 "Preview is available for PDF, images and text files. Download this file to "
 "view it in a local application."
 msgstr ""
-"PDF, 이미지, 텍스트 파일은 미리보기를 지원합니다. 이 파일을 로컬 앱에서 "
-"보려면 다운로드하십시오."
+"PDF, 이미지, 텍스트 파일은 미리보기를 지원합니다. 이 파일을 로컬 앱에서 보려"
+"면 다운로드하십시오."
 
 #: ui/app.slint
 msgid "No sharing notifications."
@@ -4309,7 +4321,7 @@ msgid "WebDAV properties:"
 msgstr "WebDAV 속성:"
 
 #: ui/app.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/tray.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
@@ -4321,18 +4333,19 @@ msgstr "공통 라벨(이 기기에서만 사용)"
 #. order is the one `src/shortcuts.rs` lists them in.
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Mail"
 msgstr "메일"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
+#: ui/menu-bar.slint ui/views/files-view.slint
 msgid "Files"
 msgstr "파일"
 
 #: ui/app.slint ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
-#: ui/views/contacts-view.slint
+#: ui/menu-bar.slint ui/views/contacts-view.slint
 msgid "Contacts"
 msgstr "연락처"
 
@@ -4528,18 +4541,21 @@ msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
 msgstr[0] "{1}의 메일 {0}개에 적용됩니다."
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Move to trash"
 msgstr "휴지통으로 이동"
 
-#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Move to spam"
 msgstr "스팸함으로 이동"
 
-#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/app.slint ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Mark as unread"
 msgstr "읽지 않음으로 표시"
@@ -4554,7 +4570,7 @@ msgstr "별표 해제"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy"
 msgstr "복사"
@@ -4614,8 +4630,8 @@ msgid ""
 "Looking for the Exchange server of {} led to this site, which isn't part of "
 "that domain."
 msgstr ""
-"{}의 Exchange 서버를 찾는 과정에서 해당 도메인에 속하지 않는 이 사이트로 "
-"연결되었습니다."
+"{}의 Exchange 서버를 찾는 과정에서 해당 도메인에 속하지 않는 이 사이트로 연결"
+"되었습니다."
 
 #: ui/app.slint
 msgid "Send it only if your organization runs its Exchange Server there."
@@ -4650,16 +4666,16 @@ msgid ""
 "Flectar Mail is making a new mail database from what it can read of the "
 "damaged one. Keep the app open until it is done."
 msgstr ""
-"Flectar Mail이 손상된 메일 데이터베이스에서 읽을 수 있는 내용으로 새 메일 "
-"데이터베이스를 만들고 있습니다. 완료될 때까지 앱을 열어 두십시오."
+"Flectar Mail이 손상된 메일 데이터베이스에서 읽을 수 있는 내용으로 새 메일 데"
+"이터베이스를 만들고 있습니다. 완료될 때까지 앱을 열어 두십시오."
 
 #: ui/app.slint
 msgid ""
 "Flectar Mail is rebuilding the mail database from everything it holds. Keep "
 "the app open until it is done."
 msgstr ""
-"Flectar Mail이 보유한 모든 내용으로 메일 데이터베이스를 다시 만들고 "
-"있습니다. 완료될 때까지 앱을 열어 두십시오."
+"Flectar Mail이 보유한 모든 내용으로 메일 데이터베이스를 다시 만들고 있습니"
+"다. 완료될 때까지 앱을 열어 두십시오."
 
 #: ui/app.slint
 msgid ""
@@ -4706,9 +4722,9 @@ msgid ""
 "did not repair it. Close other apps that use Flectar Mail's data, then "
 "repair again."
 msgstr ""
-"이 기기의 다른 프로그램이 메일 데이터베이스를 열고 있어 Flectar Mail이 "
-"복구하지 않았습니다. Flectar Mail의 데이터를 사용하는 다른 앱을 닫은 후 다시 "
-"복구하십시오."
+"이 기기의 다른 프로그램이 메일 데이터베이스를 열고 있어 Flectar Mail이 복구하"
+"지 않았습니다. Flectar Mail의 데이터를 사용하는 다른 앱을 닫은 후 다시 복구하"
+"십시오."
 
 #: ui/app.slint
 msgid ""
@@ -4716,17 +4732,17 @@ msgid ""
 "damaged one, and this device has no room for it. Free up space on this "
 "device, then repair again."
 msgstr ""
-"복구 시 손상된 데이터베이스를 교체하기 전에 새 메일 데이터베이스 사본을 "
-"작성하므로 이 기기에 공간이 부족합니다. 이 기기의 공간을 확보한 후 다시 "
-"복구하십시오."
+"복구 시 손상된 데이터베이스를 교체하기 전에 새 메일 데이터베이스 사본을 작성"
+"하므로 이 기기에 공간이 부족합니다. 이 기기의 공간을 확보한 후 다시 복구하십"
+"시오."
 
 #: ui/app.slint
 msgid ""
 "Something stopped the repair. Flectar Mail left the mail database as it is. "
 "Copy the diagnostics for support."
 msgstr ""
-"무언가가 복구를 중단했습니다. Flectar Mail은 메일 데이터베이스를 그대로 "
-"두었습니다. 지원을 위해 진단 정보를 복사하십시오."
+"무언가가 복구를 중단했습니다. Flectar Mail은 메일 데이터베이스를 그대로 두었"
+"습니다. 지원을 위해 진단 정보를 복사하십시오."
 
 #: ui/app.slint
 msgid "Diagnostic ID: {}"
@@ -4776,8 +4792,8 @@ msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
-"이 계정 서버의 캘린더입니다. 새 일정은 기본 캘린더에 저장되며, 동기화하지 "
-"않는 캘린더에만 있는 일정은 서버에 남습니다."
+"이 계정 서버의 캘린더입니다. 새 일정은 기본 캘린더에 저장되며, 동기화하지 않"
+"는 캘린더에만 있는 일정은 서버에 남습니다."
 
 #: ui/calendars.slint
 msgid "Reading the calendars…"
@@ -4817,8 +4833,7 @@ msgstr "“{}”에 표시할 색상을 선택하십시오."
 #: ui/components/composer-actions.slint ui/components/confirmation-dialog.slint
 #: ui/components/email-composer.slint ui/components/email-templates.slint
 #: ui/components/notice-toast.slint ui/components/rule-editor.slint
-#: ui/device-sync.slint ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
+#: ui/device-sync.slint ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
@@ -4932,8 +4947,8 @@ msgstr "경로의 나머지 부분은 표시할 수 없습니다."
 msgid ""
 "Trusting it also covers {}, if that server presents this same certificate."
 msgstr ""
-"이 인증서를 신뢰하면 해당 서버가 같은 인증서를 제시하는 경우 {}도 함께 "
-"적용됩니다."
+"이 인증서를 신뢰하면 해당 서버가 같은 인증서를 제시하는 경우 {}도 함께 적용됩"
+"니다."
 
 #: ui/certificate-trust.slint
 msgid "Don't trust"
@@ -4953,9 +4968,9 @@ msgid ""
 "for other names, so their identity rests on your decision. A new certificate "
 "has to be trusted again here."
 msgstr ""
-"이 서버의 연결은 암호화되어 있지만 인증서가 다른 이름으로 발급되었으므로 "
-"서버의 신원은 사용자의 결정에 달려 있습니다. 새 인증서는 여기에서 다시 "
-"신뢰해야 합니다."
+"이 서버의 연결은 암호화되어 있지만 인증서가 다른 이름으로 발급되었으므로 서버"
+"의 신원은 사용자의 결정에 달려 있습니다. 새 인증서는 여기에서 다시 신뢰해야 "
+"합니다."
 
 #: ui/certificate-trust.slint
 msgid "Issued for {}"
@@ -4995,6 +5010,13 @@ msgstr[0] "캘린더 {n}개"
 #: ui/views/onboarding-view.slint
 msgid "JMAP"
 msgstr "JMAP"
+
+#. The longest label, kept whole in one row.
+#: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr "Exchange"
 
 #: ui/components/account-calendars.slint ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5176,6 +5198,18 @@ msgstr "보내는 주소 편집"
 #: ui/components/account-mail-preferences.slint
 msgid "Add a sender address"
 msgstr "보내는 주소 추가"
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to use "
+"“{}”."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to "
+"send with the address alone."
+msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -5621,8 +5655,8 @@ msgid ""
 "mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
 "itself."
 msgstr ""
-"이 기기의 AI 앱(어시스턴트나 로컬 모델 등)이 모델 컨텍스트 프로토콜(MCP)을 "
-"통해 메일을 읽을 수 있게 합니다. Flectar Mail 자체는 AI를 실행하지 않습니다."
+"이 기기의 AI 앱(어시스턴트나 로컬 모델 등)이 모델 컨텍스트 프로토콜(MCP)을 통"
+"해 메일을 읽을 수 있게 합니다. Flectar Mail 자체는 AI를 실행하지 않습니다."
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -5771,17 +5805,16 @@ msgid ""
 "Flectar Mail starts or AI agents are turned on, and only apps on this device "
 "can use it."
 msgstr ""
-"이 기기에서 Streamable HTTP를 지원하는 MCP 앱에서 이 주소를 사용하십시오. "
-"에이전트가 작업하는 동안 Flectar Mail을 열어 두십시오. 주소는 Flectar Mail이 "
-"시작되거나 AI 에이전트가 켜질 때마다 바뀌며, 이 기기의 앱만 사용할 수 "
-"있습니다."
+"이 기기에서 Streamable HTTP를 지원하는 MCP 앱에서 이 주소를 사용하십시오. 에"
+"이전트가 작업하는 동안 Flectar Mail을 열어 두십시오. 주소는 Flectar Mail이 시"
+"작되거나 AI 에이전트가 켜질 때마다 바뀌며, 이 기기의 앱만 사용할 수 있습니다."
 
 #: ui/components/agent-access-page.slint
 msgid ""
 "The local MCP server couldn't start. Turn AI agents off and on to try again."
 msgstr ""
-"로컬 MCP 서버를 시작하지 못했습니다. AI 에이전트를 껐다가 다시 켜서 "
-"시도하십시오."
+"로컬 MCP 서버를 시작하지 못했습니다. AI 에이전트를 껐다가 다시 켜서 시도하십"
+"시오."
 
 #: ui/components/agent-access-page.slint
 msgid "Address for MCP apps"
@@ -5799,7 +5832,8 @@ msgstr "최근 활동"
 msgid "No agent has read your mail yet."
 msgstr "아직 메일을 읽은 에이전트가 없습니다."
 
-#: ui/components/agent-access-page.slint ui/components/notice-toast.slint
+#: ui/components/agent-access-page.slint ui/components/composer-actions.slint
+#: ui/components/notice-toast.slint ui/menu-bar.slint
 msgid "Undo"
 msgstr "실행 취소"
 
@@ -6517,23 +6551,24 @@ msgid "Keep event"
 msgstr "일정 유지"
 
 #. Color names for screen readers, also in the names of their shades.
-#: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Red"
 msgstr "빨간색"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Yellow"
 msgstr "노란색"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Cyan"
 msgstr "청록색"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Magenta"
 msgstr "자홍색"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Black"
 msgstr "검은색"
 
@@ -6542,7 +6577,7 @@ msgstr "검은색"
 msgid "Dark gray {0}"
 msgstr "진한 회색 {0}"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Gray"
 msgstr "회색"
 
@@ -6585,73 +6620,82 @@ msgid "Edit prompts…"
 msgstr "프롬프트 편집…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Font"
 msgstr "글꼴"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Default"
 msgstr "기본값"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Serif"
 msgstr "명조체"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "font"
 msgid "Fixed width"
 msgstr "고정폭"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Installed fonts…"
 msgstr "설치된 글꼴…"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Text size"
 msgstr "글자 크기"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Small"
 msgstr "작게"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Normal"
 msgstr "보통"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Large"
 msgstr "크게"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgctxt "text size"
 msgid "Huge"
 msgstr "아주 크게"
 
-#: ui/components/composer-actions.slint
-msgid "Bold · Ctrl+B"
-msgstr "굵게 · Ctrl+B"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Bold"
+msgstr "굵게"
 
-#: ui/components/composer-actions.slint
-msgid "Italic · Ctrl+I"
-msgstr "기울임 · Ctrl+I"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Italic"
+msgstr "기울임꼴"
 
-#: ui/components/composer-actions.slint
-msgid "Underline · Ctrl+U"
-msgstr "밑줄 · Ctrl+U"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Underline"
+msgstr "밑줄"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Strikethrough"
 msgstr "취소선"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Text color"
 msgstr "글자색"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgctxt "text color"
 msgid "Automatic"
 msgstr "자동"
@@ -6664,71 +6708,71 @@ msgstr "강조색"
 msgid "No highlight"
 msgstr "강조 해제"
 
-#: ui/components/composer-actions.slint
-msgid "Remove formatting · Ctrl+\\"
-msgstr "서식 지우기 · Ctrl+\\"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Remove formatting"
+msgstr "서식 지우기"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align"
 msgstr "정렬"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align left"
 msgstr "왼쪽 정렬"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align center"
 msgstr "가운데 정렬"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Align right"
 msgstr "오른쪽 정렬"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Paragraph style"
 msgstr "단락 스타일"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Normal text"
 msgstr "일반 텍스트"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 1"
 msgstr "제목 1"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 2"
 msgstr "제목 2"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Heading 3"
 msgstr "제목 3"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Decrease indent"
 msgstr "들여쓰기 줄이기"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Increase indent"
 msgstr "들여쓰기 늘리기"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Bulleted list"
 msgstr "글머리 기호 목록"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Numbered list"
 msgstr "번호 매기기 목록"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Quote"
 msgstr "인용"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Inline code"
 msgstr "인라인 코드"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Add or edit link"
 msgstr "링크 추가·편집"
 
@@ -6740,11 +6784,11 @@ msgstr "링크를 추가할 텍스트를 선택하십시오"
 msgid "Insert"
 msgstr "삽입"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Image…"
 msgstr "이미지…"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/menu-bar.slint
 msgid "Horizontal line"
 msgstr "가로선"
 
@@ -6765,22 +6809,6 @@ msgid "More tools"
 msgstr "도구 더보기"
 
 #: ui/components/composer-actions.slint
-msgid "Bold"
-msgstr "굵게"
-
-#: ui/components/composer-actions.slint
-msgid "Italic"
-msgstr "기울임꼴"
-
-#: ui/components/composer-actions.slint
-msgid "Underline"
-msgstr "밑줄"
-
-#: ui/components/composer-actions.slint
-msgid "Remove formatting"
-msgstr "서식 지우기"
-
-#: ui/components/composer-actions.slint
 msgid "Formatted text"
 msgstr "서식 있는 텍스트"
 
@@ -6796,13 +6824,9 @@ msgstr "이 메일에 서식 사용"
 msgid "Send this message as plain text only"
 msgstr "이 메일을 일반 텍스트로만 보내기"
 
-#: ui/components/composer-actions.slint
-msgid "Undo · Ctrl+Z"
-msgstr "실행 취소 · Ctrl+Z"
-
-#: ui/components/composer-actions.slint
-msgid "Redo · Ctrl+Shift+Z"
-msgstr "다시 실행 · Ctrl+Shift+Z"
+#: ui/components/composer-actions.slint ui/menu-bar.slint
+msgid "Redo"
+msgstr ""
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file's format, such as PDF, then its size"
@@ -6849,6 +6873,7 @@ msgid "Sending…"
 msgstr "보내는 중…"
 
 #: ui/components/composer-actions.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/menu-bar.slint
 msgid "Send"
 msgstr "보내기"
 
@@ -6894,7 +6919,7 @@ msgstr "높은 중요도"
 msgid "Low importance"
 msgstr "낮은 중요도"
 
-#: ui/components/composer-actions.slint
+#: ui/components/composer-actions.slint ui/components/email-composer.slint
 msgid "Discard"
 msgstr "버리기"
 
@@ -7014,26 +7039,6 @@ msgstr "번역할 언어"
 msgid "Translating…"
 msgstr "번역 중…"
 
-#: ui/components/composer-actions.slint
-msgid "Discard changes to this signature?"
-msgstr "서명 변경 사항을 버리시겠습니까?"
-
-#: ui/components/composer-actions.slint
-msgid "Discard this draft?"
-msgstr "이 임시 메일을 버리시겠습니까?"
-
-#: ui/components/composer-actions.slint
-msgid "What you changed since it was last saved won't be kept."
-msgstr "마지막 저장 이후에 수정한 내용을 잃게 됩니다."
-
-#: ui/components/composer-actions.slint
-msgid "The message and its attachments will be removed from this composer."
-msgstr "메일 쓰기 창에서 본문과 첨부 파일을 제거합니다."
-
-#: ui/components/composer-actions.slint
-msgid "Keep"
-msgstr "유지"
-
 #: ui/components/composer-contact-menu.slint
 msgid "Directory"
 msgstr "디렉터리"
@@ -7046,17 +7051,17 @@ msgstr "회사 디렉터리에서 {} 선택"
 msgid "Edit address"
 msgstr "주소 편집"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "답장"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "전체 답장"
 
-#: ui/components/composer-fields.slint ui/shortcuts.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward"
 msgstr "전달"
@@ -7065,11 +7070,12 @@ msgstr "전달"
 msgid "Edit draft"
 msgstr "임시 메일 편집"
 
-#: ui/components/composer-fields.slint ui/views/mail-reading-pane.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Edit as new"
 msgstr "새 메일로 편집"
 
-#: ui/components/composer-fields.slint ui/window-chrome.slint
+#: ui/components/composer-fields.slint ui/menu-bar.slint ui/window-chrome.slint
 msgid "Minimize"
 msgstr "최소화"
 
@@ -7089,6 +7095,10 @@ msgstr "새 창에서 열기"
 msgid "No signature"
 msgstr "서명 없음"
 
+#: ui/components/composer-fields.slint
+msgid "Choose another address…"
+msgstr "다른 주소 선택…"
+
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "From"
@@ -7105,10 +7115,6 @@ msgstr "OpenPGP: 암호화"
 #: ui/components/composer-fields.slint
 msgid "OpenPGP: digitally signed, not encrypted"
 msgstr "OpenPGP: 전자 서명만 적용"
-
-#: ui/components/composer-fields.slint
-msgid "Choose another address…"
-msgstr "다른 주소 선택…"
 
 #: ui/components/composer-fields.slint ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
@@ -7249,20 +7255,21 @@ msgstr "이미지 크기"
 msgid "Alt text…"
 msgstr "대체 텍스트…"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Cut"
 msgstr "잘라내기"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste"
 msgstr "붙여넣기"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Paste as plain text"
 msgstr "일반 텍스트로 붙여넣기"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "모두 선택"
 
@@ -7334,9 +7341,29 @@ msgstr "그대로 보내기"
 msgid "Add a subject"
 msgstr "제목 추가"
 
-#: ui/components/email-composer.slint
+#: ui/components/email-composer.slint ui/menu-bar.slint
 msgid "Attach files…"
 msgstr "파일 첨부…"
+
+#: ui/components/email-composer.slint
+msgid "Discard changes to this signature?"
+msgstr "서명 변경 사항을 버리시겠습니까?"
+
+#: ui/components/email-composer.slint
+msgid "Discard this draft?"
+msgstr "이 임시 메일을 버리시겠습니까?"
+
+#: ui/components/email-composer.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr "마지막 저장 이후에 수정한 내용을 잃게 됩니다."
+
+#: ui/components/email-composer.slint
+msgid "The message and its attachments will be removed from this composer."
+msgstr "메일 쓰기 창에서 본문과 첨부 파일을 제거합니다."
+
+#: ui/components/email-composer.slint
+msgid "Keep"
+msgstr "유지"
 
 #: ui/components/email-composer.slint
 msgid "Send from"
@@ -8232,7 +8259,8 @@ msgstr "없음"
 msgid "Move to folder"
 msgstr "폴더로 이동"
 
-#: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
+#: ui/components/rule-editor.slint ui/components/swipe-row.slint
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "별표 표시"
@@ -8333,7 +8361,8 @@ msgstr "규칙 편집"
 msgid "Newsletters or Receipts"
 msgstr "예: 뉴스레터 또는 영수증"
 
-#: ui/components/rule-editor.slint ui/views/files-view.slint
+#: ui/components/rule-editor.slint ui/dialogs/company-directory-dialog.slint
+#: ui/views/files-view.slint
 msgid "Account"
 msgstr "계정"
 
@@ -8473,16 +8502,16 @@ msgid "Runs while Flectar Mail is open."
 msgstr "Flectar Mail을 열어 둔 동안 실행합니다."
 
 #: ui/components/rule-editor.slint
+msgid "Save rule"
+msgstr "규칙 저장"
+
+#: ui/components/rule-editor.slint
 msgid "Run on Inbox…"
 msgstr "받은편지함에 적용…"
 
 #: ui/components/rule-editor.slint
 msgid "Delete rule"
 msgstr "규칙 삭제"
-
-#: ui/components/rule-editor.slint
-msgid "Save rule"
-msgstr "규칙 저장"
 
 #: ui/components/search-picker.slint
 msgid "Search by name or address"
@@ -8592,7 +8621,7 @@ msgstr "기본값으로 초기화"
 msgid "Reset {} to default"
 msgstr "{}을(를) 기본값으로 초기화"
 
-#: ui/components/sidebar-controls.slint
+#: ui/components/sidebar-controls.slint ui/menu-bar.slint
 msgid "Mark all as read…"
 msgstr "모두 읽음으로 표시…"
 
@@ -8691,7 +8720,7 @@ msgid "Checking for new mail…"
 msgstr "새 메일 확인 중…"
 
 #: ui/components/sidebar-controls.slint ui/dialogs/settings-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Check for new mail"
 msgstr "새 메일 확인"
 
@@ -8812,6 +8841,33 @@ msgstr "새 라벨"
 msgid "No folders found"
 msgstr "폴더를 찾지 못했습니다"
 
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Remove star"
+msgstr "별표 해제"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to…"
+msgstr "이동…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Snooze…"
+msgstr "나중에 알림…"
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Unsnooze"
+msgstr "나중에 알림 해제"
+
+#: ui/components/swipe-row.slint ui/menu-bar.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Delete permanently…"
+msgstr "영구 삭제…"
+
 #: ui/components/tab-overview.slint
 msgid "Show tabs"
 msgstr "탭 표시"
@@ -8822,7 +8878,7 @@ msgid_plural "{n} tabs open"
 msgstr[0] "열린 탭 {n}개"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Close tab"
 msgstr "탭 닫기"
 
@@ -8837,12 +8893,12 @@ msgid_plural "{n} tabs"
 msgstr[0] "탭 {n}개"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "Reopen closed tab"
 msgstr "닫은 탭 다시 열기"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/shortcuts.slint
+#: ui/menu-bar.slint ui/shortcuts.slint
 msgid "New tab"
 msgstr "새 탭"
 
@@ -8923,6 +8979,7 @@ msgid "Palette"
 msgstr "팔레트"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
 msgid "Default"
 msgstr "기본값"
 
@@ -9022,7 +9079,7 @@ msgstr "다른 탭 닫기"
 msgid "Close tabs to the right"
 msgstr "오른쪽 탭 닫기"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom out"
 msgstr "축소"
 
@@ -9034,7 +9091,7 @@ msgstr "확대율 초기화({}%)"
 msgid "Zoom percentage"
 msgstr "확대율"
 
-#: ui/components/zoom-controls.slint ui/shortcuts.slint
+#: ui/components/zoom-controls.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Zoom in"
 msgstr "확대"
 
@@ -9693,7 +9750,8 @@ msgstr "복구 코드 사용"
 msgid ""
 "On your other device, open Flectar Mail and go to Settings → Sync → Add a "
 "device."
-msgstr "다른 기기에서 Flectar Mail을 열고 설정 → 동기화 → 기기 추가로 이동하십시오."
+msgstr ""
+"다른 기기에서 Flectar Mail을 열고 설정 → 동기화 → 기기 추가로 이동하십시오."
 
 #: ui/device-sync.slint
 msgid ""
@@ -9795,10 +9853,6 @@ msgid "Their message in your inbox moves there now."
 msgid_plural "Their {n} messages in your inbox move there now."
 msgstr[0] ""
 "받은편지함에 있는 이 발신자의 메일 {n}통도 지금 스팸함으로 옮깁니다."
-
-#: ui/dialogs/block-sender-dialog.slint
-msgid "Blocking…"
-msgstr "차단하는 중…"
 
 #: ui/dialogs/block-sender-dialog.slint
 msgid "Block"
@@ -9932,7 +9986,8 @@ msgstr "참석자"
 #: ui/dialogs/calendar-event-dialog.slint
 msgid ""
 "Separate addresses with commas. Each attendee gets an invitation by email."
-msgstr "주소는 쉼표로 구분하십시오. 각 참석자에게 이메일로 초대장이 발송됩니다."
+msgstr ""
+"주소는 쉼표로 구분하십시오. 각 참석자에게 이메일로 초대장이 발송됩니다."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Edit calendar event"
@@ -10116,9 +10171,9 @@ msgid ""
 "sends the name or address you type to Microsoft after two characters. "
 "Results stay separate from saved contacts."
 msgstr ""
-"연락처와 메일 주소 입력 시 조직을 검색합니다. Flectar Mail은 두 글자를 "
-"입력하면 입력한 이름이나 주소를 Microsoft로 전송합니다. 검색 결과는 저장된 "
-"연락처와 별도로 표시됩니다."
+"연락처와 메일 주소 입력 시 조직을 검색합니다. Flectar Mail은 두 글자를 입력하"
+"면 입력한 이름이나 주소를 Microsoft로 전송합니다. 검색 결과는 저장된 연락처"
+"와 별도로 표시됩니다."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Search by name or email"
@@ -10157,12 +10212,12 @@ msgid "Enable directory search"
 msgstr "디렉터리 검색 사용"
 
 #: ui/dialogs/company-directory-dialog.slint
-msgid "Add to contacts"
-msgstr "연락처에 추가"
-
-#: ui/dialogs/company-directory-dialog.slint
 msgid "Write email"
 msgstr "메일 작성"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Add to contacts"
+msgstr "연락처에 추가"
 
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
@@ -10216,6 +10271,84 @@ msgstr "가져오는 중…"
 msgid "Import"
 msgstr "가져오기"
 
+#: ui/dialogs/delete-question.slint
+msgid "Delete label?"
+msgstr "라벨을 삭제하시겠습니까?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete address book?"
+msgstr "주소록을 삭제하시겠습니까?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete calendar?"
+msgstr "캘린더를 삭제하시겠습니까?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete saved search?"
+msgstr "저장된 검색을 삭제하시겠습니까?"
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete folder?"
+msgstr "폴더를 삭제하시겠습니까?"
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
+msgstr ""
+"‘{}’ 라벨과 그 아래의 모든 라벨을 ‘{}’에서 삭제하시겠습니까? 메일은 그대로 남"
+"습니다."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” from “{}”? Messages will not be deleted."
+msgstr "‘{}’ 라벨을 ‘{}’에서 삭제하시겠습니까? 메일은 그대로 남습니다."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server, for everyone it's shared with "
+"too? Contacts also in another address book stay there. This can't be undone."
+msgstr ""
+"서버에서 “{}” 주소록과 그 연락처를 공유된 모든 사용자에게서도 삭제하시겠습니"
+"까? 다른 주소록에도 있는 연락처는 그대로 남습니다. 이 작업은 되돌릴 수 없습니"
+"다."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its contacts from the server? Contacts also in another "
+"address book stay there. This can't be undone."
+msgstr ""
+"서버에서 “{}” 주소록과 그 연락처를 삭제하시겠습니까? 다른 주소록에도 있는 연"
+"락처는 그대로 남습니다. 이 작업은 되돌릴 수 없습니다."
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"Delete “{}” and its events from the server, for everyone it's shared with "
+"too? This can't be undone."
+msgstr ""
+"서버에서 “{}” 캘린더와 그 일정을 공유된 모든 사용자에게서도 삭제하시겠습니"
+"까? 이 작업은 되돌릴 수 없습니다."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its events from the server? This can't be undone."
+msgstr ""
+"서버에서 “{}” 캘린더와 그 일정을 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니"
+"다."
+
+#: ui/dialogs/delete-question.slint
+msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
+msgstr ""
+"사이드바에서 ‘{}’ 항목을 제거합니다. 검색 결과에 있던 메일은 원래 위치에 남습"
+"니다."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgstr ""
+"이 기기에서 ‘{}’ 폴더와 그 내용을 삭제하시겠습니까? 이 작업은 되돌릴 수 없습"
+"니다."
+
+#: ui/dialogs/delete-question.slint
+msgid "Delete “{}” and its contents from the mail server?"
+msgstr "메일 서버에서 ‘{}’ 폴더와 그 내용을 삭제하시겠습니까?"
+
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename label"
 msgstr "라벨 이름 변경"
@@ -10227,74 +10360,6 @@ msgstr "주소록 이름 변경"
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename calendar"
 msgstr "캘린더 이름 변경"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete label?"
-msgstr "라벨을 삭제하시겠습니까?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete address book?"
-msgstr "주소록을 삭제하시겠습니까?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete calendar?"
-msgstr "캘린더를 삭제하시겠습니까?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete folder?"
-msgstr "폴더를 삭제하시겠습니까?"
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
-msgstr ""
-"‘{}’ 라벨과 그 아래의 모든 라벨을 ‘{}’에서 삭제하시겠습니까? 메일은 그대로 남"
-"습니다."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” from “{}”? Messages will not be deleted."
-msgstr "‘{}’ 라벨을 ‘{}’에서 삭제하시겠습니까? 메일은 그대로 남습니다."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server, for everyone it's shared with "
-"too? Contacts also in another address book stay there. This can't be undone."
-msgstr ""
-"서버에서 “{}” 주소록과 그 연락처를 공유된 모든 사용자에게서도 "
-"삭제하시겠습니까? 다른 주소록에도 있는 연락처는 그대로 남습니다. 이 작업은 "
-"되돌릴 수 없습니다."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its contacts from the server? Contacts also in another "
-"address book stay there. This can't be undone."
-msgstr ""
-"서버에서 “{}” 주소록과 그 연락처를 삭제하시겠습니까? 다른 주소록에도 있는 "
-"연락처는 그대로 남습니다. 이 작업은 되돌릴 수 없습니다."
-
-#: ui/dialogs/folder-dialog.slint
-msgid ""
-"Delete “{}” and its events from the server, for everyone it's shared with "
-"too? This can't be undone."
-msgstr ""
-"서버에서 “{}” 캘린더와 그 일정을 공유된 모든 사용자에게서도 "
-"삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its events from the server? This can't be undone."
-msgstr ""
-"서버에서 “{}” 캘린더와 그 일정을 삭제하시겠습니까? 이 작업은 되돌릴 수 "
-"없습니다."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr ""
-"이 기기에서 ‘{}’ 폴더와 그 내용을 삭제하시겠습니까? 이 작업은 되돌릴 수 없습"
-"니다."
-
-#: ui/dialogs/folder-dialog.slint
-msgid "Delete “{}” and its contents from the mail server?"
-msgstr "메일 서버에서 ‘{}’ 폴더와 그 내용을 삭제하시겠습니까?"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Rename this label in “{}”."
@@ -10547,9 +10612,9 @@ msgid ""
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox, .eml or .msg files."
 msgstr ""
-"지원하지 않는 설정 내보내기 또는 메일 파일입니다. .k9s 파일, Thunderbird "
-"프로필 내보내기 또는 prefs.js, Flectar Mail 백업, 또는 .mbox, .eml, .msg "
-"파일로 저장된 메일을 선택하십시오."
+"지원하지 않는 설정 내보내기 또는 메일 파일입니다. .k9s 파일, Thunderbird 프로"
+"필 내보내기 또는 prefs.js, Flectar Mail 백업, 또는 .mbox, .eml, .msg 파일로 "
+"저장된 메일을 선택하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -10662,14 +10727,7 @@ msgstr "{} 가져오기"
 msgid "Where to import {}"
 msgstr "가져올 위치: {}"
 
-#: ui/dialogs/import-dialog.slint
-msgid "Stopping…"
-msgstr "중지하는 중…"
-
-#: ui/dialogs/import-dialog.slint
-msgid "Stop"
-msgstr "중지"
-
+#. after the messages being stored.
 #: ui/dialogs/import-dialog.slint
 msgid "Continue in background"
 msgstr "백그라운드에서 계속"
@@ -10678,6 +10736,15 @@ msgstr "백그라운드에서 계속"
 msgid "Choose folder…"
 msgstr "폴더 선택…"
 
+#: ui/dialogs/import-dialog.slint
+msgid "Stopping…"
+msgstr "중지하는 중…"
+
+#: ui/dialogs/import-dialog.slint
+msgid "Stop"
+msgstr "중지"
+
+#. With no folder chosen, the accounts chosen before are imported alone.
 #: ui/dialogs/import-dialog.slint
 msgid "Choose file…"
 msgstr "파일 선택…"
@@ -10744,10 +10811,10 @@ msgid ""
 "(.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or "
 "in ZIP archives of them."
 msgstr ""
-"지원 형식: Thunderbird for Android 및 K-9 Mail 설정(.k9s), Thunderbird "
-"프로필 내보내기(.zip), 프로필 폴더와 prefs.js, Flectar Mail 백업(.json), "
-".mbox, .eml, .msg 파일 또는 maildir 폴더에 저장된 메일, 그리고 이를 담은 ZIP "
-"압축 파일."
+"지원 형식: Thunderbird for Android 및 K-9 Mail 설정(.k9s), Thunderbird 프로"
+"필 내보내기(.zip), 프로필 폴더와 prefs.js, Flectar Mail 백업"
+"(.json), .mbox, .eml, .msg 파일 또는 maildir 폴더에 저장된 메일, 그리고 이를 "
+"담은 ZIP 압축 파일."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -10755,9 +10822,9 @@ msgid ""
 "profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail "
 "saved as .mbox, .eml or .msg files or in ZIP archives of them."
 msgstr ""
-"지원 형식: Thunderbird for Android 및 K-9 Mail 설정(.k9s), Thunderbird "
-"프로필 내보내기(.zip)와 prefs.js, Flectar Mail 백업(.json), .mbox, .eml, "
-".msg 파일로 저장된 메일 또는 이를 담은 ZIP 압축 파일."
+"지원 형식: Thunderbird for Android 및 K-9 Mail 설정(.k9s), Thunderbird 프로"
+"필 내보내기(.zip)와 prefs.js, Flectar Mail 백업(.json), .mbox, .eml, .msg 파"
+"일로 저장된 메일 또는 이를 담은 ZIP 압축 파일."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Looking for accounts and mail…"
@@ -11005,7 +11072,8 @@ msgstr "Outlook 또는 Microsoft 365용으로 직접 등록한 OAuth 앱을 사�
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
 "Use your own OAuth app registration for Gmail, Outlook or Microsoft 365."
-msgstr "Gmail, Outlook 또는 Microsoft 365용으로 직접 등록한 OAuth 앱을 사용합니다."
+msgstr ""
+"Gmail, Outlook 또는 Microsoft 365용으로 직접 등록한 OAuth 앱을 사용합니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Google"
@@ -11152,8 +11220,8 @@ msgid ""
 "In Microsoft Entra, register a desktop app for Flectar Mail with http://"
 "localhost as its redirect URI. Leave the client secret blank."
 msgstr ""
-"Microsoft Entra에서 리디렉션 URI를 http://localhost로 하여 Flectar Mail용 "
-"데스크톱 앱을 등록하십시오. 클라이언트 암호는 비워 두십시오."
+"Microsoft Entra에서 리디렉션 URI를 http://localhost로 하여 Flectar Mail용 데"
+"스크톱 앱을 등록하십시오. 클라이언트 암호는 비워 두십시오."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
@@ -11220,12 +11288,12 @@ msgstr ""
 "출하기 전에 개인정보나 민감한 정보를 삭제하세요."
 
 #: ui/dialogs/rendering-info-dialog.slint
-msgid "Copy source"
-msgstr "소스 복사"
-
-#: ui/dialogs/rendering-info-dialog.slint
 msgid "Report issue"
 msgstr "문제 신고"
+
+#: ui/dialogs/rendering-info-dialog.slint
+msgid "Copy source"
+msgstr "소스 복사"
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Save search"
@@ -11234,16 +11302,6 @@ msgstr "검색 조건 저장"
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Edit saved search"
 msgstr "저장된 검색 편집"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "Delete saved search?"
-msgstr "저장된 검색을 삭제하시겠습니까?"
-
-#: ui/dialogs/saved-search-dialog.slint
-msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
-msgstr ""
-"사이드바에서 ‘{}’ 항목을 제거합니다. 검색 결과에 있던 메일은 원래 위치에 남습"
-"니다."
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Search for"
@@ -11467,6 +11525,29 @@ msgstr "2초 후"
 #: ui/dialogs/settings-dialog.slint
 msgid "After 5 seconds"
 msgstr "5초 후"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr "읽음 또는 읽지 않음으로 표시"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr "별표 추가 또는 제거"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr "폴더로 이동"
+
+#: ui/dialogs/settings-dialog.slint ui/dialogs/when-dialog.slint
+msgid "Snooze"
+msgstr "나중에 알림"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "None"
+msgctxt "what a swipe does"
+msgid "None"
+msgstr "없음"
 
 #: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
@@ -11692,8 +11773,8 @@ msgid ""
 "The system decides how often Flectar Mail checks for new mail in the "
 "background, depending on how much you use it."
 msgstr ""
-"시스템이 사용 빈도에 따라 백그라운드에서 Flectar Mail이 새 메일을 확인하는 "
-"빈도를 결정합니다."
+"시스템이 사용 빈도에 따라 백그라운드에서 Flectar Mail이 새 메일을 확인하는 빈"
+"도를 결정합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11763,7 +11844,7 @@ msgstr "화면 글자 크기"
 msgid "Corners"
 msgstr "모서리 둥글기"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Workspace layout"
 msgstr "작업 공간 배치"
 
@@ -11830,6 +11911,23 @@ msgstr "수신 확인"
 #: ui/dialogs/settings-dialog.slint
 msgid "mark read opened delay receipts"
 msgstr "읽음 표시 열기 지연 읽음 확인"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Align left"
+msgid "Swipe left"
+msgstr "왼쪽 정렬"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Align right"
+msgid "Swipe right"
+msgstr "오른쪽 정렬"
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"swipe gesture actions archive trash delete read unread star move snooze spam"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
@@ -11938,7 +12036,7 @@ msgstr "시스템 통합"
 msgid "Keep running in the background"
 msgstr "백그라운드에서 계속 실행"
 
-#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint ui/shortcuts.slint
 msgid "Quit Flectar Mail"
 msgstr "Flectar Mail 종료"
 
@@ -12002,6 +12100,10 @@ msgid "signature separator line dashes --"
 msgstr "서명 구분선 대시 하이픈 --"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "sender name your name display name full name"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Connect Google Contacts"
 msgstr "Google 주소록 연결"
 
@@ -12053,8 +12155,8 @@ msgid ""
 "dock taskbar background app refresh low power mode battery saver window new "
 "window conversation"
 msgstr ""
-"알림 경고 소리 데스크톱 새 메일 읽지 않음 개수 배지 앱 아이콘 Dock 작업 "
-"표시줄 백그라운드 앱 새로 고침 저전력 모드 배터리 절약 창 새 창 대화"
+"알림 경고 소리 데스크톱 새 메일 읽지 않음 개수 배지 앱 아이콘 Dock 작업 표시"
+"줄 백그라운드 앱 새로 고침 저전력 모드 배터리 절약 창 새 창 대화"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12152,7 +12254,7 @@ msgstr "알림"
 msgid "Shortcuts"
 msgstr "단축키"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
 msgid "Storage"
 msgstr "저장 공간"
 
@@ -12186,15 +12288,16 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "This look couldn't start. Install Flectar Mail again to repair it."
-msgstr "이 모양을 시작하지 못했습니다. Flectar Mail을 다시 설치하여 복구하십시오."
+msgstr ""
+"이 모양을 시작하지 못했습니다. Flectar Mail을 다시 설치하여 복구하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Flectar Mail didn't finish starting in the {} look last time. Choose it "
 "again to retry."
 msgstr ""
-"지난번에 Flectar Mail이 {} 모양으로 시작을 완료하지 못했습니다. 다시 "
-"선택하여 재시도하십시오."
+"지난번에 Flectar Mail이 {} 모양으로 시작을 완료하지 못했습니다. 다시 선택하"
+"여 재시도하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Changes take effect after restarting Flectar Mail."
@@ -12286,7 +12389,7 @@ msgstr "직각"
 msgid "Small"
 msgstr "작게"
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Minimal"
 msgstr "간소화"
 
@@ -12315,6 +12418,14 @@ msgstr "연결한 모든 계정에서 받은 메일을 한곳에 모읍니다."
 #: ui/dialogs/settings-dialog.slint
 msgid "Show collapsible date sections in the mail list."
 msgstr "메일 목록을 날짜별로 접거나 펼칠 수 있습니다."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the left in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the right in the list."
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12360,8 +12471,8 @@ msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
-"보낸 사람이 메일을 읽었다는 알림을 요청할 때의 동작입니다. ‘항상 보내기’를 "
-"선택해도 요청이 비정상적이거나 보낸 사람을 확인할 수 없으면 확인을 묻습니다."
+"보낸 사람이 메일을 읽었다는 알림을 요청할 때의 동작입니다. ‘항상 보내기’를 선"
+"택해도 요청이 비정상적이거나 보낸 사람을 확인할 수 없으면 확인을 묻습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13112,8 +13223,8 @@ msgstr "메일 다운로드 기간"
 msgid ""
 "This server doesn't allow leaving mail there, so all of it is downloaded."
 msgstr ""
-"이 서버는 메일을 서버에 남겨 두는 것을 허용하지 않으므로 모든 메일을 "
-"다운로드합니다."
+"이 서버는 메일을 서버에 남겨 두는 것을 허용하지 않으므로 모든 메일을 다운로드"
+"합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13574,9 +13685,10 @@ msgstr "받은편지함의 읽지 않은 중요 메일 수를 표시합니다."
 msgid ""
 "Clicking a new-mail notification opens its conversation in a window of its "
 "own, leaving the main window as it is."
-msgstr "새 메일 알림을 클릭하면 주 창은 그대로 두고 해당 대화가 별도 창에서 열립니다."
+msgstr ""
+"새 메일 알림을 클릭하면 주 창은 그대로 두고 해당 대화가 별도 창에서 열립니다."
 
-#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/menu-bar.slint
 msgid "Keyboard shortcuts"
 msgstr "키보드 단축키"
 
@@ -13816,9 +13928,7 @@ msgstr "IMAP으로 메일을 동기화하고 별도의 SMTP 서버로 보냅니�
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Email address or DOMAIN\\name"
-msgstr ""
-"이메일 주소 또는 DOMAIN\\n"
-"ame"
+msgstr "이메일 주소 또는 DOMAIN\\name"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -13841,11 +13951,6 @@ msgstr "IMAP"
 msgid "POP3"
 msgstr "POP3"
 
-#. The longest label, kept whole in one row.
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "Exchange"
-msgstr "Exchange"
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
 msgstr "서버 주소 · 선택 사항"
@@ -13860,8 +13965,8 @@ msgid ""
 "certificate here. Only trust certificates from your server administrator. "
 "Server names and expiry dates are still checked."
 msgstr ""
-"조직에서 서버 인증서에 자체 서명하는 경우 여기에서 인증서를 가져오십시오. "
-"서버 관리자의 인증서만 신뢰하십시오. 서버 이름과 만료일은 계속 확인됩니다."
+"조직에서 서버 인증서에 자체 서명하는 경우 여기에서 인증서를 가져오십시오. 서"
+"버 관리자의 인증서만 신뢰하십시오. 서버 이름과 만료일은 계속 확인됩니다."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "POP3 server"
@@ -14181,7 +14286,8 @@ msgstr "허용된 보낸 사람을 모두 제거하시겠습니까?"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Images in their mail are blocked again on every device you sync."
-msgstr "동기화하는 모든 기기에서 해당 보낸 사람의 메일 이미지가 다시 차단됩니다."
+msgstr ""
+"동기화하는 모든 기기에서 해당 보낸 사람의 메일 이미지가 다시 차단됩니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove all"
@@ -14236,8 +14342,8 @@ msgstr "Esc는 취소 및 닫기 기능이므로 단축키로 사용할 수 없�
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Command or Option."
 msgstr ""
-"이 키는 목록과 텍스트를 이동하는 데 사용됩니다. Command 또는 Option과 함께 "
-"사용해 보십시오."
+"이 키는 목록과 텍스트를 이동하는 데 사용됩니다. Command 또는 Option과 함께 사"
+"용해 보십시오."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Ctrl or Alt."
@@ -14252,7 +14358,8 @@ msgstr "텍스트 필드에서 이 키로 복사, 잘라내기, 붙여넣기, �
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
 "Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."
-msgstr "많은 키보드에서 Ctrl+Alt로 문자를 입력하므로 단축키에 사용할 수 없습니다."
+msgstr ""
+"많은 키보드에서 Ctrl+Alt로 문자를 입력하므로 단축키에 사용할 수 없습니다."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Shortcuts with the Windows key belong to the system."
@@ -14290,7 +14397,8 @@ msgstr ""
 msgid ""
 "This works while you type, so it needs Ctrl or Alt, or a function key such "
 "as F2."
-msgstr "입력 중에도 작동해야 하므로 Ctrl, Alt 또는 F2 같은 기능 키가 필요합니다."
+msgstr ""
+"입력 중에도 작동해야 하므로 Ctrl, Alt 또는 F2 같은 기능 키가 필요합니다."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "The system uses this key."
@@ -14352,8 +14460,8 @@ msgid ""
 "the mail on your mail servers again."
 msgstr ""
 "Flectar Mail은 손상된 데이터베이스에서 아직 읽을 수 있는 계정, 설정, 연락처, "
-"규칙, 이 기기에만 있는 메일을 유지합니다. 메일 서버의 메일은 다시 "
-"다운로드합니다."
+"규칙, 이 기기에만 있는 메일을 유지합니다. 메일 서버의 메일은 다시 다운로드합"
+"니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14452,7 +14560,8 @@ msgstr[0] "사용하는 폴더나 라벨이 없어져 규칙 {n}개가 꺼졌습
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Flectar Mail Sync is off on this device. You can turn it on in Settings."
-msgstr "이 기기에서 Flectar Mail Sync가 꺼져 있습니다. 설정에서 켤 수 있습니다."
+msgstr ""
+"이 기기에서 Flectar Mail Sync가 꺼져 있습니다. 설정에서 켤 수 있습니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14535,22 +14644,22 @@ msgid ""
 "Something else on this device has the database open, so Flectar Mail did not "
 "repair it."
 msgstr ""
-"이 기기의 다른 프로그램이 데이터베이스를 열고 있어 Flectar Mail이 복구하지 "
-"않았습니다."
+"이 기기의 다른 프로그램이 데이터베이스를 열고 있어 Flectar Mail이 복구하지 않"
+"았습니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "A repair writes a new copy of the database before it replaces the damaged "
 "one, and this device has no room for it."
 msgstr ""
-"복구 시 손상된 데이터베이스를 교체하기 전에 새 데이터베이스 사본을 "
-"작성하므로 이 기기에 공간이 부족합니다."
+"복구 시 손상된 데이터베이스를 교체하기 전에 새 데이터베이스 사본을 작성하므"
+"로 이 기기에 공간이 부족합니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Something stopped the repair. Flectar Mail left the database as it is."
 msgstr ""
-"무언가가 복구를 중단했습니다. Flectar Mail은 데이터베이스를 그대로 "
-"두었습니다."
+"무언가가 복구를 중단했습니다. Flectar Mail은 데이터베이스를 그대로 두었습니"
+"다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14573,16 +14682,16 @@ msgid ""
 "Flectar Mail found damage in its files database on this device. Offline "
 "files and transfers may not show or save until it is repaired."
 msgstr ""
-"Flectar Mail이 이 기기의 파일 데이터베이스에서 손상을 발견했습니다. 복구할 "
-"때까지 오프라인 파일과 전송이 표시되거나 저장되지 않을 수 있습니다."
+"Flectar Mail이 이 기기의 파일 데이터베이스에서 손상을 발견했습니다. 복구할 때"
+"까지 오프라인 파일과 전송이 표시되거나 저장되지 않을 수 있습니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Flectar Mail found damage in its mail database on this device. Some mail may "
 "not show or save until it is repaired."
 msgstr ""
-"Flectar Mail이 이 기기의 메일 데이터베이스에서 손상을 발견했습니다. 복구할 "
-"때까지 일부 메일이 표시되거나 저장되지 않을 수 있습니다."
+"Flectar Mail이 이 기기의 메일 데이터베이스에서 손상을 발견했습니다. 복구할 때"
+"까지 일부 메일이 표시되거나 저장되지 않을 수 있습니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Close other apps that use Flectar Mail's data, then start over again."
@@ -14596,8 +14705,8 @@ msgstr "이 기기의 공간을 확보한 후 새로 시작하십시오."
 msgid ""
 "Mail on your mail servers is not affected. Copy the diagnostics for support."
 msgstr ""
-"메일 서버의 메일은 영향을 받지 않습니다. 지원을 위해 진단 정보를 "
-"복사하십시오."
+"메일 서버의 메일은 영향을 받지 않습니다. 지원을 위해 진단 정보를 복사하십시"
+"오."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14628,26 +14737,28 @@ msgid ""
 "Files on your servers are not affected. A repair keeps everything the "
 "database holds."
 msgstr ""
-"서버의 파일은 영향을 받지 않습니다. 복구해도 데이터베이스에 저장된 내용은 "
-"모두 유지됩니다."
+"서버의 파일은 영향을 받지 않습니다. 복구해도 데이터베이스에 저장된 내용은 모"
+"두 유지됩니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Mail on your mail servers is not affected. A repair keeps everything the "
 "database holds."
 msgstr ""
-"메일 서버의 메일은 영향을 받지 않습니다. 복구해도 데이터베이스에 저장된 "
-"내용은 모두 유지됩니다."
+"메일 서버의 메일은 영향을 받지 않습니다. 복구해도 데이터베이스에 저장된 내용"
+"은 모두 유지됩니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Calendars on your servers are not affected. Copy the diagnostics for support."
-msgstr "서버의 캘린더는 영향을 받지 않습니다. 지원을 위해 진단 정보를 복사하십시오."
+msgstr ""
+"서버의 캘린더는 영향을 받지 않습니다. 지원을 위해 진단 정보를 복사하십시오."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Files on your servers are not affected. Copy the diagnostics for support."
-msgstr "서버의 파일은 영향을 받지 않습니다. 지원을 위해 진단 정보를 복사하십시오."
+msgstr ""
+"서버의 파일은 영향을 받지 않습니다. 지원을 위해 진단 정보를 복사하십시오."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Flectar Mail started over"
@@ -14662,16 +14773,16 @@ msgid ""
 "Close Flectar Mail and open it again. It makes the new mail database before "
 "it shows your mail."
 msgstr ""
-"Flectar Mail을 닫았다가 다시 여십시오. 메일을 표시하기 전에 새 메일 "
-"데이터베이스를 만듭니다."
+"Flectar Mail을 닫았다가 다시 여십시오. 메일을 표시하기 전에 새 메일 데이터베"
+"이스를 만듭니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "The mail database is new. Flectar Mail is downloading the mail on your mail "
 "servers again."
 msgstr ""
-"새 메일 데이터베이스가 준비되었습니다. Flectar Mail이 메일 서버의 메일을 "
-"다시 다운로드하고 있습니다."
+"새 메일 데이터베이스가 준비되었습니다. Flectar Mail이 메일 서버의 메일을 다"
+"시 다운로드하고 있습니다."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is new."
@@ -14702,8 +14813,8 @@ msgid ""
 "Flectar Mail is rebuilding the database from everything it holds. Keep the "
 "app open until it is done."
 msgstr ""
-"Flectar Mail이 보유한 모든 내용으로 데이터베이스를 다시 만들고 있습니다. "
-"완료될 때까지 앱을 열어 두십시오."
+"Flectar Mail이 보유한 모든 내용으로 데이터베이스를 다시 만들고 있습니다. 완료"
+"될 때까지 앱을 열어 두십시오."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "No mail was lost. Search is reading the text inside attachments again."
@@ -14858,10 +14969,6 @@ msgstr "예약"
 #: ui/dialogs/when-dialog.slint
 msgid "Remind me"
 msgstr "알림 설정"
-
-#: ui/dialogs/when-dialog.slint
-msgid "Snooze"
-msgstr "나중에 알림"
 
 #: ui/dialogs/when-dialog.slint
 msgid "Pick date and time"
@@ -15350,6 +15457,180 @@ msgstr "통합 휴지통"
 msgid "Unified Drafts"
 msgstr "통합 임시보관함"
 
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Quit Flectar Mail"
+msgid "About Flectar Mail"
+msgstr "Flectar Mail 종료"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Settings"
+msgid "Settings…"
+msgstr "설정"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Services"
+msgctxt "submenu of the Mac's menu bar with what other apps offer"
+msgid "Services"
+msgstr "서비스"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Flectar Mail"
+msgid "Hide Flectar Mail"
+msgstr "Flectar Mail"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Hide folders"
+msgctxt "hide the windows of every other app on a Mac"
+msgid "Hide others"
+msgstr "폴더 숨기기"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Show mail"
+msgctxt "show the hidden windows of every app on a Mac"
+msgid "Show all"
+msgstr "메일 보기"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgctxt "kind of file"
+#| msgid "File"
+msgctxt "menu in a Mac's menu bar"
+msgid "File"
+msgstr "일반 파일"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+msgid "Open in new window"
+msgstr "새 창에서 열기"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Close find"
+msgid "Close window"
+msgstr "찾기 닫기"
+
+#: ui/menu-bar.slint
+msgid "Print…"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Edit"
+msgctxt "menu in a Mac's menu bar"
+msgid "Edit"
+msgstr "편집"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "메일에서 찾기"
+
+#: ui/menu-bar.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+msgid "Search mail"
+msgstr "메일 검색"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgctxt "text size"
+#| msgid "Normal"
+msgctxt "menu in a Mac's menu bar"
+msgid "Format"
+msgstr "보통"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "View"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Hide folder"
+msgid "Hide sidebar"
+msgstr "폴더 숨기기"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Show in sidebar"
+msgid "Show sidebar"
+msgstr "사이드바에 표시"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Text size"
+msgid "Actual size"
+msgstr "글자 크기"
+
+#: ui/menu-bar.slint
+msgid "Enter full screen"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Mail"
+msgctxt "menu in a Mac's menu bar"
+msgid "Mailbox"
+msgstr "메일"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Messages"
+msgctxt "menu in a Mac's menu bar"
+msgid "Message"
+msgstr "메일"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Forward as attachment"
+msgstr "첨부 파일로 전달"
+
+#: ui/menu-bar.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy to…"
+msgstr "복사…"
+
+#: ui/menu-bar.slint ui/views/mail-reading-pane.slint
+msgid "Show message source"
+msgstr "메일 원본 소스 표시"
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Copied the message source"
+msgid "Hide message source"
+msgstr "메일 원문을 복사했습니다"
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Window"
+msgstr ""
+
+#: ui/menu-bar.slint
+#, fuzzy
+#| msgid "Zoom in"
+msgctxt "make a Mac's window as large as its content needs"
+msgid "Zoom"
+msgstr "확대"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Previous tab"
+msgstr "이전 탭"
+
+#: ui/menu-bar.slint ui/shortcuts.slint
+msgid "Next tab"
+msgstr "다음 탭"
+
+#: ui/menu-bar.slint
+msgid "Bring all to front"
+msgstr ""
+
+#: ui/menu-bar.slint
+msgctxt "menu in a Mac's menu bar"
+msgid "Help"
+msgstr ""
+
 #: ui/network.slint
 msgid "Kind of proxy"
 msgstr "프록시 종류"
@@ -15591,13 +15872,13 @@ msgid ""
 "only for this server. Flectar Mail switches back to current encryption by "
 "itself once the server supports it."
 msgstr ""
-"이 서버는 Flectar Mail이 일반적으로 요구하는 암호화를 지원하지 않습니다. "
-"대신 클라이언트가 보통 해당 매개변수를 확인할 수 없어 최신 표준에서 더 이상 "
-"허용하지 않는 이전 방식인 DHE 키 교환을 제공합니다. Flectar Mail은 이 서버의 "
-"매개변수를 미리 확인했습니다. 메일과 비밀번호는 나중에 서버의 개인 키를 얻는 "
-"사람에게도 암호화된 상태로 유지되지만, 이 연결에는 최신 암호화의 일부 보호 "
-"기능이 없습니다. 이 서버에만 허용하십시오. 서버가 지원하게 되면 Flectar "
-"Mail이 자동으로 최신 암호화로 전환합니다."
+"이 서버는 Flectar Mail이 일반적으로 요구하는 암호화를 지원하지 않습니다. 대"
+"신 클라이언트가 보통 해당 매개변수를 확인할 수 없어 최신 표준에서 더 이상 허"
+"용하지 않는 이전 방식인 DHE 키 교환을 제공합니다. Flectar Mail은 이 서버의 매"
+"개변수를 미리 확인했습니다. 메일과 비밀번호는 나중에 서버의 개인 키를 얻는 사"
+"람에게도 암호화된 상태로 유지되지만, 이 연결에는 최신 암호화의 일부 보호 기능"
+"이 없습니다. 이 서버에만 허용하십시오. 서버가 지원하게 되면 Flectar Mail이 자"
+"동으로 최신 암호화로 전환합니다."
 
 #: ui/older-encryption.slint
 msgid "Allow for this server"
@@ -15613,8 +15894,8 @@ msgid ""
 "allowed for them. Connections stay encrypted, without some protections of "
 "current encryption."
 msgstr ""
-"이 서버들은 사용자가 허용한 이전 암호화(DHE 키 교환)만 지원합니다. 연결은 "
-"암호화되지만 최신 암호화의 일부 보호 기능은 없습니다."
+"이 서버들은 사용자가 허용한 이전 암호화(DHE 키 교환)만 지원합니다. 연결은 암"
+"호화되지만 최신 암호화의 일부 보호 기능은 없습니다."
 
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
@@ -15707,8 +15988,8 @@ msgid ""
 "Allowed senders apply across all your accounts, and a domain allows every "
 "address there."
 msgstr ""
-"허용된 보낸 사람은 모든 계정에 적용되며, 도메인을 허용하면 해당 도메인의 "
-"모든 주소가 허용됩니다."
+"허용된 보낸 사람은 모든 계정에 적용되며, 도메인을 허용하면 해당 도메인의 모"
+"든 주소가 허용됩니다."
 
 #: ui/remote-images.slint ui/shared-mailboxes.slint
 msgid "Add"
@@ -15761,6 +16042,12 @@ msgid "Remove all…"
 msgstr "모두 제거…"
 
 #: ui/shared-mailboxes.slint
+#, fuzzy
+#| msgid "Email address or DOMAIN\\name"
+msgid "Email address or name"
+msgstr "이메일 주소 또는 DOMAIN\\name"
+
+#: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
@@ -15778,9 +16065,14 @@ msgstr ""
 "시간이 걸릴 수 있습니다."
 
 #: ui/shared-mailboxes.slint
+#, fuzzy
+#| msgid ""
+#| "Type the address your server shares the mailbox under, such as a team's. "
+#| "The server must let this account change it and send from it."
 msgid ""
-"Type the address your server shares the mailbox under, such as a team's. The "
-"server must let this account change it and send from it."
+"Type the address or name your server shares the mailbox under, such as a "
+"team's. The server decides what you can change in it and whether you can "
+"send from it."
 msgstr ""
 "서버가 사서함을 공유하는 주소(예: 팀 주소)를 입력하십시오. 서버가 이 계정에 "
 "해당 사서함의 변경과 발송을 허용해야 합니다."
@@ -15792,22 +16084,6 @@ msgstr "추가 중…"
 #: ui/shortcuts.slint
 msgid "Compose a new message"
 msgstr "새 메일 쓰기"
-
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-msgid "Search mail"
-msgstr "메일 검색"
-
-#: ui/shortcuts.slint
-msgid "Mark as read or unread"
-msgstr "읽음 또는 읽지 않음으로 표시"
-
-#: ui/shortcuts.slint
-msgid "Star or remove star"
-msgstr "별표 추가 또는 제거"
-
-#: ui/shortcuts.slint
-msgid "Move to a folder"
-msgstr "폴더로 이동"
 
 #: ui/shortcuts.slint
 msgid "Copy to a folder"
@@ -15853,10 +16129,6 @@ msgstr "메일 선택"
 msgid "Switch between list and message"
 msgstr "메일 목록과 본문 사이 이동"
 
-#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "메일에서 찾기"
-
 #: ui/shortcuts.slint
 msgid "Reset zoom"
 msgstr "확대 배율 초기화"
@@ -15864,14 +16136,6 @@ msgstr "확대 배율 초기화"
 #: ui/shortcuts.slint ui/views/mail-reading-pane.slint
 msgid "Caret browsing"
 msgstr "커서로 탐색"
-
-#: ui/shortcuts.slint
-msgid "Next tab"
-msgstr "다음 탭"
-
-#: ui/shortcuts.slint
-msgid "Previous tab"
-msgstr "이전 탭"
 
 #: ui/translation.slint
 msgid "Choose a translation service in Settings to translate messages."
@@ -16467,6 +16731,14 @@ msgid "Clear displayed activity"
 msgstr "표시한 활동 지우기"
 
 #: ui/views/files-view.slint
+msgid ""
+"This permanently deletes “{}” and all of its contents from storage. This "
+"cannot be undone."
+msgstr ""
+"저장소에서 ‘{}’ 및 그 안의 모든 항목을 영구 삭제합니다. 삭제한 항목은 복구할 "
+"수 없습니다."
+
+#: ui/views/files-view.slint
 msgid "Share file or folder"
 msgstr "파일 또는 폴더 공유"
 
@@ -16487,16 +16759,16 @@ msgid "Manage file"
 msgstr "파일 관리"
 
 #: ui/views/files-view.slint
+msgid "Kind"
+msgstr "종류"
+
+#: ui/views/files-view.slint
 msgid "Files and folders"
 msgstr "파일 및 폴더"
 
 #: ui/views/files-view.slint
 msgid "Size"
 msgstr "크기"
-
-#: ui/views/files-view.slint
-msgid "Kind"
-msgstr "종류"
 
 #: ui/views/files-view.slint
 msgid "Descending order"
@@ -16557,14 +16829,6 @@ msgstr "잠금…"
 #: ui/views/files-view.slint
 msgid "Renew lock for 5 minutes"
 msgstr "잠금 5분 연장"
-
-#: ui/views/files-view.slint
-msgid ""
-"This permanently deletes “{}” and all of its contents from storage. This "
-"cannot be undone."
-msgstr ""
-"저장소에서 ‘{}’ 및 그 안의 모든 항목을 영구 삭제합니다. 삭제한 항목은 복구할 "
-"수 없습니다."
 
 #: ui/views/files-view.slint
 msgid ""
@@ -16866,32 +17130,6 @@ msgstr "각각 새 탭에서 열기"
 msgid "Open in new tab"
 msgstr "새 탭에서 열기"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to…"
-msgstr "이동…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Copy to…"
-msgstr "복사…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Forward as attachment"
-msgstr "첨부 파일로 전달"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Unsnooze"
-msgstr "나중에 알림 해제"
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Snooze…"
-msgstr "나중에 알림…"
-
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Remove star"
-msgstr "별표 해제"
-
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint
 msgctxt "state of one message"
@@ -16930,10 +17168,6 @@ msgstr "계정: {}"
 msgid "No reply"
 msgstr "답장 없음"
 
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Delete permanently…"
-msgstr "영구 삭제…"
-
 #: ui/views/mail-list-pane.slint
 msgid "Deselect {}"
 msgstr "{} 선택 해제"
@@ -16953,10 +17187,6 @@ msgstr "다른 폴더나 검색어를 사용해 보십시오."
 #: ui/views/mail-list-pane.slint
 msgid "No mail on this device matches."
 msgstr "이 기기에 검색 조건과 일치하는 메일이 없습니다."
-
-#: ui/views/mail-list-pane.slint
-msgid "Open in new window"
-msgstr "새 창에서 열기"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Rendering message…"
@@ -17082,10 +17312,6 @@ msgstr "렌더링한 메일 표시"
 #: ui/views/mail-reading-pane.slint
 msgid "Show HTML source"
 msgstr "HTML 소스 표시"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Show message source"
-msgstr "메일 원본 소스 표시"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show formatted message"
@@ -17417,8 +17643,8 @@ msgid ""
 "Use an app password created in your Google Account. Keep your regular Google "
 "password private."
 msgstr ""
-"Google 계정에서 만든 앱 비밀번호를 사용하십시오. 일반 Google 비밀번호는 "
-"비공개로 유지하십시오."
+"Google 계정에서 만든 앱 비밀번호를 사용하십시오. 일반 Google 비밀번호는 비공"
+"개로 유지하십시오."
 
 #: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
@@ -17465,6 +17691,35 @@ msgstr "비워 두면 이메일 도메인에서 자동 검색으로 찾습니다
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "Bold · Ctrl+B"
+#~ msgstr "굵게 · Ctrl+B"
+
+#~ msgid "Italic · Ctrl+I"
+#~ msgstr "기울임 · Ctrl+I"
+
+#~ msgid "Underline · Ctrl+U"
+#~ msgstr "밑줄 · Ctrl+U"
+
+#~ msgid "Remove formatting · Ctrl+\\"
+#~ msgstr "서식 지우기 · Ctrl+\\"
+
+#~ msgid "Undo · Ctrl+Z"
+#~ msgstr "실행 취소 · Ctrl+Z"
+
+#~ msgid "Redo · Ctrl+Shift+Z"
+#~ msgstr "다시 실행 · Ctrl+Shift+Z"
+
+#~ msgid "Blocking…"
+#~ msgstr "차단하는 중…"
+
+#~ msgid ""
+#~ "The server shares {} with this account but doesn't let it send from that "
+#~ "mailbox. Ask the server's administrator to allow sending from it."
+#~ msgstr ""
+#~ "서버가 이 계정에 {} 사서함을 공유하지만 그 사서함에서 보내는 것은 허용하"
+#~ "지 않습니다. 서버 관리자에게 해당 사서함에서 보낼 수 있도록 허용해 달라고 "
+#~ "요청하십시오."
 
 #~ msgid "Load sender favicons and images embedded in message bodies."
 #~ msgstr "보낸 사람의 사이트 아이콘과 메일 본문의 외부 이미지를 불러옵니다."
