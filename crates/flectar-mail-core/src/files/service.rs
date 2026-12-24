@@ -286,6 +286,11 @@ impl FilesService {
                     }
                     let payload: serde_json::Value =
                         serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+                    // Earlier versions kept a copy's destination as its place in
+                    // the list, which can be another storage by now.
+                    if kind == "copy-space" && payload["storageById"] != true {
+                        return Err("Storage changed since this operation was queued. Cancel it and repeat the action from a refreshed view.".into());
+                    }
                     // Every waiting change has the view's last choice with it.
                     let (collision, case_insensitive) = name_choice(
                         &kind,
@@ -439,6 +444,13 @@ impl FilesService {
                 | "unlock"
         );
         let mut local_path = local_path;
+        let by_id;
+        let b = if action == "copy-space" {
+            by_id = self.storage_by_id(b)?;
+            by_id.as_str()
+        } else {
+            b
+        };
         let job = if mutation {
             self.init(core).await?;
             let account = self.account_id().ok_or("Select an account.")?;
@@ -469,7 +481,10 @@ impl FilesService {
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            let payload = json!({"a":a,"b":b,"node":node,"history":self.history,"state":state,"collision":self.collision,"caseInsensitive":self.case_insensitive});
+            let mut payload = json!({"a":a,"b":b,"node":node,"history":self.history,"state":state,"collision":self.collision,"caseInsensitive":self.case_insensitive});
+            if action == "copy-space" {
+                payload["storageById"] = json!(true);
+            }
             let id = super::store::begin(
                 &core.files_db,
                 account,
@@ -793,6 +808,25 @@ impl FilesService {
             }
         }
         Ok(())
+    }
+    /// Names the storage of `place|path` by its id instead of its place in the
+    /// list on the screen. Without a connection that list is the kept one, which
+    /// can be shorter than the server's.
+    fn storage_by_id(&self, target: &str) -> Result<String> {
+        let (place, path) = target.split_once('|').ok_or("Invalid destination.")?;
+        let place = place
+            .parse::<usize>()
+            .map_err(|_| "Invalid storage space.")?;
+        let id = if self.offline {
+            self.cached_spaces.get(place).map(|space| &space.2)
+        } else {
+            let Some(FileClient::Jmap(client)) = &self.client else {
+                return Err("Copy between storage spaces requires JMAP.".into());
+            };
+            client.accounts.get(place).map(|account| &account.id)
+        };
+        let id = id.ok_or("Storage space is unavailable.")?;
+        Ok(format!("{id}|{path}"))
     }
     async fn destination(&self, path: &str) -> Result<Option<String>> {
         if path.is_empty() {
@@ -1304,19 +1338,13 @@ async fn perform(
             if !node.my_rights.may_read {
                 return Err("You cannot read this file.".into());
             }
-            let (space, path) = b.split_once('|').ok_or("Invalid destination.")?;
-            let index = space
-                .parse::<usize>()
-                .map_err(|_| "Invalid storage space.")?;
+            let (target, path) = b.split_once('|').ok_or("Invalid destination.")?;
             let Some(FileClient::Jmap(source)) = dir.client.as_ref() else {
                 return Err("Copy between storage spaces requires JMAP.".into());
             };
-            let target = source
-                .accounts
-                .get(index)
-                .ok_or("Storage space is unavailable.")?
-                .id
-                .clone();
+            if !source.accounts.iter().any(|account| account.id == target) {
+                return Err("Storage space is unavailable.".into());
+            }
             let source_id = source.account_id.clone();
             let source_state = source.state.clone().ok_or("Refresh before copying.")?;
             if target == source_id {
@@ -1340,7 +1368,7 @@ async fn perform(
                 let Some(FileClient::Jmap(client)) = destination.client.as_mut() else {
                     return Err("JMAP connection required.".into());
                 };
-                client.select_account(&target).map_err(|e| e.to_string())?;
+                client.select_account(target).map_err(|e| e.to_string())?;
                 client.list(None, "", 0).await.map_err(|e| e.to_string())?;
                 let parent = destination.destination(path).await?;
                 let Some(FileClient::Jmap(client)) = destination.client.as_mut() else {

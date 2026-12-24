@@ -20,6 +20,8 @@ struct Storage {
     account: &'static str,
     /// Another storage that the same person can use.
     team: Option<Box<Storage>>,
+    /// Whether somebody has shared one more, which comes first in the list.
+    shared: bool,
     /// Leaves out what the storage was like before a change.
     forgetful: bool,
     /// Makes a change and says that a part of it failed.
@@ -145,10 +147,14 @@ impl Storage {
                     },
                 }})
             };
+            let mut accounts = json!({"mine": storage("Mine"), "team": storage("Team")});
+            if self.shared {
+                accounts["club"] = storage("Club");
+            }
             return json!({
                 "capabilities": {"urn:ietf:params:jmap:core": {}, jmap::CAPABILITY: {}},
                 "primaryAccounts": {jmap::CAPABILITY: "mine"},
-                "accounts": {"mine": storage("Mine"), "team": storage("Team")},
+                "accounts": accounts,
                 "apiUrl": "/jmap", "uploadUrl": "/upload/{accountId}",
                 "downloadUrl": "/download/{accountId}/{blobId}/{name}?type={type}",
             });
@@ -665,4 +671,46 @@ async fn a_folder_that_is_not_there_leaves_the_list_as_old_as_it_was() {
         assert!(error.contains("Storage changed"), "{error}");
         assert!(profile.storage.lock().unwrap().changes.is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_waiting_copy_goes_to_the_storage_that_was_chosen() {
+    let mut profile = Profile::offline().await;
+    store::space(
+        &profile.core.files_db,
+        1,
+        "team".into(),
+        "Team".into(),
+        "jmap",
+    )
+    .await
+    .unwrap();
+    // What the view shows without a connection.
+    profile.files.cached_spaces = vec![
+        (1, "Mine".into(), "mine".into()),
+        (2, "Team".into(), "team".into()),
+    ];
+    let copy = waiting(profile.run("copy-space", "notes.txt", "1|").await);
+    let payload = profile.payload(copy, None).await;
+    assert_eq!(payload["b"], "team|");
+    profile.storage.lock().unwrap().shared = true;
+
+    // What a version that kept the place in the list left behind.
+    let mut earlier = payload.clone();
+    earlier["b"] = json!("1|");
+    earlier.as_object_mut().unwrap().remove("storageById");
+    profile.payload(copy, Some(earlier)).await;
+    profile.assert_refused(copy).await;
+
+    profile.payload(copy, Some(payload)).await;
+    profile.resume(copy).await.unwrap();
+    let storage = profile.storage.lock().unwrap();
+    assert_eq!(
+        storage.team.as_ref().unwrap().files(),
+        [("notes.txt", "copied")]
+    );
+    assert_eq!(
+        storage.files(),
+        [("notes.txt", "notes"), ("plan.txt", "theirs")]
+    );
 }
