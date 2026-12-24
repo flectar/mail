@@ -376,7 +376,8 @@ fn open_row(
     }
     let opened = reader.row.borrow().thread_id;
     if let (Some(core), Some(thread)) = (&windows.state.borrow().core, opened) {
-        core.repeated_ends.show_in_window(thread);
+        let colors = crate::message_appearance::EmailAppearance::from_app(&app);
+        core.repeated_ends.show_in_window(thread, colors);
     }
     load(windows, &reader, message_id);
     mark_read(windows, &reader);

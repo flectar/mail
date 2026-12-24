@@ -55,9 +55,10 @@ inside the reading pane. When a reply ends with the message it answers, and that
 message is in the conversation too, the repeated part folds behind a button with
 three dots. Click it, or press **Enter** on it, to show that part. Forwarded
 messages are left open on purpose, as you may not have seen what they carry, and
-so is a quote that holds a picture or whose words, spaces, list numbers, links,
-colors or markings differ. A message you had not read yet when you opened the
-conversation is never folded away that time.
+so is a quote that holds a picture or that doesn't show the message as it was
+sent, with the same words, columns, list numbers, links, colors and markings. A
+message you had not read yet when you opened the conversation is never folded
+away that time.
 A message that opens together with its list, as after switching folders or a
 search, shows whole that first time and folds from the next time you open it.
 

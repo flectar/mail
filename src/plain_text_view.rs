@@ -28,8 +28,9 @@ const LEVEL_COLORS: [&str; 5] = ["#729fcf", "#ad7fa8", "#8ae234", "#fcaf3e", "#e
 const STYLE: &str = "body{margin:0;padding:32px;line-height:1.6;color:#303348;\
 font-family:Arial,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}\
 body.fixed{font-family:monospace,monospace}\
-blockquote{margin:.4em 0;padding-inline-start:1ex;border-inline-start:2px solid}\
-.signature{opacity:.6}";
+blockquote{margin:.4em 0;padding-inline-start:1ex;border-inline-start:2px solid}";
+/// Sets the signature back.
+const SIGNATURE_STYLE: &str = ".signature{opacity:.6}";
 
 /// How plain text looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +47,7 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     let mut html = String::with_capacity(text.len() + text.len() / 4 + 1024);
     html.push_str("<html><head><style>");
     html.push_str(STYLE);
+    html.push_str(SIGNATURE_STYLE);
     let mut nested = String::from("blockquote");
     for color in LEVEL_COLORS {
         html.push_str(&nested);
@@ -95,6 +97,12 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     }
     html.push_str("</body></html>");
     html
+}
+
+/// `text` as the reader shows it, but for the signature being set back, which
+/// is our own doing and doesn't happen to a quoted one.
+pub(crate) fn compared_document(text: &str) -> String {
+    document(text, Look::default()).replacen(SIGNATURE_STYLE, "", 1)
 }
 
 /// Ends the quote levels deeper than `level`.

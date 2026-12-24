@@ -29,7 +29,7 @@ use details::FindMatch;
 pub(crate) use details::set_default_summary;
 pub(crate) use quotes::{
     Repeated, is_opened as quote_is_opened, set_name as set_quote_name,
-    set_opened as set_quote_opened,
+    set_opened as set_quote_opened, shows_alike,
 };
 pub(crate) use embedded::{HEADER_VALUE, HeaderLines, set_header_lines};
 use keyboard_types::{Key, NamedKey};
@@ -2565,6 +2565,17 @@ struct EmailFontCtx {
     han: Option<crate::han_fallback::HanFallback>,
 }
 
+/// For working out styles alone, which takes no font.
+fn font_context_without_system_fonts() -> parley::FontContext {
+    parley::FontContext {
+        source_cache: parley::fontique::SourceCache::new_shared(),
+        collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        }),
+    }
+}
+
 #[cfg(test)]
 fn create_email_font_ctx_with_system_fonts(system_fonts: bool) -> parley::FontContext {
     create_email_font_ctx_with_han_fallback(system_fonts).font_ctx
@@ -2822,17 +2833,9 @@ fn prepare_email_html_at_with_font_ctx(
         },
     );
 
-    let mut stack = vec![(document.root_node().id, 0usize)];
-    let mut count = 0usize;
-    while let Some((id, depth)) = stack.pop() {
-        count += 1;
-        if depth > 96 || count > 30_000 {
-            return Err("Message structure exceeds rendering limits. Use plain text.".into());
-        }
-        if let Some(node) = document.get_node(id) {
-            stack.extend(node.children.iter().map(|id| (*id, depth + 1)));
-        }
-    }
+    #[cfg_attr(not(any(feature = "gpu-renderer", test)), allow(unused_variables))]
+    let node_count = count_nodes(&document)
+        .ok_or("Message structure exceeds rendering limits. Use plain text.")?;
     quotes::prepare(&mut document, repeated);
     details::prepare(&mut document);
     embedded::prepare(&mut document);
@@ -2853,13 +2856,29 @@ fn prepare_email_html_at_with_font_ctx(
         appearance,
         paint_cache: PaintCache::default(),
         #[cfg(any(feature = "gpu-renderer", test))]
-        node_count: count,
+        node_count,
         links,
         plain_text,
         notice,
         abort: abort.0.take(),
         resolved_size: size,
     })
+}
+
+/// How many nodes a document has. None for more, or deeper, than is laid out.
+fn count_nodes(document: &BaseDocument) -> Option<usize> {
+    let mut stack = vec![(document.root_node().id, 0usize)];
+    let mut count = 0usize;
+    while let Some((id, depth)) = stack.pop() {
+        count += 1;
+        if depth > 96 || count > 30_000 {
+            return None;
+        }
+        if let Some(node) = document.get_node(id) {
+            stack.extend(node.children.iter().map(|id| (*id, depth + 1)));
+        }
+    }
+    Some(count)
 }
 
 fn collect_plain_text(document: &HtmlDocument) -> String {

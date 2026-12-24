@@ -1,5 +1,7 @@
-//! The searches for the earlier message that an opened one repeats at its end
-//! ([`flectar_mail_core::repeated_text`]).
+//! The searches for the earlier message that an opened one repeats at its end.
+//! The core finds one with the same words
+//! ([`flectar_mail_core::repeated_text`]), and only where the reader shows
+//! those alike in both ([`shows_alike`]) may the end fold.
 //!
 //! One runs at a time. A message shows whole when its search takes longer
 //! than it may wait, and what is found later is kept for the next time that
@@ -10,10 +12,13 @@
 //! that message's text by then. That goes on until the conversation opens
 //! again after the message, or one that shows all of it, was on the screen.
 
+use crate::message_appearance::EmailAppearance;
+use crate::renderer::shows_alike;
 use flectar_mail_core::Core;
 use flectar_mail_core::models::MessageDetail;
 use flectar_mail_core::repeated_text::{RepeatedEnd, ReplyBody};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -25,7 +30,10 @@ const KEPT_BYTES: usize = 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct RepeatedEnds {
     pub(crate) turn: tokio::sync::Mutex<()>,
-    found: Mutex<VecDeque<(i64, RepeatedEnd)>>,
+    /// In the colors that they were compared in.
+    found: Mutex<VecDeque<(i64, EmailAppearance, RepeatedEnd)>>,
+    /// The colors that the reader shows messages in.
+    appearance: Mutex<EmailAppearance>,
     /// The search for the message opened last.
     opened: Mutex<Option<(i64, JoinHandle<RepeatedEnd>)>>,
     unread: Mutex<Unread>,
@@ -63,6 +71,16 @@ pub(crate) enum Search {
     Runs(JoinHandle<RepeatedEnd>),
 }
 
+/// Ends a comparison on another thread once its search ends.
+#[derive(Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 fn bytes(end: &RepeatedEnd) -> usize {
     [&end.html, &end.text]
         .into_iter()
@@ -72,10 +90,36 @@ fn bytes(end: &RepeatedEnd) -> usize {
 }
 
 impl RepeatedEnds {
+    /// The reader shows messages in these colors from now on.
+    fn set_appearance(&self, appearance: EmailAppearance) {
+        *self
+            .appearance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = EmailAppearance {
+            // The sender's own are always compared as well.
+            original: false,
+            ..appearance
+        };
+    }
+
+    fn appearance(&self) -> EmailAppearance {
+        *self
+            .appearance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The main window opens a row. What was unread in the one before and was
     /// seen there is forgotten, but for the conversations in windows of their
-    /// own.
-    pub(crate) fn show(&self, thread_id: i64, message_id: Option<i64>, windows: &[i64]) {
+    /// own. The reader shows messages in `colors`.
+    pub(crate) fn show(
+        &self,
+        thread_id: i64,
+        message_id: Option<i64>,
+        windows: &[i64],
+        colors: EmailAppearance,
+    ) {
+        self.set_appearance(colors);
         let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
         if unread.shown.replace((thread_id, message_id)) != Some((thread_id, message_id)) {
             unread.forget_seen(|thread| !windows.contains(&thread));
@@ -84,7 +128,8 @@ impl RepeatedEnds {
 
     /// A conversation opens in a window of its own.
     #[cfg(desktop)]
-    pub(crate) fn show_in_window(&self, thread_id: i64) {
+    pub(crate) fn show_in_window(&self, thread_id: i64, colors: EmailAppearance) {
+        self.set_appearance(colors);
         let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
         if unread.shown.is_none_or(|(shown, _)| shown != thread_id) {
             unread.forget_seen(|thread| thread == thread_id);
@@ -155,8 +200,28 @@ impl RepeatedEnds {
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
         Search::Runs(tokio::spawn(async move {
             let _turn = ends.turn.lock().await;
-            let end = core.repeated_end(reply).await;
-            ends.keep(id, &end);
+            let candidates = core.quoted_messages(reply).await;
+            let appearance = ends.appearance();
+            let stop = Stop::default();
+            let stopped = Arc::clone(&stop.0);
+            // It ends with nothing where the engine can't take a message.
+            let end = tokio::task::spawn_blocking(move || {
+                let mut end = RepeatedEnd::default();
+                for candidate in candidates {
+                    if shows_alike(&candidate, appearance, &stopped) {
+                        end.messages.push(candidate.message);
+                        let version = match candidate.plain {
+                            true => &mut end.text,
+                            false => &mut end.html,
+                        };
+                        *version = Some(candidate.end);
+                    }
+                }
+                end
+            })
+            .await
+            .unwrap_or_default();
+            ends.keep(id, appearance, &end);
             ends.if_read(&core, end).await
         }))
     }
@@ -198,23 +263,24 @@ impl RepeatedEnds {
 
     /// What a search found for message `id` before.
     pub(crate) fn found(&self, id: i64) -> Option<RepeatedEnd> {
+        let appearance = self.appearance();
         let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
         found
             .iter()
-            .find(|(kept, _)| *kept == id)
-            .map(|(_, end)| end.clone())
+            .find(|(kept, colors, _)| *kept == id && *colors == appearance)
+            .map(|(.., end)| end.clone())
     }
 
-    fn keep(&self, id: i64, end: &RepeatedEnd) {
+    fn keep(&self, id: i64, appearance: EmailAppearance, end: &RepeatedEnd) {
         if *end == RepeatedEnd::default() {
             return;
         }
         let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
-        found.retain(|(kept, _)| *kept != id);
-        found.push_back((id, end.clone()));
+        found.retain(|(kept, ..)| *kept != id);
+        found.push_back((id, appearance, end.clone()));
         while found.len() > KEPT
             || found.len() > 1
-                && found.iter().map(|(_, end)| bytes(end)).sum::<usize>() > KEPT_BYTES
+                && found.iter().map(|(.., end)| bytes(end)).sum::<usize>() > KEPT_BYTES
         {
             found.pop_front();
         }

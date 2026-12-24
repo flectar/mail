@@ -786,7 +786,9 @@ pub(super) fn render_current(
             let windows = crate::reader_window::open_threads();
             #[cfg(not(desktop))]
             let windows = Vec::new();
-            core.repeated_ends.show(thread_id, row.message_id, &windows);
+            let colors = crate::message_appearance::EmailAppearance::from_app(app);
+            core.repeated_ends
+                .show(thread_id, row.message_id, &windows, colors);
         }
         // A conversation read ahead opens with its body now
         // instead of a frame after the snippet. It is loaded again when it

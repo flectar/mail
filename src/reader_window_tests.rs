@@ -769,7 +769,7 @@ fn show(inbox: &Inbox, row: &MailMessage) {
     inbox
         .core
         .repeated_ends
-        .show(row.thread_id.unwrap(), None, &[]);
+        .show(row.thread_id.unwrap(), None, &[], Default::default());
 }
 
 fn set_unread(inbox: &Inbox, id: i64) {
@@ -925,13 +925,13 @@ fn what_was_unread_in_a_window_stays_noted_while_it_is_open() {
     let (thread, ends) = (row.thread_id.unwrap(), &inbox.core.repeated_ends);
     set_unread(&inbox, thread);
     show(&inbox, &other);
-    ends.show_in_window(thread);
+    ends.show_in_window(thread, Default::default());
     mark_opened(&inbox, &row);
     let main = other.thread_id.unwrap() + 100;
-    ends.show(main, None, &[thread]);
+    ends.show(main, None, &[thread], Default::default());
     assert!(!repeats(&inbox, &row));
     on_screen(&inbox, &row);
-    ends.show_in_window(thread);
+    ends.show_in_window(thread, Default::default());
     assert!(repeats(&inbox, &row));
 }
 

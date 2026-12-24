@@ -232,9 +232,14 @@ impl AppearanceDocument {
             self.base = base;
         }
         document.resolve(0.0);
-        if self.colors.original {
-            return;
+        if !self.colors.original && self.adapt_styles(document) {
+            document.resolve(0.0);
         }
+    }
+
+    /// Adapt the sender's styles, once they are worked out. Returns whether
+    /// that changes any, which shows once they are worked out again.
+    pub fn adapt_styles(&mut self, document: &mut HtmlDocument) -> bool {
         let mut css = String::new();
         let mut changed = Vec::new();
         self.adapt(document, |id, _, declarations| {
@@ -248,7 +253,7 @@ impl AppearanceDocument {
             }
         });
         if changed.is_empty() {
-            return;
+            return false;
         }
         // Set without a mutation, which would lay the message out again. The
         // sheet has every element styled again, and colors change no layout.
@@ -268,7 +273,7 @@ impl AppearanceDocument {
         let sheet = UserAgentStylesheet::parse(&css);
         document.add_user_agent_stylesheet(sheet.clone());
         self.overrides = Some(sheet);
-        document.resolve(0.0);
+        true
     }
 
     /// Give `each` every element of a message as its sender styled it, with the
