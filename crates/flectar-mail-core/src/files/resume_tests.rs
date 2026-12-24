@@ -129,7 +129,7 @@ impl Storage {
         self.state += 1;
         let id = format!("copied{}", self.state);
         self.items
-            .push((id.clone(), name, None, Some("copied".into())));
+            .push((id.clone(), name, None, Some(format!("copy of {source}"))));
         json!({
             "accountId": self.account, "fromAccountId": args["fromAccountId"],
             "oldState": old, "newState": format!("s{}", self.state),
@@ -159,10 +159,13 @@ impl Storage {
                 "downloadUrl": "/download/{accountId}/{blobId}/{name}?type={type}",
             });
         }
-        if path == "/upload/mine" {
+        if let Some(account) = path.strip_prefix("/upload/") {
+            if account != self.account {
+                return self.team.as_mut().unwrap().answer(path, body);
+            }
             self.blobs.push(body.into());
             let blob = (self.blobs.len() - 1).to_string();
-            return json!({"accountId": "mine", "blobId": blob, "type": "text/plain"});
+            return json!({"accountId": account, "blobId": blob, "type": "text/plain"});
         }
         let request = serde_json::from_str::<Value>(body).unwrap();
         let call = &request["methodCalls"][0];
@@ -352,6 +355,23 @@ impl Profile {
         let error = self.resume(id).await.err().unwrap();
         assert!(error.contains("Storage changed"), "{error}");
         assert_eq!(self.state(id).await, "queued");
+    }
+
+    /// Queues a copy of the item in this row to the top of the other storage.
+    async fn queue_copy(&mut self, row: i32, name: &str) -> i64 {
+        store::space(&self.core.files_db, 1, "team".into(), "Team".into(), "jmap")
+            .await
+            .unwrap();
+        // What the view shows without a connection.
+        self.files.cached_spaces = vec![
+            (1, "Mine".into(), "mine".into()),
+            (2, "Team".into(), "team".into()),
+        ];
+        waiting(
+            self.files
+                .execute(&self.core, "copy-space", name, "1|", row, None, None)
+                .await,
+        )
     }
 
     /// Makes a waiting change one of the other storage.
@@ -630,7 +650,7 @@ async fn a_copy_moves_what_waits_for_the_storage_it_went_to() {
             .as_ref()
             .unwrap()
             .files(),
-        [("notes.txt", "copied")]
+        [("notes.txt", "copy of notes")]
     );
     assert_eq!(profile.payload(here, None).await["state"], "s0");
     assert_eq!(profile.payload(there, None).await["state"], "s1");
@@ -676,21 +696,7 @@ async fn a_folder_that_is_not_there_leaves_the_list_as_old_as_it_was() {
 #[tokio::test]
 async fn a_waiting_copy_goes_to_the_storage_that_was_chosen() {
     let mut profile = Profile::offline().await;
-    store::space(
-        &profile.core.files_db,
-        1,
-        "team".into(),
-        "Team".into(),
-        "jmap",
-    )
-    .await
-    .unwrap();
-    // What the view shows without a connection.
-    profile.files.cached_spaces = vec![
-        (1, "Mine".into(), "mine".into()),
-        (2, "Team".into(), "team".into()),
-    ];
-    let copy = waiting(profile.run("copy-space", "notes.txt", "1|").await);
+    let copy = profile.queue_copy(0, "notes.txt").await;
     let payload = profile.payload(copy, None).await;
     assert_eq!(payload["b"], "team|");
     profile.storage.lock().unwrap().shared = true;
@@ -707,10 +713,73 @@ async fn a_waiting_copy_goes_to_the_storage_that_was_chosen() {
     let storage = profile.storage.lock().unwrap();
     assert_eq!(
         storage.team.as_ref().unwrap().files(),
-        [("notes.txt", "copied")]
+        [("notes.txt", "copy of notes")]
     );
     assert_eq!(
         storage.files(),
         [("notes.txt", "notes"), ("plan.txt", "theirs")]
     );
+}
+
+#[tokio::test]
+async fn an_older_copy_never_replaces_a_newer_one_in_another_storage() {
+    let mut profile = Profile::offline().await;
+    let older = profile.queue_copy(0, "same.txt").await;
+    let newer = profile.queue_copy(1, "same.txt").await;
+    profile.resume(newer).await.unwrap();
+    profile.assert_refused(older).await;
+    let storage = profile.storage.lock().unwrap();
+    assert_eq!(
+        storage.team.as_ref().unwrap().files(),
+        [("same.txt", "copy of plan")]
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_copy_replaces_nothing_that_came_later() {
+    for (choice, goes) in [
+        (CollisionPolicy::Replace, false),
+        (CollisionPolicy::Newest, false),
+        (CollisionPolicy::Reject, true),
+        (CollisionPolicy::Rename, true),
+    ] {
+        let mut profile = Profile::offline().await;
+        profile.files.collision = choice;
+        let copy = profile.queue_copy(0, "copy.txt").await;
+        profile.files.offline = false;
+        profile.run("space", "1", "").await.unwrap();
+        profile.send("upload", "later.txt", "mine").await.unwrap();
+        if goes {
+            profile.resume(copy).await.unwrap();
+        } else {
+            profile.assert_refused(copy).await;
+        }
+        let storage = profile.storage.lock().unwrap();
+        let files = storage.team.as_ref().unwrap().files();
+        assert!(files.contains(&("later.txt", "mine")));
+        assert_eq!(files.contains(&("copy.txt", "copy of notes")), goes);
+    }
+}
+
+#[tokio::test]
+async fn a_copy_out_of_a_storage_is_no_change_to_it() {
+    let profile = Profile::offline().await;
+    let db = &profile.core.files_db;
+    let team = store::space(db, 1, "team".into(), "Team".into(), "jmap")
+        .await
+        .unwrap();
+    for (action, to, changes) in [
+        ("copy-space", "other|", false),
+        ("copy-space", "team|", true),
+        ("copy", "", true),
+        ("upload", "", true),
+    ] {
+        let payload = json!({ "b": to }).to_string();
+        let id = store::begin(db, 1, Some(team), action.into(), payload)
+            .await
+            .unwrap();
+        store::finish(db, id, "completed", None).await.unwrap();
+        let changed = store::changed_later(db, 1, id - 1, "team".into()).await;
+        assert_eq!(changed.unwrap(), changes, "{action} to {to}");
+    }
 }

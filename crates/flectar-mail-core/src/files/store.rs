@@ -244,6 +244,19 @@ pub async fn follow(db: &Db, account: i64, operation: i64, moves: Vec<StateMove>
     })
     .await
 }
+/// Whether a change made after `operation` went to the storage `target`, or may
+/// have. A copy to another storage is kept with the one it comes from, which it
+/// doesn't change.
+pub async fn changed_later(db: &Db, account: i64, operation: i64, target: String) -> Result<bool> {
+    db.read(move |c| {
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE account_id=?1 AND id>?2 AND state IN ('completed','uncertain','running') AND (action!='copy-space' AND space_id=(SELECT id FROM spaces WHERE account_id=?1 AND remote_id=?3) OR action='copy-space' AND substr(json_extract(payload_json,'$.b'),1,length(?3)+1)=?3||'|'))",
+            params![account, operation, target],
+            |r| r.get(0),
+        )?)
+    })
+    .await
+}
 pub async fn activity(db: &Db, account: i64) -> Result<String> {
     db.read(move |c| {
         let mut q=c.prepare("SELECT id,action,state,COALESCE(error,'') FROM operations WHERE account_id=?1 ORDER BY id DESC LIMIT 100")?;

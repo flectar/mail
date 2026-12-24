@@ -289,7 +289,7 @@ impl FilesService {
                     // Earlier versions kept a copy's destination as its place in
                     // the list, which can be another storage by now.
                     if kind == "copy-space" && payload["storageById"] != true {
-                        return Err("Storage changed since this operation was queued. Cancel it and repeat the action from a refreshed view.".into());
+                        return Err(CHANGED_SINCE.into());
                     }
                     // Every waiting change has the view's last choice with it.
                     let (collision, case_insensitive) = name_choice(
@@ -333,7 +333,28 @@ impl FilesService {
                             .as_str()
                             .map_or(kind != "upload", |seen| seen != current)
                         {
-                            return Err("Storage changed since this operation was queued. Cancel it and repeat the action from a refreshed view.".into());
+                            return Err(CHANGED_SINCE.into());
+                        }
+                        // The storage a copy goes to is read afresh, so its
+                        // state can't tell that something newer went there.
+                        if kind == "copy-space"
+                            && matches!(
+                                collision,
+                                super::CollisionPolicy::Replace | super::CollisionPolicy::Newest
+                            )
+                            && let Some((target, _)) =
+                                payload["b"].as_str().and_then(|b| b.split_once('|'))
+                            && target != remote
+                            && super::store::changed_later(
+                                &core.files_db,
+                                account,
+                                id,
+                                target.into(),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?
+                        {
+                            return Err(CHANGED_SINCE.into());
                         }
                     }
                     pending.history = serde_json::from_value(payload["history"].clone())
@@ -898,6 +919,9 @@ impl FilesService {
         }
     }
 }
+
+/// Why a waiting change isn't sent any more.
+const CHANGED_SINCE: &str = "Storage changed since this operation was queued. Cancel it and repeat the action from a refreshed view.";
 
 /// What the user chose for a name that exists, and whether its case counts.
 /// Only the dialogs of these actions ask. For any other the choice is left over
