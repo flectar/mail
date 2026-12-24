@@ -396,10 +396,7 @@ async fn actor(
             }
             // Calendars the server offers sync in the account's calendar
             // task, and those of a CalDAV server on its site in their place.
-            if keeps_calendars_and_contacts(&config) {
-                super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered)
-                    .await;
-            }
+            super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
             Ok::<_, CoreError>((connected, actions_remaining))
         })
         .await;
@@ -461,11 +458,7 @@ async fn actor(
         let deadline = tokio::time::sleep(delay.unwrap_or(std::time::Duration::MAX));
         tokio::pin!(deadline);
         if let Some(connected) = &connected {
-            interest = Interest {
-                mail: Some(connected.account_id.clone()),
-                contacts: own_contacts(&config, connected),
-                calendars: own_calendars(&ctx, &config, connected).await,
-            };
+            interest = Interest::of(&ctx, config.id, connected).await;
         }
         let mut downloading = connected.is_some();
         let mut listing = connected.is_some();
@@ -663,46 +656,6 @@ async fn session_to_reuse(
     Some(connected)
 }
 
-/// The session account whose contacts the worker of `config` syncs, if the
-/// server offers contacts. A shared mailbox has none: its session is that of
-/// the account it was added from, whose own contacts that account syncs.
-fn own_contacts(config: &AccountConfig, connected: &ConnectedClient) -> Option<String> {
-    if !keeps_calendars_and_contacts(config) {
-        return None;
-    }
-    super::contacts::remote_account(connected)
-}
-
-/// Whether the worker of `config` keeps the calendars and contacts its
-/// session offers. A shared mailbox's session is that of the account it was
-/// added from, whose own calendars and contacts it would offer: that
-/// account keeps them.
-fn keeps_calendars_and_contacts(config: &AccountConfig) -> bool {
-    !config.is_shared_mailbox()
-}
-
-/// The session account whose calendars the calendar task of `config`'s
-/// account syncs, if it syncs those its server offers.
-async fn own_calendars(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    connected: &ConnectedClient,
-) -> Option<String> {
-    if !keeps_calendars_and_contacts(config) {
-        return None;
-    }
-    let account_id = config.id;
-    let syncs = ctx
-        .calendar_db
-        .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
-        .await
-        .unwrap_or(false);
-    if !syncs {
-        return None;
-    }
-    super::calendars::remote_account(connected)
-}
-
 /// The server accounts whose pushes a worker follows: the one its mail is
 /// in, and those it keeps contacts and calendars from. Without the first, as
 /// before the worker first connected, it follows the mail of all.
@@ -711,6 +664,25 @@ struct Interest {
     mail: Option<String>,
     contacts: Option<String>,
     calendars: Option<String>,
+}
+
+impl Interest {
+    /// What the worker of `account_id` follows, connected so: of calendars,
+    /// those its calendar task syncs over JMAP.
+    async fn of(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> Self {
+        let syncs_calendars = ctx
+            .calendar_db
+            .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
+            .await
+            .unwrap_or(false);
+        Self {
+            mail: Some(connected.account_id.clone()),
+            contacts: super::contacts::remote_account(connected),
+            calendars: syncs_calendars
+                .then(|| super::calendars::remote_account(connected))
+                .flatten(),
+        }
+    }
 }
 
 /// Wakes the account's calendar task for a sync. On a task of its own, as

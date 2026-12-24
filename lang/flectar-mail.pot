@@ -4865,6 +4865,12 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars shared along with this mailbox. Events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""

@@ -249,6 +249,25 @@ fn same_resource(base: &str, a: &str, b: &str) -> bool {
     key(a).is_some_and(|a| key(b).is_some_and(|b| a == b))
 }
 
+/// Whether `url`, the address of a calendar or an address book, names one of
+/// `owners`, accounts of its server, as whose it is. Servers list what is
+/// shared with a user along with their own. Stalwart keeps what an account
+/// has in a folder of its name, and Cyrus what is shared with a user among
+/// the user's own, each as `owner.name`.
+pub(crate) fn belongs_to(url: &str, owners: &[String]) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let named = |name: &str| owners.iter().any(|owner| owner.eq_ignore_ascii_case(name));
+    url.path_segments().into_iter().flatten().any(|segment| {
+        let segment = percent_encoding::percent_decode_str(segment).decode_utf8_lossy();
+        named(&segment)
+            || segment
+                .rsplit_once('.')
+                .is_some_and(|(owner, _)| named(owner))
+    })
+}
+
 /// Whether the server keeps a Schedule-Tag for the event at `url` (RFC 6638
 /// §3.2.10): one that changes it only for what changes the meeting.
 pub async fn keeps_schedule_tag(t: &dyn Transport, url: &str) -> Result<bool> {

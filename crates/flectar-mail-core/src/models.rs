@@ -1987,7 +1987,8 @@ pub struct JmapCalendar {
     pub may_write: bool,
     /// The user may delete it.
     pub may_delete: bool,
-    /// Others have access to it.
+    /// Others have access to it, such as whoever a shared mailbox belongs
+    /// to.
     pub shared: bool,
 }
 

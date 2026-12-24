@@ -110,7 +110,7 @@ impl Answer {
     /// account: an answer, or a refusal because the account has none of it
     /// for them. Any other error may pass, as a client has to take one it
     /// doesn't know for a failure of the server (RFC 8620 section 3.6.2).
-    fn settles(&self) -> bool {
+    pub(super) fn settles(&self) -> bool {
         match self {
             Self::Done(_) => true,
             Self::Failed { kind, .. } => matches!(
@@ -581,6 +581,13 @@ impl ConnectedClient {
     }
 
     /// What the server calls the open account (RFC 8620 section 2), if
+    /// anything: Stalwart by its address, and Cyrus by its user's login.
+    pub(super) fn account_name(&self) -> Option<String> {
+        let session = self.client.session();
+        let name = session.account(&self.account_id)?.name();
+        Some(name.to_owned()).filter(|name| !name.is_empty())
+    }
+
     /// Reads the Session again over this session's connection, and tells
     /// whether anything in it changed since it was read. A server names
     /// another state whenever anything in its Session does (RFC 8620 section

@@ -1156,6 +1156,16 @@ pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<bool> {
     Ok(settle.settled.changed)
 }
 
+/// Marks the calendars of the connection as someone else's: those of a
+/// shared mailbox.
+pub fn mark_shared_in(conn: &Connection, connection_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendars SET shared_in = 1 WHERE connection_id = ?1 AND shared_in = 0",
+        [connection_id],
+    )?;
+    Ok(())
+}
+
 /// What the server has of the events a row shows (see [`Settle`]).
 #[derive(Debug, Default)]
 pub struct RowEvents {

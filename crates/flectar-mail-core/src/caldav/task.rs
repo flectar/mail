@@ -537,13 +537,9 @@ async fn sign_in(
                 .ok_or_else(|| {
                     CoreError::Jmap("the account no longer reads its mail over JMAP".into())
                 })?;
-            // The account's mail asks for the password again.
             let client = crate::jmap::client::connect_signed_in(mail_db, credentials, &config)
                 .await
-                .map_err(|error| match error {
-                    CoreError::Auth(_) => CoreError::NeedsReauth,
-                    error => error,
-                })?;
+                .map_err(jmap_sign_in_failure)?;
             Ok(Session::Jmap {
                 client: Box::new(client),
             })
@@ -567,6 +563,19 @@ async fn sign_in(
                 client: Box::new(client),
             })
         }
+    }
+}
+
+/// Why the calendars of a JMAP server could not sign in: the account's mail
+/// asks for the password again. A mailbox that is no longer shared needs
+/// none, and leaves this device with its calendars.
+fn jmap_sign_in_failure(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Auth(reason) if reason == crate::jmap::client::NO_LONGER_SHARED => {
+            CoreError::Jmap(reason)
+        }
+        CoreError::Auth(_) => CoreError::NeedsReauth,
+        error => error,
     }
 }
 
@@ -1676,6 +1685,17 @@ mod tests {
         assert!(!elsewhere.reaches("https://caldav.example.com/123/calendars/work/"));
         assert!(elsewhere.reaches(principal));
         assert!(!transport(None).reaches(calendar));
+    }
+
+    #[test]
+    fn a_mailbox_no_longer_shared_asks_for_no_password() {
+        let unshared = CoreError::Auth(crate::jmap::client::NO_LONGER_SHARED.into());
+        assert!(matches!(jmap_sign_in_failure(unshared), CoreError::Jmap(_)));
+        let refused = CoreError::Auth("the server refused the password".into());
+        assert!(matches!(
+            jmap_sign_in_failure(refused),
+            CoreError::NeedsReauth
+        ));
     }
 
     #[derive(Default)]

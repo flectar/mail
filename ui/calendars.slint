@@ -160,7 +160,11 @@ export component CalendarsDialog inherits Rectangle {
                 }
 
                 Text {
-                    text: @tr("The calendars on this account's server. New events go to the default one, and events only in calendars that don't sync stay on the server.");
+                    // New events go to the user's own calendars, not to those of a
+                    // shared mailbox.
+                    text: root.account.opened-with != ""
+                        ? @tr("The calendars shared along with this mailbox. Events only in calendars that don't sync stay on the server.")
+                        : @tr("The calendars on this account's server. New events go to the default one, and events only in calendars that don't sync stay on the server.");
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
