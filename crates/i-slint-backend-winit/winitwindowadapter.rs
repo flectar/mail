@@ -1889,6 +1889,13 @@ impl WinitWindowAdapter {
                 }
                 #[allow(unused_mut)]
                 let mut text = to_slint_key(event, &key_code);
+                if key_code == Key::Named(winit::keyboard::NamedKey::Space) {
+                    text = crate::composed_space::text_of_space(
+                        event.text.as_deref(),
+                        event.state.is_pressed(),
+                    )
+                    .into();
+                }
 
                 #[cfg(target_os = "windows")]
                 let text_without_modifiers = {
