@@ -509,6 +509,15 @@ impl crate::Core {
                 return Ok(Outcome::Present);
             }
         }
+        // Before the server has the copy, which the account's sync may
+        // fetch at once.
+        let account_id = config.id;
+        let stamp = message.parsed.headers.authentication_stamp.clone();
+        self.db
+            .write(move |conn| {
+                repo::messages::note_copied_authentication_results(conn, account_id, stamp.as_ref())
+            })
+            .await?;
         let seen = message.recorded.read.unwrap_or(true);
         let flagged = message.recorded.starred;
         let date_ms = message.parsed.headers.date_ms.or(message.stored_at);
