@@ -1,5 +1,7 @@
+mod glyph_images;
 mod paragraphs;
 use crate::rich_compose::paragraph::{self, valid_offset};
+use glyph_images::GlyphImages;
 pub(crate) use paragraphs::UI_FONT_FAMILY;
 use paragraphs::{Paragraphs, Squiggle, replace_changed_lines};
 
@@ -12,7 +14,7 @@ use crate::rich_compose::{
 use cosmic_text::{
     Action, Affinity, Attrs, Buffer, BufferLine, CacheKey, Color as CosmicColor, Cursor, Edit,
     Editor, Family, FontSystem, Metrics, Motion, PhysicalGlyph, Renderer, Scroll, Selection, Style,
-    SwashCache, SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
+    SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
 };
 use i_slint_core::{
     items::DrawnText,
@@ -102,7 +104,7 @@ struct LayoutKey {
 /// selection highlighting, hit-testing, and caret geometry come from here.
 pub struct CosmicComposeEditor {
     font_system: FontSystem,
-    swash_cache: SwashCache,
+    glyphs: GlyphImages,
     editor: Editor<'static>,
     layout_key: Option<LayoutKey>,
     paint_colors: Option<(u32, u32)>,
@@ -234,7 +236,7 @@ impl CosmicComposeEditor {
         );
         Self {
             font_system,
-            swash_cache: SwashCache::new(),
+            glyphs: GlyphImages::default(),
             editor: Editor::new(buffer),
             layout_key: None,
             paint_colors: None,
@@ -973,7 +975,7 @@ impl CosmicComposeEditor {
                 .iter()
                 .filter(|(rows, _)| rows.start < (top + height) as i32 && rows.end > top as i32)
             {
-                canvas.draw(drawing, &mut self.font_system, &mut self.swash_cache);
+                canvas.draw(drawing, &mut self.font_system, &mut self.glyphs);
             }
             self.tiles.insert(
                 index,
@@ -1000,7 +1002,7 @@ impl CosmicComposeEditor {
     ) -> (Vec<DefaultHasher>, Vec<(Range<i32>, Drawing)>) {
         let mut tiles = TileContents {
             font_system: &mut self.font_system,
-            swash_cache: &mut self.swash_cache,
+            glyphs: &mut self.glyphs,
             first: *wanted.start(),
             tile_height,
             contents: vec![DefaultHasher::new(); wanted.clone().count()],
@@ -1792,12 +1794,7 @@ impl<'a> TileCanvas<'a> {
         }
     }
 
-    fn draw(
-        &mut self,
-        drawing: &Drawing,
-        font_system: &mut FontSystem,
-        swash_cache: &mut SwashCache,
-    ) {
+    fn draw(&mut self, drawing: &Drawing, font_system: &mut FontSystem, glyphs: &mut GlyphImages) {
         match drawing {
             Drawing::Rectangle {
                 x,
@@ -1807,7 +1804,7 @@ impl<'a> TileCanvas<'a> {
                 color,
             } => self.rectangle(*x, *y, *width, *height, *color),
             Drawing::Glyph { x, y, key, color } => {
-                if let Some(image) = swash_cache.get_image(font_system, *key) {
+                if let Some(image) = glyphs.get(font_system, *key, *color) {
                     self.glyph(*x, *y, image, *color);
                 }
             }
@@ -1971,7 +1968,7 @@ impl Hash for Drawing {
 /// Takes down what shows in some tiles, from the tile `first` on.
 struct TileContents<'a> {
     font_system: &'a mut FontSystem,
-    swash_cache: &'a mut SwashCache,
+    glyphs: &'a mut GlyphImages,
     first: u32,
     tile_height: u32,
     /// For each tile a hash of what shows there.
@@ -2026,11 +2023,7 @@ impl Renderer for TileContents<'_> {
         if glyph.y < rows.start.saturating_sub(256) || glyph.y > rows.end.saturating_add(256) {
             return;
         }
-        let Some(image) = self
-            .swash_cache
-            .get_image(self.font_system, glyph.cache_key)
-            .as_ref()
-        else {
+        let Some(image) = self.glyphs.get(self.font_system, glyph.cache_key, color) else {
             return;
         };
         let top = glyph.y - image.placement.top;
@@ -2695,6 +2688,38 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(fonts, [fixed, outline, outline, fixed]);
         });
+    }
+
+    /// The system's emoji font can have its colors in version 1 of the `COLR` table alone.
+    #[test]
+    fn an_emoji_shows_with_a_colrv1_font() {
+        let mut db = cosmic_text::fontdb::Database::new();
+        for font in [
+            include_bytes!("../resources/test-fonts/NotoColorEmoji-COLRv1.ttf").as_slice(),
+            include_bytes!(
+                "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
+            ),
+        ] {
+            db.load_font_source(Source::Binary(Arc::new(font)));
+        }
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut editor = CosmicComposeEditor::with_fonts(fonts);
+        let mut document = RichComposeDocument::default();
+        let yellow = |pixels: &[[u8; 4]]| {
+            pixels
+                .iter()
+                .filter(|[red, green, blue, _]| *red > 180 && *green > 120 && *blue < 110)
+                .count()
+        };
+        for scale in [1.0, 2.0] {
+            document.load("Hello", 0, 0);
+            let without = painted(&mut editor, &document, 320.0, scale, spelling_style());
+            document.load("Hello 😀", 0, 0);
+            let with = painted(&mut editor, &document, 320.0, scale, spelling_style());
+            assert_eq!(yellow(&without), 0);
+            let shown = yellow(&with);
+            assert!(shown > 60, "{shown} pixels of the face at {scale}");
+        }
     }
 
     #[cfg(target_os = "macos")]
