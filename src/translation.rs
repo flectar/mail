@@ -580,6 +580,12 @@ pub(super) fn draft_target(index: i32) -> Option<String> {
     DRAFT_TARGETS.with_borrow(|targets| targets.get(index).cloned())
 }
 
+/// The language the last message was translated into, as the composer's dialog names it.
+pub(super) fn draft_target_name() -> String {
+    let target = SETTINGS.with_borrow(|settings| settings.compose_target.clone());
+    names::menu_name(&app_language(), &target, &target)
+}
+
 /// Remembers the language a message was translated into, for the next one.
 pub(super) fn remember_draft_target(target: &str) {
     if SETTINGS.with_borrow(|settings| settings.compose_target == target) {

@@ -15,6 +15,8 @@ use slint::SharedString;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
+#[cfg(all(test, desktop))]
+mod cursor_tests;
 mod forward;
 mod kept;
 #[cfg(all(test, desktop))]
@@ -28,6 +30,7 @@ mod placeholders;
 mod plain_text;
 mod signature_search;
 mod suggestions;
+mod text_field;
 pub(crate) use kept::{OwnSave, tell_what_came_back};
 #[cfg(mobile)]
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
@@ -83,6 +86,8 @@ struct EditedQuote {
     expanded: bool,
     mark: EditMark,
 }
+
+type WaitingChange = Box<dyn FnOnce(&Rc<ComposeSession>)>;
 
 /// One message being written.
 pub(super) struct ComposeSession {
@@ -142,6 +147,17 @@ pub(super) struct ComposeSession {
     edited_quote: RefCell<Option<EditedQuote>>,
     send_action: Cell<Option<i64>>,
     picking: Cell<bool>,
+    /// Changes from outside the text field, such as a picture that was picked, which wait
+    /// while an input method is still at a word there.
+    waiting_changes: RefCell<Vec<WaitingChange>>,
+    /// Whether they are being made.
+    making_waiting: Cell<bool>,
+    /// When a translation or an improvement that waited took the place of the text.
+    replaced_late: Cell<Option<Instant>>,
+    /// A change is being made at another place than the text field's cursor.
+    changing_elsewhere: Cell<bool>,
+    /// The text field has yet to hear where its cursor went.
+    field_behind: Cell<bool>,
     /// Files dropped on the message, which go in together once the drop ends.
     dropped: RefCell<Vec<documents::ImportedDocument>>,
     /// The signature block this composer inserted, while the user has not
@@ -741,6 +757,7 @@ pub(super) fn save_open_messages() {
                 continue;
             };
             crate::input_method::finish_word(host.window());
+            session.make_waiting_changes();
             let ui = host.ui();
             let body = ui.get_body();
             if !session.should_save_on_quit(&ui, &body) {
@@ -1182,6 +1199,11 @@ impl Composers {
             edited_quote: RefCell::default(),
             send_action: Cell::new(None),
             picking: Cell::new(false),
+            waiting_changes: RefCell::default(),
+            making_waiting: Cell::default(),
+            replaced_late: Cell::default(),
+            changing_elsewhere: Cell::new(false),
+            field_behind: Cell::new(false),
             dropped: RefCell::default(),
             signature: RefCell::default(),
             signatures: RefCell::default(),
@@ -1379,7 +1401,7 @@ impl Composers {
             return;
         }
         if let Some(session) = self.open_new(&app, "") {
-            session.place_files(files);
+            session.after_unfinished_word(move |session| session.place_files(files));
         }
     }
 
@@ -1409,7 +1431,7 @@ impl Composers {
         }
         let session = self.open_from_message(app, reader, action);
         if let (Some(session), Some(text)) = (session, reply) {
-            session.edit(|document| {
+            session.edit_outside_field(|document| {
                 document.update_selection(0, 0);
                 document.insert_text(&format!("{}\n", text.trim()))
             });
@@ -2643,6 +2665,7 @@ impl ComposeSession {
         }
         self.stop_keeping();
         self.end_translation();
+        self.waiting_changes.borrow_mut().clear();
         self.files.borrow_mut().clear();
         self.attaching.set(0);
         self.own_files.set(0);
@@ -3278,7 +3301,7 @@ impl ComposeSession {
         let quoted = self.quote_for_editor(&quote);
         self.set_quote(&ui, None);
         let mut mark = None;
-        self.edit(|document| {
+        self.edit_outside_field(|document| {
             let text = document.text();
             let written = text.trim_end_matches('\n').len();
             let end = text.len();
@@ -3361,7 +3384,7 @@ impl ComposeSession {
 
     /// Start the message with `text`, as a mail link's body.
     pub(super) fn load_text(&self, text: &str) {
-        self.edit(|document| document.load(text, 0, 0));
+        self.edit_outside_field(|document| document.load(text, 0, 0));
     }
 
     /// Apply an edit to the document and show the result.
@@ -3369,6 +3392,7 @@ impl ComposeSession {
         let Some(host) = self.host() else {
             return;
         };
+        host.ui().set_view_stays(false);
         {
             let mut document = self.document.borrow_mut();
             let selection = change(&mut document);
@@ -3381,6 +3405,156 @@ impl ComposeSession {
         }
         self.check_spelling_soon();
         self.refresh_photos();
+    }
+
+    /// Applies an edit that doesn't come from the text field, such as a picture that was picked.
+    /// It starts from the field's own selection, which the document may not have heard of, and
+    /// the field's cursor then goes where the document has it (#1473).
+    fn edit_outside_field(
+        &self,
+        change: impl FnOnce(&mut RichComposeDocument) -> ComposeSelection,
+    ) {
+        self.take_field_selection();
+        self.edit(change);
+        self.place_field_cursor();
+    }
+
+    /// The document takes the selection of the text field while that has the focus.
+    fn take_field_selection(&self) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        if self.changing_elsewhere.get() || self.field_behind.get() {
+            return;
+        }
+        let mut document = self.document.borrow_mut();
+        let Some(field) = text_field::field_with(host.window(), document.text()) else {
+            return;
+        };
+        let known = document.selection();
+        if field.selection != (known.start, known.end) {
+            document.update_selection(field.selection.0, field.selection.1);
+        }
+    }
+
+    /// The text field's cursor goes where the document has it: at once in the field with the
+    /// focus, whose place the next change starts from.
+    fn place_field_cursor(&self) {
+        let Some(host) = self.host().filter(|_| !self.changing_elsewhere.get()) else {
+            return;
+        };
+        let (field, selection) = {
+            let document = self.document.borrow();
+            (
+                text_field::field_with(host.window(), document.text()),
+                document.selection(),
+            )
+        };
+        if let Some(field) = field {
+            field.select(host.window(), (selection.start, selection.end));
+        }
+        self.field_behind.set(false);
+        let ui = host.ui();
+        ui.set_cursor_moves(ui.get_cursor_moves().wrapping_add(1));
+    }
+
+    /// Makes a change that comes once a server answered, to `range` of the text as it is now.
+    /// The cursor goes with it when all of `range` is still selected. Otherwise it stays where
+    /// the person has moved it meanwhile, or goes to the end of the change when it was in
+    /// `range`, and the view stays: the cursor can be out of it until the next key.
+    fn change_elsewhere(&self, range: std::ops::Range<usize>, change: impl FnOnce()) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        self.take_field_selection();
+        let ui = host.ui();
+        let caret_y = ui.get_editor_caret_y();
+        let (revision, selection) = {
+            let document = self.document.borrow();
+            (document.revision(), document.selection())
+        };
+        let (Ok(anchor), Ok(cursor)) = (
+            usize::try_from(selection.start),
+            usize::try_from(selection.end),
+        ) else {
+            return;
+        };
+        self.changing_elsewhere.set(true);
+        change();
+        self.changing_elsewhere.set(false);
+        if (anchor.min(cursor)..anchor.max(cursor)) == range {
+            self.place_field_cursor();
+            return;
+        }
+        {
+            let mut document = self.document.borrow_mut();
+            let place = |offset: usize| match document.follow(revision, offset..offset) {
+                crate::rich_compose::Followed::Kept(at)
+                | crate::rich_compose::Followed::Bordered(at) => i32::try_from(at.start).ok(),
+                crate::rich_compose::Followed::Lost => None,
+            };
+            if let (Some(anchor), Some(cursor)) = (place(anchor), place(cursor)) {
+                document.update_selection(anchor, cursor);
+            }
+            let selection = document.selection();
+            let view = host.view();
+            apply_rich_compose_state(&view.ui, &document, selection);
+            apply_compose_editor_surface(
+                &view,
+                &document,
+                selection,
+                &mut self.editor.borrow_mut(),
+            );
+        }
+        ui.set_view_stays_at(ui.get_editor_caret_y());
+        ui.set_view_shift(ui.get_editor_caret_y() - caret_y);
+        ui.set_view_stays(true);
+        // Only by the field's handler, which keeps the view: a field scrolls to its cursor when
+        // that is set.
+        let has_focus =
+            text_field::field_with(host.window(), self.document.borrow().text()).is_some();
+        self.field_behind.set(has_focus);
+        ui.set_cursor_moves(ui.get_cursor_moves().wrapping_add(1));
+    }
+
+    /// Makes `change` now, or once the word an input method is still at in the text is done:
+    /// a change of the text around it could end it or put it elsewhere.
+    fn after_unfinished_word(self: &Rc<Self>, change: impl FnOnce(&Rc<Self>) + 'static) {
+        if self.has_unfinished_word() {
+            self.waiting_changes.borrow_mut().push(Box::new(change));
+        } else {
+            change(self);
+        }
+    }
+
+    fn has_unfinished_word(&self) -> bool {
+        self.host().is_some_and(|host| {
+            text_field::field_with(host.window(), self.document.borrow().text())
+                .is_some_and(|field| field.unfinished)
+        })
+    }
+
+    /// Makes the changes that waited for a word to be finished.
+    fn make_waiting_changes(self: &Rc<Self>) {
+        self.making_waiting.set(true);
+        for change in self.waiting_changes.take() {
+            change(self);
+        }
+        self.making_waiting.set(false);
+    }
+
+    /// A translation or an improvement took the place of the text.
+    fn text_replaced(&self) {
+        if self.making_waiting.get() {
+            self.replaced_late.set(Some(Instant::now()));
+        }
+    }
+
+    /// Whether the text just became another one, which the person hasn't read.
+    fn has_unread_text(&self) -> bool {
+        self.replaced_late
+            .take()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
     }
 
     /// Pastes the HTML on the clipboard over the selection, with the formatting the composer
@@ -3478,43 +3652,60 @@ impl ComposeSession {
             let Some(session) = weak.upgrade() else {
                 return;
             };
-            let Some(host) = session.host() else {
-                return;
-            };
-            let followed = session.document.borrow().follow(revision, range);
-            let (crate::rich_compose::Followed::Kept(range)
-            | crate::rich_compose::Followed::Bordered(range)) = followed
-            else {
-                host.ui().set_notice(
-                    UiMessage::plain(
-                        "The signature changed while its pictures were downloading, so nothing was added.",
-                    ),
-                    true,
-                );
-                return;
-            };
-            session.document.borrow_mut().update_selection(
-                i32::try_from(range.start).unwrap_or(i32::MAX),
-                i32::try_from(range.end).unwrap_or(i32::MAX),
-            );
-            apply(&session, &host, &embedded.html);
-            if embedded.missing > 0 {
-                host.ui().set_notice(
-                    UiMessage::detail(
-                        "Couldn't download {} pictures for the signature.",
-                        embedded.missing,
-                    ),
-                    true,
-                );
-            } else {
-                host.ui().set_notice(UiMessage::EMPTY, false);
-            }
+            session.after_unfinished_word(move |session| {
+                session.pictures_downloaded(revision, range, &embedded, apply);
+            });
         });
         if spawned.is_err() {
             abort.abort();
             return false;
         }
         true
+    }
+
+    /// Puts HTML whose pictures were downloaded over `range` of the text as it was at
+    /// `revision`, with `apply`.
+    #[cfg(feature = "remote-content")]
+    fn pictures_downloaded(
+        &self,
+        revision: u64,
+        range: std::ops::Range<usize>,
+        embedded: &crate::signature_pictures::Embedded,
+        apply: fn(&Self, &HostRef, &str),
+    ) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let followed = self.document.borrow().follow(revision, range);
+        let (crate::rich_compose::Followed::Kept(range)
+        | crate::rich_compose::Followed::Bordered(range)) = followed
+        else {
+            host.ui().set_notice(
+                    UiMessage::plain(
+                        "The signature changed while its pictures were downloading, so nothing was added.",
+                    ),
+                    true,
+                );
+            return;
+        };
+        self.change_elsewhere(range.clone(), || {
+            self.document.borrow_mut().update_selection(
+                i32::try_from(range.start).unwrap_or(i32::MAX),
+                i32::try_from(range.end).unwrap_or(i32::MAX),
+            );
+            apply(self, &host, &embedded.html);
+        });
+        if embedded.missing > 0 {
+            host.ui().set_notice(
+                UiMessage::detail(
+                    "Couldn't download {} pictures for the signature.",
+                    embedded.missing,
+                ),
+                true,
+            );
+        } else {
+            host.ui().set_notice(UiMessage::EMPTY, false);
+        }
     }
 
     /// The HTML of the selected layout block, to edit by hand: its pictures, which the session
@@ -3555,7 +3746,7 @@ impl ComposeSession {
     /// Puts the layout `html` lays out in place of the selected layout block.
     fn replace_layout(&self, host: &HostRef, html: &str) {
         let mut replaced = false;
-        self.edit(|document| match document.replace_selected_layout(html) {
+        self.edit_outside_field(|document| match document.replace_selected_layout(html) {
             Some(selection) => {
                 replaced = true;
                 selection
@@ -3733,7 +3924,9 @@ impl ComposeSession {
         if slint::spawn_local(async move {
             let result = task.await;
             if let Some(session) = weak.upgrade() {
-                session.translated(id, revision, range, plain, result);
+                session.after_unfinished_word(move |session| {
+                    session.translated(id, revision, range, plain, result);
+                });
             }
         })
         .is_err()
@@ -3796,13 +3989,31 @@ impl ComposeSession {
         let (Ok(start), Ok(end)) = (i32::try_from(range.start), i32::try_from(range.end)) else {
             return;
         };
-        self.document.borrow_mut().update_selection(start, end);
-        if plain {
-            self.edit(|document| document.insert_text(&translation));
-        } else {
-            self.paste_html(&host, &crate::rich_compose::marked_as_copied(&translation));
+        let mut went_in = true;
+        self.change_elsewhere(range, || {
+            self.document.borrow_mut().update_selection(start, end);
+            if plain {
+                self.edit(|document| document.insert_text(&translation));
+            } else {
+                let html = crate::rich_compose::marked_as_copied(&translation);
+                went_in = self.paste_html(&host, &html);
+            }
+        });
+        if !went_in {
+            ui.set_translate_failure("service".into());
+            return;
         }
         ui.set_translate_open(false);
+        self.text_replaced();
+        if self.making_waiting.get() {
+            ui.set_notice(
+                UiMessage::detail(
+                    "Translated into {}. Check it before you send it. Undo restores your text.",
+                    crate::translation::draft_target_name(),
+                ),
+                false,
+            );
+        }
     }
 
     /// Runs Proofread, -1, or the user's prompt `index` on the selection of `body`, or on the
@@ -3861,7 +4072,9 @@ impl ComposeSession {
         if slint::spawn_local(async move {
             let result = task.await;
             if let Some(session) = weak.upgrade() {
-                session.improved(revision, range, selected, result);
+                session.after_unfinished_word(move |session| {
+                    session.improved(revision, range, selected, result);
+                });
             }
         })
         .is_err()
@@ -3925,15 +4138,20 @@ impl ComposeSession {
             }
         };
         let mut changed = false;
-        self.edit(
-            |document| match document.revise(range, &revised, selected) {
-                Some(selection) => {
-                    changed = true;
-                    selection
-                }
-                None => document.selection(),
-            },
-        );
+        self.change_elsewhere(range.clone(), || {
+            self.edit(
+                |document| match document.revise(range, &revised, selected) {
+                    Some(selection) => {
+                        changed = true;
+                        selection
+                    }
+                    None => document.selection(),
+                },
+            );
+        });
+        if changed {
+            self.text_replaced();
+        }
         ui.set_notice(
             if changed {
                 UiMessage::plain(
@@ -3989,6 +4207,7 @@ impl ComposeSession {
         let Some(host) = self.host() else {
             return;
         };
+        self.field_behind.set(false);
         let mut document = self.document.borrow_mut();
         // Slint emits the new caret position before `edited`. The document
         // still has the old text at that point, so wait for the edit callback
@@ -3996,8 +4215,12 @@ impl ComposeSession {
         if body != document.text() {
             return;
         }
+        let known = document.selection();
         let selection = document.update_selection(anchor, cursor);
         let view = host.view();
+        if (selection.start, selection.end) != (known.start, known.end) {
+            view.ui.set_view_stays(false);
+        }
         apply_rich_compose_state(&view.ui, &document, selection);
         apply_compose_editor_surface(&view, &document, selection, &mut self.editor.borrow_mut());
         crate::input_method::shows_in_field(
@@ -4010,6 +4233,7 @@ impl ComposeSession {
         let Some(host) = self.host() else {
             return;
         };
+        host.ui().set_view_stays(false);
         let edit = {
             let mut document = self.document.borrow_mut();
             let Some(selection) = document.history(direction) else {
@@ -4089,6 +4313,7 @@ impl ComposeSession {
         let mut document = self.document.borrow_mut();
         let selection = document.update_selection(next.start, next.end);
         let view = host.view();
+        view.ui.set_view_stays(false);
         apply_rich_compose_state(&view.ui, &document, selection);
         apply_compose_editor_surface(&view, &document, selection, &mut self.editor.borrow_mut());
         true
@@ -4214,6 +4439,18 @@ impl ComposeSession {
         let view = host.view();
         if !view.ui.get_open() || view.suspended {
             return;
+        }
+        // The word may be done. Its text still goes into the message as this is called, so the
+        // changes that waited for it come right after.
+        if !self.waiting_changes.borrow().is_empty() && !self.has_unfinished_word() {
+            let session = self.this.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(session) = session.upgrade()
+                    && !session.has_unfinished_word()
+                {
+                    session.make_waiting_changes();
+                }
+            });
         }
         let Ok(document) = self.document.try_borrow() else {
             return;
@@ -4575,7 +4812,7 @@ impl ComposeSession {
 
     fn place_dropped_files(self: &Rc<Self>) {
         let files = std::mem::take(&mut *self.dropped.borrow_mut());
-        self.place_files(files);
+        self.after_unfinished_word(move |session| session.place_files(files));
     }
 
     /// Puts dropped pictures in the text at the caret, as pasting does, and attaches the
@@ -4647,47 +4884,52 @@ impl ComposeSession {
             if session.generation.get() != picked_in {
                 return;
             }
-            let Some(host) = session.host() else {
+            session.after_unfinished_word(move |session| session.place_images(imported));
+        });
+    }
+
+    /// Puts the pictures that were picked in the text at the caret, each after the one before.
+    fn place_images(&self, imported: Result<Vec<documents::ImportedDocument>, String>) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let ui = host.ui();
+        let documents = match imported {
+            Ok(documents) => documents,
+            Err(error) => {
+                tracing::warn!(%error, "compose image picker failed");
+                let notice = if error.starts_with(documents::TOO_MANY_FILES) {
+                    too_many_files_notice()
+                } else {
+                    UiMessage::detail("Could not add images: {}", error)
+                };
+                ui.set_notice(notice, true);
                 return;
-            };
-            let ui = host.ui();
-            let documents = match imported {
-                Ok(documents) => documents,
-                Err(error) => {
-                    tracing::warn!(%error, "compose image picker failed");
-                    let notice = if error.starts_with(documents::TOO_MANY_FILES) {
-                        too_many_files_notice()
-                    } else {
-                        UiMessage::detail("Could not add images: {}", error)
-                    };
-                    ui.set_notice(notice, true);
-                    return;
-                }
-            };
-            for document in documents {
-                let name = document.name().unwrap_or_default();
-                let image = read_image_file(document.path(), session.remaining_image_budget())
-                    .map(|bytes| crate::rich_compose::InlineImage::from_file_bytes(bytes, ""));
-                match image {
-                    Some(Some(image)) => {
-                        if !session.insert_image(image) {
-                            break;
-                        }
-                    }
-                    Some(None) => ui.set_notice(
-                        UiMessage::detail("{} isn't a PNG, JPEG, GIF or WebP image.", name),
-                        true,
-                    ),
-                    None => {
-                        ui.set_notice(
-                            UiMessage::plain("Images and attachments can take up to 25 MB in all."),
-                            true,
-                        );
+            }
+        };
+        for document in documents {
+            let name = document.name().unwrap_or_default();
+            let image = read_image_file(document.path(), self.remaining_image_budget())
+                .map(|bytes| crate::rich_compose::InlineImage::from_file_bytes(bytes, ""));
+            match image {
+                Some(Some(image)) => {
+                    if !self.insert_image(image) {
                         break;
                     }
                 }
+                Some(None) => ui.set_notice(
+                    UiMessage::detail("{} isn't a PNG, JPEG, GIF or WebP image.", name),
+                    true,
+                ),
+                None => {
+                    ui.set_notice(
+                        UiMessage::plain("Images and attachments can take up to 25 MB in all."),
+                        true,
+                    );
+                    break;
+                }
             }
-        });
+        }
     }
 
     /// How many more bytes of pictures and attachments the message can carry.
@@ -4715,7 +4957,7 @@ impl ComposeSession {
             );
             return false;
         }
-        self.edit(|document| document.insert_image(image));
+        self.edit_outside_field(|document| document.insert_image(image));
         true
     }
 
@@ -4846,6 +5088,9 @@ impl ComposeSession {
     ) {
         // Set by Schedule send just before, for this save alone.
         let send_at = self.send_at.take().filter(|_| send);
+        // A picture that waited for a word goes along.
+        let waited = !self.waiting_changes.borrow().is_empty();
+        self.make_waiting_changes();
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
         };
@@ -4857,6 +5102,13 @@ impl ComposeSession {
         if self.send_action.get().is_some() || ui.get_sending() {
             return;
         }
+        // A translation or an improvement that waited shows first. Its notice says what
+        // happened, and the message goes once it is sent again.
+        if send && self.has_unread_text() {
+            return;
+        }
+        let with_waited = waited.then(|| ui.get_body());
+        let body = with_waited.as_deref().unwrap_or(body);
         if send && !preferences.get_composer_preferences_ready() {
             return;
         }
@@ -5231,7 +5483,7 @@ impl ComposeSession {
                 left.push(placeholder);
             }
         }
-        self.edit(|document| document.insert_text(&body));
+        self.edit_outside_field(|document| document.insert_text(&body));
         self.templated.set(true);
         let inserted = if left.is_empty() {
             UiMessage::plain("Email template inserted.")
@@ -5815,7 +6067,7 @@ impl ComposeSession {
         // they quote this message.
         let separator = self.signature_separator.get() && !self.original_follows(&body[place..]);
         let mut inserted = None;
-        self.edit(|document| {
+        self.edit_outside_field(|document| {
             let (selection, block) = document.replace_signature(
                 old.as_deref(),
                 at,
@@ -6794,7 +7046,7 @@ mod tests {
     }
 
     /// The item of `window` that `wanted` picks.
-    fn find_item(
+    pub(super) fn find_item(
         window: &slint::Window,
         wanted: impl Fn(&i_slint_core::item_tree::ItemRc) -> bool,
     ) -> Option<i_slint_core::item_tree::ItemRc> {
@@ -6809,7 +7061,7 @@ mod tests {
         })
     }
 
-    fn press_key(window: &slint::Window, key: impl Into<slint::SharedString>) {
+    pub(super) fn press_key(window: &slint::Window, key: impl Into<slint::SharedString>) {
         let text = key.into();
         window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         window.dispatch_event(WindowEvent::KeyReleased { text });
@@ -6817,14 +7069,16 @@ mod tests {
     }
 
     /// Clicks the toolbar button called `label`.
-    fn click_button(window: &slint::Window, label: &str) {
+    pub(super) fn click_button(window: &slint::Window, label: &str) {
         use i_slint_core::accessibility::AccessibleStringProperty;
         let button = find_item(window, |item| {
             item.is_visible()
                 && item
                     .accessible_string_property(AccessibleStringProperty::Label)
-                    .as_deref()
-                    == Some(label)
+                    .is_some_and(|name| {
+                        // Some name their shortcut too.
+                        name.split(" · ").next() == Some(label)
+                    })
         })
         .unwrap_or_else(|| panic!("no {label} button"));
         let rect = button.geometry();

@@ -2838,6 +2838,11 @@ msgid "The AI server found nothing to change."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Translated into {}. Check it before you send it. Undo restores your text."
+msgstr ""
+
+#: ui/app.slint
 msgid "System language"
 msgstr ""
 
