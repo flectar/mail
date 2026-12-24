@@ -2185,3 +2185,88 @@ mod startup_preference_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod search_text_tests {
+    use super::*;
+
+    /// The triggers that index the names of files call `search_text`, so each
+    /// way the app opens a store to write to it has that function.
+    #[tokio::test]
+    async fn every_connection_that_writes_can_store_the_name_of_a_file() {
+        fn add_attachment(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO attachments (message_id, filename)
+                 SELECT MAX(id), '十二月会议安排.pdf' FROM messages",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM attachment_files_fts WHERE attachment_files_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+        fn add_node(conn: &Connection) -> rusqlite::Result<i64> {
+            conn.execute(
+                "INSERT INTO nodes (space_id, remote_id, name, node_json)
+                 SELECT 1, 'node-' || count(*), '十二月会议安排.pdf', '{}' FROM nodes",
+                [],
+            )?;
+            conn.query_row(
+                "SELECT count(*) FROM nodes_fts WHERE nodes_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mail, files) = (temp.path().join("mail.db"), temp.path().join("files.db"));
+
+        // The thread that writes, of a store opened at once and of one that
+        // its first use opens, and again after its connections were closed.
+        let db = Db::open(&mail).unwrap();
+        let added = db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                testutil::seed_message(conn, "sender@test.dev", "Files", false);
+                Ok(add_attachment(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        db.release_idle_connections().await.unwrap();
+        assert_eq!(db.write(|conn| Ok(add_attachment(conn)?)).await.unwrap(), 2);
+        drop(db);
+        let db = Db::open_files(&files).unwrap();
+        let added = db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO connections (account_id, settings_json, updated_at)
+                     VALUES (1, '{}', 0);
+                     INSERT INTO spaces (id, account_id, remote_id, name, protocol)
+                     VALUES (1, 1, 'space', 'Files', 'dav');",
+                )?;
+                Ok(add_node(conn)?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+        drop(db);
+        let db = Db::deferred_files(files.clone());
+        assert_eq!(db.write(|conn| Ok(add_node(conn)?)).await.unwrap(), 2);
+        drop(db);
+
+        // Bringing a store's schema up to date and repairing or starting it
+        // over: on connections of their own.
+        type Open = fn(&Path, StoreKind) -> Result<Connection>;
+        for (n, open) in [open_connection as Open, open_existing as Open]
+            .into_iter()
+            .enumerate()
+        {
+            let conn = open(&mail, StoreKind::Mail).unwrap();
+            assert_eq!(add_attachment(&conn).unwrap(), 3 + n as i64);
+            let conn = open(&files, StoreKind::Files).unwrap();
+            assert_eq!(add_node(&conn).unwrap(), 3 + n as i64);
+        }
+    }
+}

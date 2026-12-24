@@ -38,6 +38,21 @@ macro_rules! search_rows {
 pub(crate) const INDEX_MESSAGES_UP_TO: &str =
     concat!(search_rows!(), " WHERE m.id > ?1 AND m.id <= ?2");
 
+/// What the file library's search holds of each attachment, as its triggers
+/// have it.
+macro_rules! file_rows {
+    () => {
+        "INSERT INTO attachment_files_fts(rowid, filename, media_type, sender, subject)
+         SELECT a.id, search_text(a.filename), a.mime_type,
+                search_text(COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,'')),
+                search_text(m.subject)
+         FROM attachments a JOIN messages m ON m.id = a.message_id"
+    };
+}
+
+/// Every row of it, for a store that is rebuilt.
+pub(crate) const FILE_ROWS: &str = file_rows!();
+
 /// Index (or re-index) a message into the contentless FTS table.
 pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
     // Migration 013 enables contentless-delete mode, so this removes all old
