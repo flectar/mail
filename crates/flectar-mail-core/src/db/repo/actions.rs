@@ -183,6 +183,20 @@ pub fn enqueue(
     Ok(conn.last_insert_rowid())
 }
 
+/// Notes that the app queued the actions `ids` by itself, such as the mark on
+/// a message that was opened or what a rule does with new mail. The user isn't
+/// told when one fails.
+pub fn note_automatic(conn: &Connection, ids: &[i64]) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.automatic', json('true'))
+         WHERE id = ?1",
+    )?;
+    for id in ids {
+        stmt.execute(params![id])?;
+    }
+    Ok(())
+}
+
 /// Queue emptying `account_id`'s Trash. One that still waits makes way, as it
 /// goes before what was thrown away since.
 pub fn enqueue_empty_trash(conn: &Connection, account_id: i64, folder_id: i64) -> Result<i64> {

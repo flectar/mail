@@ -1258,6 +1258,10 @@ fn network_error(error: reqwest::Error) -> CoreError {
     }
 }
 
+/// Why Gmail answers a 403 when the domain's administrator turned the app or
+/// Gmail off, which trying again doesn't change.
+const DOMAIN_POLICY: &str = "domainPolicy";
+
 async fn google_json(response: reqwest::Response) -> Result<Value> {
     let status = response.status();
     let named_wait = crate::net::retry_after::of(response.headers());
@@ -1295,6 +1299,11 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     }
     if status.is_server_error() {
         return Err(CoreError::Network(format!("Gmail {status}: {message}")));
+    }
+    if reason == DOMAIN_POLICY {
+        return Err(CoreError::Other(format!(
+            "Gmail {status}: {message} ({reason})"
+        )));
     }
     Err(CoreError::Other(format!("Gmail {status}: {message}")))
 }
@@ -5507,6 +5516,7 @@ fn refused(error: &CoreError) -> bool {
     matches!(error, CoreError::NotFound(_))
         || message.contains("400 Bad Request")
         || message.contains("invalidArgument")
+        || message.contains(DOMAIN_POLICY)
 }
 
 pub(super) fn spawn(
@@ -8667,6 +8677,8 @@ mod catch_up_tests {
             .await
             .expect_err("Gmail refused the account");
         assert!(matches!(error, CoreError::Other(_)), "{error}");
+        // Nor does it take a change to mail.
+        assert!(refused(&error), "{error}");
         assert_eq!(listed(&ctx).await, threads);
     }
 

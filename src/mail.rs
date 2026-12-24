@@ -3367,13 +3367,14 @@ impl CoreMailSource {
         .map_err(|error| error.to_string())
     }
 
-    /// Act on mail.
-    pub async fn perform_message_action(
-        &self,
-        target: MailTarget,
-        action: &str,
-    ) -> Result<Acted, String> {
-        self.perform_named_action(target.action_target(), action)
+    /// Mark mail read that was opened. The user isn't told should the server
+    /// refuse it, as they didn't ask for it.
+    pub async fn mark_opened(&self, target: MailTarget) -> Result<Acted, String> {
+        let params = ActionParams {
+            automatic: true,
+            ..Default::default()
+        };
+        self.perform(ActionKind::MarkRead, target.action_target(), Some(params))
             .await
     }
 

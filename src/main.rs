@@ -5492,12 +5492,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &pending.caught_up,
             );
         }
-        if let Some(error) = pending.action_error
+        if let Some(failed) = pending.failed_changes
             && let Some(app) = mail_update_app.upgrade()
         {
-            let message = UiMessage::detail("Message action failed: {}", error);
-            app.set_render_status(message.clone());
-            app.set_sync_status(message);
+            undo::changes_failed(&app, failed);
         }
         if pending.send_uncertain
             && let Some(app) = mail_update_app.upgrade()
@@ -9647,10 +9645,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     runtime.spawn(async move {
         while let Some((core, target)) = mark_read_rx.recv().await {
-            let result = core
-                .perform_message_action(target, "mark_read")
-                .await
-                .map(|_| ());
+            let result = core.mark_opened(target).await.map(|_| ());
             let _ = read_results.send((target, result)).await;
         }
     });

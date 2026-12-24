@@ -137,6 +137,9 @@ struct MockJmap {
     /// Email/set refuses every update, naming a property of Email (RFC 8620
     /// section 5.3), which no other type has to know.
     refuse_updates: bool,
+    /// Email/set refuses every update for now, as too many came (RFC 8620
+    /// section 5.3).
+    updates_too_fast: bool,
     /// Email/set changes nothing, as the account is read-only (RFC 8620
     /// section 5.3).
     read_only: bool,
@@ -218,6 +221,7 @@ impl Default for MockJmap {
             blobs: Vec::new(),
             no_header_search: false,
             refuse_updates: false,
+            updates_too_fast: false,
             read_only: false,
             conflict: AtomicBool::new(false),
             refuse_imports: false,
@@ -899,6 +903,10 @@ impl MockJmap {
                     id.clone(),
                     json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
                 );
+                continue;
+            }
+            if self.updates_too_fast {
+                not_updated.insert(id.clone(), json!({"type": "rateLimit"}));
                 continue;
             }
             if self.conflict.swap(false, Ordering::SeqCst) {

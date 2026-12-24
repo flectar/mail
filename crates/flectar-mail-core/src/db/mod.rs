@@ -1222,6 +1222,20 @@ pub(crate) mod testutil {
         let msg_id = c.last_insert_rowid();
         (thread_id, msg_id)
     }
+
+    /// The kind of each queued action, and whether the app made it by itself
+    /// (see `repo::actions::note_automatic`), in the order they were made.
+    pub fn queued(c: &Connection) -> Vec<(String, bool)> {
+        c.prepare(
+            "SELECT kind, COALESCE(json_extract(payload, '$.automatic'), 0)
+             FROM pending_actions ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
 }
 
 #[cfg(test)]
