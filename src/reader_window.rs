@@ -12,6 +12,7 @@
 //! their own.
 
 use super::*;
+use crate::reader_host::ChangedMail;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -696,30 +697,13 @@ pub(super) fn list_changed() {
 
 /// Mail changed: windows whose conversation did read it again, and close
 /// when it is gone.
-pub(super) fn mail_changed(changed_threads: &HashSet<i64>, all_mail: bool) {
+pub(super) fn mail_changed(changed: &ChangedMail<'_>) {
     let Some(windows) = registry() else {
         return;
     };
     for reader in all() {
-        let thread = reader.row.borrow().thread_id;
-        if all_mail || thread.is_some_and(|thread| changed_threads.contains(&thread)) {
-            load(&windows, &reader, None);
-        }
-    }
-}
-
-/// A send was tried: windows whose draft waits to go out say how it went.
-pub(super) fn send_tried() {
-    let Some(windows) = registry() else {
-        return;
-    };
-    for reader in all() {
-        let waits = reader
-            .messages
-            .borrow()
-            .iter()
-            .any(|message| message.send_at.is_some());
-        if waits {
+        let reached = changed.reaches(&reader.row.borrow(), &reader.messages.borrow());
+        if reached {
             load(&windows, &reader, None);
         }
     }

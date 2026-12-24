@@ -4,6 +4,7 @@
 use super::*;
 use crate::mail::Acted;
 use crate::mail_window_tests::{Event, Events};
+use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -779,6 +780,47 @@ fn mail_beside_a_draft_opens_as_mail() {
         .map(|message| (message.id, message.opens_as_draft()))
         .collect::<Vec<_>>();
     assert_eq!(drafts, [(1, false), (3, true), (4, true)]);
+}
+
+/// A send that was tried changes no mail, yet a window that shows its draft
+/// tells how it went, and so does the main window, whichever list it shows.
+#[test]
+fn every_reader_tells_how_a_send_went() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 3);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    assert_eq!(row.send_at, None);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    show_in_window(&inbox, 3);
+    show_in_main(&inbox, &row, 3);
+    let nothing = HashSet::new();
+    let changed = |send_tried| {
+        let changed = ChangedMail {
+            threads: &nothing,
+            all: false,
+            send_tried,
+        };
+        reader_host::mail_changed(&inbox.state, &changed)
+    };
+    assert_eq!(changed(false), (Some(1), false));
+
+    write(
+        &inbox,
+        "UPDATE pending_actions SET last_error='no answer', attempts=1 WHERE message_id=3",
+    );
+    assert_eq!(changed(true), (Some(1), true));
+    let window = window(1);
+    until(&inbox, &events, || {
+        window.global::<SendLaterUi>().get_open_send_error() == "no answer"
+    });
+
+    // A conversation in which nothing waits to go out isn't read again.
+    let other = inbox.state.borrow().messages.clone();
+    let other = other.iter().find(|row| row.thread_id == Some(2)).unwrap();
+    show_in_main(&inbox, other, 2);
+    assert_eq!(changed(true), (Some(2), false));
+    reader_window::close_all();
 }
 
 /// The rows of a mail database that starts over (#948) are other rows' in

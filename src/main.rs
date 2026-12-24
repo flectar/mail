@@ -5578,30 +5578,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 pending.device_sync,
             );
         }
-        // Conversation windows show their mail whichever view the main
-        // window shows.
-        #[cfg(desktop)]
-        if pending.all_mail_changed || !pending.changed_threads.is_empty() {
-            reader_window::mail_changed(&pending.changed_threads, pending.all_mail_changed);
-        }
-        #[cfg(desktop)]
-        if pending.send_tried {
-            reader_window::send_tried();
-        }
-        let selected_thread = {
-            let state = mail_update_state.borrow();
-            let selected = state.selected_id.and_then(|selected_id| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == selected_id)
-            });
-            selected.and_then(|message| message.thread_id)
+        let changed = reader_host::ChangedMail {
+            threads: &pending.changed_threads,
+            all: pending.all_mail_changed,
+            send_tried: pending.send_tried,
         };
-
-        let selected_thread_changed =
-            selected_thread.is_some_and(|thread_id| pending.changed_threads.contains(&thread_id));
-        let selected_body_changed = pending.all_mail_changed || selected_thread_changed;
+        let (selected_thread, selected_body_changed) =
+            reader_host::mail_changed(&mail_update_state, &changed);
         // A change behind another view waits for mail to show.
         if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
             return;
