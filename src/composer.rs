@@ -962,6 +962,12 @@ impl Composers {
             .cloned()
     }
 
+    /// Whether an open composer edits the saved draft `draft_id`.
+    #[cfg(all(test, desktop))]
+    pub(super) fn edits_draft(&self, draft_id: i64) -> bool {
+        self.holding_draft(draft_id).is_some()
+    }
+
     /// The open composer editing the saved draft `draft_id`.
     fn holding_draft(&self, draft_id: i64) -> Option<Rc<ComposeSession>> {
         self.sessions
@@ -1329,7 +1335,9 @@ impl Composers {
         };
 
         if action == "edit_draft" {
-            self.open_draft(app, &core, &row, reader);
+            if let Some(draft) = crate::reader_host::shown_draft(&self.state, reader) {
+                self.open_draft(app, &core, &draft, reader);
+            }
             return None;
         }
 

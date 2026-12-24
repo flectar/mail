@@ -651,8 +651,6 @@ fn render_row(windows: &Windows, reader: &WindowReader) {
 }
 
 /// The window's row as the list has it now: labels and flags change there.
-/// When its draft goes out, and whether it still is one, stay as the window
-/// last loaded them, as only the Scheduled list says.
 fn refresh_row(windows: &Windows, reader: &WindowReader) {
     let state = windows.state.borrow();
     let current = state
@@ -660,17 +658,7 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         .iter()
         .find(|row| row.id == reader.row.borrow().id && reader.shows(row));
     if let Some(current) = current {
-        let mut row = reader.row.borrow_mut();
-        let mut current = current.clone();
-        current.folder = std::mem::take(&mut row.folder);
-        current.send_at = row.send_at;
-        current.send_error = row.send_error.take();
-        current.send_uncertain = row.send_uncertain;
-        current.send_waiting = row.send_waiting;
-        if row.label == "DRAFT" {
-            current.label = std::mem::take(&mut row.label);
-        }
-        *row = current;
+        *reader.row.borrow_mut() = current.clone();
     }
 }
 
@@ -726,7 +714,11 @@ pub(super) fn send_tried() {
         return;
     };
     for reader in all() {
-        let waits = reader.row.borrow().send_at.is_some();
+        let waits = reader
+            .messages
+            .borrow()
+            .iter()
+            .any(|message| message.send_at.is_some());
         if waits {
             load(&windows, &reader, None);
         }

@@ -3,11 +3,13 @@
 //! conversation leaves.
 use super::*;
 use crate::mail::Acted;
+use crate::mail_window_tests::{Event, Events};
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
+use std::sync::mpsc;
 
 /// Each window, the main one and every conversation's, has its own.
 struct Headless;
@@ -83,14 +85,37 @@ pub(crate) struct Inbox {
     _dir: tempfile::TempDir,
 }
 
+/// As `Headless`, and hands what comes back to the window's thread to the
+/// test.
+struct WithEvents(mpsc::Sender<Event>);
+impl Platform for WithEvents {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Headless.create_window_adapter()
+    }
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        Some(Box::new(Events(self.0.clone())))
+    }
+}
+
 pub(crate) fn inbox() -> Inbox {
-    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    inbox_on(Headless, &mut runtime)
+}
+
+/// The inbox, on whose windows the mail store's answers arrive as the test
+/// takes them from the channel.
+fn inbox_with_events() -> (Inbox, mpsc::Receiver<Event>) {
+    let (events, waiting) = mpsc::channel();
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.worker_threads(2);
+    (inbox_on(WithEvents(events), &mut runtime), waiting)
+}
+
+fn inbox_on(platform: impl Platform + 'static, runtime: &mut tokio::runtime::Builder) -> Inbox {
+    slint::platform::set_platform(Box::new(platform)).unwrap();
     let app = AppWindow::new().unwrap();
     app.set_startup_ready(true);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = runtime.enable_all().build().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let core = runtime
         .block_on(CoreMailSource::start(
@@ -442,10 +467,10 @@ fn follows_its_send(grouping: MailGrouping) {
         let send = window.global::<SendLaterUi>();
         assert_eq!(
             window.global::<ReaderUi>().get_selected_is_draft(),
-            reader_window::row(id).unwrap().opens_as_draft()
+            reader_window::shown_message(id).unwrap().opens_as_draft()
         );
         (
-            reader_window::row(id).unwrap().send_at,
+            reader_window::shown_message(id).unwrap().send_at,
             send.get_open_send_time().to_string(),
             send.get_open_send_error().to_string(),
             window.global::<ReaderUi>().get_selected_is_draft(),
@@ -461,7 +486,10 @@ fn follows_its_send(grouping: MailGrouping) {
     // A list that doesn't say when it goes out leaves the window as it is.
     inbox.state.borrow_mut().messages[0].send_at = None;
     reader_window::list_changed();
-    assert_eq!(reader_window::row(id).unwrap().send_at, Some(second));
+    assert_eq!(
+        reader_window::shown_message(id).unwrap().send_at,
+        Some(second)
+    );
 
     write("INSERT INTO message_labels (message_id,label_id) VALUES (3,7)");
     shown();
@@ -488,6 +516,269 @@ fn follows_its_send(grouping: MailGrouping) {
     );
     assert_eq!(shown(), (None, String::new(), String::new(), false));
     reader_window::close_all();
+}
+
+/// Conversation 1 with its message, draft 3 and the newer draft 4.
+fn add_two_drafts(inbox: &Inbox) {
+    write(
+        inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Drafts','drafts');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,message_id,subject,from_addr,to_json,date,is_read,is_draft,is_outgoing,body_state)
+         VALUES (3,1,1,3,'first@example.test','First','fixture@example.test','[{\"name\":null,\"email\":\"ann@example.test\"}]',3,1,1,1,'cached'),
+                (4,1,1,3,'second@example.test','Second','fixture@example.test','[{\"name\":null,\"email\":\"ann@example.test\"}]',4,1,1,1,'cached');
+         UPDATE threads SET message_count=3, last_message_at=4 WHERE id=1;
+         INSERT OR REPLACE INTO sender_identities (account_id,email,is_primary,verification_status)
+         VALUES (1,'fixture@example.test',1,'accepted');",
+    );
+}
+
+fn write(inbox: &Inbox, sql: &'static str) {
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute_batch(sql)?;
+            Ok(())
+        }))
+        .unwrap();
+}
+
+/// Schedules `draft` for that many days from now, and returns when.
+fn schedule(inbox: &Inbox, draft: i64, days: i64) -> i64 {
+    let at = Local::now().timestamp_millis() + days * 86_400_000;
+    inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .file_core()
+                .queue_send(flectar_mail_core::models::QueueSendArgs {
+                    draft_id: draft,
+                    send_at: Some(at),
+                    remind_at: None,
+                }),
+        )
+        .unwrap();
+    at
+}
+
+/// Shows `scope` in the main window's list, and returns the row of
+/// conversation 1.
+fn list(inbox: &Inbox, scope: Scope) -> MailMessage {
+    inbox.state.borrow_mut().scope = scope;
+    mail_work::refresh(&inbox.app, &inbox.state, inbox.runtime.handle(), false, &[]).unwrap();
+    settle(&inbox.app, &inbox.runtime, &inbox.state);
+    let state = inbox.state.borrow();
+    let row = state.messages.iter().find(|row| row.thread_id == Some(1));
+    row.cloned().expect("the conversation is listed")
+}
+
+/// Lets the runtime work and runs what it hands back, until `done`.
+fn until(inbox: &Inbox, events: &mpsc::Receiver<Event>, done: impl Fn() -> bool) {
+    for _ in 0..1_000 {
+        inbox
+            .runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        while let Ok(event) = events.try_recv() {
+            event();
+        }
+        if done() {
+            return;
+        }
+    }
+    panic!("it never got there");
+}
+
+/// Reads the main window's open conversation again and shows its message
+/// `id`, as the app does.
+fn show_in_main(inbox: &Inbox, row: &MailMessage, id: i64) {
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(row, Some(id)))
+        .unwrap();
+    let render = || render_current(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.selected_id = Some(row.id);
+        state.preview_closed = false;
+    }
+    // Choosing a row lets the conversation shown before go.
+    render();
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.conversation_owner_id = Some(row.id);
+        state.conversation_selected_index = loaded
+            .messages
+            .iter()
+            .position(|message| i64::from(message.id) == id)
+            .unwrap();
+        state.conversation_messages = loaded.messages;
+    }
+    render();
+}
+
+/// The same in conversation window 1.
+fn show_in_window(inbox: &Inbox, id: i64) {
+    reader_window::load_now(1, &inbox.runtime);
+    let index = reader_window::with_messages(1, |messages| {
+        messages
+            .iter()
+            .position(|message| i64::from(message.id) == id)
+    });
+    let index = index.flatten().unwrap();
+    window(1).invoke_select_thread_message(index as i32);
+    reader_window::load_now(1, &inbox.runtime);
+}
+
+/// `reader` tells of each draft in conversation 1 when that one goes out, and
+/// its buttons act on the draft it shows. `show` opens a message there.
+fn each_draft_has_its_own_send(
+    inbox: &Inbox,
+    events: &mpsc::Receiver<Event>,
+    reader: &ReaderRef,
+    show: &dyn Fn(i64),
+) {
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    let accounts = runtime.block_on(core.file_core().list_accounts()).unwrap();
+    inbox.state.borrow_mut().connected_accounts = accounts;
+    let composers = crate::composer::install(
+        &inbox.app,
+        &inbox.state,
+        runtime.handle(),
+        documents::default_provider(),
+        inbox._dir.path().into(),
+        false,
+    );
+    let buttons = reader.global::<SendLaterUi>();
+    let shown = |id| {
+        show(id);
+        assert_eq!(
+            reader_host::shown_conversation_message(&inbox.state, reader.key()),
+            Some(id)
+        );
+        (
+            buttons.get_open_send_time().to_string(),
+            reader.ui().get_selected_is_draft(),
+        )
+    };
+    let time = |at| mail_view_model::upcoming_time(at, &Local::now());
+    // Each scheduled draft, and when it goes out.
+    let sends = || {
+        let sends = runtime
+            .block_on(core.file_core().scheduled_sends())
+            .unwrap();
+        let mut sends = sends
+            .iter()
+            .map(|send| (send.draft_id, send.send_at))
+            .collect::<Vec<_>>();
+        sends.sort_unstable();
+        sends
+    };
+    // The drafts whose send is due.
+    let due = || {
+        runtime
+            .block_on(core.file_core().db.read(|conn| {
+                let mut due = conn.prepare(
+                    "SELECT message_id FROM pending_actions
+                     WHERE kind='send' AND state='pending' AND not_before <= ?1",
+                )?;
+                Ok(due
+                    .query_map([Local::now().timestamp_millis()], |row| {
+                        row.get::<_, i64>(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    let changed = || until(inbox, events, || !inbox.state.borrow().changing_send);
+    // Picks another time for the shown draft: at noon, `days` from now.
+    let change_time = |days: i64| {
+        let at = (Local::now().date_naive() + ChronoDuration::days(days))
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let when = reader.global::<WhenUi>();
+        buttons.invoke_change_time();
+        assert!(when.get_open());
+        when.invoke_choose_custom(at.format("%Y-%m-%d").to_string().into(), 12 * 60);
+        changed();
+        Local.from_local_datetime(&at).unwrap().timestamp_millis()
+    };
+    let plain = || (String::new(), true);
+
+    // Only the older draft is scheduled. The newer one shows no time, and
+    // nothing done there reaches the older one.
+    let first = schedule(inbox, 3, 3);
+    assert_eq!(shown(4), plain());
+    buttons.invoke_send_now();
+    changed();
+    assert_eq!((sends(), due()), (vec![(3, first)], vec![]));
+    assert_eq!(shown(1), (String::new(), false));
+    assert_eq!(shown(3), (time(first), true));
+    let first = change_time(5);
+    assert_eq!(sends(), [(3, first)]);
+
+    // The newer one goes out first. Each has its own time, and its own
+    // actions.
+    let second = schedule(inbox, 4, 2);
+    assert_eq!(shown(4), (time(second), true));
+    assert_eq!(shown(3), (time(first), true));
+    let first = change_time(6);
+    assert_eq!(sends(), [(3, first), (4, second)]);
+    assert_eq!(shown(3), (time(first), true));
+    buttons.invoke_send_now();
+    changed();
+    assert_eq!(due(), [3]);
+    // Cancel send opens the draft it cancels, as Continue editing does.
+    show(3);
+    buttons.invoke_cancel();
+    changed();
+    assert_eq!(sends(), [(4, second)]);
+    assert!(composers.edits_draft(3) && !composers.edits_draft(4));
+    assert_eq!(shown(3), plain());
+    assert_eq!(shown(4), (time(second), true));
+}
+
+#[test]
+fn each_draft_in_a_conversations_window_has_its_own_send() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let reader = reader_window::host(1).unwrap().upgrade().unwrap();
+    each_draft_has_its_own_send(&inbox, &events, &reader, &|id| show_in_window(&inbox, id));
+    reader_window::close_all();
+}
+
+#[test]
+fn each_draft_in_the_scheduled_view_has_its_own_send() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 3);
+    let row = list(&inbox, Scope::Scheduled);
+    let reader = ReaderRef::main(&inbox.app);
+    let _picker = when_picker::attach_reader(&reader, &inbox.state, inbox.runtime.handle());
+    each_draft_has_its_own_send(&inbox, &events, &reader, &|id| {
+        settle(&inbox.app, &inbox.runtime, &inbox.state);
+        show_in_main(&inbox, &row, id);
+    });
+}
+
+/// A conversation opened from Drafts has only its drafts to edit.
+#[test]
+fn mail_beside_a_draft_opens_as_mail() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    assert!(row.opens_as_draft());
+    let loaded = inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(&row, None))
+        .unwrap();
+    let drafts = loaded
+        .messages
+        .iter()
+        .map(|message| (message.id, message.opens_as_draft()))
+        .collect::<Vec<_>>();
+    assert_eq!(drafts, [(1, false), (3, true), (4, true)]);
 }
 
 /// The rows of a mail database that starts over (#948) are other rows' in

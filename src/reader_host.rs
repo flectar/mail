@@ -114,6 +114,17 @@ pub(crate) fn shown_conversation_message(
     }
 }
 
+/// The draft a reader shows, as a row that names it alone, so that what the
+/// user does with it reaches it and no other draft of its conversation. While
+/// the conversation loads, that is the list's row.
+pub(crate) fn shown_draft(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMessage> {
+    let mut draft = shown_message(state, key)?;
+    if let Some(id) = shown_conversation_message(state, key) {
+        draft.message_id = Some(id);
+    }
+    Some(draft)
+}
+
 /// Every message of the conversations the readers keep, to change what they
 /// keep of it, as whether its sender is blocked.
 pub(crate) fn each_kept_message(state: &RefCell<InboxState>, f: &mut impl FnMut(&mut MailMessage)) {

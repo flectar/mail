@@ -23,6 +23,7 @@ use flectar_mail_core::{
     },
 };
 use std::pin::Pin;
+use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -237,8 +238,7 @@ impl MailMessage {
     /// shared mailbox that the user can't send from opens like other mail,
     /// but for one still waiting to be sent, which can be stopped there.
     pub fn opens_as_draft(&self) -> bool {
-        self.send_at.is_some()
-            || (self.rights.edit_drafts && (self.folder == "Drafts" || self.label == "DRAFT"))
+        self.send_at.is_some() || (self.rights.edit_drafts && self.label == "DRAFT")
     }
 }
 
@@ -1708,28 +1708,15 @@ impl CoreMailSource {
 
     /// The conversation of a window of its own, and the window's row as the
     /// core has it now. No list may show the row, or only later, so its
-    /// labels and when its draft goes out can't wait for one (#1397).
+    /// labels can't wait for one (#1397).
     #[cfg(desktop)]
     pub async fn load_window(
         &self,
         row: &MailMessage,
         selected_message_id: Option<i64>,
     ) -> Result<(MailMessage, MailConversation), String> {
-        let mut row = self.current_row(row).await?.unwrap_or_else(|| row.clone());
-        let mut conversation = self.load_conversation(&row, selected_message_id).await?;
-        if conversation
-            .messages
-            .iter()
-            .any(|message| message.label == "DRAFT")
-        {
-            // A conversation's row doesn't say that it has a draft to edit.
-            row.label = "DRAFT".to_owned();
-        } else if row.folder == StandardMailbox::Drafts.label() {
-            // Its draft was sent meanwhile.
-            for message in conversation.messages.iter_mut().chain([&mut row]) {
-                message.folder = StandardMailbox::Sent.label().to_owned();
-            }
-        }
+        let row = self.current_row(row).await?.unwrap_or_else(|| row.clone());
+        let conversation = self.load_conversation(&row, selected_message_id).await?;
         Ok((row, conversation))
     }
 
@@ -1753,13 +1740,9 @@ impl CoreMailSource {
                 .and_then(|thread| summary_to_message(thread, &accounts, &row.folder)),
             (None, None) => None,
         };
-        let Some(current) = current else {
-            return Ok(None);
-        };
-        let sends = self.core.scheduled_sends().await.map_err(text)?;
-        Ok(Some(MailMessage {
+        Ok(current.map(|current| MailMessage {
             snoozed_until: row.snoozed_until,
-            ..shown_times(current, View::Scheduled, &sends)
+            ..current
         }))
     }
 
@@ -1786,7 +1769,8 @@ impl CoreMailSource {
                 return Ok(None);
             };
             let reply_to_line = self.reply_to_line(&message).await;
-            let mut message = detail_to_conversation_message(row, &message, true)
+            let sends = self.sends_for(slice::from_ref(&message)).await?;
+            let mut message = detail_to_conversation_message(row, &message, &sends, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
             message.reply_to_line = reply_to_line;
@@ -1828,11 +1812,13 @@ impl CoreMailSource {
         {
             *message = selected;
         }
+        let sends = self.sends_for(&thread.messages).await?;
         let mut messages = thread
             .messages
             .iter()
             .filter_map(|message| {
-                detail_to_conversation_message(row, message, message.id == selected_message_id)
+                let body_loaded = message.id == selected_message_id;
+                detail_to_conversation_message(row, message, &sends, body_loaded)
             })
             .collect::<Vec<_>>();
         if messages.is_empty() {
@@ -2026,7 +2012,20 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The scheduled send of a row's draft, if it waits for one.
+    /// The scheduled sends for `messages` to find their own in, which is none
+    /// when no message is a draft.
+    async fn sends_for(&self, messages: &[MessageDetail]) -> Result<Vec<ScheduledSend>, String> {
+        if !messages.iter().any(|message| message.is_draft) {
+            return Ok(Vec::new());
+        }
+        self.core
+            .scheduled_sends()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The scheduled send of a row's draft, if it waits for one. A row that
+    /// names no message stands for its conversation's soonest.
     pub async fn scheduled_send_of(
         &self,
         row: &MailMessage,
@@ -5263,6 +5262,8 @@ fn validated_startup_scope(
 /// Rows show when snoozed mail comes back only in the Snoozed view, and when
 /// a draft goes out only in the Scheduled view; other views show their usual
 /// dates.
+///
+/// A conversation's row shows its soonest send.
 fn shown_times(mut message: MailMessage, view: View, sends: &[ScheduledSend]) -> MailMessage {
     if view != View::Snoozed {
         message.snoozed_until = None;
@@ -5274,6 +5275,11 @@ fn shown_times(mut message: MailMessage, view: View, sends: &[ScheduledSend]) ->
             None => send.thread_id.is_some() && send.thread_id == message.thread_id,
         })
         .min_by_key(|send| send.send_at);
+    with_send(message, send)
+}
+
+/// `message` with when `send` sends it, or why it hasn't gone out.
+fn with_send(mut message: MailMessage, send: Option<&ScheduledSend>) -> MailMessage {
     message.send_at = send.map(|send| send.send_at);
     // A send that was tried and waits to be tried again keeps the reason it
     // hasn't gone out yet.
@@ -5347,7 +5353,9 @@ fn summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
-        label: if thread.unread_count > 0 {
+        label: if folder == StandardMailbox::Drafts.label() {
+            "DRAFT".to_owned()
+        } else if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
             "MAIL".to_owned()
@@ -5554,7 +5562,14 @@ fn display_thread_subject(subject: &str) -> String {
     }
 }
 
-fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bool) -> MailMessage {
+/// `message` of the conversation that `row` lists. A draft has its own send
+/// of `sends`, not one of another draft in the conversation.
+fn detail_to_message(
+    row: &MailMessage,
+    message: &MessageDetail,
+    sends: &[ScheduledSend],
+    body_loaded: bool,
+) -> MailMessage {
     let sender = message
         .from
         .name
@@ -5572,10 +5587,10 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         && own_html(message.html_body.as_deref(), message.text_body.as_deref()).is_some();
 
     let initials = initials(&sender);
-    // The scheduled draft keeps when it goes out, or why it did not, which
-    // only the list row knows.
-    let scheduled = message.is_draft && row.message_id.is_none_or(|id| id == message.id);
-    MailMessage {
+    let send = sends
+        .iter()
+        .find(|send| message.is_draft && send.draft_id == message.id);
+    let shown = MailMessage {
         id: row.id,
         thread_id: row.thread_id,
         message_id: row.message_id,
@@ -5590,10 +5605,10 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         preview: message.snippet.clone(),
         date_ms: message.date,
         snoozed_until: row.snoozed_until,
-        send_at: row.send_at.filter(|_| scheduled),
-        send_error: row.send_error.clone().filter(|_| scheduled),
-        send_uncertain: row.send_uncertain && scheduled,
-        send_waiting: row.send_waiting && scheduled,
+        send_at: None,
+        send_error: None,
+        send_uncertain: false,
+        send_waiting: false,
         reply_reminder_at: row.reply_reminder_at,
         reply_reminder_due: row.reply_reminder_due,
         to: recipients_line(&message.to, &message.cc),
@@ -5677,15 +5692,17 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
         detached: false,
-    }
+    };
+    with_send(shown, send)
 }
 
 fn detail_to_conversation_message(
     row: &MailMessage,
     message: &MessageDetail,
+    sends: &[ScheduledSend],
     body_loaded: bool,
 ) -> Option<MailMessage> {
-    let mut projected = detail_to_message(row, message, body_loaded);
+    let mut projected = detail_to_message(row, message, sends, body_loaded);
     projected.id = i32::try_from(message.id).ok()?;
     projected.thread_id = Some(message.thread_id);
     projected.account_id = message.account_id;
@@ -5956,7 +5973,7 @@ mod tests {
                 shows_messages_inside: false,
             };
             change(&mut message);
-            detail_to_message(&row, &message, true)
+            detail_to_message(&row, &message, &[], true)
                 .remote_image_sender
                 .map(|sender| sender.as_str().to_owned())
         };
