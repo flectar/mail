@@ -444,6 +444,65 @@ fn a_phones_keyboard_leaves_the_row_with_the_cursor_in_view() {
     assert_eq!(place(&phone.item("To")), before);
 }
 
+/// Beside its keyboard, a phone held sideways has a page as low as a row, a line of
+/// the text and Send, and a small one has less. Send is whole then too, and so is
+/// the row with the cursor, or the line while the cursor is in the text.
+#[test]
+fn a_low_page_keeps_send_and_the_place_with_the_cursor() {
+    let phone = Harness::phone(844, 600);
+    phone.write();
+    let text = "Write your message…";
+    for field in ["To", "Subject", text] {
+        phone.tap(field);
+        for page in [124, 100, 88] {
+            phone.raise_keyboard(600 - page);
+            let send = place(&phone.item("Send"));
+            assert!(
+                send.end <= page as f32,
+                "{field}: Send is at {send:?} and the keyboard at {page}"
+            );
+            if field != text {
+                phone.assert_in_view(field);
+            }
+            // The lowest pages have only one of the two.
+            let shown = page_around(&phone.item(text));
+            assert!(
+                shown.end - shown.start >= 36.0 || page < 124 && field != text,
+                "{field}: {shown:?} is left for the text"
+            );
+        }
+        phone.raise_keyboard(0);
+        phone.assert_in_view("New message");
+    }
+}
+
+/// The line being written shows whole, however low the page is.
+#[test]
+fn a_low_page_shows_the_line_being_written() {
+    let phone = Harness::phone(844, 600);
+    phone.write();
+    let text = "Write your message…";
+    phone.tap(text);
+    let composer = phone.ui.global::<ComposerUi>();
+    let height = composer.get_editor_caret_height();
+    for page in [124, 100, 88] {
+        phone.raise_keyboard(600 - page);
+        for lines in [1, 4, 40] {
+            composer.set_body("\n".repeat(lines - 1).into());
+            composer.set_editor_content_height(lines as f32 * height);
+            composer.set_editor_caret_y((lines - 1) as f32 * height);
+            phone.settle();
+            let shown = page_around(&phone.item(text));
+            let start =
+                shown.start + 14.0 + composer.get_editor_caret_y() - composer.get_editor_scroll_y();
+            assert!(
+                start >= shown.start && start + height <= shown.end + 1.0,
+                "line {lines} starts at {start} and {shown:?} shows on a page of {page}"
+            );
+        }
+    }
+}
+
 /// The keyboard goes and leaves the cursor in To. The page's head, which has the
 /// button that closes it, is back as soon as there is room.
 #[test]
