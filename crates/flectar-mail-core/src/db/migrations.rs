@@ -708,6 +708,7 @@ mod tests {
             "message_bodies",
             "message_embeddings",
             "message_folders",
+            "message_id_floor",
             "message_labels",
             "message_refs",
             "message_translations",
