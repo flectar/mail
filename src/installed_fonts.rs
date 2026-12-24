@@ -100,7 +100,7 @@ fn load_phone_fonts(db: &mut Database, files: &[PathBuf], han: &[&str]) {
         }
         db.push_face_info(face);
     }
-    db.load_font_source(Source::Binary(Arc::new(crate::NOTO_EMOJI)));
+    db.load_font_source(Source::Binary(Arc::new(crate::emoji_font::NOTO_EMOJI)));
 }
 
 /// macOS's GB18030 Bitmap has a bitmap header (`bhed`) in place of `head`.
