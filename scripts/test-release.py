@@ -366,7 +366,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID", names)
         bundle = (SCRIPTS.parent / "packaging/flatpak/com.flectar.mail.yml").read_text()
         passed = bundle.split("      secret-env:\n")[1].split("    build-commands:\n")[0]
-        self.assertEqual(re.findall(r"^        - (\S+)$", passed, re.MULTILINE), names)
+        self.assertEqual(
+            re.findall(r"^        - (\S+)$", passed, re.MULTILINE), [*names, "FLECTAR_MAIL_COMMIT"]
+        )
         workflow = (SCRIPTS.parent / ".github/workflows/native-platforms.yml").read_text()
         job = workflow.split("\n  flatpak:\n")[1].split("\n  flathub:\n")[0]
         checked = job.split("for name in ")[1].split("; do\n")[0].split()
@@ -376,6 +378,45 @@ class ReleaseTests(unittest.TestCase):
                 # Once for the build and once for the check that it reached
                 # the binary.
                 self.assertEqual(job.count(f"{name}: ${{{{ secrets.{name} }}}}"), 2)
+
+    def test_packages_built_without_git_are_given_their_commit(self):
+        # Settings → About shows it (build.rs). The RPM's container can't read
+        # the checkout with git, and the Flatpak's sources leave .git out.
+        project = SCRIPTS.parent
+        workflow = (project / ".github/workflows/native-platforms.yml").read_text()
+        step = workflow.split("      - name: Build Fedora release executable\n")[1].split("      - name: ")[0]
+        self.assertIn("          FLECTAR_MAIL_COMMIT: ${{ github.sha }}\n", step)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "tools").mkdir()
+            shutil.copy2(SCRIPTS / "build-flatpak.sh", root / "scripts")
+            for name, body in {
+                "flatpak-builder": 'printf "%s" "${FLECTAR_MAIL_COMMIT-unset}" > "$COMMIT_SEEN"',
+                "flatpak": 'printf bundle > "$BUNDLE"',
+                "git": "echo 0123456789abcdef",
+            }.items():
+                tool = root / "tools" / name
+                tool.write_text(f"#!/bin/sh\n{body}\n")
+                tool.chmod(0o755)
+            environment = {
+                **os.environ, "PATH": f"{root / 'tools'}:{os.environ['PATH']}",
+                "COMMIT_SEEN": str(root / "seen"),
+                "BUNDLE": str(root / "target/flatpak/flectar-mail.flatpak"),
+            }
+            environment.pop("SOURCE_DATE_EPOCH", None)
+            for given, checkout, expected in (
+                ("", False, ""), ("", True, "0123456789abcdef"), ("fedcba98", True, "fedcba98"),
+            ):
+                with self.subTest(given=given, checkout=checkout):
+                    if checkout:
+                        (root / ".git").touch()
+                    result = subprocess.run(
+                        ["bash", "scripts/build-flatpak.sh"], cwd=root,
+                        env={**environment, "FLECTAR_MAIL_COMMIT": given}, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((root / "seen").read_text(), expected)
 
     def test_flatpak_cargo_sources_match_lockfile(self):
         project = SCRIPTS.parent

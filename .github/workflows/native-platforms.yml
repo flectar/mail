@@ -378,6 +378,9 @@ jobs:
           FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
           # Release files tell of newer releases; stores update the app themselves.
           FLECTAR_UPDATE_CHECKS: github
+          # For Settings → About (build.rs). In this container git refuses the
+          # checkout, which belongs to another user.
+          FLECTAR_MAIL_COMMIT: ${{ github.sha }}
         # Packed relative relocations shrink the table the dynamic loader
         # reads at every start from about 7 MB to 0.1 MB. They need glibc
         # 2.36, older than the 2.39 the executable already needs. Only the
