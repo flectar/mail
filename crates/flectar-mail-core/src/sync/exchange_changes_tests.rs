@@ -356,3 +356,46 @@ async fn a_draft_written_on_here_outlives_its_copy() {
     );
     assert_eq!(fixture.message_id("d-1").await, None);
 }
+
+/// A draft goes from Trash back to Drafts as itself, under the id the server
+/// gives it there (#1370).
+#[tokio::test]
+async fn a_draft_leaves_trash_for_drafts() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-deleted", "Plans", &ago(1))
+    });
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let drafts = fixture.folder_id("Drafts").await;
+    fixture.act(draft, ActionKind::Move, Some(drafts)).await;
+    fixture.actions().await;
+    assert!(fixture.unfinished().await.is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    let [moved] = <[Mail; 1]>::try_from(mailbox.items_in("f-drafts")).unwrap();
+    assert!(moved.is_draft);
+    assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
+    assert_eq!(fixture.messages().await.len(), 1);
+
+    // Written on since, it is still that draft once a sync meets it there.
+    fixture.write_draft(draft, "Local").await;
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Drafts", "Local", false, false)]
+    );
+    assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
+    // An edit in Outlook stands beside what was written here.
+    mailbox.change_item(&moved.id, |item| {
+        item.subject = "Plans for May".into();
+        item.mime = item.mime.replace("Plans", "Plans for May");
+    });
+    fixture.pass().await;
+    let both = [
+        kept("Drafts", "Local", false, false),
+        kept("Drafts", "Plans for May", false, false),
+    ];
+    assert_eq!(fixture.messages().await, both);
+}

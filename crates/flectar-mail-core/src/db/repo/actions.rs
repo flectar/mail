@@ -1458,6 +1458,16 @@ pub fn note_moved(
     let Some(message_id) = done.message_id else {
         return Ok(());
     };
+    // A draft sent since is filed as sent.
+    let sent: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pending_actions
+                       WHERE message_id = ?1 AND id > ?2 AND kind = 'send' AND state = 'done')",
+        params![message_id, done.id],
+        |row| row.get(0),
+    )?;
+    if sent {
+        return Ok(());
+    }
     let waits = conn.execute(
         "UPDATE pending_actions SET payload = json_set(payload, '$.srcUid',
            CASE WHEN json_extract(payload, '$.srcFolderId') = ?3 THEN ?4

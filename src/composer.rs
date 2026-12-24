@@ -639,7 +639,7 @@ pub(super) fn reopen_draft(draft_id: i64) {
         match composers.runtime.block_on(core.draft_to_edit(draft_id)) {
             Ok((draft, _opening)) => composers.show_draft(&app, draft),
             Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not open draft: {}", error));
+                crate::undo::tell(&app, UiMessage::detail("Could not open draft: {}", error));
             }
         }
     });
@@ -1554,7 +1554,10 @@ impl Composers {
         reader: ReaderKey,
     ) {
         if !row.opens_as_draft() {
-            app.set_render_status(UiMessage::plain("Only drafts can be reopened for editing."));
+            crate::undo::tell(
+                app,
+                UiMessage::plain("Only drafts can be reopened for editing."),
+            );
             return;
         }
         if row.send_at.is_none() {
@@ -1718,6 +1721,7 @@ impl Composers {
         crate::undo::tell(
             app,
             match refused {
+                DraftRefused::NotAllowed => return crate::undo::not_allowed(app),
                 DraftRefused::SignIn => {
                     UiMessage::plain("Sign in again on this device to keep getting mail.")
                 }
@@ -1815,9 +1819,10 @@ impl Composers {
             return Some(open);
         }
         let Ok(account_id) = i32::try_from(draft.account_id) else {
-            app.set_render_status(UiMessage::plain(
-                "Could not open draft: invalid account identifier",
-            ));
+            crate::undo::tell(
+                app,
+                UiMessage::plain("Could not open draft: invalid account identifier"),
+            );
             return None;
         };
         let account_label = self
@@ -5557,21 +5562,19 @@ impl ComposeSession {
         }
         let current = self.document.borrow().text().to_owned();
         let old = self.signature.borrow().clone();
-        let body = match account_mail_preferences::remove_managed_signature(
-            &current,
-            old.as_deref(),
-        ) {
-            Ok(body) => body,
-            Err(()) if index == 0 => {
-                *self.signature.borrow_mut() = None;
-                preferences.set_composer_signature_index(0);
-                return;
-            }
-            Err(()) => {
-                is_edited();
-                return;
-            }
-        };
+        let body =
+            match account_mail_preferences::remove_managed_signature(&current, old.as_deref()) {
+                Ok(body) => body,
+                Err(()) if index == 0 => {
+                    *self.signature.borrow_mut() = None;
+                    preferences.set_composer_signature_index(0);
+                    return;
+                }
+                Err(()) => {
+                    is_edited();
+                    return;
+                }
+            };
         let signature = usize::try_from(index - 1)
             .ok()
             .and_then(|i| self.signatures.borrow().get(i).cloned());
@@ -7627,8 +7630,10 @@ mod tests {
             _dir,
         } = setup();
         let state = &composers.state;
-        state.borrow_mut().account_configs =
-            vec![config(1, "me@example.test"), config(2, "sasha@example.test")];
+        state.borrow_mut().account_configs = vec![
+            config(1, "me@example.test"),
+            config(2, "sasha@example.test"),
+        ];
         account_mail_preferences::register(&app, state, _runtime.handle());
         account_controller::refresh_connected_accounts(&app, state);
         app.invoke_open_compose("ben@example.test".into());

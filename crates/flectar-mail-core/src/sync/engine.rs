@@ -4146,6 +4146,17 @@ fn store_known_plan(
     thread_id: Option<i64>,
     plan: &crate::mime::MimePlan,
 ) -> Result<Option<i64>> {
+    // The files of a draft edited here are those its save kept.
+    let edited: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM messages
+                           WHERE id = ?1 AND is_draft = 1 AND body_state = 'cached'
+                             AND mime_plan_json IS NOT NULL)",
+        )?
+        .query_row([message_id], |row| row.get(0))?;
+    if edited {
+        return Ok(None);
+    }
     repo::messages::set_mime_plan(conn, message_id, Some(plan))?;
     repo::messages::upsert_planned_attachments(conn, message_id, &plan.attachments)?;
     if !plan.has_file_attachments() {
@@ -5330,6 +5341,42 @@ mod content_batch_tests {
                 messages: Vec::new(),
             },
         }
+    }
+
+    /// A sync meets a draft edited here again, as after a move whose new UID
+    /// the server didn't tell: the files the user took out stay out.
+    #[test]
+    fn the_files_of_a_draft_edited_here_do_not_come_back() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let (thread_id, id) =
+            crate::db::testutil::seed_message(&conn, "me@mail.example", "Plans", false);
+        let mut plan = item(id, 10).plan;
+        plan.attachments.push(crate::mime::PlannedAttachment {
+            section: "2".into(),
+            filename: Some("report.pdf".into()),
+            mime_type: "application/pdf".into(),
+            size: 9,
+            content_id: None,
+            is_inline: false,
+            transfer_encoding: "base64".into(),
+            message: None,
+            whole_body: false,
+        });
+        let files = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
+                .unwrap()
+        };
+        conn.execute("UPDATE messages SET is_draft = 1, body_state = 'none'", [])
+            .unwrap();
+        store_known_plan(&conn, id, Some(thread_id), &plan).unwrap();
+        assert_eq!(files(&conn), 1);
+        // Its body came, and a save replaced it.
+        conn.execute("UPDATE messages SET body_state = 'cached'", [])
+            .unwrap();
+        conn.execute("DELETE FROM attachments", []).unwrap();
+        store_known_plan(&conn, id, Some(thread_id), &plan).unwrap();
+        assert_eq!(files(&conn), 0);
     }
 
     #[test]

@@ -298,6 +298,7 @@ pub(super) fn apply_email(
     ui.set_selected_details(message_details(&email));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());
+    ui.set_selected_draft_moves(email.is_draft_elsewhere());
     project_send_later(host, &email);
     ui.set_selected_initials(email.initials.clone().into());
     ui.set_selected_avatar_tone(crate::avatar_tone::avatar_tone(&email.address));

@@ -1449,6 +1449,15 @@ async fn apply_page(
                                     item.is_read,
                                     item.flagged(),
                                 )?;
+                                if kept.is_draft && kept.folder_id == Some(*target) {
+                                    repo::ews::learn_draft_version(
+                                        &tx,
+                                        kept.id,
+                                        *target,
+                                        item.graph_draft_key.as_deref(),
+                                        item.size,
+                                    )?;
+                                }
                                 // Another device sent or declined the read
                                 // receipt.
                                 let answered = item.receipt_answered()
@@ -1647,13 +1656,21 @@ async fn fetch_waiting_bodies(
 }
 
 /// Outlook changes the version of a draft on every edit. Only compare
-/// versions in this case, since the user can edit the local subject too.
+/// versions in this case, since the user can edit the local subject too. A
+/// move from here changes the version as well, and until a sync has met the
+/// draft again there is none to compare.
 fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bool {
-    if kept.is_draft && kept.graph_draft_key.is_some() {
-        return kept.graph_draft_key != item.graph_draft_key;
+    if kept.is_draft
+        && let Some(key) = &kept.graph_draft_key
+    {
+        return if key.is_empty() {
+            !item.is_draft
+        } else {
+            kept.graph_draft_key != item.graph_draft_key
+        };
     }
     (!kept.edited_here && kept.subject != item.headers().subject)
-        || (kept.is_draft && kept.size != item.size)
+        || (kept.is_draft && kept.size.is_some() && kept.size != item.size)
 }
 
 /// The properties of the items `wanted`, by their ids. Items gone since, or

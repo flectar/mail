@@ -146,6 +146,8 @@ pub struct MailMessage {
     pub can_unsubscribe: bool,
     /// Someone else sent the message, from an address that can be blocked.
     pub can_block: bool,
+    /// It is in its account's Drafts, also where another mailbox lists it.
+    pub in_drafts: bool,
     /// It is in a mailbox that others use too, where blocking its sender
     /// does nothing.
     pub in_shared_mailbox: bool,
@@ -227,6 +229,7 @@ impl MailMessage {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_drafts: email.folder == "Drafts",
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
@@ -270,6 +273,12 @@ impl MailMessage {
         } else {
             ListedFor::Mail
         }
+    }
+
+    /// Whether it is a draft that Move to can put back into Drafts: one in
+    /// another folder that isn't waiting to be sent.
+    pub fn is_draft_elsewhere(&self) -> bool {
+        self.label == "DRAFT" && !self.in_drafts && self.send_at.is_none()
     }
 }
 
@@ -454,6 +463,8 @@ pub enum MailCursor {
 /// Why a draft doesn't open in a composer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftRefused {
+    /// Its folders don't let it go back into Drafts.
+    NotAllowed,
     /// The user has to sign in to its account again first.
     SignIn,
     /// Some of it is still on the server, which can't be reached.
@@ -466,6 +477,7 @@ pub enum DraftRefused {
 impl DraftRefused {
     fn from_core(error: CoreError) -> Self {
         match error {
+            CoreError::NotAllowed(_) => Self::NotAllowed,
             CoreError::NeedsReauth => Self::SignIn,
             CoreError::Offline | CoreError::NotConnected(_) => Self::Unreachable,
             CoreError::NotFound(what) if what == flectar_mail_core::DRAFT_TEXT => {
@@ -2456,7 +2468,8 @@ impl CoreMailSource {
     }
 
     /// The draft that `row` lists, to edit in a composer, as `draft_to_edit`
-    /// gives it.
+    /// gives it. One in Trash or Spam goes back into Drafts, and stays closed
+    /// if it can't.
     pub async fn load_draft(
         &self,
         row: &MailMessage,
@@ -2467,6 +2480,20 @@ impl CoreMailSource {
         draft
             .map(|draft| (draft, hold))
             .map_err(DraftRefused::from_core)
+    }
+
+    /// Whether the mail of `rows` is all drafts, as far as the folder beside
+    /// each has it: only drafts move into Drafts.
+    pub async fn all_drafts(&self, rows: Vec<(MailTarget, Option<i64>)>) -> bool {
+        let mail = rows
+            .into_iter()
+            .map(|(target, folder)| (target.action_target(), folder))
+            .collect();
+        self.core
+            .all_drafts(mail)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "could not tell drafts from other mail"))
+            .unwrap_or_default()
     }
 
     async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
@@ -5655,6 +5682,7 @@ fn summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        in_drafts: folder == "Drafts",
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -5788,6 +5816,7 @@ fn message_summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        in_drafts: folder == "Drafts",
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -5977,6 +6006,7 @@ fn detail_to_message(
                 flectar_mail_core::unsubscribe::plan(header, false, true).is_some()
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
+        in_drafts: message.in_drafts,
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
         invitation: None,
@@ -6274,6 +6304,7 @@ mod tests {
                 send_state: None,
                 send_error: None,
                 in_spam: false,
+                in_drafts: false,
                 in_shared_mailbox: false,
                 sender_blocked: false,
                 receipt_request: None,

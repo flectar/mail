@@ -529,6 +529,22 @@ pub(super) fn accounts(state: &InboxState) -> Vec<i64> {
     whole.rows().map(|row| row.account_id).chain(more).collect()
 }
 
+/// The mail of the selection, each with the folder of its account that the
+/// list shows.
+pub(super) fn filed_mail(state: &InboxState) -> Vec<(MailTarget, Option<i64>)> {
+    let whole = &state.whole_list;
+    let more = whole
+        .more(&state.checked_ids)
+        .filter_map(|id| state.messages.iter().find(|message| message.id == id))
+        .filter_map(|message| Some((MailTarget::of(message)?, message.account_id)));
+    whole
+        .rows()
+        .map(|row| (row.target, row.account_id))
+        .chain(more)
+        .map(|(target, account_id)| (target, listed_folder(state, account_id, state.scope)))
+        .collect()
+}
+
 /// What an action does to the selection.
 #[derive(Clone)]
 pub(super) enum Intent {

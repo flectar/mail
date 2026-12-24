@@ -843,6 +843,7 @@ export component MailReadingPane inherits FocusScope {
     in property <bool> selected_starred: false;
     in property <bool> selected_unread: false;
     in property <bool> selected_is_draft: false;
+    in property <bool> selected_draft_moves: false;
     // The open draft waits to go out at a time the user chose.
     private property <bool> scheduled: root.selected_is_draft && SendLaterUi.open-send-time != "";
     // The open conversation waits for a reply the user asked to be reminded
@@ -891,6 +892,8 @@ export component MailReadingPane inherits FocusScope {
     // The More menu. Drafts get their own few actions, and local mail has
     // no snooze or reminders.
     private property <bool> menu-draft: root.selected_is_draft;
+    // A draft stays in Drafts, but one in another folder can move.
+    private property <bool> can-refile: !root.selected_is_draft || root.selected_draft_moves;
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
     private property <[PopupMenuEntry]> message-menu-entries: [
@@ -919,7 +922,7 @@ export component MailReadingPane inherits FocusScope {
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
         { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
-        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft || MailLimitsUi.selected.no_moving },
+        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: !root.can-refile || MailLimitsUi.selected.no_moving },
         { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
@@ -1254,7 +1257,7 @@ export component MailReadingPane inherits FocusScope {
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
-        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
+        enabled: root.message-keys && root.can-refile && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("move", "open", -1);

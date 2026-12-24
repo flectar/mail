@@ -11693,3 +11693,42 @@ async fn empty_trash_leaves_mail_whose_move_out_of_trash_waits() {
     assert_eq!(action(&ctx, emptied).await.0, "done");
     assert_eq!(destroyed(&refusing), [json!("old")]);
 }
+
+/// A draft goes back into Drafts as itself: only its mailboxes change, so it
+/// keeps `$draft` (RFC 8621 section 4.1.1).
+#[tokio::test]
+async fn a_draft_goes_back_into_drafts_as_itself() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let inbox = repo::folders::by_jmap_role(&tx, 1, roles::INBOX)?.unwrap();
+            let drafts = repo::folders::by_jmap_role(&tx, 1, roles::DRAFTS)?.unwrap();
+            repo::gmail::set_message_folders(&tx, draft, &[inbox.id])?;
+            repo::messages::set_uid_and_folder(&tx, draft, inbox.id, None)?;
+            let params = ActionParams {
+                target_folder_id: Some(drafts.id),
+                source_folder_id: Some(inbox.id),
+                ..Default::default()
+            };
+            let only = [draft];
+            crate::apply_thread_action_in(&tx, 40, Some(&only), ActionKind::Move, Some(&params))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert!(mock.calls("Email/import").is_empty());
+    assert!(destroyed(&mock).is_empty());
+    assert_eq!(
+        mock.calls("Email/set")[0]["update"]["E1"],
+        json!({"mailboxIds/drafts-remote": true, "mailboxIds/inbox-remote": null})
+    );
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::DRAFTS)
+    );
+}

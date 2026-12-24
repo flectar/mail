@@ -928,3 +928,90 @@ async fn undo_during_a_try_without_a_sign_in_goes_out_last() {
     f.try_again().await;
     is_back(&mut f, 0).await;
 }
+
+/// A draft goes from Trash back to Drafts as itself: Graph moves the message,
+/// and nothing is created (#1370).
+#[tokio::test]
+async fn a_draft_leaves_trash_for_drafts_on_graph() {
+    let drafts = "https://graph.microsoft.com/v1.0/me/mailFolders/drafts/messages/delta?drafts";
+    let mut draft = message("deleteditems");
+    draft["isDraft"] = json!(true);
+    draft["isRead"] = json!(true);
+    draft["changeKey"] = json!("one");
+    let in_drafts = |key: &str| {
+        let mut draft = draft.clone();
+        draft["parentFolderId"] = json!("drafts");
+        draft["changeKey"] = json!(key);
+        delta(drafts, vec![draft])
+    };
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![
+                folder("inbox", "Inbox"),
+                folder("drafts", "Drafts"),
+                folder("deleteditems", "Deleted Items"),
+            ],
+        ),
+        delta(INBOX, vec![]),
+        delta(TRASH, vec![draft.clone()]),
+        delta(drafts, vec![]),
+        count(0),
+        count(0),
+        count(0),
+        Response {
+            status: 201,
+            body: json!({"id": "stable", "changeKey": "two"}),
+        },
+        // The move gave it a new version. Then Outlook edits it.
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![]),
+        delta(
+            TRASH,
+            vec![json!({"id":"stable","@removed":{"reason":"deleted"}})],
+        ),
+        in_drafts("two"),
+        count(0),
+        count(0),
+        delta(FOLDERS, vec![]),
+        delta(INBOX, vec![]),
+        delta(TRASH, vec![]),
+        in_drafts("three"),
+        count(0),
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    assert_eq!(f.messages().await[0].0, "Deleted Items");
+    let target = f.folder_id("Drafts").await;
+    f.act(id, ActionKind::Move, Some(target)).await;
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    let messages = f.messages().await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].0, "Drafts");
+    assert_eq!(f.message_id("stable").await, Some(id));
+
+    // Written on since, it is still one draft once a sync meets it there.
+    f.write_draft(id, "Local").await;
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Drafts", "Local", true, true)]);
+    assert_eq!(f.message_id("stable").await, Some(id));
+    // An edit in Outlook stands beside what was written here.
+    f.pass().await;
+    let both = [
+        kept("Drafts", "Local", true, true),
+        kept("Drafts", "Plan", true, true),
+    ];
+    assert_eq!(f.messages().await, both);
+    assert_ne!(f.message_id("stable").await, Some(id));
+
+    let requests = f._server.finish().await;
+    let moves = requests
+        .iter()
+        .filter(|request| request.path.ends_with("/move"));
+    let moves = moves
+        .map(|request| request.path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(moves, ["/v1.0/me/messages/stable/move"]);
+}

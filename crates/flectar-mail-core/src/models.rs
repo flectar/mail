@@ -2476,6 +2476,8 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// It is in its account's drafts folder.
+    pub in_drafts: bool,
     /// Its account is a shared mailbox, whose mail blocking a sender leaves
     /// alone, as others use it too.
     pub in_shared_mailbox: bool,

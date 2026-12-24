@@ -2129,6 +2129,13 @@ async fn send_action(
                 })
                 .collect();
             repo::messages::replace_attachments(&tx, draft_id, &attachments)?;
+            // It has left the folders that a move still waiting is between.
+            tx.execute(
+                "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+                 WHERE message_id = ?1 AND state = 'pending'
+                   AND kind IN ('archive','unarchive','trash','spam','not_spam','move')",
+                rusqlite::params![draft_id, sent_at],
+            )?;
             if let Some((text, html, snippet, written)) = &sent_body {
                 repo::messages::store_body(
                     &tx,

@@ -531,11 +531,14 @@ pub struct KeptMessage {
     pub is_read: bool,
     pub is_starred: bool,
     pub is_draft: bool,
+    /// The version Graph gave the draft, or empty once a move from here
+    /// changed it, until a sync meets the draft again.
     pub graph_draft_key: Option<String>,
     /// It is a draft written on this device.
     pub edited_here: bool,
     pub has_attachments: bool,
-    /// What the server said the message takes, attachments included.
+    /// What the server said the message takes, attachments included. A
+    /// draft's is unknown after a move from here, as its version is.
     pub size: Option<i64>,
 }
 
@@ -601,6 +604,24 @@ pub fn keep_message(
     Ok(folder_id != message.folder_id
         || is_read != message.is_read
         || is_starred != message.is_starred)
+}
+
+/// Takes the version the server has of a draft that a move from here left
+/// without one, once a sync meets it in the folder it moved to.
+pub fn learn_draft_version(
+    conn: &Connection,
+    id: i64,
+    folder_id: i64,
+    graph_key: Option<&str>,
+    size: Option<i64>,
+) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE messages SET size = COALESCE(size, ?4),
+           graph_draft_key = CASE graph_draft_key WHEN '' THEN ?3 ELSE graph_draft_key END
+         WHERE id = ?1 AND folder_id = ?2 AND is_draft = 1",
+    )?
+    .execute(params![id, folder_id, graph_key, size])?;
+    Ok(())
 }
 
 /// The message was marked read or unread on the server. Returns whether
@@ -901,6 +922,14 @@ pub fn moved(
             params![id, account_id, old, new],
         )?;
         if changed == 1 {
+            // The server gives what moves a new version, which isn't an edit
+            // made there.
+            conn.execute(
+                "UPDATE messages SET size = NULL,
+                   graph_draft_key = CASE WHEN graph_draft_key IS NOT NULL THEN '' END
+                 WHERE id = ?1 AND is_draft = 1",
+                [id],
+            )?;
             return Ok(Removed::default());
         }
     }

@@ -1045,3 +1045,95 @@ fn a_message_edited_as_new_is_kept_only_once_it_changes() {
         slint::platform::update_timers_and_animations();
     }
 }
+
+/// Continue editing opens the draft the reader shows, one of a conversation in Trash, and
+/// puts it back into Drafts. Where it can't, the draft stays closed and the user reads why
+/// (#1370).
+#[test]
+fn continue_editing_takes_a_draft_out_of_trash() {
+    let (setup, core) = setup_that_loads_drafts();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        ExternalUrlOpener::default(),
+    );
+    let sql = |sql: &'static str| {
+        setup
+            ._runtime
+            .block_on(
+                core.file_core()
+                    .db
+                    .write(move |conn| Ok(conn.execute_batch(sql)?)),
+            )
+            .unwrap();
+    };
+    let folder = || {
+        setup
+            ._runtime
+            .block_on(core.file_core().db.read(|conn| {
+                Ok(
+                    conn.query_row("SELECT folder_id FROM messages WHERE id = 61", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                )
+            }))
+            .unwrap()
+    };
+    sql(
+        "INSERT INTO folders (id, account_id, path, role) VALUES (60, 1, 'Trash', 'trash');
+         INSERT INTO threads (id, account_id, subject_norm, last_message_at, message_count)
+           VALUES (60, 1, 'plans', 5, 2);
+         INSERT INTO messages (id, account_id, thread_id, folder_id, subject, from_addr, to_json,
+                               date, is_read, is_outgoing, is_draft, body_state)
+           VALUES (61, 1, 60, 60, 'Re: Plans', 'me@example.test',
+                   '[{\"email\":\"ben@example.test\"}]', 4, 1, 1, 1, 'cached'),
+                  (62, 1, 60, 60, 'Plans', 'ben@example.test', '[]', 5, 1, 0, 0, 'cached');
+         INSERT INTO message_bodies (message_id, text_body) VALUES (61, 'See you there');",
+    );
+    {
+        let mut state = setup.composers.state.borrow_mut();
+        let row = crate::mail::MailMessage {
+            id: 60,
+            thread_id: Some(60),
+            account_id: 1,
+            folder: "Trash".into(),
+            label: "MAIL".into(),
+            rights: flectar_mail_core::models::RowRights::ALL,
+            ..Default::default()
+        };
+        let shown = |id, label: &str| crate::mail::MailMessage {
+            id,
+            label: label.into(),
+            ..row.clone()
+        };
+        state.conversation_messages = vec![shown(62, "MAIL"), shown(61, "DRAFT")];
+        state.conversation_owner_id = Some(60);
+        state.conversation_selected_index = 1;
+        state.selected_id = Some(60);
+        state.messages = vec![row];
+    }
+    let open = || {
+        setup
+            .composers
+            .open_from_message(&setup.app, ReaderKey::Main, "edit_draft");
+        setup.composers.in_app()
+    };
+
+    let notice = setup.app.global::<Notice>();
+    assert!(open().is_none());
+    assert_eq!(folder(), 60);
+    assert!(notice.get_shown());
+    assert_eq!(notice.get_message().key, "Could not open draft: {}");
+    assert_eq!(notice.get_message().argument, "not found: no drafts folder");
+
+    sql("INSERT INTO folders (id, account_id, path, role) VALUES (65, 1, 'Drafts', 'drafts')");
+    let session = open().unwrap();
+    assert_eq!(session.intent.borrow().draft_id, Some(61));
+    assert_eq!(
+        setup.app.global::<ComposerUi>().get_to(),
+        "ben@example.test"
+    );
+    assert_eq!(folder(), 65);
+    assert_eq!(drafts(&setup, &core), [61]);
+}
