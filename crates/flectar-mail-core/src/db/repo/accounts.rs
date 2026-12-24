@@ -20,7 +20,9 @@ pub fn is_shared(conn: &Connection, id: i64) -> Result<bool> {
         .prepare_cached(&format!(
             "SELECT {IS_SHARED} FROM accounts a WHERE a.id = ?1"
         ))?
-        .query_row(params![id], |row| row.get(0))?)
+        .query_row(params![id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
@@ -739,9 +741,15 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
          WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?1)",
         params![id],
     )?;
-    // Its address books go with it, and their contacts stay on this device.
+    // Its address books go with it, and their contacts stay on this device,
+    // unless they are a shared mailbox's, which are someone else's. An account
+    // that doesn't read, as one a start over removes, isn't known to be one.
     super::carddav::note_kept_contacts(conn, id)?;
-    super::jmap_contacts::note_kept_contacts(conn, id)?;
+    if is_shared(conn, id).unwrap_or(false) {
+        super::jmap_contacts::forget(conn, id)?;
+    } else {
+        super::jmap_contacts::note_kept_contacts(conn, id)?;
+    }
     super::graph_sends::forget(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
     Ok(())

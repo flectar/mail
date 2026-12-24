@@ -1117,14 +1117,16 @@ fn contacts(conn: &Connection, taken: &Taken, now: i64) -> Result<()> {
     // account to the account's card of the same UID, so where one account
     // alone has address books, the contacts that show no card are noted as
     // kept from it. Without a revision of then, a card that differs waits
-    // beside the contact for the user to choose.
+    // beside the contact for the user to choose. Those of a shared mailbox
+    // are someone else's, whose cards bring them back.
     let with_books: Vec<String> = conn
-        .prepare(
-            "SELECT email FROM accounts
-             WHERE email IS NOT NULL
-               AND (id IN (SELECT account_id FROM carddav_config)
-                    OR id IN (SELECT account_id FROM jmap_contact_accounts))",
-        )?
+        .prepare(&format!(
+            "SELECT a.email FROM accounts a
+             WHERE a.email IS NOT NULL AND NOT {}
+               AND (a.id IN (SELECT account_id FROM carddav_config)
+                    OR a.id IN (SELECT account_id FROM jmap_contact_accounts))",
+            repo::accounts::IS_SHARED
+        ))?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     if let [email] = with_books.as_slice() {
@@ -2931,6 +2933,24 @@ mod tests {
         );
     }
 
+    /// An account whose row came through and doesn't read is taken out the
+    /// way one the user removes is, which asks what kind of account it was.
+    #[test]
+    fn an_account_that_does_not_read_is_lost_alone() {
+        for damage in ["display_name = x'FFFE'", "settings_json = '{'"] {
+            let profile = profile();
+            let conn = Connection::open(profile.paths.db_file()).unwrap();
+            conn.execute(&format!("UPDATE accounts SET {damage} WHERE id = 1"), [])
+                .unwrap();
+            conn.close().unwrap();
+            let (kept, conn) = started_over(&profile);
+            assert_eq!((kept.accounts, kept.accounts_lost), (1, 1), "{damage}");
+            let left = repo::accounts::list_configs(&conn).unwrap();
+            let left: Vec<i64> = left.iter().map(|account| account.id).collect();
+            assert_eq!(left, [profile.pop3], "{damage}");
+        }
+    }
+
     #[test]
     fn mail_of_accounts_that_did_not_read_goes_to_the_mail_kept_here() {
         let profile = profile();
@@ -4417,6 +4437,22 @@ mod tests {
             repo::carddav::set_sync_state(&conn, book, Some("ctag"), Some("token"), 5).unwrap();
             // And a contact made on this device.
             repo::contact_entries::store(&conn, None, &card("ben", "Ben")).unwrap();
+            // A shared mailbox's address books are someone else's, so none of
+            // these contacts is kept from it.
+            conn.execute(
+                "INSERT INTO accounts (email, provider, auth_kind, username, incoming_host,
+                                       incoming_port, smtp_host, smtp_port, created_at,
+                                       mail_protocol, settings_json)
+                 SELECT 'team@example.test', provider, auth_kind, username, incoming_host,
+                        incoming_port, smtp_host, smtp_port, created_at, mail_protocol,
+                        settings_json
+                 FROM accounts WHERE id = 1",
+                [],
+            )
+            .unwrap();
+            let team = conn.last_insert_rowid();
+            testutil::share_account(&conn, team);
+            repo::jmap_contacts::open(&conn, team, "remote").unwrap();
             let account: String = conn
                 .query_row("SELECT email FROM accounts WHERE id = 1", [], |row| {
                     row.get(0)

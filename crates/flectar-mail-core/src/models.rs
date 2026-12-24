@@ -1924,7 +1924,8 @@ pub struct JmapAddressBook {
     pub may_write: bool,
     /// The user may delete it.
     pub may_delete: bool,
-    /// Others have access to it (RFC 9670).
+    /// Others have access to it (RFC 9670), such as whoever a shared mailbox
+    /// belongs to.
     pub shared: bool,
 }
 

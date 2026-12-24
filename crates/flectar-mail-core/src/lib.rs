@@ -11125,19 +11125,15 @@ impl Core {
     }
 
     /// Save a contact. A new contact, or a promoted suggestion, created for a
-    /// single account is also uploaded to that account's address book.
+    /// single account is also uploaded to that account's address book, but a
+    /// suggestion from a shared mailbox's mail stays on this device.
     pub async fn save_contact(&self, record: ContactRecord) -> Result<ContactRecord> {
         let saved = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let id = repo::contact_entries::save(&tx, &record)?;
-                if let [account_id] = record.account_ids[..]
-                    && record.id <= 0
-                    && !repo::carddav::attach_new_contact(&tx, account_id, id)?
-                {
-                    repo::jmap_contacts::attach_new_contact(&tx, account_id, id)?;
-                }
+                repo::contact_entries::attach_new(&tx, &record, id)?;
                 let saved = repo::contacts::get_record(&tx, id)?
                     .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
                 tx.commit()?;
@@ -11374,6 +11370,7 @@ impl Core {
         };
         self.spawn_card_task(account_id).await;
         self.nudge_card(Some(account_id)).await;
+        self.check_opened_mailboxes(account_id).await?;
         Ok(books)
     }
 
@@ -11428,7 +11425,7 @@ impl Core {
                 .await;
         self.tokens.forget_graph_contacts(account_id).await;
         self.bus.emit(CoreEvent::ContactsUpdated { account_id });
-        Ok(())
+        self.check_opened_mailboxes(account_id).await
     }
 
     /// The JMAP accounts whose servers offer contacts (RFC 9610), and
@@ -13420,7 +13417,20 @@ impl Core {
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        self.check_opened_mailboxes(account_id).await?;
         self.calendar_connection(connection_id).await
+    }
+
+    /// Has the JMAP mailboxes that the account opens for others check their
+    /// server now, as their calendars or contacts leave this device to the
+    /// account's CalDAV or CardDAV server, or come back from it.
+    async fn check_opened_mailboxes(&self, account_id: i64) -> Result<()> {
+        let opened = self.mailboxes_opened_by(account_id).await?;
+        for mailbox in opened.iter().filter(|config| config.jmap_shared_mailbox()) {
+            self.nudge(Some(mailbox.id), || SyncCmd::SyncNow { complete: None })
+                .await;
+        }
+        Ok(())
     }
 
     async fn calendar_connection(&self, connection_id: i64) -> Result<CalendarConnection> {
@@ -13829,7 +13839,7 @@ impl Core {
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
-        Ok(())
+        self.check_opened_mailboxes(account_id).await
     }
 
     /// The calendars of a JMAP account on its server, as it has them now,
@@ -13972,7 +13982,7 @@ impl Core {
         if connection.kind == CalendarConnectionKind::Generic && jmap {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
-        Ok(())
+        self.check_opened_mailboxes(account_id).await
     }
 
     pub async fn list_calendars(&self, account_id: Option<i64>) -> Result<Vec<Calendar>> {

@@ -490,8 +490,8 @@ async fn actor(
                     None => {
                         if contacts_due {
                             contacts_due = false;
-                            contacts_failed = keeps_calendars_and_contacts(&config)
-                                && !large_step(super::contacts::sync(&ctx, config.id, connected))
+                            contacts_failed =
+                                !large_step(super::contacts::sync(&ctx, config.id, connected))
                                     .await;
                             contacts.answer();
                         } else if downloading {

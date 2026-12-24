@@ -11,9 +11,9 @@
 //! JMAP ones are the mail accounts a JMAP account's Session lists besides its
 //! own (RFC 8620 §2), such as a team's that Stalwart shares with its members,
 //! or one whose owner shares some folders. Each opens over that account's
-//! sign-in, pinned to its own account id, so its mail, folders and sending
-//! stay apart from the account's own. What the user may do in one is up to
-//! the server: some only show mail, or can't send.
+//! sign-in, pinned to its own account id, so its mail, folders, calendars,
+//! contacts and sending stay apart from the account's own. What the user may
+//! do in one is up to the server: some only show mail, or can't send.
 
 use crate::Core;
 use crate::accounts::same_mailbox;
@@ -2244,6 +2244,45 @@ mod tests {
             .unwrap()
             .unwrap()
             .id
+    }
+
+    /// A CalDAV or CardDAV server of the account that opens a mailbox may
+    /// have had the mailbox's calendars or contacts, which its own server
+    /// brings back once that one is removed, or its account's calendars
+    /// switch to JMAP.
+    #[tokio::test]
+    async fn a_mailbox_checks_its_server_when_a_dav_server_of_its_opener_goes() {
+        use crate::sync::engine::{AccountHandle, SyncCmd};
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        let (tx, mut commands) = tokio::sync::mpsc::channel(4);
+        core.handles
+            .write()
+            .await
+            .insert(mailbox, AccountHandle::for_test(mailbox, tx));
+        let mut checks = || matches!(commands.try_recv(), Ok(SyncCmd::SyncNow { complete: None }));
+        core.disconnect_carddav(owner).await.unwrap();
+        assert!(checks());
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO calendar_connections (id, account_id, kind, base_url, username)
+                     VALUES (7, ?1, 'generic', 'https://dav.example.test/', 'me@example.test'),
+                            (8, ?1, 'generic', ?2, 'me@example.test')",
+                    rusqlite::params![owner, origin],
+                )?;
+                repo::jmap_calendars::stand_by(conn, owner, &origin, "a1")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.remove_calendar_connection(7).await.unwrap();
+        assert!(checks());
+        core.use_jmap_calendars(owner).await.unwrap();
+        assert!(checks());
+        assert!(!checks());
     }
 
     /// The form of me@example.test, edited to sign in as `username` to the

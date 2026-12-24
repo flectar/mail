@@ -154,6 +154,16 @@ pub fn set_enabled(conn: &Connection, account_id: i64, enabled: bool) -> Result<
     )? > 0)
 }
 
+/// Whether the account's server offers contacts, as the last sync found.
+pub fn is_offered(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jmap_contact_accounts
+          WHERE account_id = ?1 AND available = 1)",
+        [account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The accounts whose servers offer contacts, and whether they sync on
 /// this device.
 pub fn offered(conn: &Connection) -> Result<Vec<JmapContacts>> {

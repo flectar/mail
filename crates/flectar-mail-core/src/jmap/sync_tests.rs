@@ -8226,29 +8226,6 @@ async fn real_server_contacts_switch_from_carddav_without_copies() {
     assert_eq!(rest(&edited), rest(&card));
 }
 
-/// A shared mailbox opens with the sign-in of the account it was added from,
-/// whose session offers that account's own contacts and calendars: that
-/// account syncs them, and the shared mailbox none.
-#[tokio::test]
-async fn shared_mailboxes_keep_no_contacts_or_calendars_of_their_session() {
-    let (_dir, _ctx, config) = fixture().await;
-    let (mut mock, _) = contacts_server(Vec::new(), Vec::new());
-    mock.calendars = calendars_server(Vec::new(), Vec::new()).0.calendars;
-    let mock = mock.start().await;
-    assert!(keeps_calendars_and_contacts(&config));
-    assert_eq!(
-        own_contacts(&config, &mock.connected).as_deref(),
-        Some("mail-account")
-    );
-
-    let mut shared = config.clone();
-    shared.settings.connection.oauth_login_email = Some("owner@mail.example".into());
-    shared.jmap_account_id = Some("team-account".into());
-    assert!(shared.jmap_shared_mailbox());
-    assert!(!keeps_calendars_and_contacts(&shared));
-    assert_eq!(own_contacts(&shared, &mock.connected), None);
-}
-
 fn push(changed: Value) -> jmap_client::event_source::Changes {
     match serde_json::from_value(json!({"@type": "StateChange", "changed": changed})).unwrap() {
         jmap_client::PushObject::StateChange { changed } => {
@@ -11396,6 +11373,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
+#[path = "shared_mailbox_tests.rs"]
+mod shared_mailbox_tests;
 #[path = "shares_tests.rs"]
 mod shares_tests;
 

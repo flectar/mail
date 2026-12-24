@@ -145,6 +145,12 @@ msgstr ""
 
 #: ui/address-books.slint
 msgid ""
+"The address books shared along with this mailbox. Contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+
+#: ui/address-books.slint
+msgid ""
 "The address books on this account's server. New contacts go to the default "
 "one, and contacts only in address books that don't sync stay on the server."
 msgstr ""
