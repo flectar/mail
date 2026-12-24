@@ -60,17 +60,20 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # As in quality.yml, one rustc job at a time: Slint's generated application
-  # is large.
-  CARGO_BUILD_JOBS: "1"
+  # Slint's generated application is large, so quality.yml runs one rustc job
+  # at a time. An Intel Mac has the memory for two of these, which stop before
+  # code generation.
+  CARGO_BUILD_JOBS: "2"
 
 jobs:
   apple:
     # Both Apple targets in one job, since every job waits for a macOS machine
-    # of its own.
+    # of its own. An Intel Mac lints the Apple silicon app and the iPhone's:
+    # it has twice the memory, and GitHub has one free sooner.
     name: Lint macOS and iOS
-    runs-on: macos-15
-    timeout-minutes: 140
+    runs-on: macos-15-intel
+    # Without a cache, as on a release tag, a slow Intel Mac can need over two hours.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Check that the merge group is still queued
@@ -81,14 +84,14 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-          targets: aarch64-apple-ios
+          targets: aarch64-apple-darwin,aarch64-apple-ios
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: github.ref_type != 'tag'
         with:
           key: quality-apple
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint macOS without warnings
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --target aarch64-apple-darwin --workspace --all-targets --locked -- -D warnings
       # The sandbox is a crate of its own, so this doesn't build the app's tests.
       - name: Test macOS PDF worker isolation
         run: cargo test -p flectar-macos-sandbox --locked
@@ -131,7 +134,7 @@ jobs:
       # each of these.
       - name: Lint the Apple-style look on macOS
         if: success() || failure()
-        run: cargo clippy -p flectar-mail --lib --profile test --features look-apple --locked -- -D warnings
+        run: cargo clippy --target aarch64-apple-darwin -p flectar-mail --lib --profile test --features look-apple --locked -- -D warnings
       # scripts/check-looks.py holds the look's table of symbols to its form.
       # Whether a name is a symbol only an Apple system can say, and an icon
       # whose name the system doesn't know shows nothing.

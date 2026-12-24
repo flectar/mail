@@ -2,6 +2,7 @@ use cfg_aliases::cfg_aliases;
 
 fn main() {
     generate_notification_words();
+    name_build_commit();
     // Shared code selects behaviour by capability, never by naming a mobile
     // operating system. A new platform joins these groups here (and in the
     // core's build.rs) instead of editing call sites. See platform/README.md.
@@ -124,6 +125,10 @@ fn main() {
             resources.set_icon_with_id(&icon, &id.to_string());
             println!("cargo:rerun-if-changed={icon}");
         }
+        // The symbol beside "New email" in the taskbar button's menu
+        // (src/jump_list.rs).
+        resources.set_icon_with_id("platform/windows/new-email.ico", "7");
+        println!("cargo:rerun-if-changed=platform/windows/new-email.ico");
         resources
             // Opts into the segment heap (Windows 10 2004 and later), which
             // Microsoft says generally reduces memory use. Nothing else is set:
@@ -199,6 +204,50 @@ fn main() {
     };
     slint_build::compile_with_config("slint-project.json", config)
         .expect("failed to compile Slint UI");
+}
+
+/// The commit this build was made from, for Settings → About, so a tester can
+/// tell which build is running. `FLECTAR_MAIL_COMMIT` names it, or git does for
+/// a release build. It stays empty in a source archive and in a debug build,
+/// which would otherwise compile the app again after every commit.
+fn name_build_commit() {
+    println!("cargo:rerun-if-env-changed=FLECTAR_MAIL_COMMIT");
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    let commit = std::env::var("FLECTAR_MAIL_COMMIT")
+        .ok()
+        // A workflow without one gives an empty value.
+        .filter(|commit| !commit.trim().is_empty())
+        .or_else(|| release.then(checked_out_commit).flatten())
+        .unwrap_or_default();
+    // Cut here, as the length git shortens to depends on what else a clone holds.
+    let commit: String = commit.trim().chars().take(8).collect();
+    println!("cargo:rustc-env=FLECTAR_MAIL_COMMIT={commit}");
+}
+
+/// The commit checked out here, or None without git or its repository.
+fn checked_out_commit() -> Option<String> {
+    // A source archive can lie in a repository of something else, such as a
+    // package's, whose commit isn't this one's. In a worktree this is a file.
+    if !std::path::Path::new(".git").exists() {
+        return None;
+    }
+    // A checkout changes HEAD, and its log gets a line for each commit too.
+    // Cargo runs this again at every build for a path that doesn't exist.
+    for path in ["HEAD", "logs/HEAD"] {
+        if let Some(path) = git(&["rev-parse", "--git-path", path])
+            && std::path::Path::new(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    git(&["rev-parse", "HEAD"])
+}
+
+/// What git prints for `args` in this repository, or None if it fails.
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    output.status.success().then(|| text.trim().to_owned())
 }
 
 /// The look this build is drawn with, when it isn't Flectar Mail's own. A

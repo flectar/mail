@@ -562,6 +562,22 @@ fn color_choice(color: Option<Option<rich_compose::Rgb>>) -> slint::SharedString
     }
 }
 
+/// A suggested contact's row. Its address shows as in an open message; the
+/// row chosen adds `contact` itself.
+pub(super) fn suggested_contact(
+    contact: &flectar_mail_core::models::Address,
+    directory: bool,
+) -> ComposeContact {
+    let name = contact.name.as_deref().unwrap_or_default();
+    ComposeContact {
+        directory,
+        name: crate::recipient_chips::shown_label(name).into(),
+        email: flectar_mail_core::link_safety::shown_email(&contact.email).into(),
+        initials: contact_initials(contact).into(),
+        avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
+    }
+}
+
 pub(super) fn apply_compose_contacts(
     ui: &ComposerUi<'_>,
     contacts: &[flectar_mail_core::models::Address],
@@ -570,13 +586,7 @@ pub(super) fn apply_compose_contacts(
     let rows = contacts
         .iter()
         .enumerate()
-        .map(|(index, contact)| ComposeContact {
-            directory: index >= local_count,
-            name: contact.name.clone().unwrap_or_default().into(),
-            email: contact.email.clone().into(),
-            initials: contact_initials(contact).into(),
-            avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
-        })
+        .map(|(index, contact)| suggested_contact(contact, index >= local_count))
         .collect::<Vec<_>>();
     ui.set_contact_suggestions(ModelRc::new(VecModel::from(rows)));
 }

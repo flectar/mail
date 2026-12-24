@@ -387,15 +387,15 @@ pub(crate) fn register(
             };
             if action == "download" && result.is_ok()
                 && let Some(path) = export_path {
-                    let name = dir
+                    let (name, media) = dir
                         .selected(selected)
                         .map(|e| match e {
-                            Entry::Attachment(a) => a.filename,
-                            Entry::Remote(n) => n.name,
+                            Entry::Attachment(a) => (a.filename, Some(a.media_type)),
+                            Entry::Remote(n) => (n.name, None),
                         })
-                        .unwrap_or_else(|_| "download".into());
+                        .unwrap_or_else(|_| ("download".into(), None));
                     let dialog = crate::documents::download_dialog_for(&core).await;
-                    result = documents.export_with(path, safe_name(&name), dialog).await.map(|saved| {
+                    result = documents.export_with(path, safe_name(&name, media.as_deref()), dialog).await.map(|saved| {
                         Output::Status(if saved {
                             UiMessage::plain("File downloaded.")
                         } else {

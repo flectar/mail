@@ -27,7 +27,7 @@ use crate::error::{CoreError, Result};
 use crate::models::Address;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use std::collections::{HashMap, HashSet};
 
 /// The most changes one SyncFolderItems request returns, the largest
@@ -39,20 +39,30 @@ const MAX_CHANGES: usize = 512;
 /// descriptions come as plain text.
 const HIERARCHY_LIMIT: usize = 32 * 1024 * 1024;
 const CHANGES_LIMIT: usize = 8 * 1024 * 1024;
-const ITEMS_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const ITEMS_LIMIT: usize = if cfg!(test) {
+    64 * 1024
+} else {
+    16 * 1024 * 1024
+};
 
 /// How many pages of the folder tree one listing reads at most. Exchange
 /// gives the whole tree in one.
 const MAX_TREE_PAGES: usize = 64;
+
+/// What Exchange answers for the items of a request that it didn't get to,
+/// as it failed at the one before them in a way that is likely to go for
+/// them too ("ResponseCode", EWS reference).
+const STOPPED: &str = "ErrorBatchProcessingStopped";
 
 /// How many folders up the place of a calendar folder is followed.
 const MAX_DEPTH: usize = 32;
 
 /// The properties of a calendar item that a sync reads. Exchange 2013 and
 /// later know each, as requests ask for Exchange2013_SP1.
-const PROPERTIES: [&str; 26] = [
+const PROPERTIES: [&str; 27] = [
+    "item:ParentFolderId",
     "item:Subject",
-    "item:Body",
+    DESCRIPTION,
     "item:Categories",
     "item:Sensitivity",
     "item:ReminderIsSet",
@@ -79,10 +89,55 @@ const PROPERTIES: [&str; 26] = [
     "calendar:StartTimeZoneId",
 ];
 
+/// The property of an item's description, by far its largest.
+const DESCRIPTION: &str = "item:Body";
+
+/// A property EWS has no name for ([MS-OXPROPS]): its property set, its
+/// number in it and its type.
+struct Extended(&'static str, u32, &'static str);
+
 /// PidLidCleanGlobalObjectId, the id of a meeting that its every copy and
 /// occurrence shares ([MS-OXOCAL] 2.2.1.28), in PSETID_Meeting
 /// ([MS-OXPROPS] 2.57).
-const CLEAN_GLOBAL_OBJECT_ID: &str = r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Meeting" PropertyId="35" PropertyType="Binary"/>"#;
+const CLEAN_GLOBAL_OBJECT_ID: Extended = Extended("Meeting", 0x23, "Binary");
+/// PidLidGlobalObjectId, the same id with the date of the occurrence that an
+/// item is ([MS-OXOCAL] 2.2.1.27, [MS-OXPROPS] 2.142).
+const GLOBAL_OBJECT_ID: Extended = Extended("Meeting", 0x03, "Binary");
+/// PidLidExceptionReplaceTime, when the series has that occurrence start,
+/// which an invitation's RECURRENCE-ID becomes ([MS-OXPROPS] 2.117).
+const REPLACED_TIME: Extended = Extended("Appointment", 0x8228, "SystemTime");
+/// PidLidStartRecurrenceTime, when in the day the series starts
+/// ([MS-OXPROPS] 2.304).
+const SERIES_TIME: Extended = Extended("Meeting", 0x0E, "Integer");
+
+const EXTENDED_PROPERTIES: [Extended; 4] = [
+    CLEAN_GLOBAL_OBJECT_ID,
+    GLOBAL_OBJECT_ID,
+    REPLACED_TIME,
+    SERIES_TIME,
+];
+
+impl Extended {
+    /// The path a request names it by.
+    fn path(&self) -> String {
+        let Self(set, id, kind) = self;
+        format!(
+            r#"<t:ExtendedFieldURI DistinguishedPropertySetId="{set}" PropertyId="{id}" PropertyType="{kind}"/>"#
+        )
+    }
+
+    /// Its value in what a request answers for `item`.
+    fn of<'a>(&self, item: &'a Element) -> Option<&'a str> {
+        item.children_named("ExtendedProperty")
+            .find_map(|property| {
+                let uri = property.child("ExtendedFieldURI")?;
+                let named = uri.attribute("DistinguishedPropertySetId") == Some(self.0)
+                    && uri.attribute("PropertyId").and_then(property_id) == Some(self.1);
+                named.then(|| property.child("Value").map(Element::text))?
+            })
+            .filter(|value| !value.is_empty())
+    }
+}
 
 /// A calendar of the mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,12 +160,14 @@ pub(crate) struct ChangePage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// An item new to this sync, or changed since, with its change key.
-    /// `event` is false for an item that isn't a calendar item.
+    /// An item that the state before this page didn't have, when `new`, or
+    /// that changed since, with its change key. `event` is false for an item
+    /// that isn't a calendar item.
     Changed {
         id: String,
         key: Option<String>,
         event: bool,
+        new: bool,
     },
     Deleted {
         id: String,
@@ -309,6 +366,8 @@ pub(crate) struct Recurrence {
 pub(crate) struct CalendarItem {
     pub(crate) id: String,
     pub(crate) key: Option<String>,
+    /// The id of the folder it is in.
+    pub(crate) folder: Option<String>,
     pub(crate) kind: ItemType,
     /// The id of the meeting every copy of it shares, without the date of
     /// an occurrence ([MS-OXOCAL] 2.2.1.28).
@@ -328,6 +387,12 @@ pub(crate) struct CalendarItem {
     pub(crate) end_ms: Option<i64>,
     /// When the series' pattern has an occurrence or exception start.
     pub(crate) original_start_ms: Option<i64>,
+    /// The day in its series of an occurrence.
+    pub(crate) day: Option<NaiveDate>,
+    /// When the series has the occurrence on that day start, and when in
+    /// the day it starts, as far as Exchange kept either.
+    pub(crate) replaced_ms: Option<i64>,
+    pub(crate) series_time: Option<NaiveTime>,
     /// An all-day event runs from midnight to midnight in the time zone it
     /// was made in ("Time zones and EWS in Exchange").
     pub(crate) all_day: bool,
@@ -507,16 +572,86 @@ impl Client {
     }
 
     /// What the calendar items `ids` say, in that order, with their
-    /// descriptions as plain text.
+    /// descriptions as plain text when `described`.
     pub(crate) async fn calendar_items(
         &self,
         ids: &[String],
+        described: bool,
     ) -> Result<Vec<Outcome<CalendarItem>>> {
         let properties: String = PROPERTIES
             .iter()
+            .filter(|property| described || **property != DESCRIPTION)
             .map(|property| format!(r#"<t:FieldURI FieldURI="{property}"/>"#))
-            .chain(std::iter::once(CLEAN_GLOBAL_OBJECT_ID.to_owned()))
+            .chain(EXTENDED_PROPERTIES.iter().map(Extended::path))
             .collect();
+        self.each_item(ids, &properties, calendar_item).await
+    }
+
+    /// The rules of the time zones that the calendar items `ids` start in,
+    /// in that order. None for an item without a zone, or with one whose
+    /// rules can't be followed.
+    pub(crate) async fn zone_rules(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Outcome<Option<ZoneRules>>>> {
+        let zone = r#"<t:FieldURI FieldURI="calendar:StartTimeZone"/>"#;
+        self.each_item(ids, zone, start_zone_rules).await
+    }
+
+    /// What `read` finds in the answer for each of the calendar items
+    /// `ids`, in that order, asked for `properties`. One item can make the
+    /// server fail the whole request, or its answer larger than this app
+    /// takes. So the request then goes out for each half of the items,
+    /// down to the ones it fails for, which are a [`super::soap::FAILED`] or
+    /// a [`super::TOO_LARGE`] problem of their own. A server that fails at
+    /// the lightest request too isn't failing at an item, and is asked
+    /// nothing more.
+    async fn each_item<T>(
+        &self,
+        ids: &[String],
+        properties: &str,
+        read: fn(&Element) -> Outcome<T>,
+    ) -> Result<Vec<Outcome<T>>> {
+        let mut found = Vec::with_capacity(ids.len());
+        let mut batches = vec![ids];
+        while let Some(batch) = batches.pop() {
+            let problem = match self.items_at_once(batch, properties, read).await {
+                Ok(mut items) => {
+                    let stopped = items
+                        .iter()
+                        .position(|item| matches!(item, Err(problem) if problem.code() == STOPPED));
+                    if let Some(at @ 1..) = stopped {
+                        self.check_sign_in().await?;
+                        items.truncate(at);
+                        batches.push(&batch[at..]);
+                    }
+                    found.extend(items);
+                    continue;
+                }
+                Err(CoreError::ResponseTooLarge { .. }) => Problem::too_large(),
+                Err(CoreError::Exchange(error) | CoreError::Network(error)) => {
+                    self.check_sign_in().await?;
+                    Problem::failed(error)
+                }
+                Err(error) => return Err(error),
+            };
+            if batch.len() > 1 {
+                let (first, second) = batch.split_at(batch.len() / 2);
+                batches.extend([second, first]);
+            } else {
+                found.push(Err(problem));
+            }
+        }
+        Ok(found)
+    }
+
+    /// [`Self::each_item`] in one request.
+    async fn items_at_once<T>(
+        &self,
+        ids: &[String],
+        properties: &str,
+        read: fn(&Element) -> Outcome<T>,
+    ) -> Result<Vec<Outcome<T>>> {
         let operation = format!(
             concat!(
                 "<m:GetItem>",
@@ -530,30 +665,7 @@ impl Client {
         );
         let answer = self.call(&operation, ITEMS_LIMIT).await?;
         let messages = self.response_messages(&answer, ids.len())?;
-        Ok(messages.iter().map(calendar_item).collect())
-    }
-
-    /// The rules of the time zones that the calendar items `ids` start in,
-    /// in that order. None for an item without a zone, or with one whose
-    /// rules can't be followed.
-    pub(crate) async fn zone_rules(
-        &self,
-        ids: &[String],
-    ) -> Result<Vec<Outcome<Option<ZoneRules>>>> {
-        let operation = format!(
-            concat!(
-                "<m:GetItem>",
-                "<m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>",
-                r#"<t:FieldURI FieldURI="calendar:StartTimeZone"/>"#,
-                "</t:AdditionalProperties></m:ItemShape>",
-                "<m:ItemIds>{ids}</m:ItemIds>",
-                "</m:GetItem>",
-            ),
-            ids = item_ids(ids),
-        );
-        let answer = self.call(&operation, ITEMS_LIMIT).await?;
-        let messages = self.response_messages(&answer, ids.len())?;
-        Ok(messages.iter().map(start_zone_rules).collect())
+        Ok(messages.iter().map(read).collect())
     }
 }
 
@@ -598,6 +710,7 @@ fn change_page(message: &Element) -> Outcome<ChangePage> {
                     id,
                     key: change_key(item),
                     event: item.name == "CalendarItem",
+                    new: change.name == "Create",
                 });
             }
             "Delete" => {
@@ -660,13 +773,15 @@ fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
     }
     Ok(CalendarItem {
         key: change_key(item),
+        folder: id_of(item, "ParentFolderId"),
         kind: match item.text_of("CalendarItemType") {
             Some("Occurrence") => ItemType::Occurrence,
             Some("Exception") => ItemType::Exception,
             Some("RecurringMaster") => ItemType::RecurringMaster,
             _ => ItemType::Single,
         },
-        global_object_id: meeting_property(item, 0x23)
+        global_object_id: CLEAN_GLOBAL_OBJECT_ID
+            .of(item)
             .and_then(|value| BASE64.decode(value.trim()).ok())
             .filter(|bytes| !bytes.is_empty()),
         uid: text("UID"),
@@ -694,6 +809,14 @@ fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
         start_ms: time("Start"),
         end_ms: time("End"),
         original_start_ms: time("OriginalStart"),
+        day: GLOBAL_OBJECT_ID
+            .of(item)
+            .and_then(|value| BASE64.decode(value.trim()).ok())
+            .and_then(|bytes| occurrence_day(&bytes)),
+        replaced_ms: REPLACED_TIME.of(item).and_then(mail::date_ms),
+        series_time: SERIES_TIME
+            .of(item)
+            .and_then(|value| time_of_day(value.trim().parse().ok()?)),
         all_day: flag("IsAllDayEvent"),
         time_zone: text("StartTimeZoneId"),
         zone_rules: None,
@@ -756,16 +879,23 @@ fn response(text: &str) -> Option<Response> {
     })
 }
 
-/// The value of the property of PSETID_Meeting numbered `id`.
-fn meeting_property(item: &Element, id: u32) -> Option<&str> {
-    item.children_named("ExtendedProperty")
-        .find_map(|property| {
-            let uri = property.child("ExtendedFieldURI")?;
-            let named = uri.attribute("DistinguishedPropertySetId") == Some("Meeting")
-                && uri.attribute("PropertyId").and_then(property_id) == Some(id);
-            named.then(|| property.child("Value").map(Element::text))?
-        })
-        .filter(|value| !value.is_empty())
+/// The day of the occurrence a global object id is of: its 17th to 20th
+/// bytes, the year's higher byte first ([MS-OXOCAL] 2.2.1.27). None for the
+/// id of a series or of an event that doesn't repeat, which has zeros there.
+fn occurrence_day(id: &[u8]) -> Option<NaiveDate> {
+    let [high, low, month, day] = *id.get(16..20)?.first_chunk()?;
+    let year = i32::from(u16::from_be_bytes([high, low]));
+    NaiveDate::from_ymd_opt(year, month.into(), day.into())
+}
+
+/// A time of day as PidLidStartRecurrenceTime has it: the seconds in its
+/// lowest six bits, the minutes in the next six, then the hours ([MS-XWDCAL]
+/// 2.2.7.67). None for zero, which may be midnight or no time at all.
+fn time_of_day(value: u32) -> Option<NaiveTime> {
+    if value == 0 {
+        return None;
+    }
+    NaiveTime::from_hms_opt((value >> 12) & 0x1F, (value >> 6) & 0x3F, value & 0x3F)
 }
 
 /// A property id as answers give it, in decimal or hexadecimal.

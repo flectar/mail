@@ -11,7 +11,12 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
-use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+    time::Duration,
+};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -33,6 +38,8 @@ slint::slint! {
             available-width: parent.width;
             mail-sidebar-collapsed: true;
             has-selected: true;
+            compact: root.width < 980px;
+            compact-page: "message";
         }
     }
 }
@@ -159,10 +166,14 @@ impl Harness {
     }
 
     fn touch(&self, x: f32, y: f32, phase: TouchPhase) {
+        self.touch_by(0, x, y, phase);
+    }
+
+    fn touch_by(&self, finger: i32, x: f32, y: f32, phase: TouchPhase) {
         self.ui
             .window()
             .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
-                id: 0,
+                id: finger,
                 position: LogicalPoint::new(x, y),
                 phase,
                 event_time: None,
@@ -442,6 +453,151 @@ fn a_finger_on_a_link_shows_no_address() {
         h.touch(x, 380.0, phase);
         assert_eq!(email.get_destination(), "");
     }
+}
+
+/// As when two fingers move apart to make the message larger (#1491).
+#[test]
+fn two_fingers_on_a_link_do_not_open_it() {
+    let h = Harness::new();
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let log = clicks.clone();
+    h.ui.global::<ReaderUi>()
+        .on_email_pointer_event(move |_, _, kind, _, _, _, _| {
+            // A link opens where a press on it ends.
+            if kind != "move" && kind != "cancel" {
+                log.borrow_mut().push(kind.to_string());
+            }
+        });
+    // Next to the list of messages, and on a phone.
+    for width in [1200, 390] {
+        h.ui.window().set_size(slint::PhysicalSize::new(width, 600));
+        h.settle();
+        let y = 380.0;
+        let [left, right] = [width as f32 - 250.0, width as f32 - 150.0];
+        h.touch(right, y, TouchPhase::Started);
+        h.touch(right, y, TouchPhase::Ended);
+        assert_eq!(clicks.take(), ["down", "up"], "one finger, {width}");
+
+        for last in [0, 1] {
+            let mut at = [left, right];
+            h.touch_by(0, at[0], y, TouchPhase::Started);
+            h.touch_by(1, at[1], y, TouchPhase::Started);
+            for _ in 0..5 {
+                at = [at[0] - 6.0, at[1] + 6.0];
+                h.touch_by(0, at[0], y, TouchPhase::Moved);
+                h.touch_by(1, at[1], y, TouchPhase::Moved);
+            }
+            for finger in [1 - last, last] {
+                h.touch_by(finger as i32, at[finger], y, TouchPhase::Ended);
+                // Longer than it takes to select a word.
+                h.advance(700);
+            }
+            assert_eq!(clicks.take(), [""; 0], "{last} lifts last, {width}");
+        }
+    }
+}
+
+/// The address follows what lies under a still mouse as the message scrolls:
+/// another link, text, and a link again. It never covers what is pointed at.
+#[test]
+fn the_address_follows_the_message_scrolling_under_a_still_mouse() {
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    // The message is a column of links, 40px each, and every third is text.
+    fn line(y: f32) -> String {
+        match (y / 40.0).floor() as i32 {
+            text if text % 3 == 2 => String::new(),
+            line => format!("https://example.com/{line}"),
+        }
+    }
+    email.on_link_at(|_, y| line(y).into());
+    email.on_shown_address(|address| address);
+
+    let mut shown = 0;
+    // The middle of the pane, and its bottom, where the address changes sides.
+    for at in [
+        LogicalPoint::new(950.0, 380.0),
+        LogicalPoint::new(300.0, 585.0),
+    ] {
+        h.point_at(at);
+        for delta in [-40.0, -40.0, -40.0, -120.0, -40.0, 80.0, 40.0, 40.0] {
+            h.wheel(at.x, at.y, delta);
+            h.settle();
+            let expected = line(at.y - h.position().y);
+            assert_eq!(email.get_destination(), expected, "after {delta}");
+            if !expected.is_empty() {
+                let address = h.rect(&expected).expect("the link's address");
+                assert!(!address.contains(at), "{address:?} covers {at:?}");
+                shown += 1;
+            }
+        }
+    }
+    assert!((1..16).contains(&shown), "links and text went by: {shown}");
+
+    // Scrolled from the keyboard, the message moves under the mouse too.
+    let at = LogicalPoint::new(950.0, 380.0);
+    h.click(at);
+    for _ in 0..3 {
+        h.press(Key::DownArrow);
+        assert_eq!(email.get_destination(), line(at.y - h.position().y));
+    }
+
+    // Once the mouse is gone, scrolling brings no address back.
+    h.ui.window().dispatch_event(WindowEvent::PointerExited);
+    h.settle();
+    for _ in 0..3 {
+        h.ui.global::<ReaderUi>()
+            .set_email_scroll_y(-400.0 + h.ui.global::<ReaderUi>().get_email_scroll_y());
+        h.settle();
+        assert_eq!(email.get_destination(), "");
+    }
+}
+
+/// Scrolling up brings the heading back over the message, and a link below
+/// it isn't pointed at any more.
+#[test]
+fn the_address_goes_as_the_heading_covers_its_link() {
+    const ADDRESS: &str = "https://example.com/route-map";
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    email.on_link_at(|_, _| ADDRESS.into());
+    email.on_shown_address(|address| address);
+    let subject = h.rect("Scroll test").expect("the heading").center();
+    let at = LogicalPoint::new(950.0, subject.y);
+    h.wheel(at.x, 380.0, -480.0);
+    h.settle();
+    assert!(!h.heading_visible());
+    h.point_at(at);
+    assert!(h.rect(ADDRESS).is_some());
+    h.wheel(at.x, at.y, 60.0);
+    h.settle();
+    assert!(h.heading_visible());
+    assert_eq!(h.rect(ADDRESS), None);
+}
+
+/// Tab shows the address of the link it reaches, wherever the mouse rests.
+#[test]
+fn a_link_reached_with_tab_keeps_its_address_under_a_still_mouse() {
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    email.on_link_at(|_, _| "".into());
+    email.on_shown_address(|address| address);
+    h.ui.global::<ReaderUi>()
+        .set_email_links(ModelRc::new(VecModel::from(vec![EmailLink {
+            x: 0.1,
+            y: 2.0,
+            width: 0.2,
+            height: 0.03,
+            url: "https://example.com/second".into(),
+            name: "second".into(),
+            text: "second".into(),
+        }])));
+    h.settle();
+    h.click(LogicalPoint::new(950.0, 380.0));
+    let start = h.position().y;
+    h.press(Key::Tab);
+    assert!(h.position().y < start, "the link scrolled into view");
+    assert_eq!(email.get_destination(), "https://example.com/second");
 }
 
 #[test]

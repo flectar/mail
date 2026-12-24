@@ -17,6 +17,9 @@ is the master itself and is not generated. Outputs:
   OpenHarmony, full bleed like its primary app_icon.png, in the app's and
   the entry module's resources;
 - platform/windows/msix/Assets: the master icon's logos for the Store package;
+- platform/windows/new-email.ico: the symbol of "New email" in the menu of the
+  Windows taskbar button, which the executable embeds too; the Microsoft Store
+  package has it as NewEmail among its logos;
 - fastlane/metadata/android/en-US/images/icon.png: the Google Play listing's
   512 px icon, full bleed because Play rounds its corners.
 
@@ -67,6 +70,14 @@ RASTERS = (("512", 512), ("tray", 64))
 # The sizes of flectar-mail.ico, the executable's own icon. Each variant's
 # icon has the same sizes, as PNG images, which Windows reads at every size.
 ICO_SIZES = (256, 128, 64, 48, 32, 24, 16)
+
+# The menu of the Windows taskbar button draws an entry's icon 16 px large at a
+# scale of 100% and up to 64 px at 400%. Its symbol has Fluent's secondary blue,
+# which shows on the light menu and on the dark one.
+TASK_ICON = PROJECT / "platform/windows/new-email.ico"
+TASK_SYMBOL = PROJECT / "ui/icons/fluent/outline/compose.svg"
+TASK_COLOR = "#2b88d8"
+TASK_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
 # Apple's macOS app icon template (the macOS Sequoia production templates in
 # Apple Design Resources) leaves a margin around the rounded square at every
@@ -134,6 +145,12 @@ def windows_logos():
         for form in ("", "_altform-unplated", "_altform-lightunplated"):
             logos[f"Square44x44Logo.targetsize-{size}{form}.png"] = (size, 1)
     return logos
+
+
+def task_logos():
+    """The package's files of the menu's symbol, with their pixel size. The menu
+    draws no plate behind them, so they need no other forms."""
+    return {f"NewEmail.targetsize-{size}.png": size for size in TASK_SIZES}
 
 
 MASTER_STOPS = ('<stop stop-color="#FF3F0A"/>', '<stop offset="1" stop-color="#FD8D0E"/>')
@@ -361,13 +378,15 @@ def expected_rasters():
     rasters.update({IOS_ASSETS / f"AppIcon{title(name)}.appiconset/AppIcon-1024.png": (1024, 2)
                     for name in VARIANTS})
     rasters.update({WINDOWS_ASSETS / name: (size, 6) for name, (size, _) in windows_logos().items()})
+    rasters.update({WINDOWS_ASSETS / name: (size, 6) for name, size in task_logos().items()})
     rasters[PLAY_ICON] = (512, 6)
     rasters.update({media / f"app_icon_{name}.png": (512, 6) for media in OHOS_MEDIA for name in VARIANTS})
     return rasters
 
 
 def expected_icons():
-    return [VARIANTS_DIR / f"{name}.ico" for name in VARIANTS]
+    """The .ico files with the sizes they hold."""
+    return {TASK_ICON: TASK_SIZES} | {VARIANTS_DIR / f"{name}.ico": ICO_SIZES for name in VARIANTS}
 
 
 def macos_mask(path, offset_x, offset_y, source):
@@ -497,12 +516,12 @@ def main():
                 if (width, height, actual) != (size, size, color):
                     raise ValueError(f"{path.relative_to(PROJECT)} is {width}x{height} "
                                      f"(color type {actual}), expected {size}x{size} (color type {color})")
-            for path in icons:
+            for path, sizes in icons.items():
                 if not path.is_file():
                     raise ValueError(f"Missing Windows icon: {path.relative_to(PROJECT)}")
-                if ico_sizes(path) != ICO_SIZES:
+                if ico_sizes(path) != sizes:
                     raise ValueError(f"{path.relative_to(PROJECT)} has the sizes {ico_sizes(path)}, "
-                                     f"expected {ICO_SIZES}")
+                                     f"expected {sizes}")
             print(f"Checked {len(VARIANTS)} icon variants, the macOS icon set and the store icons: "
                   f"{len(texts)} files, {len(rasters)} rasters and {len(icons)} Windows icons")
             return 0
@@ -546,11 +565,17 @@ def main():
                 svg = Path(directory) / f"windows-{scale}.svg"
                 svg.write_text(scaled_svg(masked, scale, "flectar-mail-masked.svg"), encoding="utf-8")
                 rasterize(svg, WINDOWS_ASSETS / name, size)
-            for icon in icons:
+            symbol = Path(directory) / f"{TASK_ICON.stem}.svg"
+            symbol.write_text(replace_once(TASK_SYMBOL.read_text(encoding="utf-8"), "<svg ",
+                                           f'<svg fill="{TASK_COLOR}" ', TASK_SYMBOL.name), encoding="utf-8")
+            for name, size in task_logos().items():
+                rasterize(symbol, WINDOWS_ASSETS / name, size)
+            for icon, sizes in icons.items():
+                svg = symbol if icon == TASK_ICON else icon.with_suffix(".svg")
                 pngs = []
-                for size in ICO_SIZES:
+                for size in sizes:
                     png = Path(directory) / f"{icon.stem}-{size}.png"
-                    rasterize(VARIANTS_DIR / f"{icon.stem}.svg", png, size)
+                    rasterize(svg, png, size)
                     pngs.append(png.read_bytes())
                 write_ico(icon, pngs)
         check_declarations()

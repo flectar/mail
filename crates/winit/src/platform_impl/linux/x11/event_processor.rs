@@ -3,6 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
 use std::slice;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use x11_dl::xinput2::{
     self, XIDeviceEvent, XIEnterEvent, XIFocusInEvent, XIFocusOutEvent, XIHierarchyEvent,
@@ -28,7 +29,9 @@ use crate::event_loop::ActiveEventLoop as RootAEL;
 use crate::keyboard::ModifiersState;
 use crate::platform_impl::common::xkb::{self, XkbState};
 use crate::platform_impl::platform::common::xkb::Context;
-use crate::platform_impl::platform::x11::ime::{ImeEvent, ImeEventReceiver, ImeRequest};
+use crate::platform_impl::platform::x11::ime::{
+    ImeEvent, ImeEventReceiver, ImeRequest, ImeSpots, QuietSpot,
+};
 use crate::platform_impl::platform::x11::ActiveEventLoop;
 use crate::platform_impl::platform::ActiveEventLoop as PlatformActiveEventLoop;
 use crate::platform_impl::x11::atoms::*;
@@ -72,6 +75,7 @@ pub struct EventProcessor {
     pub xfiltered_modifiers: VecDeque<u8>,
     pub xmodmap: util::ModifierKeymap,
     pub is_composing: bool,
+    pub ime_spots: ImeSpots,
 }
 
 impl EventProcessor {
@@ -79,11 +83,41 @@ impl EventProcessor {
     where
         F: FnMut(&RootAEL, Event<T>),
     {
-        self.process_xevent(xev, &mut callback);
+        // The input method gets a waiting spot before the next key press or release, so that its
+        // window follows the text.
+        if matches!(xev.get_type(), xlib::KeyPress | xlib::KeyRelease)
+            && self.ime_spots.key_may_follow(Instant::now())
+        {
+            self.handle_ime_requests();
+            if !self.poll() {
+                let spots = self.ime_spots.take_before_key(Instant::now());
+                if !spots.is_empty() {
+                    // While the spot is sent, answers to older keys can arrive. With this key out
+                    // of the queue, Xlib would queue them behind it and could take it for a key
+                    // that the input method gave back. So the key goes back first and is read
+                    // again after them.
+                    self.put_back(xev);
+                    self.send_ime_spots(spots);
+                    return;
+                }
+            }
+        }
 
+        self.process_xevent(xev, &mut callback);
+        self.handle_ime_requests();
+
+        // Drain IME events.
+        while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
+            let window_id = mkwid(window as xproto::Window);
+            if let Some(event) = ime_window_event(&mut self.is_composing, event) {
+                callback(&self.target, Event::WindowEvent { window_id, event });
+            }
+        }
+    }
+
+    fn handle_ime_requests(&mut self) {
         let window_target = Self::window_target_mut(&mut self.target);
 
-        // Handle IME requests.
         while let Ok(request) = self.ime_receiver.try_recv() {
             if matches!(request, ImeRequest::Allow(_, true)) {
                 window_target.open_ime();
@@ -95,39 +129,28 @@ impl EventProcessor {
             let ime = ime.get_mut();
             match request {
                 ImeRequest::Position(window_id, x, y) => {
-                    ime.send_xim_spot(window_id, x, y);
+                    self.ime_spots.request(window_id, x, y);
                 },
                 ImeRequest::Allow(window_id, allowed) => {
                     ime.set_ime_allowed(window_id, allowed);
                 },
             }
         }
+    }
 
-        // Drain IME events.
-        while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
-            let window_id = mkwid(window as xproto::Window);
-            let event = match event {
-                ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
-                ImeEvent::Start => {
-                    self.is_composing = true;
-                    WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
-                },
-                ImeEvent::Update(text, position) if self.is_composing => {
-                    WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
-                },
-                ImeEvent::End => {
-                    self.is_composing = false;
-                    // Issue empty preedit on `Done`.
-                    WindowEvent::Ime(Ime::Preedit(String::new(), None))
-                },
-                ImeEvent::Disabled => {
-                    self.is_composing = false;
-                    WindowEvent::Ime(Ime::Disabled)
-                },
-                _ => continue,
-            };
+    /// Sends the IME spots that waited for the input method to become quiet.
+    pub fn send_due_ime_spots(&mut self) {
+        if !self.ime_spots.is_empty() && !self.poll() {
+            let spots = self.ime_spots.take_due(Instant::now());
+            self.send_ime_spots(spots);
+        }
+    }
 
-            callback(&self.target, Event::WindowEvent { window_id, event });
+    fn send_ime_spots(&mut self, spots: Vec<QuietSpot>) {
+        if let Some(ime) = Self::window_target_mut(&mut self.target).ime.as_mut() {
+            for spot in spots {
+                ime.get_mut().send_xim_spot(spot);
+            }
         }
     }
 
@@ -184,6 +207,7 @@ impl EventProcessor {
 
         // Don't process event if it was filtered.
         if filtered {
+            self.ime_spots.input_method_active(Instant::now());
             return;
         }
 
@@ -326,6 +350,12 @@ impl EventProcessor {
         let result = unsafe { (window_target.xconn.xlib.XPending)(window_target.xconn.display) };
 
         result != 0
+    }
+
+    /// Puts an event back at the front of the Xlib event queue.
+    fn put_back(&self, xev: &mut XEvent) {
+        let xconn = &Self::window_target(&self.target).xconn;
+        unsafe { (xconn.xlib.XPutBackEvent)(xconn.display, xev) };
     }
 
     pub unsafe fn poll_one_event(&mut self, event_ptr: *mut XEvent) -> bool {
@@ -1883,4 +1913,57 @@ fn is_first_touch(first: &mut Option<u64>, num: &mut u32, id: u64, phase: TouchP
     }
 
     *first == Some(id)
+}
+
+/// The window event of an IME event, if any; `is_composing` follows the preedit.
+fn ime_window_event(is_composing: &mut bool, event: ImeEvent) -> Option<WindowEvent> {
+    let event = match event {
+        ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
+        ImeEvent::Start => {
+            *is_composing = true;
+            WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
+        },
+        ImeEvent::Update(text, position) if *is_composing || !text.is_empty() => {
+            // An input method can draw a new preedit after a commit with no new start, and can
+            // clear one with an empty draw and no done.
+            *is_composing = !text.is_empty();
+            WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
+        },
+        ImeEvent::End => {
+            *is_composing = false;
+            // Issue empty preedit on `Done`.
+            WindowEvent::Ime(Ime::Preedit(String::new(), None))
+        },
+        ImeEvent::Disabled => {
+            *is_composing = false;
+            WindowEvent::Ime(Ime::Disabled)
+        },
+        _ => return None,
+    };
+    Some(event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preedit(text: &str) -> Option<WindowEvent> {
+        Some(WindowEvent::Ime(Ime::Preedit(text.to_owned(), Some((text.len(), text.len())))))
+    }
+
+    #[test]
+    fn preedit_after_a_commit_starts_composing_again() {
+        let update = |text: &str| ImeEvent::Update(text.to_owned(), text.len());
+        // A commit clears `is_composing`; ibus then draws the next preedit with no new start.
+        let mut is_composing = false;
+        assert_eq!(ime_window_event(&mut is_composing, update("h")), preedit("h"));
+        assert!(is_composing);
+
+        // An empty draw clears the preedit and ends the composition.
+        assert_eq!(ime_window_event(&mut is_composing, update("")), preedit(""));
+        assert!(!is_composing);
+
+        // A late empty draw after the end sends nothing.
+        assert_eq!(ime_window_event(&mut is_composing, update("")), None);
+    }
 }

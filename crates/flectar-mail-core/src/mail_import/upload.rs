@@ -941,7 +941,10 @@ async fn gmail_upload(
 /// asked to slow down.
 fn retryable(error: &CoreError) -> bool {
     match error {
-        CoreError::Network(_) | CoreError::Offline | CoreError::RateLimited { .. } => true,
+        CoreError::Network(_)
+        | CoreError::NotConnected(_)
+        | CoreError::Offline
+        | CoreError::RateLimited { .. } => true,
         CoreError::Imap(reason) | CoreError::Jmap(reason) => queue::is_connection_failure(reason),
         _ => false,
     }

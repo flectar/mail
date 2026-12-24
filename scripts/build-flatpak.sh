@@ -28,6 +28,12 @@ builder_args=(
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]] && flatpak-builder --help | grep -- --override-source-date-epoch >/dev/null; then
   builder_args+=(--override-source-date-epoch="$SOURCE_DATE_EPOCH")
 fi
+# The build sees no .git, so it gets the commit that Settings → About shows
+# (build.rs) from here.
+if [[ -z "${FLECTAR_MAIL_COMMIT:-}" && -e "$project_dir/.git" ]]; then
+  FLECTAR_MAIL_COMMIT="$(git -C "$project_dir" rev-parse HEAD || true)"
+  export FLECTAR_MAIL_COMMIT
+fi
 flatpak-builder "${builder_args[@]}" "$build_dir" "$manifest"
 flatpak build-bundle \
   --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \

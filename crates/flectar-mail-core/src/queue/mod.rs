@@ -19,8 +19,9 @@ mod imap_changes;
 
 pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
-const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
+/// The wait before a send goes again whose connection opened and then failed.
 const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
 /// How long an action waits when the server asked to slow down without
 /// saying for how long. The account's own backoff decides when it asks again.
 const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
@@ -210,6 +211,9 @@ async fn execute_actions(
         processed += 1;
 
         let outcome = execute_one(ctx, &mut target, &action).await;
+        if action.kind == "send" && !matches!(&outcome, Err(e) if e.never_connected()) {
+            ctx.pace.account(account_id).forget_send(action_id);
+        }
         match outcome {
             Ok(()) => {
                 ctx.db
@@ -279,16 +283,20 @@ async fn execute_actions(
                 let msg = e.to_string();
                 if action.kind == "send"
                     && !matches!(e, CoreError::ExchangeRefused(_))
-                    && (matches!(e, CoreError::Offline) || is_connection_failure(&msg))
+                    && (e.never_connected() || is_connection_failure(&msg))
                 {
                     // SMTP has no shared session whose successful connection
                     // can gate this independent worker. A refused/timed-out
                     // connection means the transport is unavailable, not that
                     // the durable send is invalid, so preserve its full retry
                     // budget while the device or relay is offline.
-                    let retry_at = now_ms().saturating_add(
-                        i64::try_from(OFFLINE_SEND_RETRY_DELAY.as_millis()).unwrap_or(i64::MAX),
-                    );
+                    let wait = if e.never_connected() {
+                        ctx.pace.account(account_id).send_unreached(action_id)
+                    } else {
+                        OFFLINE_SEND_RETRY_DELAY
+                    };
+                    let retry_at = now_ms()
+                        .saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
                     let saved = msg.clone();
                     ctx.db
                         .write(move |conn| {
@@ -357,7 +365,7 @@ async fn execute_actions(
 
 /// How many milliseconds action `id` waits after `attempts` tries: each time
 /// twice as long, and a little apart from others.
-fn retry_delay(attempts: i64, id: i64) -> i64 {
+pub(crate) fn retry_delay(attempts: i64, id: i64) -> i64 {
     (1 << attempts.min(8)) * 1000 + (id % 997)
 }
 
@@ -550,7 +558,13 @@ fn mark_failed_and_rollback(
 
     let before = repo::messages::filed_before(&tx, message_id, &failed.payload)?;
     let home = before.first().copied().unwrap_or(source_folder);
-    let source_uid = failed.payload["srcUid"].as_i64();
+    // It can have become known only when the move went out.
+    let noted = tx.query_row(
+        "SELECT json_extract(payload, '$.srcUid') FROM pending_actions WHERE id=?1",
+        rusqlite::params![failed.id],
+        |row| row.get::<_, Option<i64>>(0),
+    )?;
+    let source_uid = noted.or(failed.payload["srcUid"].as_i64());
     repo::messages::set_uid_and_folder(&tx, message_id, home, source_uid)?;
     let protocol: crate::models::MailProtocol = tx.query_row(
         "SELECT mail_protocol FROM accounts WHERE id=?1",
@@ -779,7 +793,8 @@ async fn resolve_remote(
 }
 
 /// For moves the local row already points at the *target* folder; the remote
-/// source location is stored in the payload.
+/// source location is stored in the payload. The folder has the UIDVALIDITY
+/// that the returned UID is good for.
 async fn resolve_source(
     ctx: &SyncCtx,
     session: &mut Session,
@@ -793,7 +808,7 @@ async fn resolve_source(
         .db
         .read(move |conn| repo::folders::get(conn, fid))
         .await?;
-    let folder = folder.ok_or_else(|| CoreError::NotFound("source folder".into()))?;
+    let mut folder = folder.ok_or_else(|| CoreError::NotFound("source folder".into()))?;
     if folder.account_id != action.account_id {
         return Err(CoreError::Other(
             "queued move source belongs to another account".into(),
@@ -812,6 +827,7 @@ async fn resolve_source(
     let uid = uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref())
         .await?
         .ok_or_else(|| CoreError::NotFound("message in the source mailbox".into()))?;
+    folder.uidvalidity = selected.uid_validity;
     Ok((folder, uid))
 }
 
@@ -825,7 +841,7 @@ async fn local_draft_copy(
     session: &mut Session,
     action: &repo::actions::PendingAction,
     message_id: i64,
-) -> Result<Option<u32>> {
+) -> Result<Option<(repo::folders::Folder, u32)>> {
     let source = action.payload["srcFolderId"].as_i64();
     let (has_message_id, path) = ctx
         .db
@@ -843,7 +859,7 @@ async fn local_draft_copy(
         return Ok(None);
     }
     match resolve_source(ctx, session, action, message_id).await {
-        Ok((_, uid)) => Ok(Some(uid)),
+        Ok(source) => Ok(Some(source)),
         Err(CoreError::NotFound(_)) => Ok(None),
         Err(CoreError::ImapRefused(reply)) => {
             let listed = imap::list_folders(session).await?;
@@ -1036,7 +1052,7 @@ async fn move_action(
     // the local move is all.
     let draft = if crate::sync::is_local_only_draft(ctx, message_id).await? {
         match local_draft_copy(ctx, session, action, message_id).await? {
-            Some(uid) => Some(uid),
+            Some(source) => Some(source),
             None => return Ok(()),
         }
     } else {
@@ -1057,17 +1073,24 @@ async fn move_action(
     }
 
     let source = match draft {
-        Some(uid) => Ok(uid),
-        None => resolve_source(ctx, session, action, message_id)
-            .await
-            .map(|(_, uid)| uid),
+        Some(source) => Ok(source),
+        None => resolve_source(ctx, session, action, message_id).await,
     };
     let new = match source {
-        // The message's new UID isn't known. The next sync of the folder finds
-        // it by Message-ID, as actions that run before then do.
-        Ok(uid) => {
-            imap::uid_move(session, uid, &target.path).await?;
-            None
+        Ok((folder, uid)) => {
+            let (from, uid_validity) = (folder.id, folder.uidvalidity);
+            let source = (folder, uid);
+            let moved = imap_changes::move_alone(ctx, config, session, action, source, &target);
+            let moved = moved.await;
+            if let Err(CoreError::ImapRefused(_)) = &moved {
+                let id = action.id;
+                ctx.db
+                    .write(move |conn| {
+                        repo::actions::note_source_uid(conn, id, from, uid_validity, uid)
+                    })
+                    .await?;
+            }
+            return moved;
         }
         // It can be there already, as when the server didn't get to a move
         // that is taken back.
@@ -1112,7 +1135,7 @@ async fn remove_transferred(
         // Gone already.
         return Ok(());
     };
-    let folder = ctx
+    let mut folder = ctx
         .db
         .read(move |conn| repo::folders::get(conn, folder_id))
         .await?
@@ -1147,7 +1170,11 @@ async fn remove_transferred(
             .filter(|trash| trash.id != folder_id);
         match (uidplus, trash) {
             (true, _) => imap::uid_delete_permanently(session, uid).await?,
-            (false, Some(trash)) => imap::uid_move(session, uid, &trash.path).await?,
+            (false, Some(trash)) => {
+                folder.uidvalidity = selected.uid_validity;
+                let source = (folder, uid);
+                imap_changes::move_alone(ctx, config, session, action, source, &trash).await?;
+            }
             // Flagged deleted, as Thunderbird leaves it until a client
             // expunges the folder.
             (false, None) => imap::store_flag(session, uid, "\\Deleted", true).await?,

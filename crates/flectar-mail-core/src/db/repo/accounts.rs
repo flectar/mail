@@ -703,8 +703,7 @@ pub fn set_shared_address(conn: &Connection, id: i64, address: &str) -> Result<(
 }
 
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
-    // Search entries don't cascade, and a message stored later can be given
-    // the id of one of these.
+    // Search entries don't cascade.
     conn.execute(
         "DELETE FROM messages_fts
          WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?1)",

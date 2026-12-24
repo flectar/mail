@@ -1,0 +1,172 @@
+name: The taskbar menu on Windows
+
+# Temporary, on a throwaway branch: builds the program and an unsigned Store
+# package, and opens the menu of the app's taskbar button in both. It needs no
+# secret, and the package is signed with a certificate made for this run alone.
+on:
+  push:
+    branches: [tmp/probe-windows-jump]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-windows-jump
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    name: Its unit tests
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - name: Test and lint
+        shell: bash
+        run: |
+          cargo test --locked -p flectar-mail --lib -- jump_list mailto_links app_icon 2>&1 | tee tests.txt
+          grep -q 'a_task_starts_the_app_with_a_new_message ... ok' tests.txt
+          grep -q 'the_executable_embeds_every_icon_under_its_id ... ok' tests.txt
+
+  build:
+    name: Build for Windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/STACK:8000000"
+      # Optimized as a release is, but without the whole-program pass that
+      # takes most of a release build's time.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - name: Build
+        shell: bash
+        run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/package/windows | Out-Null
+          python scripts/stage-pdfium.py win-x64 target/package/windows
+          if ($LASTEXITCODE -ne 0) { throw "PDFium staging failed" }
+          python scripts/stage-dxc.py x64 target/package/windows
+          if ($LASTEXITCODE -ne 0) { throw "DirectX Shader Compiler staging failed" }
+          Copy-Item target/release/flectar-mail.exe target/package/windows/
+          # The Windows-style look isn't part of this test.
+          Set-Content target/package/windows/flectar-mail-look.dll 'not a library'
+          python scripts/build-msix.py pack --arch x64 --version 1.0.1.0 target/package/windows target/msix/flectar-mail-x64.msix
+          if ($LASTEXITCODE -ne 0) { throw "Store packaging failed" }
+          Remove-Item target/package/windows/flectar-mail-look.dll
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe' -OutFile $installer
+          $expected = 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $expected) { throw 'Inno Setup checksum mismatch' }
+          $process = Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup install failed: $($process.ExitCode)" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 /DNativeVersion=0.1.0.1 /DArch=x64 platform/windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force target/setup | Out-Null
+          Move-Item target/flectar-mail-windows-x64-setup.exe target/setup/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app
+          path: |
+            target/package/windows
+            target/msix
+            target/setup
+          retention-days: 3
+          if-no-files-found: error
+
+  drive:
+    name: Open the menu (${{ matrix.part }})
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [plain, store, installed]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: app
+          path: fetched
+      - name: Ask DWM for its effects without a graphics card
+        shell: pwsh
+        run: |
+          New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name ForceEffectMode -Value 2 -Type DWord
+          Stop-Process -Name dwm -Force
+          Start-Sleep -Seconds 10
+          Get-ComputerInfo OsName, OsVersion, OsArchitecture | Format-List
+      - name: Install the Store package
+        if: matrix.part == 'store'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = (Resolve-Path fetched/msix/flectar-mail-x64.msix).Path
+          $certificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=00000000-0000-0000-0000-000000000000' `
+            -KeyUsage DigitalSignature -FriendlyName 'Flectar Mail package test' -CertStoreLocation 'Cert:\CurrentUser\My' `
+            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          $file = Join-Path $env:RUNNER_TEMP 'package-test.cer'
+          Export-Certificate -Cert $certificate -FilePath $file | Out-Null
+          Import-Certificate -FilePath $file -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object FullName -Match '\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint $package
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          Add-AppxPackage -Path $package
+          $installed = Get-AppxPackage -Name 'Flectar.FlectarMail'
+          $installed | Format-List Name, PackageFullName, InstallLocation, PackageFamilyName
+          "PACKAGE_FAMILY=$($installed.PackageFamilyName)" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          "PROGRAM=$($installed.InstallLocation)\flectar-mail.exe" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+      - name: Run Setup
+        if: matrix.part == 'installed'
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path fetched/setup/flectar-mail-windows-x64-setup.exe).Path
+          $process = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installation failed: $($process.ExitCode)" }
+          $program = "$env:LOCALAPPDATA\Programs\Flectar Mail\flectar-mail.exe"
+          if (-not (Test-Path $program)) { throw 'The installed program is missing' }
+          "PROGRAM=$program" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+      - name: Open the menu
+        shell: pwsh
+        run: |
+          python -m pip install --quiet numpy pillow uiautomation
+          python -c "import gzip, shutil; shutil.copyfileobj(gzip.open('.probe/bench.db.gz'), open('bench.db', 'wb'))"
+          $exe = if ($env:PROGRAM) { $env:PROGRAM } else { (Resolve-Path fetched/package/windows/flectar-mail.exe).Path }
+          python .probe/capture_jump.py ${{ matrix.part }} out $exe bench.db
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: jump-${{ matrix.part }}
+          path: out
+          retention-days: 3
+          if-no-files-found: warn

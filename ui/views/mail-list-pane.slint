@@ -511,7 +511,7 @@ export component MailListPane inherits FocusScope {
     private property <bool> selection-mode: root.selection-count > 0;
     // Four pixels above and below the icon buttons keeps the selection row
     // dense while preserving equal optical breathing room on both sides.
-    private property <length> bulk-toolbar-height: root.selection-mode
+    private property <length> bulk-toolbar-height: root.selection-mode || root.selection-room
         ? LayoutMetrics.desktop-icon-button-size + 8px : 0px;
     // A phone's navigation along the bottom of the window covers the bottom
     // of the list, which keeps room for it below its last row.
@@ -966,6 +966,21 @@ export component MailListPane inherits FocusScope {
         root.anchor-at(id);
     }
 
+    // A click that ends the selection leaves the toolbar's room for as long as
+    // a double-click can take. Without it the rows would move up under the
+    // pointer, and the second click would reach another message.
+    private property <bool> selection-room: false;
+    selection-room-timer := Timer {
+        interval: 500ms;
+        running: root.selection-room;
+        triggered => { root.selection-room = false; }
+    }
+
+    function end-selection() {
+        root.selection-room = true;
+        root.set_all_emails_checked(false);
+    }
+
     animate bulk-toolbar-height { duration: 180ms; easing: spring(0); enabled: MotionSettings.movement; }
 
     // On phones the bars above the list, its search and selection toolbars
@@ -1029,12 +1044,18 @@ export component MailListPane inherits FocusScope {
         pagination.reset();
         root.restore-scroll();
     }
-    // On phones the list seeks its first row itself. Moved there by its
-    // offset alone, it would put that row where its estimate for the rows
-    // above says, which leaves out the room above it. A seek would also win
-    // over a shown tab's position, so that one keeps the offset.
+    // The list seeks its first row itself. Moved there by its offset alone, it
+    // would put that row where its estimate for the rows above says. Date
+    // headers are lower than messages and a phone's first row has the bars'
+    // room above it, so the estimate can be too high and leave an empty strip,
+    // or too low and cut the row off. A seek would also win over a shown tab's
+    // position, so that one keeps the offset.
     function scroll-to-top() {
-        if root.bars-overlay && root.list_entries.length > 0 && TabsUi.list-restore < 0px {
+        if root.list_entries.length > 0 && TabsUi.list-restore < 0px {
+            // Going to another list can ask twice before the rows are laid
+            // out. With the offset at the top already, the second time would
+            // take the first row for being in view and drop the seek.
+            mail-list-scroll.content-y = -1px;
             mail-list-scroll.ensure-row-visible(0, ScrollBehavior.instant);
         } else {
             mail-list-scroll.content-y = 0px;
@@ -1674,6 +1695,9 @@ export component MailListPane inherits FocusScope {
                                 // The latest press checked messages or opened the menu, so
                                 // the double-click it may complete opens no window.
                                 private property <bool> modified-press: false;
+                                // The latest press was a plain one on a checked message.
+                                // Its click, which a drag isn't, ends the selection.
+                                private property <bool> click-ends-selection: false;
                                 private property <float> touch-start-x: 0;
                                 private property <float> touch-start-y: 0;
                                 width: max(0px, mail-list-scroll.visible-width - 2 * root.row-inset - LayoutMetrics.list-scrollbar-gutter);
@@ -1810,6 +1834,7 @@ export component MailListPane inherits FocusScope {
                                                     && event.button == PointerEventButton.middle) {
                                                     TabsUi.open-conversation(mail-data.id, event.modifiers.shift);
                                                 } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                                    mail-row.click-ends-selection = false;
                                                     mail-row.modified-press = event.modifiers.shift || event.modifiers.control
                                                         || (KeyboardKeys.apple && event.modifiers.meta);
                                                     // Only a mouse with a keyboard holds these, so they act
@@ -1831,6 +1856,20 @@ export component MailListPane inherits FocusScope {
                                                         mail-row.long-press-triggered = false;
                                                         mail-row.touch-pending = true;
                                                     } else {
+                                                        // A plain click leaves only its own message
+                                                        // selected, as in other lists (#1399). On a
+                                                        // checked one that waits for the release, as
+                                                        // the press may drag all checked messages. A
+                                                        // finger only opens, as its press may be the
+                                                        // start of a scroll.
+                                                        if root.selection-room { selection-room-timer.restart(); }
+                                                        if root.selection-mode && event.touch-finger-id == 0 {
+                                                            if mail-data.checked {
+                                                                mail-row.click-ends-selection = true;
+                                                            } else {
+                                                                root.end-selection();
+                                                            }
+                                                        }
                                                         root.pointer-focus(mail-data.id);
                                                         root.anchor-at(mail-data.id);
                                                         root.select_email(mail-data.id);
@@ -1863,6 +1902,12 @@ export component MailListPane inherits FocusScope {
                                                 }
                                                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                                                     root.open-row-menu(mail-data, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
+                                                }
+                                            }
+                                            clicked => {
+                                                if mail-row.click-ends-selection {
+                                                    mail-row.click-ends-selection = false;
+                                                    root.end-selection();
                                                 }
                                             }
                                             // A double-click opens the conversation in a window

@@ -207,6 +207,8 @@ export global I18n {
     pure callback notification-delete() -> string;
     pure callback notification-new-mail-channel() -> string;
     pure callback notification-quiet-mail-channel() -> string;
+    // The menu of the taskbar button on Windows (src/jump_list.rs).
+    pure callback jump-list-new-email() -> string;
     // What a screen reader says for the count on the app icon: of messages,
     // or of conversations where the mail list shows those.
     pure callback notification-unread-count(int) -> string;
@@ -367,6 +369,7 @@ export global I18n {
     // notification settings list: mail that may play a sound, and the rest.
     notification-new-mail-channel() => { return @tr("New mail"); }
     notification-quiet-mail-channel() => { return @tr("New mail without sound"); }
+    jump-list-new-email() => { return @tr("New email"); }
     notification-join() => { return @tr("a button that opens an online meeting" => "Join"); }
     notification-snooze() => {
         return @tr("a reminder's button that shows it again a few minutes later" => "Snooze");
