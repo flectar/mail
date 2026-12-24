@@ -12016,6 +12016,16 @@ impl Core {
     /// for an event this app only knows from mail, or that its server keeps
     /// without telling anyone.
     pub async fn rsvp_event(&self, args: RsvpEventArgs) -> Result<CalendarEvent> {
+        self.answer_event(args, None).await
+    }
+
+    /// [`Self::rsvp_event`], as the user answers the invitation that the
+    /// message `answered` carries, when it is one.
+    async fn answer_event(
+        &self,
+        args: RsvpEventArgs,
+        answered: Option<i64>,
+    ) -> Result<CalendarEvent> {
         let partstat = match args.response.as_str() {
             "accepted" => "ACCEPTED",
             "tentative" => "TENTATIVE",
@@ -12023,11 +12033,12 @@ impl Core {
             _ => return Err(CoreError::Other("invalid RSVP response".into())),
         };
         let event_id = args.event_id;
-        let (row, held_by, held_series, scheduling, default) = self
+        let (row, invited, held_by, held_series, scheduling, default) = self
             .calendar_db
             .read(move |conn| {
                 let row = repo::calendar::sync_row_for(conn, event_id)?
                     .ok_or_else(|| CoreError::NotFound("event".into()))?;
+                let invited = repo::calendar::lone_occurrences::as_invited(conn, &row, answered)?;
                 // The calendar holding the server's copy, when there is one,
                 // or the series Exchange holds for an invitation from mail.
                 let held_series = repo::calendar::held_series(conn, event_id)?;
@@ -12046,7 +12057,7 @@ impl Core {
                     None => None,
                 };
                 let default = repo::caldav::default_calendar(conn, row.event.account_id)?;
-                Ok((row, held_by, held_series, scheduling, default))
+                Ok((row, invited, held_by, held_series, scheduling, default))
             })
             .await?;
         let invitation = row.ical_raw.clone();
@@ -12092,8 +12103,14 @@ impl Core {
             && args.notify
             && route.mails()
         {
+            // An occurrence the calendar has without its series goes by the
+            // names its organizer knows.
+            let (row, occurrence) = match &invited {
+                Some((invited, original)) => (invited, Some(*original)),
+                None => (&row, occurrence),
+            };
             self.mail_answer(
-                &row,
+                row,
                 &answering,
                 organizer,
                 partstat,
@@ -27532,6 +27549,140 @@ mod invitation_tests {
         let reply = sent_answers(&core).await.pop().unwrap();
         assert!(reply.contains("RECURRENCE-ID:20261127T090000Z"), "{reply}");
         assert_eq!(card(&core, id).await.my_answer.as_deref(), Some("ACCEPTED"));
+    }
+
+    /// The occurrences of the weekly series on 27 November and 4 December,
+    /// which a calendar on Exchange has without the series, the first moved
+    /// as [`MOVED`] says. Of when the series has them, Exchange knows the day
+    /// alone.
+    async fn occurrences_on_exchange(core: &Core) -> [i64; 2] {
+        core.calendar_db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+                     VALUES (5, 1, 'exchange', 'https://mail.example.com/')",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO calendars (id, account_id, connection_id, url, enabled)
+                     VALUES (50, 1, 5, 'folder', 1)",
+                    [],
+                )?;
+                let mut ids = [0; 2];
+                for (id, (day, start)) in ids.iter_mut().zip([
+                    ("20261127", "20261127T130000Z"),
+                    ("20261204", "20261204T090000Z"),
+                ]) {
+                    let raw = calendar::lone_occurrence::own(
+                        &format!(
+                            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:weekly-1@example.com\r\n\
+                             RECURRENCE-ID:{start}\r\nSEQUENCE:1\r\nDTSTART:{start}\r\n\
+                             DURATION:PT1H\r\nSUMMARY:Weekly sync\r\n\
+                             ORGANIZER:mailto:alice@example.com\r\n\
+                             ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@test.dev\r\n\
+                             END:VEVENT\r\nEND:VCALENDAR\r\n"
+                        ),
+                        &format!("weekly-1@example.com/{day}"),
+                    );
+                    let event = calendar::parse_ics(&raw).remove(0);
+                    repo::calendar::lone_occurrences::upsert(conn, 1, 50, day, "k1", &raw, &event)?;
+                    *id = conn.last_insert_rowid();
+                }
+                Ok(ids)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_occurrence_exchange_has_alone_is_answered_as_the_organizer_knows_it() {
+        let (core, _temp, _) = invited().await;
+        let [moved, other] = occurrences_on_exchange(&core).await;
+        let mail = another(&core, "alice@example.com", MOVED).await;
+        let shown = card(&core, mail).await;
+        assert_eq!(shown.event_id, Some(moved));
+        assert!(shown.occurrence && !shown.out_of_date);
+        assert_eq!((shown.my_answer, shown.conflicts), (None, vec![]));
+
+        core.answer_invitation(mail, "accepted", shown.recurrence_id)
+            .await
+            .unwrap();
+        // The other has no mail here at first, and is answered in the
+        // calendar. Then one comes, which nothing confirms the sender of.
+        core.rsvp_event(answer(other, "declined", None))
+            .await
+            .unwrap();
+        let named = "RECURRENCE-ID;TZID=Tokyo:20261204T170000";
+        let to_other = MOVED
+            .replace("RECURRENCE-ID:20261127T090000Z", named)
+            .replace("20261127", "20261204")
+            .replacen(
+                "BEGIN:VEVENT",
+                "BEGIN:VTIMEZONE\r\nTZID:Tokyo\r\nBEGIN:STANDARD\r\n\
+                 DTSTART:19700101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\n\
+                 END:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT",
+                1,
+            );
+        let unconfirmed = arriving(&core, "alice@example.com", &to_other, false).await;
+        let shown = card(&core, unconfirmed).await;
+        assert_eq!(shown.event_id, Some(other));
+        assert_eq!(shown.my_answer.as_deref(), Some("DECLINED"));
+        core.answer_invitation(unconfirmed, "tentative", shown.recurrence_id)
+            .await
+            .unwrap();
+
+        let replies = sent_answers(&core).await;
+        assert_eq!(replies.len(), 3);
+        for (reply, named, answer) in [
+            (&replies[0], "RECURRENCE-ID:20261127T090000Z", "ACCEPTED"),
+            (&replies[1], "RECURRENCE-ID:20261204T090000Z", "DECLINED"),
+            (&replies[2], named, "TENTATIVE"),
+        ] {
+            for line in [
+                "UID:weekly-1@example.com",
+                named,
+                "SEQUENCE:1",
+                &format!("ATTENDEE;PARTSTAT={answer}:mailto:me@test.dev"),
+            ] {
+                assert!(
+                    reply.lines().any(|found| found == line),
+                    "{line} in {reply}"
+                );
+            }
+            assert_eq!(reply.contains("TZID:Tokyo"), named.contains("Tokyo"));
+        }
+        assert_eq!(
+            card(&core, mail).await.my_answer.as_deref(),
+            Some("ACCEPTED")
+        );
+        assert_eq!(
+            weekly_answers(&core).await,
+            [
+                (0, Some("ACCEPTED".to_owned())),
+                (0, Some("TENTATIVE".to_owned()))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_occurrence_exchange_no_longer_has_can_be_answered_again() {
+        let (core, _temp, _) = invited().await;
+        occurrences_on_exchange(&core).await;
+        let mail = another(&core, "alice@example.com", MOVED).await;
+        core.calendar_db
+            .write(|conn| repo::calendar::delete_by_href(conn, 50, "20261127"))
+            .await
+            .unwrap();
+        let shown = card(&core, mail).await;
+        assert_eq!(shown.event_id, None, "it is off the calendar");
+        core.answer_invitation(mail, "tentative", shown.recurrence_id)
+            .await
+            .unwrap();
+        let shown = card(&core, mail).await;
+        assert!(shown.event_id.is_some());
+        assert_eq!(shown.my_answer.as_deref(), Some("TENTATIVE"));
+        let reply = sent_answers(&core).await.pop().unwrap();
+        assert!(reply.contains("RECURRENCE-ID:20261127T090000Z"), "{reply}");
     }
 
     fn answer(event_id: i64, response: &str, comment: Option<&str>) -> RsvpEventArgs {
