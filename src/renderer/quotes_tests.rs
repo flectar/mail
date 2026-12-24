@@ -385,6 +385,22 @@ fn the_dots_stand_out_from_the_button() {
     }
 }
 
+/// It was compared in the colors that the message showed in.
+#[test]
+fn a_quote_opens_when_the_colors_of_the_reader_change() {
+    let mut renderer = reply(&format!(
+        "<p>Tuesday!</p><blockquote>{EARLIER}</blockquote>"
+    ));
+    let mut colors = renderer.appearance();
+    // The sender's own colors were compared as well.
+    colors.original = !colors.original;
+    renderer.set_appearance(colors);
+    assert_eq!(is_open(&renderer), Some(false));
+    colors.dark = !colors.dark;
+    renderer.set_appearance(colors);
+    assert_eq!(is_open(&renderer), Some(true));
+}
+
 /// A quote with tens of thousands of words costs little beside reading it.
 #[test]
 fn a_very_large_quote_folds_and_is_not_laid_out() {

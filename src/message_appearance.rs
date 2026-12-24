@@ -12,6 +12,7 @@ use blitz_dom::{
 use blitz_html::HtmlDocument;
 use blitz_traits::{node_id::NodeId, shell::ColorScheme};
 use std::fmt::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use style::{
     color::{AbsoluteColor, ColorSpace},
     properties::style_structs::InheritedText,
@@ -64,6 +65,17 @@ impl EmailAppearance {
             foreground: convert(colors.get_foreground()),
             link: convert(colors.get_link()),
         }
+    }
+
+    /// Tells the look of adapted messages from another one. Whether they show
+    /// adapted at all isn't part of it.
+    pub fn number(self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.dark.hash(&mut hasher);
+        for color in [self.background, self.foreground, self.link] {
+            color.components.map(f32::to_bits).hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     pub fn scheme(self) -> ColorScheme {

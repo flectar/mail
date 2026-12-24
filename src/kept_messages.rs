@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::email_document::ScannedHtml;
+use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::PaintBackend;
 use flectar_mail_core::repeated_text::RepeatedEnd;
@@ -184,8 +185,14 @@ fn shown_html(message: &MailMessage) -> String {
 
 /// Of the ends of the message that repeat an earlier one, that of the version
 /// that [`shown_html`] shows. A translation has other words.
-pub(super) fn shown_end(message: &MailMessage, end: &RepeatedEnd) -> Option<Arc<str>> {
-    if crate::translation::shown_html(i64::from(message.id)).is_some() {
+/// It was compared in one look, and in another the message shows whole.
+pub(super) fn shown_end(
+    message: &MailMessage,
+    end: &RepeatedEnd,
+    look: EmailAppearance,
+) -> Option<Arc<str>> {
+    if end.look != look.number() || crate::translation::shown_html(i64::from(message.id)).is_some()
+    {
         None
     } else if crate::plain_text_view::shows_plain(message) {
         end.text.clone()
@@ -219,7 +226,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
     }
 
     let backend = state.email_renderer.borrow().backend();
-    let appearance = crate::message_appearance::EmailAppearance::from_app(app);
+    let appearance = EmailAppearance::from_app(app);
     let (width, height) = email_viewport_size(&ReaderRef::main(app));
     let scale = app.window().scale_factor();
     for message in &state.conversation_messages {
@@ -262,7 +269,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
             &ScannedHtml::new(&html),
             allow_remote,
             &renderer::Repeated {
-                end: shown_end(message, &message.repeated_end),
+                end: shown_end(message, &message.repeated_end, appearance),
                 open: renderer::quote_is_opened(message.id),
             },
         ) {

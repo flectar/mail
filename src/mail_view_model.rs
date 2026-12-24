@@ -805,10 +805,11 @@ pub(super) fn render_current(
             if let Some(core) = &state.core
                 && let Some((message, earlier)) = conversation.messages.split_last_mut()
                 && let Some(end) = core.repeated_ends.found(i64::from(message.id))
-                && end.messages.iter().all(|&id| {
-                    !core.repeated_ends.was_unread(id)
+                && end.messages.iter().all(|quoted| {
+                    !core.repeated_ends.was_unread(quoted.id)
                         && earlier.iter().any(|message| {
-                            i64::from(message.id) == id && (!message.unread || message.is_outgoing)
+                            i64::from(message.id) == quoted.id
+                                && (!message.unread || message.is_outgoing)
                         })
                 })
             {

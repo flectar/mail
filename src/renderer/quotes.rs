@@ -90,6 +90,14 @@ pub(super) fn prepare(document: &mut BaseDocument, repeated: &Repeated) {
     mutator.append_children(section, &nodes);
 }
 
+/// Shows the end that folds, as after a change of the colors that it was
+/// compared in.
+pub(super) fn open(document: &mut BaseDocument) {
+    if let Some(section) = section(document) {
+        details::open_section(document, section);
+    }
+}
+
 /// The section made here, if the message has one.
 pub(super) fn section(document: &BaseDocument) -> Option<NodeId> {
     details::sections(document)

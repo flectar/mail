@@ -24,6 +24,7 @@ use crate::models::{Address, MessageDetail};
 use crate::translate::document::{Element, Node, parse};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -139,11 +140,23 @@ pub struct RepeatedEnd {
     pub html: Option<Arc<str>>,
     pub text: Option<Arc<str>>,
     /// The messages it repeats.
-    pub messages: Vec<i64>,
+    pub messages: Vec<Quoted>,
+    /// The look that the app compared both in, in its own terms.
+    pub look: u64,
+}
+
+/// A message that another repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quoted {
+    pub id: i64,
+    /// The body that was compared.
+    pub body: u64,
+    /// All of its words are repeated.
+    pub whole: bool,
 }
 
 /// A stored body.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Hash)]
 struct Body {
     text: Option<String>,
     html: Option<String>,
@@ -155,6 +168,13 @@ impl Body {
         own_html(self.html.as_deref(), self.text.as_deref())
             .map(Written::Html)
             .or(self.text.as_deref().map(Written::Text))
+    }
+
+    /// Tells it from another one that is stored for the same message later.
+    fn number(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
     }
 }
 
@@ -181,7 +201,7 @@ pub struct Candidate {
     /// The version is the plain text.
     pub plain: bool,
     /// The earlier message.
-    pub message: i64,
+    pub message: Quoted,
     /// The words that are the same, as [`ComparedText::as_str`] has them.
     pub end: Arc<str>,
     reply: Arc<Body>,
@@ -224,11 +244,11 @@ impl Shown {
         }
     }
 
-    fn compare(&mut self, message: i64, earlier: Body) {
+    fn compare(&mut self, id: i64, earlier: Body) {
         let Some(words) = earlier.shown().and_then(Written::words) else {
             return;
         };
-        let earlier = Arc::new(earlier);
+        let (body, earlier) = (earlier.number(), Arc::new(earlier));
         for (plain, own) in &self.versions {
             let (plain, len) = (*plain, own.text.len());
             if self.found.iter().any(|found| found.plain == plain) {
@@ -238,7 +258,11 @@ impl Shown {
                 .find(|&length| own.quotes_from(len - length, &words, length));
             self.found.extend(length.map(|length| Candidate {
                 plain,
-                message,
+                message: Quoted {
+                    id,
+                    body,
+                    whole: length == words.text.len(),
+                },
                 end: Arc::from(&own.text[len - length..]),
                 reply: Arc::clone(&self.body),
                 earlier: Arc::clone(&earlier),
@@ -429,6 +453,11 @@ impl ReplyBody {
             body,
         })
     }
+
+    /// Tells the body from another one of the same message.
+    pub fn number(&self) -> u64 {
+        self.body.number()
+    }
 }
 
 impl Core {
@@ -447,16 +476,20 @@ impl Core {
             .await
     }
 
-    /// Whether all of these messages are here and none is unread.
-    pub async fn are_read(&self, ids: Vec<i64>) -> bool {
+    /// Whether all of these messages are here with the bodies that were
+    /// compared, and none is unread.
+    pub async fn are_read(&self, messages: Vec<Quoted>) -> bool {
         self.db
             .read(move |conn| {
                 let mut statement = conn.prepare_cached(
                     "SELECT is_read = 1 OR is_outgoing = 1 FROM messages WHERE id = ?1",
                 )?;
-                for id in ids {
-                    let read = statement.query_row([id], |row| row.get(0)).optional()?;
-                    if read != Some(true) {
+                for message in messages {
+                    let read = statement
+                        .query_row([message.id], |row| row.get(0))
+                        .optional()?;
+                    let body = stored_body(conn, message.id)?.map(|body| body.number());
+                    if read != Some(true) || body != Some(message.body) {
                         return Ok(false);
                     }
                 }

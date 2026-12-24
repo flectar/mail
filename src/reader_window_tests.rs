@@ -644,6 +644,7 @@ fn folds(
     bodies: [(Option<String>, Option<String>); 2],
 ) -> bool {
     let row = reply_row(inbox, number, subject, bodies);
+    show(inbox, &row);
     // A busy machine takes longer than an opened message waits.
     let message = inbox
         .runtime
@@ -660,7 +661,7 @@ fn folds(
         .or_else(|| message.html.clone())
         .unwrap();
     let repeated = renderer::Repeated {
-        end: kept_messages::shown_end(&message, &message.repeated_end),
+        end: kept_messages::shown_end(&message, &message.repeated_end, Default::default()),
         open: false,
     };
     let mut renderer = GpuEmailRenderer::default();
@@ -874,6 +875,79 @@ fn a_quote_of_a_message_that_never_showed_stays_whole() {
         visit(&row);
         assert!(repeats(&inbox, &row), "with its quote: {shows_quote}");
     }
+}
+
+/// Of the message that never showed, the answer quotes only the beginning.
+#[test]
+fn a_message_that_showed_in_part_is_not_known() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let [(ben, _), ana] = meeting();
+    let longer = ben.map(|ben| format!("{ben}<p>Bring the keys.</p>"));
+    let row = reply_row(&inbox, 2, "Re: Plan", [(longer, None), ana]);
+    let ben = row.thread_id.unwrap();
+    set_unread(&inbox, ben);
+    show(&inbox, &row);
+    mark_opened(&inbox, &row);
+    assert!(!repeats(&inbox, &row));
+    on_screen(&inbox, &row);
+    show(&inbox, &other);
+    show(&inbox, &row);
+    assert!(!repeats(&inbox, &row));
+    // Then all of it shows.
+    let ends = &inbox.core.repeated_ends;
+    ends.shown(ben, Some(&Default::default()));
+    show(&inbox, &other);
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+}
+
+/// A body can be stored anew, as when a message downloads again.
+#[test]
+fn what_was_found_holds_for_the_bodies_that_were_compared() {
+    let inbox = inbox();
+    let changed = |html: String| html.replace("Wednesday", "Thursday");
+    for (number, of_reply) in [(1, false), (2, true)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        show(&inbox, &row);
+        assert!(repeats(&inbox, &row));
+        let [(ben, _), (ana, _)] = meeting();
+        let (id, html) = if of_reply {
+            (i64::from(row.id), ana)
+        } else {
+            (row.thread_id.unwrap(), ben)
+        };
+        let html = changed(html.unwrap());
+        inbox
+            .runtime
+            .block_on(inbox.core.file_core().db.write(move |conn| {
+                conn.execute(
+                    "UPDATE message_bodies SET html_body=?2 WHERE message_id=?1",
+                    (id, html),
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        assert!(!repeats(&inbox, &row), "of the reply: {of_reply}");
+    }
+}
+
+/// What was found in other colors doesn't fold.
+#[test]
+fn what_was_found_holds_for_the_colors_that_were_compared() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    let message = opened(&inbox, &row);
+    let end = &message.repeated_end;
+    let mut colors = crate::message_appearance::EmailAppearance::default();
+    assert!(kept_messages::shown_end(&message, end, colors).is_some());
+    colors.dark = !colors.dark;
+    assert!(kept_messages::shown_end(&message, end, colors).is_none());
+    let (thread, ends) = (row.thread_id.unwrap(), &inbox.core.repeated_ends);
+    ends.show(thread, None, &[], colors);
+    assert!(ends.found(i64::from(row.id)).is_none());
 }
 
 /// One's own message is known, however the server has it.

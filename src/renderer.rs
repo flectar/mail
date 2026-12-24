@@ -703,14 +703,22 @@ impl GpuEmailRenderer {
         true
     }
 
+    pub(crate) fn appearance(&self) -> EmailAppearance {
+        self.appearance
+    }
+
     /// Change presentation without reparsing the message or refetching images.
     pub(crate) fn set_appearance(&mut self, colors: EmailAppearance) -> bool {
         if self.appearance == colors {
             return false;
         }
+        let compared = self.appearance.number() == colors.number();
         self.appearance = colors;
         if let Some(email) = self.email.as_mut() {
             email.appearance.colors = colors;
+            if !compared {
+                quotes::open(&mut email.document);
+            }
         }
         self.dirty = true;
         self.fit_viewport = None;
@@ -2558,14 +2566,6 @@ pub(crate) fn share_system_fonts(ui: &parley::fontique::Collection) {
     let _ = SYSTEM_FONTS.set(ui.with_same_system_fonts());
 }
 
-/// The email `FontContext` and, with system fonts, its Han fallback, which
-/// follows the UI language.
-struct EmailFontCtx {
-    font_ctx: parley::FontContext,
-    han: Option<crate::han_fallback::HanFallback>,
-}
-
-/// For working out styles alone, which takes no font.
 /// The fonts that a message can name, where the UI looked them up. None as well
 /// where the platform hands over more of them.
 fn named_fonts() -> Option<parley::fontique::Collection> {
@@ -2578,6 +2578,14 @@ fn named_fonts() -> Option<parley::fontique::Collection> {
     Some(fonts)
 }
 
+/// The email `FontContext` and, with system fonts, its Han fallback, which
+/// follows the UI language.
+struct EmailFontCtx {
+    font_ctx: parley::FontContext,
+    han: Option<crate::han_fallback::HanFallback>,
+}
+
+/// For working out styles alone, which takes no font.
 fn font_context_without_system_fonts() -> parley::FontContext {
     parley::FontContext {
         source_cache: parley::fontique::SourceCache::new_shared(),

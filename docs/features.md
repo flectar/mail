@@ -56,9 +56,10 @@ message is in the conversation too, the repeated part folds behind a button with
 three dots. Click it, or press **Enter** on it, to show that part. Forwarded
 messages are left open on purpose, as you may not have seen what they carry, and
 so is a quote that holds a picture or that doesn't show the message as it was
-sent, with the same words, columns, list numbers, links, colors and markings. A
-message you had not read yet when you opened the conversation is never folded
-away that time.
+sent, with the same words, columns, list numbers, links, colors, markings and
+quotes within it. A message you had not read yet when you opened the
+conversation is never folded away that time. One that you marked as read without
+opening it, or that was read on another device, counts as one you know.
 A message that opens together with its list, as after switching folders or a
 search, shows whole that first time and folds from the next time you open it.
 

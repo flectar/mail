@@ -413,8 +413,9 @@ pub(super) fn apply_email(
         .clone()
         .filter(|_| same_message)
         .unwrap_or_else(|| email.repeated_end.clone());
+    let look = email_renderer.borrow().appearance();
     let repeated = renderer::Repeated {
-        end: kept_messages::shown_end(&email, &repeated_end),
+        end: kept_messages::shown_end(&email, &repeated_end, look),
         open: renderer::quote_is_opened(email.id),
     };
     email_renderer.borrow_mut().repeated_end = loaded.then_some(repeated_end);
