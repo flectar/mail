@@ -2037,10 +2037,10 @@ impl Source<'_> {
         ) else {
             // The first sync, or one after a listing that didn't finish,
             // lists everything.
-            synced.changed = self
+            let (put, _) = self
                 .store_calendars(self.list_calendars().await?, true)
-                .await?
-                .changed;
+                .await?;
+            synced.changed = put.changed;
             let known = self.known_calendars().await?;
             synced.changed |= self.list_events(&known).await?;
             return Ok(synced);
@@ -2051,7 +2051,7 @@ impl Source<'_> {
         let mut answers = self.calls(calls).await?.into_iter();
         let calendars = read_changes(&CALENDARS, &mut answers)?;
         let events = read_changes(&EVENTS, &mut answers)?;
-        let put = match calendars {
+        let (put, widened) = match calendars {
             Some(calendars) if !calendars.more => self.store_calendars(calendars, false).await?,
             // Calendars are few, so any doubt lists them again.
             _ => {
@@ -2062,9 +2062,9 @@ impl Source<'_> {
         synced.changed = put.changed;
         let known = self.known_calendars().await?;
         let events = match events {
-            // Events of a calendar the user subscribed to again were left
-            // out, and no change of events tells of them.
-            Some(events) if !put.widened => events,
+            // No change of events tells of those of a calendar that came
+            // here with them (see `store_calendars`).
+            Some(events) if !widened => events,
             _ => {
                 synced.changed |= self.list_events(&known).await?;
                 return Ok(synced);
@@ -2097,15 +2097,24 @@ impl Source<'_> {
         Ok(Changes {
             state: text(&response, "state", CALENDARS.get)?,
             objects: list(response),
+            created: HashSet::new(),
             destroyed: Vec::new(),
             more: false,
         })
     }
 
     /// Stores changed calendars, or with `listed`, every one there is.
-    async fn store_calendars(&self, calendars: Changes, listed: bool) -> Result<CalendarsPut> {
+    /// Returns what that changed, and whether a calendar came here with
+    /// events that no change of events tells of: any but one just created,
+    /// such as one the user subscribed to again, or one shared with them.
+    async fn store_calendars(
+        &self,
+        calendars: Changes,
+        listed: bool,
+    ) -> Result<(CalendarsPut, bool)> {
         let Changes {
             objects,
+            created,
             destroyed,
             state,
             ..
@@ -2121,14 +2130,14 @@ impl Source<'_> {
                 };
                 let put = repo::jmap_calendars::put_calendars(&tx, &connection, &objects, removed)?;
                 repo::jmap_calendars::set_calendar_state(&tx, connection.id, &state)?;
-                // A listing finds the events of a calendar the user
-                // subscribed to again, and until one finishes, the syncs
-                // after list them again.
-                if put.widened {
+                // A listing finds those events, and until one finishes, the
+                // syncs after list them again.
+                let widened = !put.arrived.is_subset(&created);
+                if widened {
                     repo::jmap_calendars::set_event_state(&tx, connection.id, None)?;
                 }
                 tx.commit()?;
-                Ok(put)
+                Ok((put, widened))
             })
             .await
     }
@@ -2183,6 +2192,7 @@ impl Source<'_> {
                 destroyed,
                 state,
                 more,
+                ..
             } = changes;
             let settled = self
                 .store_events(

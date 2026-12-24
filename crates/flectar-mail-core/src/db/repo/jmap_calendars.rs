@@ -523,9 +523,9 @@ pub struct CalendarsPut {
     /// Whether a calendar here is new or gone or reads differently, or an
     /// event moved.
     pub changed: bool,
-    /// Whether the user subscribed to a calendar left out before, whose
-    /// events no change of events tells of.
-    pub widened: bool,
+    /// The calendars that came here, by their ids on the server: new ones,
+    /// and those the user subscribed to that were left out before.
+    pub arrived: HashSet<String>,
     /// The calendars whose default alerts changed, so that the events
     /// taking them read differently.
     pub new_defaults: HashSet<String>,
@@ -601,7 +601,6 @@ pub fn put_calendars(
         .into_iter()
         .map(|calendar| (calendar.url.clone(), calendar))
         .collect();
-    let mut arrived = HashSet::new();
     let mut reordered = HashSet::new();
     for (id, calendar) in after.iter().filter(|(_, calendar)| subscribed(calendar)) {
         let name = calendar["name"].as_str().filter(|name| !name.is_empty());
@@ -627,9 +626,7 @@ pub fn put_calendars(
             put.changed = true;
         }
         let Some(local) = local else {
-            arrived.insert(id.clone());
-            // Known before, so its events were left out.
-            put.widened |= before.contains_key(id);
+            put.arrived.insert(id.clone());
             continue;
         };
         // Whether it shows is the user's, which they may have changed on
@@ -694,7 +691,7 @@ pub fn put_calendars(
     // Events in no calendar the user subscribed to go, and those whose
     // homes may differ now settle there. A calendar the server hasn't told
     // of yet may be one (see `put_events`).
-    if before == after && leaving.is_empty() && arrived.is_empty() && reordered.is_empty() {
+    if before == after && leaving.is_empty() && put.arrived.is_empty() && reordered.is_empty() {
         return Ok(put);
     }
     let mut uids = HashSet::new();
@@ -711,7 +708,7 @@ pub fn put_calendars(
         }
         let moves = calendar_ids.iter().any(|id| {
             leaving.contains_key(id)
-                || arrived.contains(id)
+                || put.arrived.contains(id)
                 || (calendar_ids.len() > 1 && reordered.contains(id))
         });
         if out_of_view || moves {
@@ -1876,7 +1873,8 @@ mod tests {
         let theirs = json!({"id": "c", "name": "Theirs", "isSubscribed": false});
         let all = [work.clone(), hidden.clone(), theirs.clone()];
         let put = put_calendars(&conn, &connection, &all, Removed::Unlisted).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed);
+        assert_eq!(put.arrived, HashSet::from(["a".to_owned(), "b".to_owned()]));
         let listed = |conn: &Connection| {
             caldav::connection_calendars(conn, connection.id)
                 .unwrap()
@@ -1914,7 +1912,7 @@ mod tests {
         caldav::set_calendar_enabled(&conn, a, false).unwrap();
         let renamed = json!({"id": "a", "name": "Office", "color": "CornflowerBlue"});
         let put = put_calendars(&conn, &connection, &[renamed], Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed && put.arrived.is_empty());
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#112233", false));
         // The server's color comes back when the user's goes.
         caldav::set_calendar_color(&conn, a, None).unwrap();
@@ -1928,18 +1926,19 @@ mod tests {
         caldav::set_calendar_color(&conn, a, Some("#112233")).unwrap();
         let recolored = json!({"id": "a", "name": "Office", "color": "Red"});
         let put = put_calendars(&conn, &connection, &[recolored], Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed && put.arrived.is_empty());
         assert_eq!(listed(&conn)[1], calendar("a", "Office", "#ff0000", false));
         // Shown on the server from another device, it shows here too.
         let visible = json!({"id": "b", "name": "Hidden", "color": "#ABC", "isVisible": true});
         put_calendars(&conn, &connection, &[visible], Removed::Destroyed(&[])).unwrap();
         assert_eq!(listed(&conn)[0], calendar("b", "Hidden", "#aabbcc", true));
 
-        // Subscribing to one widens what syncs.
+        // One the user subscribes to comes here.
         let subscribed = json!({"id": "c", "name": "Theirs", "isSubscribed": true});
         let put =
             put_calendars(&conn, &connection, &[subscribed], Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && put.widened);
+        assert!(put.changed);
+        assert_eq!(put.arrived, HashSet::from(["c".to_owned()]));
         // One destroyed goes, and the defaults of its alerts with it.
         let alerts = json!({"k1": {"@type": "Alert", "trigger": {"offset": "-PT10M"}}});
         let alerting =
@@ -2161,7 +2160,8 @@ mod tests {
         // One the user subscribed to shows them, another lets them go.
         let came = [calendar("y", 5, false), calendar("z", 4, true)];
         let put = put_calendars(&conn, &connection, &came, Removed::Destroyed(&[])).unwrap();
-        assert!(put.changed && !put.widened);
+        assert!(put.changed);
+        assert_eq!(put.arrived, HashSet::from(["z".to_owned()]));
         assert_eq!(stored(&conn, &connection), ["e9"]);
         let id = rows(&conn, "u9")[0].0;
         assert_eq!(rows(&conn, "u9"), [shown(id, "z", "e9", "Sooner")]);

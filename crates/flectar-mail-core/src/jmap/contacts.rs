@@ -410,8 +410,8 @@ impl Source<'_> {
             _ => self.store_books(self.list_books().await?, true).await?,
         };
         changed |= match cards {
-            // Cards of an address book the user subscribed to again were
-            // left out, and no change of cards tells of them.
+            // No change of cards tells of those of an address book that
+            // came here with them (see `store_books`).
             Some(cards) if !widened => match self.follow_cards(card_state, cards).await? {
                 Some(changed) => changed,
                 None => self.list_cards().await?,
@@ -753,17 +753,21 @@ impl Source<'_> {
         Ok(Changes {
             state: text(&response, "state", BOOKS.get)?,
             objects: list(response),
+            created: HashSet::new(),
             destroyed: Vec::new(),
             more: false,
         })
     }
 
     /// Stores changed address books, or with `listed`, every one there is.
-    /// Returns whether contacts changed, and whether the user subscribed to
-    /// an address book that was left out.
+    /// Returns whether contacts changed, and whether an address book came
+    /// here with cards that no change of cards tells of: any but one just
+    /// created, such as one the user subscribed to again, or one shared with
+    /// them.
     async fn store_books(&self, books: Changes, listed: bool) -> Result<(bool, bool)> {
         let Changes {
             objects,
+            created,
             destroyed,
             state,
             ..
@@ -787,14 +791,14 @@ impl Source<'_> {
                 repo::jmap_contacts::relink_cards(&tx, account_id)?;
                 let hidden = repo::jmap_contacts::remove_unsubscribed(&tx, account_id)?;
                 repo::jmap_contacts::set_book_state(&tx, account_id, &state)?;
-                // A listing finds the cards of an address book the user
-                // subscribed to again, and until one finishes, the syncs
-                // after list them again.
-                if put.widened {
+                // A listing finds those cards, and until one finishes, the
+                // syncs after list them again.
+                let widened = !put.arrived.is_subset(&created);
+                if widened {
                     repo::jmap_contacts::set_card_state(&tx, account_id, None)?;
                 }
                 tx.commit()?;
-                Ok((put.changed || removed || hidden, put.widened))
+                Ok((put.changed || removed || hidden, widened))
             })
             .await
     }
@@ -810,6 +814,7 @@ impl Source<'_> {
                 destroyed,
                 state,
                 more,
+                ..
             } = changes;
             changed |= self.apply(objects, destroyed, Some(state.clone())).await?;
             if !more {

@@ -229,13 +229,13 @@ pub fn finish(conn: &Connection, account_id: i64, error: Option<&str>, at: i64) 
 }
 
 /// What storing address books changed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BooksPut {
     /// Whether an address book is new or reads differently.
     pub changed: bool,
-    /// Whether the user subscribed to one that was left out, whose cards no
-    /// change of cards reports.
-    pub widened: bool,
+    /// The address books that came here, by remote id: new ones, and those
+    /// the user subscribed to that were left out before.
+    pub arrived: HashSet<String>,
 }
 
 /// Stores address books the server listed or changed.
@@ -263,7 +263,9 @@ pub fn put_books(conn: &Connection, account_id: i64, books: &[Book]) -> Result<B
             continue;
         }
         put.changed = true;
-        put.widened |= book.is_subscribed && stored.is_some_and(|stored| !stored.is_subscribed);
+        if book.is_subscribed && stored.is_none_or(|stored| !stored.is_subscribed) {
+            put.arrived.insert(book.remote_id.clone());
+        }
         conn.execute(
             "INSERT INTO jmap_address_books
                (account_id, remote_id, name, sort_order, is_default, is_subscribed, may_write)
@@ -1681,13 +1683,13 @@ mod tests {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         open(&conn, 1, "remote").unwrap();
-        let new = BooksPut {
+        let changed = |arrived: &[&str]| BooksPut {
             changed: true,
-            widened: false,
+            arrived: arrived.iter().map(|id| (*id).to_owned()).collect(),
         };
         assert_eq!(
             put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap(),
-            new
+            changed(&["personal"])
         );
         // The same address book again changes nothing.
         assert_eq!(
@@ -1712,25 +1714,22 @@ mod tests {
         assert_eq!(links(&conn), 1);
         assert_eq!(
             put_books(&conn, 1, &[book("later", "Later", false)]).unwrap(),
-            new
+            changed(&[])
         );
         relink_cards(&conn, 1).unwrap();
         assert_eq!(links(&conn), 2);
         assert!(!remove_unsubscribed(&conn, 1).unwrap());
         assert_eq!(
             put_books(&conn, 1, &[book("personal", "Personal", false)]).unwrap(),
-            new
+            changed(&[])
         );
         assert!(remove_unsubscribed(&conn, 1).unwrap());
         assert_eq!(entry(&conn, 1, "c1"), None);
         assert!(card_ids(&conn, 1).unwrap().is_empty());
-        // Subscribing again shows cards no change reports.
+        // One the user subscribes to again comes back.
         assert_eq!(
             put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap(),
-            BooksPut {
-                changed: true,
-                widened: true
-            }
+            changed(&["personal"])
         );
         assert_eq!(
             subscribed_books(&conn, 1).unwrap(),
