@@ -5257,6 +5257,9 @@ pub struct CalendarEvent {
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurrence_id: Option<i64>,
+    /// Outlook / iCalendar category labels, for calendar colors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
 }
 
 /// How a calendar connection reaches its server. An account holds at most

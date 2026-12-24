@@ -2626,6 +2626,26 @@ async fn organizer_without_guests_and_verified_aliases_are_recognized() {
 }
 
 #[tokio::test]
+async fn synced_microsoft_calendar_keeps_own_events_editable() {
+    let (_temp, core, id) = core(EVENT).await;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute("UPDATE calendar_connections SET kind = 'microsoft'", [])?;
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 0 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = listed(&core, id).await;
+    assert!(!event.is_local);
+    assert!(event.editable);
+    core.update_event(edit(&event)).await.unwrap();
+}
+
+#[tokio::test]
 async fn personal_appointment_without_organizer_is_editable() {
     let raw = EVENT
         .lines()
@@ -2645,7 +2665,6 @@ async fn invitations_and_unwritable_calendars_reject_edits_without_dirtying() {
         "UPDATE calendar_events SET organizer = NULL",
         "UPDATE calendars SET read_only = 1",
         "UPDATE calendars SET enabled = 0",
-        "UPDATE calendar_connections SET kind = 'microsoft'",
         "UPDATE calendar_events SET calendar_id = NULL",
         // A meeting in another's calendar, a cancelled one, and one whose
         // server's scheduling isn't known yet.

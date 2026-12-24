@@ -11659,8 +11659,12 @@ impl Core {
                         schedulings.insert(calendar.connection_id, scheduling);
                     }
                 }
+                let mut listed = repo::calendar::list_range(conn, start_ms, end_ms)?;
+                repo::calendar::annotate_graph_series_occurrences(conn, &mut listed)?;
+                repo::calendar::repair_listed_event_fields(conn, &mut listed)?;
+                repo::calendar::attach_event_categories(conn, &mut listed)?;
                 Ok((
-                    repo::calendar::list_range(conn, start_ms, end_ms)?,
+                    listed,
                     repo::calendar::recurring_masters(conn, end_ms)?,
                     calendars,
                     schedulings,
@@ -12444,7 +12448,21 @@ impl Core {
             }
         }
         let saved = args.clone();
-        let occurrence = args.occurrence.filter(|_| existing.rrule.is_some());
+        let graph_series = self
+            .calendar_db
+            .read({
+                let event_id = args.event_id;
+                move |conn| {
+                    if existing.is_local {
+                        return Ok(false);
+                    }
+                    Ok(repo::calendar::series_master_of(conn, event_id)?.is_some())
+                }
+            })
+            .await?;
+        let occurrence = args
+            .occurrence
+            .filter(|_| existing.rrule.is_some() || graph_series);
         let series = match (occurrence, shown) {
             (Some(occurrence), Some(shown)) if args.series => {
                 Self::series_edit_from(&stored, &args, occurrence, &shown, &details)
@@ -12454,7 +12472,7 @@ impl Core {
         let (args, own_change) = match (occurrence, series) {
             // The occurrence on its own: as asked, or as its move to another
             // day of the series has it (see `series_edit_from`).
-            (Some(occurrence), None) => {
+            (Some(occurrence), None) if existing.is_local => {
                 let server_schedules = self
                     .change_occurrence_with_details(
                         event_id,
@@ -12474,7 +12492,12 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound("event".into()));
             }
             (Some(_), Some(edit)) => edit,
-            (None, _) => (args, None),
+            (None, _) | (Some(_), None) => {
+                if !existing.is_local {
+                    args.occurrence = None;
+                }
+                (args, None)
+            }
         };
 
         let attendees = guests_after_edit(&existing.attendees, &args.attendees);

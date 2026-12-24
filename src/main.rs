@@ -3754,6 +3754,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The event in the editor as it was opened: a save changes only what
     // the user changed since.
     let calendar_editing_opened = Rc::new(RefCell::new(None::<LocalCalendarEvent>));
+    let calendar_editing_scope = Rc::new(Cell::new(None::<calendar::SyncedRepeatEditScope>));
+    let editing_scope_for_new = Rc::clone(&calendar_editing_scope);
+    let editing_scope_for_edit = Rc::clone(&calendar_editing_scope);
+    let editing_scope_for_save = Rc::clone(&calendar_editing_scope);
     let calendar_editor_timing = Rc::new(RefCell::new(calendar_editor::EditorTiming::default()));
     let calendar_editor_form = calendar_form::install(&app);
     calendar_editor_times::install(&app, Rc::clone(&calendar_editor_timing));
@@ -4108,6 +4112,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         editing_event_for_new.set(None);
         editing_occurrence_for_new.set(None);
+        editing_scope_for_new.set(None);
         editing_opened_for_new.replace(None);
         timing_for_new.replace(calendar_editor::EditorTiming::default());
         app.set_calendar_event_editing(false);
@@ -4163,23 +4168,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let form_for_edit = Rc::clone(&calendar_editor_form);
     let inbox_for_editor_details = Rc::clone(&state);
     let runtime_for_editor_details = runtime.clone();
-    app.on_calendar_edit_event(move |event_id, occurrence| {
+    app.on_calendar_edit_event(move |event_id, occurrence, scope| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
         // One occurrence of a repeating event comes by its RECURRENCE-ID,
         // or empty for an event that doesn't repeat.
+        let scope = calendar::SyncedRepeatEditScope::parse(scope.as_str());
+        editing_scope_for_edit.set(Some(scope));
         let occurrence = occurrence.parse::<i64>().ok();
-        let event = calendar_for_edit
-            .borrow()
-            .events
-            .iter()
-            .find(|event| {
-                event.id == event_id
-                    && event.editable
-                    && (occurrence.is_none() || event.recurrence_id == occurrence)
-            })
-            .cloned();
+        let event = calendar::editable_calendar_event(
+            &calendar_for_edit.borrow().events,
+            event_id,
+            occurrence,
+        );
         let Some(event) = event else {
             // Taken away, or its rights changed, since its details showed.
             undo::warn(
@@ -4190,16 +4192,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             );
             return;
         };
+        // Graph expands recurring series into per-instance rows. Only a
+        // locally-authored master uses RECURRENCE-ID edits here.
+        let edit_occurrence = occurrence.filter(|_| event.is_local);
         let Some(core) = inbox_for_editor_details.borrow().core.clone() else {
             undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
         let details = runtime_for_editor_details.block_on(async {
             let details = core
-                .event_editor_details(i64::from(event.id), occurrence)
+                .event_editor_details(i64::from(event.id), edit_occurrence)
                 .await?;
             let reminders = core
-                .event_reminder_choice(i64::from(event.id), occurrence)
+                .event_reminder_choice(i64::from(event.id), edit_occurrence)
                 .await?;
             Ok::<_, String>((details, reminders))
         });
@@ -4207,14 +4212,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         editing_event_for_edit.set(Some(i64::from(event.id)));
-        editing_occurrence_for_edit.set(occurrence);
+        editing_occurrence_for_edit.set(edit_occurrence);
         editing_opened_for_edit.replace(Some(event.clone()));
         timing_for_edit.replace(calendar_editor::EditorTiming::new(
             event.given_end.map(|end| end - event.occurrence_start),
             event.all_day,
         ));
         app.set_calendar_event_editing(true);
-        app.set_calendar_event_repeats(occurrence.is_some());
+        app.set_calendar_event_repeats(calendar::local_repeating_series_save_prompt(
+            &event,
+            details.rrule.as_deref(),
+        ));
         app.set_calendar_event_untitled(event.title.trim().is_empty());
         app.set_calendar_event_title(event.title.as_str().into());
         app.set_calendar_event_location(event.location.as_str().into());
@@ -4314,12 +4322,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let occurrence = occurrence.parse::<i64>().ok();
         // Events created here, and cancelled ones from others, which leave
         // the calendar without telling anyone.
-        let Some(is_local) = calendar_for_delete
+        let Some(event) = calendar_for_delete
             .borrow()
             .events
             .iter()
             .find(|event| event.id == event_id && (event.deletable() || event.removable()))
-            .map(|event| event.is_local)
+            .cloned()
         else {
             undo::warn(
                 &app,
@@ -4327,11 +4335,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             );
             return;
         };
+        let delete_occurrence = occurrence.filter(|_| event.is_local);
         let Some(core) = inbox_for_calendar_delete.borrow().core.clone() else {
             undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
-        let deleted = match occurrence {
+        let deleted = match delete_occurrence {
             Some(occurrence) => runtime_for_calendar_delete
                 .block_on(core.delete_occurrence(i64::from(event_id), occurrence)),
             None => runtime_for_calendar_delete.block_on(core.delete_event(i64::from(event_id))),
@@ -4361,7 +4370,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &app,
                 UiMessage::detail("Event deleted, but refresh failed: {}", error),
             );
-        } else if is_local {
+        } else if event.is_local {
             undo::tell(&app, UiMessage::plain("Event deleted."));
         } else {
             undo::tell(&app, UiMessage::plain("Removed from your calendar."));
@@ -4384,20 +4393,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.global::<CalendarEditorForm>().set_error("".into());
         // For one occurrence of a repeating event, that occurrence: on its
         // own, or with `series` as every event of the series.
-        let occurrence = editing_occurrence_for_save.get();
+        let sync_scope = editing_scope_for_save.get();
         let editing_id = editing_event_for_save.get();
+        let lookup_occurrence = editing_occurrence_for_save.get();
         let editing_event = editing_id.and_then(|event_id| {
-            calendar_for_save
-                .borrow()
-                .events
-                .iter()
-                .find(|event| {
-                    i64::from(event.id) == event_id
-                        && event.editable
-                        && (occurrence.is_none() || event.recurrence_id == occurrence)
-                })
-                .cloned()
+            calendar::editable_calendar_event(
+                &calendar_for_save.borrow().events,
+                i32::try_from(event_id).ok()?,
+                lookup_occurrence,
+            )
         });
+        let mut series = series || sync_scope == Some(calendar::SyncedRepeatEditScope::Series);
+        let mut occurrence = lookup_occurrence;
+        if sync_scope == Some(calendar::SyncedRepeatEditScope::Series) {
+            occurrence = editing_event.as_ref().and_then(|event| event.recurrence_id);
+        }
+        if sync_scope == Some(calendar::SyncedRepeatEditScope::Following) {
+            series = false;
+        }
         if editing_id.is_some()
             && (editing_event.is_none() || editing_opened_for_save.borrow().is_none())
         {
@@ -9865,15 +9878,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             } else if let Some(app) = date_refresh_app.upgrade()
                 && app.get_active_view() == "calendar"
-                && app.get_calendar_view_mode() == "agenda"
                 && !app.get_render_suspended()
             {
-                calendar::apply_agenda(
-                    &app,
-                    &date_refresh_calendar.borrow(),
-                    today,
-                    Local::now().time(),
-                );
+                let time = Local::now().time();
+                if app.get_calendar_view_mode() == "agenda" {
+                    calendar::apply_agenda(
+                        &app,
+                        &date_refresh_calendar.borrow(),
+                        today,
+                        time,
+                    );
+                } else if app.get_calendar_view_mode() == "week" {
+                    let state = date_refresh_calendar.borrow();
+                    let week_start = calendar::start_of_week(
+                        state.selected_date,
+                        crate::date_format::current().first_weekday(),
+                    );
+                    calendar::apply_week_now_line(&app, week_start, today, time);
+                }
             }
         },
     );

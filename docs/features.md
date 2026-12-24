@@ -977,8 +977,8 @@ Microsoft, CalDAV or JMAP calendar changes only what you edited, so its time
 zone, its guests' details, its alarms and what other calendar apps keep in it
 stay as they were.
 Besides the events you make here, you can edit the appointments in CalDAV,
-JMAP and Google calendars you may write to, and the meetings you organize in
-your own CalDAV and JMAP calendars. Invitations from others, events in a
+JMAP, Google, and Outlook / Microsoft 365 calendars you may write to, and the
+meetings you organize in your own CalDAV, JMAP, and Microsoft calendars. Invitations from others, events in a
 calendar you can only read, meetings in a calendar someone shares with you, and
 cancelled events open without **Edit**. When you change a meeting, your
 calendar server tells its guests if it sends invitations for you, and Flectar

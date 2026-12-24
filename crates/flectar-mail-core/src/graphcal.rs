@@ -107,6 +107,28 @@ async fn push_routed(
     Ok((any, error))
 }
 
+/// Provider-expanded instances are separate rows; a whole-series edit patches
+/// the Graph series master instead of one occurrence id.
+fn graph_patch_href(conn: &rusqlite::Connection, row: &SyncRow) -> Result<Option<String>> {
+    let Some(href) = row.caldav_href.as_deref() else {
+        return Ok(None);
+    };
+    if row.event.is_local {
+        return Ok(Some(href.to_owned()));
+    }
+    let series_push = row.ical_raw.as_deref().is_some_and(|raw| {
+        crate::calendar::parse_ics(raw).into_iter().any(|event| {
+            event.recurrence_id_ms.is_none()
+                && event.rrule.as_deref().is_some_and(|rule| !rule.is_empty())
+        })
+    });
+    if !series_push {
+        return Ok(Some(href.to_owned()));
+    }
+    Ok(repo::calendar::series_master_of(conn, row.event.id)?
+        .or_else(|| Some(href.to_owned())))
+}
+
 async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Result<()> {
     let row = &push.row;
     let event_id = row.event.id;
@@ -127,6 +149,12 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     }
 
     let calendar_id = push.calendar.id;
+    let patch_href = db
+        .read({
+            let row = row.clone();
+            move |conn| graph_patch_href(conn, &row)
+        })
+        .await?;
     let id = match &row.caldav_href {
         Some(href) => {
             // Only what was edited here, so Outlook keeps the rest as it has
@@ -134,9 +162,10 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             if !row.edited.is_empty() {
                 let mut ev = graph_event(&row.event, row.edited);
                 editor_fields(&mut ev, row, row.edited)?;
-                graph::update_calendar_event(owner, token, href, &ev).await?;
+                let target = patch_href.as_deref().unwrap_or(href.as_str());
+                graph::update_calendar_event(owner, token, target, &ev).await?;
             }
-            href.clone()
+            patch_href.unwrap_or_else(|| href.clone())
         }
         None => {
             let mut ev = graph_event(&row.event, EditedFields::ALL);
@@ -496,6 +525,9 @@ async fn persist_upserts(
             if let Some(series_id) = &ev.series_master_id {
                 if let Some(series) = masters.get(series_id) {
                     inherit_fields(&mut ev, series);
+                    if ev.recurrence.is_none() {
+                        ev.recurrence = series.recurrence.clone();
+                    }
                 } else if let Some((row, reminder)) =
                     repo::calendar::synced_graph_occurrence(&tx, calendar_id, &ev.id, series_id)?
                 {
@@ -507,6 +539,16 @@ async fn persist_upserts(
                 }
             }
             let mut ics = ics_event(&ev);
+            if ics.rrule.is_none()
+                && let Some(rule) = ev
+                    .recurrence
+                    .as_ref()
+                    .and_then(|recurrence| {
+                        crate::calendar::editor::rrule_from_graph_recurrence(recurrence, ev.start_ms)
+                    })
+            {
+                ics.rrule = Some(rule);
+            }
             let master = ev
                 .series_master_id
                 .as_deref()
@@ -1523,6 +1565,7 @@ mod tests {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+            recurrence: None,
             provided: Default::default(),
             editor: Default::default(),
         }

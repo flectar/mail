@@ -30,7 +30,11 @@ impl Core {
                 let mut details =
                     calendar::editor::read_on(&raw, &row.ical_uid, occurrence, row.on_google);
                 details.has_overrides = has_overrides;
-                details.rrule = row.event.rrule;
+                details.rrule = row
+                    .event
+                    .rrule
+                    .clone()
+                    .or(repo::calendar::graph_series_rrule(conn, event_id)?);
                 Ok(details)
             })
             .await

@@ -57,6 +57,51 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) invited: bool,
     /// For one occurrence of a repeating event, its RECURRENCE-ID.
     pub(crate) recurrence_id: Option<i64>,
+    pub(crate) categories: Vec<String>,
+}
+
+/// Match an editable event when opening or saving the editor. Locally expanded
+/// series can share one row id across occurrences; Graph calendarView rows are
+/// one id per instance and must not depend on RECURRENCE-ID matching.
+pub(crate) fn editable_calendar_event(
+    events: &[LocalCalendarEvent],
+    event_id: i32,
+    occurrence: Option<i64>,
+) -> Option<LocalCalendarEvent> {
+    events.iter().find(|event| {
+        event.id == event_id
+            && event.editable
+            && (occurrence.is_none() || !event.is_local || event.recurrence_id == occurrence)
+    }).cloned()
+}
+
+/// How a synced Outlook recurrence should be edited after the scope picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncedRepeatEditScope {
+    Instance,
+    Series,
+    Following,
+}
+
+impl SyncedRepeatEditScope {
+    pub(crate) fn parse(scope: &str) -> Self {
+        match scope {
+            "series" => Self::Series,
+            "following" => Self::Following,
+            _ => Self::Instance,
+        }
+    }
+}
+
+/// The save dialog that asks "this event or the whole series?" applies only to
+/// locally authored masters, not to provider-expanded instances.
+pub(crate) fn local_repeating_series_save_prompt(
+    event: &LocalCalendarEvent,
+    details_rrule: Option<&str>,
+) -> bool {
+    event.is_local
+        && (!event.recurrence.is_empty()
+            || details_rrule.is_some_and(|rule| !rule.is_empty()))
 }
 
 impl LocalCalendarEvent {
@@ -449,6 +494,46 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
 /// Map arbitrary provider colors onto the four event palettes currently used
 /// by the Slint calendar. This keeps Google's Birthdays/holiday colors
 /// visually consistent instead of assigning colors from database row ids.
+/// Outlook's preset category names and common user labels map onto the
+/// calendar's extended palettes.
+pub(crate) fn outlook_category_color_index(name: &str) -> Option<i32> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "red" => Some(4),
+        "orange" => Some(2),
+        "peach" => Some(5),
+        "yellow" => Some(6),
+        "green" => Some(3),
+        "teal" | "aqua" => Some(7),
+        "olive" => Some(8),
+        "blue" => Some(0),
+        "purple" => Some(1),
+        "cranberry" | "pink" => Some(9),
+        "work" | "business" => Some(0),
+        "personal" | "home" => Some(3),
+        "holiday" | "vacation" => Some(6),
+        "birthday" => Some(5),
+        "important" | "must attend" => Some(4),
+        name if !name.is_empty() => Some(category_hash_index(name)),
+        _ => None,
+    }
+}
+
+fn category_hash_index(name: &str) -> i32 {
+    let mut hash = 0u32;
+    for byte in name.trim().to_ascii_lowercase().bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(u32::from(byte));
+    }
+    (hash % 10) as i32
+}
+
+fn event_color_index(event: &CalendarEvent, fallback: i32) -> i32 {
+    event
+        .categories
+        .iter()
+        .find_map(|name| outlook_category_color_index(name))
+        .unwrap_or(fallback)
+}
+
 pub(crate) fn calendar_color_index(color: &str, fallback_id: i64) -> i32 {
     let parsed = color
         .strip_prefix('#')
@@ -514,6 +599,11 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
             .map(|value| value.naive_local())
     }
     .unwrap_or(start + ChronoDuration::minutes(30));
+    let color_index = event_color_index(
+        &event,
+        i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
+            .unwrap_or_default(),
+    );
     LocalCalendarEvent {
         id: i32::try_from(event.id).unwrap_or(i32::MAX),
         title: event.summary.unwrap_or_default(),
@@ -526,8 +616,8 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         } else {
             start.time().hour() as i32 * 60 + start.time().minute() as i32
         },
-        color_index: i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
-            .unwrap_or_default(),
+        color_index,
+        categories: event.categories,
         all_day: event.all_day,
         account_id: event.account_id,
         calendar_id: event.calendar_id,
@@ -937,8 +1027,13 @@ fn event_row(
         },
         iso_date: event.date.format("%Y-%m-%d").to_string().into(),
         date_label: formats.date(DateStyle::WeekdayMedium, event.date).into(),
-        color_index: source
-            .map(|source| calendar_color_index(&source.color, source.id))
+        color_index: event
+            .categories
+            .iter()
+            .find_map(|name| outlook_category_color_index(name))
+            .or_else(|| {
+                source.map(|source| calendar_color_index(&source.color, source.id))
+            })
             .unwrap_or(event.color_index),
         all_day: event.all_day,
         provider: source
@@ -1268,6 +1363,22 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     );
     apply_hour_labels(app, &formats);
     app.set_calendar_view_mode(state.view_mode.clone().into());
+    apply_week_now_line(app, week_start, today, Local::now().time());
+}
+
+pub(crate) fn apply_week_now_line(
+    app: &AppWindow,
+    week_start: NaiveDate,
+    today: NaiveDate,
+    time: NaiveTime,
+) {
+    let in_week = today >= week_start && today <= week_start + ChronoDuration::days(6);
+    app.set_calendar_now_in_week(in_week);
+    app.set_calendar_now_minutes(if in_week {
+        time.hour() as i32 * 60 + time.minute() as i32
+    } else {
+        -1
+    });
 }
 
 /// The week view's hour ruler. The model is replaced only when the labels
@@ -1411,6 +1522,7 @@ mod tests {
             editable: true,
             invited: false,
             recurrence_id: None,
+            categories: Vec::new(),
         }
     }
 
@@ -1815,6 +1927,7 @@ mod tests {
             method: None,
             invited: false,
             recurrence_id: None,
+            categories: Vec::new(),
         };
         let shown = core_calendar_event(event.clone());
         assert!(shown.editable);
@@ -2033,6 +2146,9 @@ mod tests {
         assert_eq!(calendar_color_index("#f6bf26", 9), 2);
         assert_eq!(calendar_color_index("#33b679", 9), 3);
         assert_eq!(calendar_color_index("not-a-color", 9), 1);
+        assert_eq!(outlook_category_color_index("Work"), Some(0));
+        assert_eq!(outlook_category_color_index("Lunch"), Some(category_hash_index("Lunch")));
+        assert_eq!(outlook_category_color_index("green"), Some(3));
     }
 
     /// An event over several days shows on each of them in every view, also

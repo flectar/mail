@@ -11,6 +11,7 @@ import { TextLinks } from "../text-links.slint";
 import { MessageEvent } from "../message-event.slint";
 import { DialogSurface, FocusRing, FormTitle, Icons } from "../look.slint";
 import { ThreeAnswers } from "../look-parts.slint";
+import { DialogBack } from "../dialog-back.slint";
 
 component DetailField inherits Rectangle {
     in property <string> label;
@@ -424,6 +425,26 @@ export component CalendarDetailsDialog inherits Rectangle {
     background: AppTheme.scrim;
     z: 900;
 
+    function close() {
+        root.open = false;
+    }
+
+    function take-focus() {
+        if root.open {
+            dialog-focus.focus();
+        }
+    }
+
+    changed open => { root.take-focus(); }
+
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.view-presses;
+    changed back-presses => {
+        if root.open {
+            root.close();
+        }
+    }
+
     // Scroll the details so that the part from `top` down `height` shows,
     // or its top if it is taller than the view.
     function reveal(top: length, height: length) {
@@ -437,7 +458,7 @@ export component CalendarDetailsDialog inherits Rectangle {
     TouchArea {
         accessible-role: button;
         accessible-label: @tr("Close calendar details");
-        clicked => { root.open = false; }
+        clicked => { root.close(); }
     }
 
     panel := DialogSurface {
@@ -456,6 +477,19 @@ export component CalendarDetailsDialog inherits Rectangle {
 
         // Consume clicks so the backdrop never closes a dialog interaction.
         TouchArea { }
+
+        dialog-focus := FocusScope {
+            width: parent.width;
+            height: parent.height;
+            key-pressed(event) => {
+                if event.text == Key.Escape
+                    && !event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.meta && !event.modifiers.shift {
+                    root.close();
+                    return accept;
+                }
+                reject
+            }
 
         details-header := Rectangle {
             x: 0px;
@@ -605,13 +639,14 @@ export component CalendarDetailsDialog inherits Rectangle {
                 if answer == 2 {
                     root.edit-event();
                 } else if answer == 0 {
-                    root.open = false;
+                    root.close();
                 } else if root.deletable {
                     root.delete-event();
                 } else {
                     root.remove-event();
                 }
             }
+        }
         }
     }
 }

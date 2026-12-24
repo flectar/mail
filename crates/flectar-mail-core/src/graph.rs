@@ -930,6 +930,9 @@ pub struct DeltaEvent {
     /// Minutes before the start that Outlook reminds of it, when it does
     /// (`isReminderOn`, `reminderMinutesBeforeStart`).
     pub reminder_minutes: Option<i64>,
+    /// Outlook's recurrence pattern for a series master or inherited onto
+    /// an occurrence before the local copy is written.
+    pub recurrence: Option<serde_json::Value>,
     pub(crate) provided: DeltaFields,
     pub editor: crate::calendar::editor::EventEditorDetails,
 }
@@ -1076,7 +1079,12 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
     };
-    let all_day = v.get("isAllDay").and_then(|x| x.as_bool()).unwrap_or(false);
+    let start_ms = parse_graph_time(v.get("start")).unwrap_or(0);
+    let end_ms = parse_graph_time(v.get("end"));
+    let mut all_day = v.get("isAllDay").and_then(|x| x.as_bool()).unwrap_or(false);
+    if !all_day {
+        all_day = infer_all_day_from_graph_times(start_ms, end_ms);
+    }
     let attendees = v
         .get("attendees")
         .and_then(|x| x.as_array())
@@ -1154,8 +1162,8 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         organizer_email: s(&["organizer", "emailAddress", "address"]),
         attendees,
         join_url,
-        start_ms: parse_graph_time(v.get("start")).unwrap_or(0),
-        end_ms: parse_graph_time(v.get("end")),
+        start_ms,
+        end_ms,
         all_day,
         cancelled: v
             .get("isCancelled")
@@ -1165,6 +1173,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .filter(|&on| on)
             .and_then(|_| v.get("reminderMinutesBeforeStart")?.as_i64())
             .filter(|&minutes| minutes >= 0),
+        recurrence: v.get("recurrence").cloned(),
         provided: DeltaFields {
             subject: has("subject"),
             body: has("body") || has("bodyPreview"),
@@ -1236,6 +1245,21 @@ pub(crate) fn html_meeting_link(html: &str) -> Option<String> {
 /// Parse a Graph `{ dateTime, timeZone }` pair into epoch ms. Graph returns
 /// UTC unless a Prefer header asks otherwise (we don't), so the local-style
 /// string is interpreted as UTC.
+const DAY_MS: i64 = 86_400_000;
+
+/// Graph sometimes omits `isAllDay` on expanded occurrences while keeping
+/// midnight-to-midnight UTC instants (Outlook all-day events in US zones).
+pub(crate) fn infer_all_day_from_graph_times(start_ms: i64, end_ms: Option<i64>) -> bool {
+    let Some(end_ms) = end_ms.filter(|end| *end > start_ms) else {
+        return false;
+    };
+    let duration = end_ms - start_ms;
+    if duration % DAY_MS != 0 {
+        return false;
+    }
+    start_ms % DAY_MS == 0 && end_ms % DAY_MS == 0
+}
+
 fn parse_graph_time(v: Option<&serde_json::Value>) -> Option<i64> {
     let dt = v?.get("dateTime")?.as_str()?;
     let fmt = if dt.contains('.') {
@@ -1270,6 +1294,28 @@ fn graph_datetime(ms: i64, all_day: bool) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn infers_all_day_when_graph_omits_is_all_day_on_midnight_boundaries() {
+        let event = serde_json::json!({
+            "id": "AAMkAllDay",
+            "isAllDay": false,
+            "start": { "dateTime": "2026-12-23T00:00:00" },
+            "end": { "dateTime": "2026-12-24T00:00:00" },
+        });
+        let parsed = parse_delta_event(&event).unwrap();
+        assert!(parsed.all_day);
+        assert_eq!(parsed.start_ms, ms("2026-12-23T00:00:00Z"));
+        assert_eq!(parsed.end_ms, Some(ms("2026-12-24T00:00:00Z")));
+
+        let timed = serde_json::json!({
+            "id": "AAMkTimed",
+            "isAllDay": false,
+            "start": { "dateTime": "2026-12-23T09:00:00" },
+            "end": { "dateTime": "2026-12-23T10:00:00" },
+        });
+        assert!(!parse_delta_event(&timed).unwrap().all_day);
+    }
 
     #[test]
     fn reads_what_outlook_keeps_of_a_reminder() {

@@ -3,6 +3,7 @@ use crate::calendar::lone_occurrence::Named;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{CalendarConnectionKind, CalendarEvent, EventAttendee, UpdateEventArgs};
+use chrono::{Datelike, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_json_column;
@@ -66,6 +67,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         method: row.get("method")?,
         invited: false,
         recurrence_id: None,
+        categories: Vec::new(),
     })
 }
 
@@ -2333,6 +2335,206 @@ pub fn list_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<C
     Ok(rows)
 }
 
+/// Graph's calendarView expands recurring series into per-occurrence rows.
+/// Surface the series rule and this instance's RECURRENCE-ID for the UI and
+/// editor without inventing a second local expansion.
+pub(crate) fn annotate_graph_series_occurrences(
+    conn: &Connection,
+    events: &mut [CalendarEvent],
+) -> Result<()> {
+    let mut statement = conn.prepare_cached(
+        "SELECT series_master_id, ical_raw FROM calendar_events WHERE id = ?1",
+    )?;
+    for event in events.iter_mut() {
+        let Some((series_master_id, ical_raw)): Option<(Option<String>, Option<String>)> =
+            statement
+                .query_row(params![event.id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+        else {
+            continue;
+        };
+        let Some(series_master_id) = series_master_id.filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if let Some(raw) = ical_raw.as_deref() {
+            if let Some(original) = crate::calendar::parse_ics(raw)
+                .into_iter()
+                .find_map(|copy| copy.recurrence_id_ms)
+            {
+                event.recurrence_id = Some(original);
+            }
+        }
+        if event.recurrence_id.is_none() {
+            event.recurrence_id = Some(event.starts_at);
+        }
+        if event.rrule.is_none() {
+            event.rrule = conn
+                .query_row(
+                    "SELECT rrule FROM calendar_events
+                     WHERE calendar_id IS ?1 AND series_master_id = ?2
+                       AND rrule IS NOT NULL AND rrule != '' AND deleted = 0
+                     LIMIT 1",
+                    params![event.calendar_id, series_master_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+        }
+        if event.rrule.is_none() {
+            event.rrule = infer_graph_series_rrule(conn, event.calendar_id, &series_master_id);
+        }
+    }
+    Ok(())
+}
+
+/// Read category labels from stored iCalendar for listed rows.
+pub(crate) fn attach_event_categories(
+    conn: &Connection,
+    events: &mut [CalendarEvent],
+) -> Result<()> {
+    let mut statement = conn.prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?;
+    for event in events.iter_mut() {
+        if !event.categories.is_empty() {
+            continue;
+        }
+        let raw: Option<String> = statement
+            .query_row(params![event.id], |row| row.get(0))
+            .optional()?
+            .flatten();
+        let Some(raw) = raw else {
+            continue;
+        };
+        let categories = crate::calendar::editor::category_names(&raw, "");
+        if categories.is_empty() {
+            continue;
+        }
+        event.categories = categories;
+    }
+    Ok(())
+}
+
+/// Rows synced before all-day inference and series annotation ran keep stale
+/// flags in SQLite. Repair them when events are listed so the UI and editor
+/// see the same shape Graph already exposes.
+pub(crate) fn repair_listed_event_fields(
+    conn: &Connection,
+    events: &mut [CalendarEvent],
+) -> Result<()> {
+    let mut set_all_day =
+        conn.prepare_cached("UPDATE calendar_events SET all_day = 1 WHERE id = ?1 AND all_day = 0")?;
+    let mut set_rrule = conn.prepare_cached(
+        "UPDATE calendar_events SET rrule = ?2 WHERE id = ?1 AND (rrule IS NULL OR rrule = '')",
+    )?;
+    let mut clear_graph_occurrence_rrule = conn.prepare_cached(
+        "UPDATE calendar_events SET rrule = NULL WHERE id = ?1
+         AND series_master_id IS NOT NULL AND series_master_id != '' AND is_local = 0",
+    )?;
+    let mut series_master = conn.prepare_cached(
+        "SELECT series_master_id, is_local FROM calendar_events WHERE id = ?1",
+    )?;
+    for event in events.iter_mut() {
+        if !event.all_day
+            && crate::graph::infer_all_day_from_graph_times(event.starts_at, event.ends_at)
+        {
+            event.all_day = true;
+            set_all_day.execute(params![event.id])?;
+        }
+        let (series_master_id, is_local): (Option<String>, i64) = series_master
+            .query_row(params![event.id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap_or((None, 0));
+        let graph_occurrence = is_local == 0
+            && series_master_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty());
+        if graph_occurrence {
+            clear_graph_occurrence_rrule.execute(params![event.id])?;
+        } else if let Some(rule) = event.rrule.as_deref().filter(|rule| !rule.is_empty()) {
+            set_rrule.execute(params![event.id, rule])?;
+        }
+    }
+    Ok(())
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+fn infer_graph_series_rrule(
+    conn: &Connection,
+    calendar_id: Option<i64>,
+    series_master_id: &str,
+) -> Option<String> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT starts_at FROM calendar_events
+             WHERE calendar_id IS ?1 AND series_master_id = ?2 AND deleted = 0
+             ORDER BY starts_at LIMIT 3",
+        )
+        .ok()?;
+    let starts = statement
+        .query_map(params![calendar_id, series_master_id], |row| row.get(0))
+        .ok()?
+        .collect::<rusqlite::Result<Vec<i64>>>()
+        .ok()?;
+    let first = *starts.first()?;
+    let start = chrono::Utc.timestamp_millis_opt(first).single()?;
+    let delta = starts.get(1).map(|next| next - first);
+    let rule = match delta {
+        Some(delta) if (6 * DAY_MS..=8 * DAY_MS).contains(&delta) => {
+            let day = match start.weekday() {
+                chrono::Weekday::Mon => "MO",
+                chrono::Weekday::Tue => "TU",
+                chrono::Weekday::Wed => "WE",
+                chrono::Weekday::Thu => "TH",
+                chrono::Weekday::Fri => "FR",
+                chrono::Weekday::Sat => "SA",
+                chrono::Weekday::Sun => "SU",
+            };
+            format!("FREQ=WEEKLY;BYDAY={day}")
+        }
+        Some(delta) if (27 * DAY_MS..=32 * DAY_MS).contains(&delta) => {
+            format!("FREQ=MONTHLY;BYMONTHDAY={}", start.day())
+        }
+        Some(delta) if (360 * DAY_MS..=370 * DAY_MS).contains(&delta) => {
+            format!(
+                "FREQ=YEARLY;BYMONTH={};BYMONTHDAY={}",
+                start.month(),
+                start.day()
+            )
+        }
+        _ => format!("FREQ=MONTHLY;BYMONTHDAY={}", start.day()),
+    };
+    Some(rule)
+}
+
+/// The RRULE shared by other rows of the same Graph-expanded series.
+pub(crate) fn graph_series_rrule(conn: &Connection, event_id: i64) -> Result<Option<String>> {
+    let Some((calendar_id, series_master_id)) = conn
+        .query_row(
+            "SELECT calendar_id, series_master_id FROM calendar_events WHERE id = ?1",
+            [event_id],
+            |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let Some(series_master_id) = series_master_id.filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some(rule) = conn
+        .query_row(
+            "SELECT rrule FROM calendar_events
+             WHERE calendar_id IS ?1 AND series_master_id = ?2
+               AND rrule IS NOT NULL AND rrule != '' AND deleted = 0
+             LIMIT 1",
+            params![calendar_id, series_master_id],
+            |row| row.get(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(rule));
+    }
+    Ok(infer_graph_series_rrule(conn, calendar_id, &series_master_id))
+}
+
 /// The events of [`recurring_masters`]. It runs for every month shown, from
 /// an index of the events that repeat.
 const RECURRING_MASTERS_SQL: &str = sync_event_select!(
@@ -2343,6 +2545,9 @@ const RECURRING_MASTERS_SQL: &str = sync_event_select!(
        -- An invitation known from mail whose series Exchange holds shows
        -- from there.
        AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
+       -- Graph calendarView rows are occurrences; never expand them again here.
+       AND NOT (series_master_id IS NOT NULL AND series_master_id != '' AND is_local = 0
+                AND calendar_id IS NOT NULL)
      ORDER BY starts_at ASC, id ASC"
 );
 
@@ -3580,6 +3785,113 @@ mod tests {
         c.execute("UPDATE calendars SET enabled = 0 WHERE id = ?1", [cal])
             .unwrap();
         assert!(list_range(&c, 0, 10_000).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recurring_masters_skip_graph_materialized_occurrences() {
+        let c = testutil::calendar_conn();
+        c.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'microsoft', 'https://graph.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url, enabled)
+             VALUES (1, 1, 1, 'calendar', 1);",
+        )
+        .unwrap();
+        for day in [23, 24, 25, 26, 27] {
+            c.execute(
+                "INSERT INTO calendar_events
+                   (account_id, calendar_id, ical_uid, caldav_href, starts_at, ends_at,
+                    all_day, is_local, rrule, series_master_id)
+                 VALUES (1, 1, ?1, ?2, ?3, ?4, 1, 0, 'FREQ=MONTHLY;BYMONTHDAY=23', 'master-href')",
+                params![
+                    format!("uid-{day}"),
+                    format!("href-{day}"),
+                    day * 86_400_000_i64,
+                    day * 86_400_000_i64 + DAY_MS,
+                ],
+            )
+            .unwrap();
+        }
+        assert!(
+            recurring_masters(&c, 10_000_000_000).unwrap().is_empty(),
+            "provider occurrence rows must not be expanded as masters"
+        );
+    }
+
+    #[test]
+    fn repair_listed_fields_infers_all_day_from_utc_midnight_span() {
+        let c = testutil::calendar_conn();
+        let start = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 23, 0, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        c.execute(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, ends_at, all_day, is_local)
+             VALUES (1, 'all-day@x', ?1, ?2, 0, 0)",
+            params![start, start + DAY_MS],
+        )
+        .unwrap();
+        let mut events = list_range(&c, start - 1, start + DAY_MS + 1).unwrap();
+        repair_listed_event_fields(&c, &mut events).unwrap();
+        assert!(events[0].all_day);
+        let stored: i64 = c
+            .query_row(
+                "SELECT all_day FROM calendar_events WHERE ical_uid = 'all-day@x'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 1);
+    }
+
+    #[test]
+    fn graph_series_occurrences_gain_rrule_and_recurrence_id() {
+        let c = testutil::calendar_conn();
+        c.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 1, 'microsoft', 'https://graph.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'calendar');",
+        )
+        .unwrap();
+        let month = |year: i32, month: u32, day: u32| {
+            chrono::Utc
+                .with_ymd_and_hms(year, month, day, 0, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis()
+        };
+        let series = "graph-master-href";
+        for (starts, suffix) in [
+            (month(2026, 11, 23), "nov"),
+            (month(2026, 12, 23), "dec"),
+            (month(2027, 1, 23), "jan"),
+        ] {
+            c.execute(
+                "INSERT INTO calendar_events
+                   (account_id, calendar_id, ical_uid, caldav_href, starts_at, ends_at,
+                    all_day, is_local, series_master_id)
+                 VALUES (1, 1, ?1, ?2, ?3, ?4, 1, 0, ?5)",
+                params![
+                    format!("uid-{suffix}"),
+                    format!("href-{suffix}"),
+                    starts,
+                    starts + DAY_MS,
+                    series,
+                ],
+            )
+            .unwrap();
+        }
+        let dec = month(2026, 12, 23);
+        let mut events = list_range(&c, month(2026, 11, 1), month(2027, 2, 1)).unwrap();
+        annotate_graph_series_occurrences(&c, &mut events).unwrap();
+        let december = events.iter().find(|event| event.starts_at == dec).unwrap();
+        assert_eq!(december.recurrence_id, Some(dec));
+        assert_eq!(
+            december.rrule.as_deref(),
+            Some("FREQ=MONTHLY;BYMONTHDAY=23")
+        );
     }
 
     #[test]

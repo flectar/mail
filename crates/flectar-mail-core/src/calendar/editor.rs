@@ -506,6 +506,122 @@ pub(crate) fn graph_recurrence_in(
     Ok(serde_json::json!({"pattern":pattern,"range":range}))
 }
 
+/// The iCalendar RRULE implied by a Graph `recurrence` object, when the
+/// editor understands the pattern.
+pub(crate) fn rrule_from_graph_recurrence(
+    recurrence: &serde_json::Value,
+    start_ms: i64,
+) -> Option<String> {
+    let pattern = recurrence.get("pattern")?;
+    let typ = pattern.get("type")?.as_str()?;
+    let interval = pattern
+        .get("interval")
+        .and_then(|v| v.as_i64())
+        .filter(|&v| v > 0)
+        .unwrap_or(1);
+    let start = Utc.timestamp_millis_opt(start_ms).single()?;
+    let graph_day = |name: &str| match name {
+        "monday" => "MO",
+        "tuesday" => "TU",
+        "wednesday" => "WE",
+        "thursday" => "TH",
+        "friday" => "FR",
+        "saturday" => "SA",
+        _ => "SU",
+    };
+    let mut rule = match typ {
+        "daily" => format!("FREQ=DAILY;INTERVAL={interval}"),
+        "weekly" => {
+            let days = pattern.get("daysOfWeek")?.as_array()?;
+            let byday = days
+                .iter()
+                .filter_map(|day| day.as_str())
+                .map(graph_day)
+                .collect::<Vec<_>>()
+                .join(",");
+            if byday.is_empty() {
+                return None;
+            }
+            format!("FREQ=WEEKLY;INTERVAL={interval};BYDAY={byday}")
+        }
+        "absoluteMonthly" => {
+            let day = pattern
+                .get("dayOfMonth")
+                .and_then(|day| day.as_i64())
+                .unwrap_or(start.day() as i64);
+            format!("FREQ=MONTHLY;INTERVAL={interval};BYMONTHDAY={day}")
+        }
+        "relativeMonthly" => {
+            let index = pattern.get("index")?.as_str()?;
+            let ordinal = match index {
+                "first" => 1,
+                "second" => 2,
+                "third" => 3,
+                "fourth" => 4,
+                "last" => -1,
+                _ => return None,
+            };
+            let day = pattern
+                .get("daysOfWeek")
+                .and_then(|days| days.as_array())
+                .and_then(|days| days.first())
+                .and_then(|day| day.as_str())
+                .map(graph_day)?;
+            format!("FREQ=MONTHLY;INTERVAL={interval};BYDAY={ordinal}{day}")
+        }
+        "absoluteYearly" => {
+            let month = pattern
+                .get("month")
+                .and_then(|month| month.as_i64())
+                .unwrap_or(start.month() as i64);
+            let day = pattern
+                .get("dayOfMonth")
+                .and_then(|day| day.as_i64())
+                .unwrap_or(start.day() as i64);
+            format!("FREQ=YEARLY;INTERVAL={interval};BYMONTH={month};BYMONTHDAY={day}")
+        }
+        "relativeYearly" => {
+            let index = pattern.get("index")?.as_str()?;
+            let ordinal = match index {
+                "first" => 1,
+                "second" => 2,
+                "third" => 3,
+                "fourth" => 4,
+                "last" => -1,
+                _ => return None,
+            };
+            let day = pattern
+                .get("daysOfWeek")
+                .and_then(|days| days.as_array())
+                .and_then(|days| days.first())
+                .and_then(|day| day.as_str())
+                .map(graph_day)?;
+            let month = pattern
+                .get("month")
+                .and_then(|month| month.as_i64())
+                .unwrap_or(start.month() as i64);
+            format!("FREQ=YEARLY;INTERVAL={interval};BYMONTH={month};BYDAY={ordinal}{day}")
+        }
+        _ => return None,
+    };
+    if let Some(range) = recurrence.get("range") {
+        match range.get("type").and_then(|t| t.as_str()) {
+            Some("endDate") => {
+                let end = range.get("endDate")?.as_str()?;
+                let end = chrono::NaiveDate::parse_from_str(end, "%Y-%m-%d").ok()?;
+                rule.push_str(&format!(";UNTIL={}", end.format("%Y%m%d")));
+            }
+            Some("numbered") => {
+                let count = range.get("numberOfOccurrences")?.as_i64()?;
+                rule.push_str(&format!(";COUNT={count}"));
+            }
+            _ => {}
+        }
+    }
+    validate_rule(&rule).ok()?;
+    Some(rule)
+}
+
 /// Read a recurrence limit for the form without exposing the ICS parser.
 pub fn rule_end(value: &str) -> Option<(i64, bool)> {
     super::parse_dt(value)
@@ -1401,6 +1517,19 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn graph_monthly_recurrence_round_trips_to_rrule() {
+        let start = super::super::parse_dt("20261223T000000Z").unwrap().0;
+        let recurrence = serde_json::json!({
+            "pattern": {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 23},
+            "range": {"type": "noEnd", "startDate": "2026-12-23"},
+        });
+        assert_eq!(
+            rrule_from_graph_recurrence(&recurrence, start).as_deref(),
+            Some("FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=23")
+        );
+    }
+
     fn named_zone_recurrence_stays_at_the_same_hour_across_dst() {
         let raw = RAW
             .replace(

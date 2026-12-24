@@ -13,8 +13,9 @@ use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
 ///
 /// That is an appointment no one else is invited to, or a meeting the user
 /// organizes, in the user's own calendar on a CalDAV server whose
-/// scheduling is known, or on a JMAP server, so that its guests hear of the
-/// change from the server or from this app (see
+/// scheduling is known, on a JMAP server, or on Outlook / Microsoft 365
+/// over Graph (which invites and updates guests itself), so that its guests
+/// hear of the change from the server or from this app (see
 /// [`crate::Core::update_event`]). The user's meetings in another's
 /// calendar are that person's copies of them, which only they change. A
 /// cancelled event is only taken off the calendar, and one occurrence of a
@@ -45,6 +46,7 @@ pub(crate) fn allowed(
             CalendarConnectionKind::Generic
                 | CalendarConnectionKind::Google
                 | CalendarConnectionKind::Jmap
+                | CalendarConnectionKind::Microsoft
         )
     }) else {
         return false;
@@ -86,7 +88,7 @@ pub(crate) fn allowed(
         || (organizer.is_some()
             && match calendar.kind {
                 CalendarConnectionKind::Generic => !calendar.shared_in && scheduling.is_some(),
-                CalendarConnectionKind::Jmap => true,
+                CalendarConnectionKind::Jmap | CalendarConnectionKind::Microsoft => true,
                 _ => false,
             })
 }

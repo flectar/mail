@@ -1544,7 +1544,7 @@ export component AppWindow inherits Window {
     callback calendar-open-editor();
     // An event by its id, and one occurrence of a repeating event by its
     // RECURRENCE-ID (else empty).
-    callback calendar-edit-event(int, string);
+    callback calendar-edit-event(int, string, string);
     callback calendar-delete-event(int, string);
     // Saves the event in the editor, whose times are in CalendarEditorTimes;
     // the argument is whether the change is for every event in a repeating
@@ -1662,6 +1662,8 @@ export component AppWindow inherits Window {
     in property <[CalendarBar]> calendar_week_bars: [];
     in property <int> calendar_week_lanes: 0;
     in property <[CalendarTimedBlock]> calendar_timed_blocks: [];
+    in property <bool> calendar_now_in_week: false;
+    in property <int> calendar_now_minutes: -1;
     in property <[CalendarEventRow]> calendar_selected_day_events: [];
     in property <[CalendarAgendaRow]> calendar_agenda_rows: [];
     in property <[CalendarAgendaFilterRow]> calendar_agenda_filters: [];
@@ -2967,6 +2969,8 @@ export component AppWindow inherits Window {
             week-bars: root.calendar_week_bars;
             week-lanes: root.calendar_week_lanes;
             timed-blocks: root.calendar_timed_blocks;
+            now-in-week: root.calendar_now_in_week;
+            now-minutes: root.calendar_now_minutes;
             selected-day-events: root.calendar_selected_day_events;
             agenda-rows: root.calendar_agenda_rows;
             agenda-filters: root.calendar_agenda_filters;
@@ -3007,7 +3011,7 @@ export component AppWindow inherits Window {
             clear-agenda-filters => { root.calendar-clear-agenda-filters(); }
             today => { root.calendar-today(); }
             new-event => { root.calendar-open-editor(); }
-            edit-event(event-id, occurrence) => { root.calendar-edit-event(event-id, occurrence); }
+            edit-event(event-id, occurrence, scope) => { root.calendar-edit-event(event-id, occurrence, scope); }
             delete-event(event-id, occurrence) => { root.calendar-delete-event(event-id, occurrence); }
             answer-event(event-id, response, occurrence) => { root.calendar-answer-event(event-id, response, occurrence); }
             reveal-event: root.calendar-reveal-event;
