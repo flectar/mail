@@ -27,7 +27,7 @@ fn the_space_key_alone_stays_a_space() {
 /// Only winit's code for Linux gives a key no text because of a sequence.
 #[test]
 fn space_types_nothing_while_a_sequence_goes_on() {
-    let typed = if cfg!(target_os = "linux") { "" } else { " " };
+    let typed = if cfg!(linux_desktop) { "" } else { " " };
     assert_eq!(text_of_space(None, true), typed);
 }
 
