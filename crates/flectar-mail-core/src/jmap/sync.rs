@@ -2200,8 +2200,9 @@ async fn persist_emails(
                 // In the order a reply passes them on: References, then what
                 // only In-Reply-To names.
                 let mut references = email.references().unwrap_or_default().to_vec();
+                let mut seen = references.iter().cloned().collect::<HashSet<_>>();
                 for id in email.in_reply_to().unwrap_or_default() {
-                    if !references.contains(id) {
+                    if seen.insert(id.clone()) {
                         references.push(id.clone());
                     }
                 }
