@@ -70,6 +70,8 @@ pub struct AndroidWindowAdapter {
     /// Whether a long press selected text and the text selection menu waits for the finger to lift.
     show_menu_on_release: Cell<bool>,
     last_pressed_state: Cell<ButtonState>,
+    /// The mouse or touchpad whose button is down. See `mouse_button_event`.
+    pressed_mouse: Cell<Option<i32>>,
     /// A touch held back from the window until it ends. See `press_closes_popup`.
     held_touch: Cell<Option<HeldTouch>>,
 
@@ -168,10 +170,11 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                 let new_client = set_client(&props);
                 // A keyboard that the user put away before the window lost the focus stays away.
                 if new_client || self.keyboard_was_open.get() != Some(false) {
-                    self.java_helper
-                        .show_or_hide_soft_input(true)
-                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                    self.java_helper.show_or_hide_soft_input(true)
+                } else {
+                    self.java_helper.focus_input_view()
                 }
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
                 self.keyboard_was_open.set(None);
                 self.set_focus_handle_color();
             }
@@ -317,6 +320,14 @@ impl AndroidWindowAdapter {
 
     /// Passes on that the window got or lost the focus.
     fn set_window_active(&self, active: bool) -> Result<(), PlatformError> {
+        // Android tells only the last of several quick changes. Without the loss before it, a
+        // return would open a keyboard that was put away.
+        if WindowInner::from_pub(&self.window).active() == active {
+            if !active {
+                return Ok(());
+            }
+            self.set_window_active(false)?;
+        }
         #[cfg(feature = "native-activity")]
         self.window_focus_changes.set(true);
         let result =
@@ -364,6 +375,7 @@ impl AndroidWindowAdapter {
             long_press: RefCell::default(),
             show_menu_on_release: Cell::new(false),
             last_pressed_state: Cell::new(ButtonState(0)),
+            pressed_mouse: Cell::new(None),
             held_touch: Cell::new(None),
             pending_dead_key: Cell::new(None),
             #[cfg(feature = "native-activity")]
@@ -431,6 +443,14 @@ impl AndroidWindowAdapter {
                 // The window, and with it the context that a rendering notifier's resources belong
                 // to, is only valid until this callback returns.
                 self.renderer.suspend()?;
+                // Android can open a keyboard that was put away for a text editor that still has
+                // the focus as the window comes back from the launcher.
+                #[cfg(feature = "native-activity")]
+                if self.keyboard_was_open.get() == Some(false) {
+                    self.java_helper
+                        .show_or_hide_soft_input(false)
+                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                }
             }
             PollEvent::Main(
                 MainEvent::WindowResized { .. } | MainEvent::ContentRectChanged { .. },
@@ -513,31 +533,13 @@ impl AndroidWindowAdapter {
                             touch_pos(p.x(), p.y())
                         };
 
+                    let from_pressed_mouse =
+                        self.pressed_mouse.get() == Some(motion_event.device_id());
+
                     match motion_event.action() {
-                        MotionAction::ButtonPress => {
-                            result = self
-                                .window
-                                .dispatch_event_with_result(WindowEvent::PointerPressed {
-                                    position: position_for_event(motion_event, offset, scale),
-                                    button: button_for_event(
-                                        motion_event,
-                                        &self.last_pressed_state,
-                                    ),
-                                })
-                                .map(|_| ());
-                            InputStatus::Handled
-                        }
-                        MotionAction::ButtonRelease => {
-                            result = self
-                                .window
-                                .dispatch_event_with_result(WindowEvent::PointerReleased {
-                                    position: position_for_event(motion_event, offset, scale),
-                                    button: button_for_event(
-                                        motion_event,
-                                        &self.last_pressed_state,
-                                    ),
-                                })
-                                .map(|_| ());
+                        MotionAction::ButtonPress | MotionAction::ButtonRelease => {
+                            let position = position_for_event(motion_event, offset, scale);
+                            result = self.mouse_button_event(motion_event, position);
                             InputStatus::Handled
                         }
                         MotionAction::Down => {
@@ -551,6 +553,15 @@ impl AndroidWindowAdapter {
                                 .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             self.cancel_menu_on_release();
                             self.show_cursor_handles.set(true);
+                            if motion_event.button_state().0 & TOUCH_BUTTONS != 0 {
+                                self.pressed_mouse.set(Some(motion_event.device_id()));
+                                result = self.mouse_button_event(motion_event, position);
+                                return InputStatus::Handled;
+                            }
+                            if from_pressed_mouse {
+                                // Its release got lost.
+                                self.pressed_mouse.set(None);
+                            }
                             let touch = motion_event.pointers().next().map(|p| HeldTouch {
                                 id: p.pointer_id(),
                                 position: touch_pos_pointer(&p),
@@ -579,6 +590,12 @@ impl AndroidWindowAdapter {
                                     }
                                 }
                             }
+                            InputStatus::Handled
+                        }
+                        MotionAction::Up if from_pressed_mouse => {
+                            self.pressed_mouse.set(None);
+                            let position = position_for_event(motion_event, offset, scale);
+                            result = self.mouse_button_event(motion_event, position);
                             InputStatus::Handled
                         }
                         MotionAction::Up => {
@@ -620,7 +637,7 @@ impl AndroidWindowAdapter {
                             }
                             InputStatus::Handled
                         }
-                        MotionAction::Move => {
+                        MotionAction::Move if !from_pressed_mouse => {
                             let position = position_for_event(motion_event, offset, scale);
 
                             let mut lp = self.long_press.borrow_mut();
@@ -719,11 +736,20 @@ impl AndroidWindowAdapter {
                             }
                             InputStatus::Handled
                         }
-                        MotionAction::HoverMove => {
+                        MotionAction::HoverMove | MotionAction::Move => {
                             let position = position_for_event(motion_event, offset, scale);
                             let window_event = WindowEvent::PointerMoved { position };
                             result =
                                 self.window.dispatch_event_with_result(window_event).map(|_| ());
+                            InputStatus::Handled
+                        }
+                        MotionAction::Cancel if from_pressed_mouse => {
+                            self.pressed_mouse.set(None);
+                            self.last_pressed_state.set(ButtonState(0));
+                            result = self
+                                .window
+                                .dispatch_event_with_result(WindowEvent::PointerExited)
+                                .map(|_| ());
                             InputStatus::Handled
                         }
                         MotionAction::Cancel | MotionAction::Outside => {
@@ -989,10 +1015,15 @@ fn position_for_event(
         .map_or_else(Default::default, |p| pointer_logical_position(p.x(), p.y(), offset, scale))
 }
 
+/// The left, right and middle button of a mouse or a touchpad, which Android reports in a touch as
+/// well. A finger or a stylus never sets these.
+const TOUCH_BUTTONS: u32 = 0b111;
+
+/// The button that this event presses or releases, or `None` if an earlier event did already.
 fn button_for_event(
     motion_event: &MotionEvent,
     last_pressed_cell: &Cell<ButtonState>,
-) -> PointerEventButton {
+) -> Option<PointerEventButton> {
     //
     // The motion_event API has a method called action_button() which can be used to directly
     // determine the button associated with the event. However, the disadvantage of using the
@@ -1013,37 +1044,72 @@ fn button_for_event(
     let last_pressed_state = last_pressed_cell.get();
     #[cfg_attr(slint_nightly_test, allow(non_exhaustive_omitted_patterns))]
     let toggled = match motion_event.action() {
+        // The first button goes down. Another that does at the same time has an event of its own.
+        MotionAction::Down => {
+            let pressed = cur_pressed_state.0 & TOUCH_BUTTONS;
+            let first = pressed & pressed.wrapping_neg();
+            last_pressed_cell.set(ButtonState(last_pressed_state.0 & !TOUCH_BUTTONS | first));
+            ButtonState(first)
+        }
         MotionAction::ButtonPress => {
-            last_pressed_cell.set(cur_pressed_state);
+            last_pressed_cell.set(ButtonState(last_pressed_state.0 | cur_pressed_state.0));
             ButtonState((last_pressed_state.0 ^ cur_pressed_state.0) & cur_pressed_state.0)
         }
         MotionAction::ButtonRelease => {
             last_pressed_cell.set(cur_pressed_state);
             ButtonState((last_pressed_state.0 ^ cur_pressed_state.0) & last_pressed_state.0)
         }
+        // The last button goes up, even if the state still has it.
+        MotionAction::Up => {
+            last_pressed_cell.set(ButtonState(last_pressed_state.0 & !TOUCH_BUTTONS));
+            ButtonState(last_pressed_state.0 & TOUCH_BUTTONS)
+        }
         _ => ButtonState(0),
     };
+    if toggled == ButtonState(0) {
+        return None;
+    }
 
     // if multiple buttons toggled, primary takes precedence, then secondary, etc.
     if toggled.primary() {
-        return PointerEventButton::Left;
+        return Some(PointerEventButton::Left);
     }
     if toggled.secondary() {
-        return PointerEventButton::Right;
+        return Some(PointerEventButton::Right);
     }
     if toggled.teriary() {
-        return PointerEventButton::Middle;
+        return Some(PointerEventButton::Middle);
     }
     if toggled.back() {
-        return PointerEventButton::Back;
+        return Some(PointerEventButton::Back);
     }
     if toggled.forward() {
-        return PointerEventButton::Forward;
+        return Some(PointerEventButton::Forward);
     }
-    return PointerEventButton::Other;
+    return Some(PointerEventButton::Other);
 }
 
 impl AndroidWindowAdapter {
+    /// Passes on the mouse button that the event presses or releases. Android reports it in a
+    /// touch, which has the button in its state, and in an event of its own. Touchpads before
+    /// Android 14 send only the touch, so whichever comes first counts.
+    fn mouse_button_event(
+        &self,
+        motion_event: &MotionEvent,
+        position: LogicalPosition,
+    ) -> Result<(), PlatformError> {
+        let Some(button) = button_for_event(motion_event, &self.last_pressed_state) else {
+            return Ok(());
+        };
+        let event = match motion_event.action() {
+            MotionAction::Down | MotionAction::ButtonPress => {
+                WindowEvent::PointerPressed { position, button }
+            }
+            _ => WindowEvent::PointerReleased { position, button },
+        };
+        self.window.dispatch_event_with_result(event).map(|_| ())
+    }
+
     /// Whether a press at `position` closes the popup on top, as a tap outside
     /// it does. Android's back gesture begins as a touch at the edge of the
     /// screen, which Android cancels once it takes the swipe for Back. Passed on

@@ -115,6 +115,8 @@ jobs:
         run: |
           python3 scripts/verify-slint-compiler.py
           cargo test --manifest-path crates/vtable/Cargo.toml --locked --target-dir target/vtable-tests
+      - name: Verify the cosmic-text patches
+        run: python3 scripts/verify-cosmic-text.py
       - name: Verify the fontique patches
         run: python3 scripts/verify-fontique.py
       - name: Verify the Vello bitmap strike fix

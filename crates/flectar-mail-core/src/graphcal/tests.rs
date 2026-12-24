@@ -210,6 +210,45 @@ async fn push(db: &Db, token: &str) {
 }
 
 #[tokio::test]
+async fn sync_errors_name_neither_the_event_nor_the_calendar_id() {
+    let (_temp, core) = core().await;
+    local_series(&core.calendar_db).await;
+    let pushes = core
+        .calendar_db
+        .read(|conn| {
+            let mut routes = crate::caldav::route::pending(conn, 1, &[], &Default::default())?;
+            Ok(routes.pushes.remove(&1).unwrap())
+        })
+        .await
+        .unwrap();
+    let failed = || Response {
+        status: 500,
+        body: json!({"error": {"code": "InternalServerError"}}),
+    };
+    let mut mock = MockGraph::start(vec![failed(), failed(), failed()]).await;
+
+    // The calendar has no name. First the upload fails, then the pull too.
+    let mut errors = Vec::new();
+    for pushes in [&pushes[..], &[]] {
+        let synced = sync_connection(&core.calendar_db, &mock.token, 1, 1, pushes).await;
+        errors.push(synced.unwrap().calendar_error.unwrap());
+    }
+    mock.finish().await;
+    assert!(
+        errors[0].starts_with("Could not upload an event (network error: graph "),
+        "{errors:?}"
+    );
+    assert!(
+        errors[1].starts_with("network error: graph delta failed (500)"),
+        "{errors:?}"
+    );
+    for error in &errors {
+        assert!(!error.contains("Weekly"), "{error}");
+        assert!(!error.contains("calendar-1"), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn oversized_editor_metadata_does_not_block_delta_progress() {
     let (_temp, core) = core().await;
     let html = format!("<p>{}</p>", "long notes ".repeat(30_000));

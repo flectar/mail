@@ -139,6 +139,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/112_gmail_refused_changes.sql")),
     Migration::Plain(include_str!("migrations/113_folder_mail_rights.sql")),
     Migration::Plain(include_str!("migrations/114_message_id_floor.sql")),
+    Migration::Plain(include_str!(
+        "migrations/115_copied_authentication_results.sql"
+    )),
+    Migration::Plain(include_str!(
+        "migrations/116_contacts_escaped_line_ends.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -158,6 +164,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         }
         91 => rekey_labels(conn),
         94 | 95 => super::repo::contact_entries::read_again(conn),
+        116 => super::repo::contact_entries::read_again_with_kept(conn),
         _ => Ok(()),
     }
 }
@@ -582,6 +589,75 @@ mod tests {
         conn
     }
 
+    #[test]
+    fn a_contacts_note_loses_the_stray_r_and_stays_as_the_server_has_it() {
+        use crate::db::repo::{contact_entries, contacts};
+        // As beta 1 left a profile, and the version before the step.
+        for version in [80, 115] {
+            let mut conn = staged(version);
+            let card = |note: &str| {
+                crate::carddav::vcard::Card::parse(format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada\r\nTEL:111\r\nNOTE:{note}\r\nEND:VCARD\r\n"
+            ))
+            .unwrap()
+            };
+            let as_sent = r"NOTE:Code 1234\r\n\r\nRing four\r\nor her\nfor beer\r\n";
+            let read = contact_entries::store(&conn, None, &card(&as_sent[5..])).unwrap();
+            // Its note was edited here: the card has the edit already.
+            let edited = contact_entries::store(&conn, None, &card(r"My other\nCall her")).unwrap();
+            // As the note was read before.
+            conn.execute(
+                "UPDATE contact_entries SET notes = ?2 WHERE id = ?1",
+                rusqlite::params![read, "Code 1234r\nr\nRing fourr\nor her\nfor beerr"],
+            )
+            .unwrap();
+
+            let own_revision: i64 = conn
+                .query_row(
+                    "SELECT revision FROM contact_entries WHERE id = ?1",
+                    [edited],
+                    |row| row.get(0),
+                )
+                .unwrap();
+
+            run(&mut conn).unwrap();
+
+            let mut contact = contacts::get_record(&conn, read).unwrap().unwrap();
+            assert_eq!(contact.notes, "Code 1234\n\nRing four\nor her\nfor beer");
+            let own = contacts::get_record(&conn, edited).unwrap().unwrap();
+            assert_eq!(own.notes, "My other\nCall her");
+            assert_eq!(own.details.revision, own_revision);
+            // Another field's edit leaves the server's note as it is.
+            contact.details.phones[0].value = "222".into();
+            contact_entries::save(&conn, &contact).unwrap();
+            let document: String = conn
+                .query_row(
+                    "SELECT document FROM contact_entries WHERE id = ?1",
+                    [read],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(document.contains("222"), "{document}");
+            assert!(document.contains(as_sent), "{document}");
+            // It runs once.
+            let revision = || {
+                contacts::get_record(&conn, read)
+                    .unwrap()
+                    .unwrap()
+                    .details
+                    .revision
+            };
+            let before = revision();
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                LATEST_VERSION
+            );
+            contact_entries::read_again(&conn).unwrap();
+            assert_eq!(revision(), before);
+        }
+    }
+
     fn application_tables(conn: &Connection) -> BTreeSet<String> {
         conn.prepare(
             "SELECT name FROM sqlite_master
@@ -656,7 +732,6 @@ mod tests {
     fn fresh_schema_has_the_canonical_mail_contract() {
         let conn = fresh();
         let expected = [
-            "account_authentication",
             "accounts",
             "agent_activity",
             "agent_activity_actions",
@@ -681,6 +756,7 @@ mod tests {
             "carddav_objects",
             "contacts",
             "contact_learning_state",
+            "copied_authentication_results",
             "cross_store_operations",
             "device_sync",
             "device_sync_local",
@@ -1020,7 +1096,7 @@ mod tests {
                 Verification code: 551203');",
         )
         .unwrap();
-        run(&mut conn).unwrap();
+        upgrade_to(&mut conn, 21).unwrap();
         let codes = conn
             .prepare("SELECT verification_code FROM messages ORDER BY id")
             .unwrap()
@@ -1082,6 +1158,77 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fresh_notes, 0);
+    }
+
+    #[test]
+    fn authentication_upgrade_clears_every_result_and_code() {
+        // From the schema of 0.1.0-beta.1, and from the one just before.
+        for from in [80, 114] {
+            authentication_upgrade_from(from);
+        }
+    }
+
+    fn authentication_upgrade_from(from: i64) {
+        let mut conn = staged(from);
+        seed_mail_graph(&conn);
+        // Account 1 is at some other server. Account 2 reads Gmail over
+        // IMAP, 3 uses the Gmail API, and 4 and 5 read Microsoft mail over
+        // IMAP. 5 reads it over Graph where the schema has that.
+        conn.execute_batch(
+            "INSERT INTO accounts (
+               id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+               (2, 'b@test.dev', 'generic', 'password', 'imap', 'b', 'IMAP.Gmail.com', 993,
+                'smtp.gmail.com', 587, 0, '{}'),
+               (3, 'c@test.dev', 'gmail', 'oauth2', 'gmail', 'c', 'imap.gmail.com', 993,
+                'smtp.gmail.com', 587, 0, '{}'),
+               (4, 'd@test.dev', 'microsoft', 'oauth2', 'imap', 'd', 'outlook.office365.com',
+                993, 'smtp.office365.com', 587, 0, '{}'),
+               (5, 'e@test.dev', 'microsoft', 'oauth2', 'imap', 'e', '', 0, '', 0, 0, '{}');
+             INSERT INTO account_authentication (account_id, messages, stamped)
+             VALUES (1, 40, 40);
+             INSERT INTO threads (id, account_id, subject_norm) VALUES
+               (2, 2, 'b'), (3, 3, 'c'), (4, 4, 'd'), (5, 5, 'e');
+             UPDATE messages SET sender_verification = 'domain', verification_code = '123456'
+             WHERE id = 1;
+             INSERT INTO messages (
+               id, account_id, thread_id, subject, from_addr, to_json, cc_json, date,
+               sender_verification, verification_code
+             ) VALUES
+               (2, 2, 2, 'b', 'a@test.dev', '[]', '[]', 2, 'domain', '123456'),
+               (3, 3, 3, 'c', 'a@test.dev', '[]', '[]', 3, 'bimi', '123456'),
+               (4, 4, 4, 'd', 'a@test.dev', '[]', '[]', 4, 'microsoft', '123456'),
+               (5, 4, 4, 'e', 'a@test.dev', '[]', '[]', 5, 'brand', '123456'),
+               (6, 5, 5, 'f', 'a@test.dev', '[]', '[]', 6, 'brand', '123456'),
+               (7, 5, 5, 'g', 'a@test.dev', '[]', '[]', 7, 'domain', '123456'),
+               (8, 3, 3, 'h', 'a@test.dev', '[]', '[]', 8, 'domain', '123456'),
+               (9, 2, 2, 'i', 'a@test.dev', '[]', '[]', 9, '', '123456');",
+        )
+        .unwrap();
+
+        if from >= 106 {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'graph' WHERE id = 5",
+                [],
+            )
+            .unwrap();
+        }
+
+        run(&mut conn).unwrap();
+
+        let verified = |id: i64| -> (String, Option<String>) {
+            conn.query_row(
+                "SELECT sender_verification, verification_code FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        for id in 1..=9 {
+            assert_eq!(verified(id), (String::new(), None), "{id} from {from}");
+        }
+        assert!(!application_tables(&conn).contains("account_authentication"));
     }
 
     #[test]

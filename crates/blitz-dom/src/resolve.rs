@@ -208,6 +208,9 @@ impl BaseDocument {
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
         let mut overflow = Rect::new(0.0, 0.0, w, h);
+        if let Some((top, bottom)) = self.nodes[node_id].inline_content_extent() {
+            overflow = overflow.union(Rect::new(0.0, top, w, bottom));
+        }
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 

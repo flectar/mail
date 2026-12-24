@@ -48,6 +48,7 @@ const CARRIED: &[&str] = &[
     "contact_photos",
     "contact_values",
     "contacts",
+    "copied_authentication_results",
     "cross_store_operations",
     "folders",
     "gmail_labels",
@@ -73,7 +74,6 @@ const CARRIED: &[&str] = &[
 /// or in [`CARRIED`], which a test holds every migration to.
 #[cfg(test)]
 const LEFT: &[&str] = &[
-    "account_authentication",
     "agent_activity",
     "agent_activity_actions",
     "agent_activity_labels",
@@ -1723,6 +1723,17 @@ impl MailPlan<'_> {
                 }
             };
             let parsed = ingest::parse_or_text(&raw);
+            // An imported file may have outlived the row that recorded its
+            // stamp. Only a download into this account came from its server.
+            if kept.name.ends_with(crate::mail_import::ORIGINAL_SUFFIX)
+                || kept.folder_account != account_id
+            {
+                repo::messages::note_copied_authentication_results(
+                    &tx,
+                    account_id,
+                    parsed.headers.authentication_stamp.as_ref(),
+                )?;
+            }
             let imported = importer.insert(
                 &tx,
                 &parsed.headers,
@@ -2850,6 +2861,61 @@ mod tests {
         );
         assert!(!read_from_a_server.exists() && !profile.sent.exists());
         assert_eq!(every_original_is_named(&conn, &profile.paths), 4);
+    }
+
+    #[test]
+    fn copies_stay_unverified_when_the_store_starts_over() {
+        let profile = profile();
+        let stamped = |word: &str| {
+            let mut raw = format!(
+                "Authentication-Results: mx.google.com; dkim=pass header.i=@example.test \
+                 header.b={word}; dmarc=pass header.from=example.test\r\n"
+            )
+            .into_bytes();
+            raw.extend(message(word, "ann@example.test"));
+            raw
+        };
+        let copy = stamped("snowdrop");
+        let stamp = ingest::parse_or_text(&copy).headers.authentication_stamp;
+        {
+            let conn = Connection::open(profile.paths.db_file()).unwrap();
+            conn.execute(
+                "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE accounts SET incoming_host = 'pop.gmail.com' WHERE id = ?1",
+                [profile.pop3],
+            )
+            .unwrap();
+            // The IMAP account will read its copy from the server again.
+            assert!(repo::messages::vouches(&conn, 1, stamp.as_ref()).unwrap());
+            repo::messages::note_copied_authentication_results(&conn, 1, stamp.as_ref()).unwrap();
+        }
+        // The POP3 account has an import whose row is gone, and a download.
+        let file = profile.paths.mail_dir(profile.pop3).join(format!(
+            "{:032x}{}",
+            7u128,
+            crate::mail_import::ORIGINAL_SUFFIX
+        ));
+        std::fs::write(file, copy).unwrap();
+        std::fs::write(&profile.downloaded[0], stamped("tulip")).unwrap();
+
+        let (_, conn) = started_over(&profile);
+        assert!(!repo::messages::vouches(&conn, 1, stamp.as_ref()).unwrap());
+        let verification = |word: &str| {
+            let (id, account, ..) = filed(&conn, word);
+            assert_eq!(account, profile.pop3);
+            conn.query_row(
+                "SELECT sender_verification FROM messages WHERE id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(verification("snowdrop"), "");
+        assert_eq!(verification("tulip"), "domain");
     }
 
     #[test]

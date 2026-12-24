@@ -17,6 +17,10 @@ work is ongoing while the app is in development.
 - Full and minimal desktop layouts, plus a compact layout for smaller screens.
 - Light and dark themes, built-in and custom color palettes, and independent
   message appearance settings. Reader mode provides another way to read mail.
+- Plain-text paragraphs can follow different reading directions in the same
+  message. When composing formatted mail, **Alignment and direction** lets
+  you set a paragraph's direction even if it starts with a name in another
+  script.
 - Accessibility labels, roles, and actions on controls such as navigation,
   tabs, and calendar buttons. On Linux, Windows, and macOS, screen readers
   read them through AT-SPI, UI Automation, and the macOS accessibility API.

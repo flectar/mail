@@ -61,7 +61,7 @@ import { DialogBack } from "dialog-back.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
-import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
+import { EndButtonsGround, WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
 import { DialogArea, WindowBackdrop } from "components/window-backdrop.slint";
 // Bundled once at compile time and used throughout the application chrome.
 // Rust registers the separate Noto Emoji face before constructing this window.
@@ -94,7 +94,7 @@ export { TabsUi, TabRow } from "components/workspace-navigation.slint";
 export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
-import { DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
+import { DrawerBehindBars, DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
@@ -2248,6 +2248,8 @@ export component AppWindow inherits Window {
         : root.active_view == "settings" ? root.settings-nav-open : false;
     private property <length> drawer-width: root.active_view == "files" ? DrawerMetrics.files(root.content-width)
         : root.active_view == "settings" ? DrawerMetrics.settings(root.content-width) : DrawerMetrics.mail(root.content-width);
+    private property <color> drawer-dim: root.active_view == "files" ? #00000060 : #00000055;
+    private property <color> drawer-ground: root.active_view == "settings" ? root.settings-ground : root.sidebar-bg;
     // Linux draws the whole frame, so it also provides the resize border and
     // window outline that the window manager would otherwise draw.
     private property <bool> client-frame: root.no-frame && !root.maximized && !root.full-screen;
@@ -2657,28 +2659,13 @@ export component AppWindow inherits Window {
         init => { root.sync-window-chrome(); }
     }
 
-    // The part of a phone's drawer behind the system's bars, with the motion of
-    // the drawer itself. The page covers the rest of it.
-    if root.compact-layout && root.has-mail && (root.safe-area-insets.top > 0px || root.content-width < root.width) : Rectangle {
-        Rectangle {
-            visible: root.drawer-open || self.opacity > 0;
-            background: root.active_view == "files" ? #00000060 : #00000055;
-            opacity: root.drawer-open ? 1 : 0;
-            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-        }
-        Rectangle {
-            visible: root.drawer-open || self.x > -root.drawer-width - 11px;
-            x: root.drawer-open ? 0px : -root.drawer-width - 12px;
-            width: root.content-x + root.drawer-width;
-            background: root.active_view == "settings" ? root.settings-ground : root.sidebar-bg;
-            opacity: root.drawer-open ? 1 : 0.92;
-            drop-shadow-blur: root.drawer-open ? 24px : 0px;
-            drop-shadow-offset-x: 6px;
-            drop-shadow-color: #00000035;
-            animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
-            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-            animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
-        }
+    // The page covers the rest of the drawer.
+    if root.compact-layout && root.has-mail && (root.safe-area-insets.top > 0px || root.content-width < root.width) : DrawerBehindBars {
+        open: root.drawer-open;
+        dim: root.drawer-dim;
+        ground: root.drawer-ground;
+        page-x: root.content-x;
+        drawer-width: root.drawer-width;
     }
 
     // Toolbar rows sit above this band; wherever they have no interactive
@@ -3510,6 +3497,24 @@ export component AppWindow inherits Window {
             open-link(url) => { root.open_email_link(url); }
         }
         }
+        }
+
+        // Below the navigation, which has a ground of its own there. An open
+        // drawer dims this one with the page.
+        EndButtonsGround {
+            private property <color> ground: root.active_view == "settings" ? root.surface-raised
+                : root.compact-layout ? root.page-head : root.page-bg;
+            private property <float> dimmed: root.compact-layout && root.drawer-open ? 1 : 0;
+            animate dimmed { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+            y: parent.height - self.height;
+            page: self.ground.mix(#000000, 1 - self.dimmed * root.drawer-dim.alpha / 255);
+
+            if root.compact-layout : DrawerBehindBars {
+                open: root.drawer-open;
+                ground: root.drawer-ground;
+                drawer-width: root.drawer-width;
+            }
         }
 
         CompactProductNav {

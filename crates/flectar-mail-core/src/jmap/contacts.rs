@@ -1277,7 +1277,7 @@ async fn download_photo(c: &ConnectedClient, url: String) -> Result<Option<Vec<u
     let failed = |error: reqwest::Error| {
         CoreError::Network(format!(
             "JMAP contact photo download failed: {}",
-            client::transport_failure(&error)
+            client::transport_failure(error)
         ))
     };
     let response = c.get(url).send().await.map_err(failed)?;

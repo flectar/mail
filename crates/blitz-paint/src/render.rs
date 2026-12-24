@@ -29,6 +29,7 @@ use blitz_traits::devtools::DevtoolSettings;
 
 use style::values::computed::{BorderCornerRadius, ColorOrAuto};
 use style::{
+    computed_values::direction::T as Direction,
     dom::TElement,
     properties::{
         ComputedValues, generated::longhands::visibility::computed_value::T as StyloVisibility,
@@ -1045,7 +1046,6 @@ impl ElementCx<'_, '_> {
                     (line, rect, active)
                 })
                 .collect();
-            let layout_width = f64::from(text_layout.layout.full_width());
 
             let rtl = text_layout.layout.is_rtl();
             // Inline elements with `opacity` are painted as groups.
@@ -1094,16 +1094,6 @@ impl ElementCx<'_, '_> {
                     scene.fill(Fill::NonZero, transform, color, None, rect);
                     line_highlights.push(*rect);
                 }
-                let line_area = {
-                    let metrics = line.metrics();
-                    let margin = f64::from(metrics.line_height) * 2.0;
-                    Rect::new(
-                        -margin,
-                        f64::from(metrics.block_min_coord) - margin,
-                        layout_width + margin,
-                        f64::from(metrics.block_max_coord) + margin,
-                    )
-                };
                 let ungrouped = |id: NodeId| groups.group_of(id).is_none();
                 crate::text::stroke_highlighted_text(
                     scene,
@@ -1122,7 +1112,6 @@ impl ElementCx<'_, '_> {
                         text_color: None,
                     },
                     &line_highlights,
-                    line_area,
                 );
                 // Each group on the line, its decorations and text in a layer
                 // with its opacity.
@@ -1161,7 +1150,6 @@ impl ElementCx<'_, '_> {
                                     text_color: None,
                                 },
                                 &line_highlights,
-                                line_area,
                             );
                         },
                     );
@@ -1250,18 +1238,19 @@ impl ElementCx<'_, '_> {
             position: ListItemLayoutPosition::Outside(layout),
         }) = self.list_item
         {
-            // Right align and pad the bullet when rendering outside
+            // Pad a bullet on the side adjacent to the list item.
             let x_padding = match marker {
                 Marker::Char(_) => 8.0,
                 Marker::String(_) => 0.0,
             };
-            // Outside markers are placed outside the list item's border box
-            // (`pos` is the origin of its content box)
+            // Outside markers sit at inline-start of the border box. `pos`
+            // is always the top left of the content box, even in RTL.
             let item_layout = self.node.final_layout();
-            let x_offset = -(layout.full_width() / layout.scale()
-                + x_padding
-                + item_layout.padding.left
-                + item_layout.border.left);
+            let left_inset = item_layout.padding.left + item_layout.border.left;
+            let x_offset = match self.style.clone_direction() {
+                Direction::Ltr => -(left_inset + x_padding + layout.full_width() / layout.scale()),
+                Direction::Rtl => item_layout.size.width - left_inset + x_padding,
+            };
 
             // Align the marker with the baseline of the first line of text in the list item
             let y_offset = if let Some((text_layout, first_text_line)) = &self

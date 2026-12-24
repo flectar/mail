@@ -850,7 +850,7 @@ export struct ContactSidebarRow {
 // A row of the reader view. A "section" row is the summary of a collapsible
 // section of the message: `section` counts the message's sections in document
 // order, and `open` tells whether it shows its content.
-export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool }
+export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool, rtl: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }

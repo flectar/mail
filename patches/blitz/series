@@ -45,4 +45,9 @@
 0046-clear-layout-parents-of-freed-boxes.patch
 0047-layout-parents-below-freed-inline-roots.patch
 0048-body-overflow-goes-to-the-viewport.patch
+0049-copy-trailing-breaks-once.patch
+0050-html-automatic-direction.patch
+0051-rtl-outside-list-markers.patch
+0052-inline-directional-isolates.patch
+0053-reader-hit-testing-and-selection.patch
 0090-svg-images-load-nothing.patch
