@@ -117,6 +117,9 @@ struct InboxBaseline {
     /// UIDs below this value existed at the first successful INBOX SELECT and
     /// are launch catch-up. UIDs at/above it arrived while Flectar Mail was running.
     first_live_uid: u32,
+    /// Whether to look for removed mail once the scan for new mail caught up,
+    /// until that went through.
+    removals_due: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2124,7 +2127,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             "SELECT COUNT(*)
              FROM sync_failures sf
              JOIN folders f ON f.id = sf.folder_id
-             WHERE sf.account_id = ?1 AND sf.stage = 'header'
+             WHERE sf.account_id = ?1 AND sf.stage = 'header' AND sf.attempts > 0
                AND (?2 = 1 OR COALESCE(f.role, '') <> 'all')",
             rusqlite::params![account_id, gmail],
             |row| row.get(0),
@@ -2402,6 +2405,12 @@ async fn run_cycle(
         return Ok(true);
     }
 
+    // A special-use \All mailbox repeats messages stored in other folders.
+    let synced: Vec<i64> = ordered
+        .iter()
+        .filter(|folder| folder.role.as_deref() != Some(roles::ALL))
+        .map(|folder| folder.id)
+        .collect();
     let mut left_inbox = false;
     let mut refused = Vec::new();
     // The folders the server turned down before, which show what it said
@@ -2509,7 +2518,102 @@ async fn run_cycle(
         }
     }
 
-    Ok(listed_new)
+    // Last, once every folder was compared.
+    let moved_remaining = fetch_moved_mail(ctx, config, session, &synced).await?;
+    Ok(listed_new || moved_remaining)
+}
+
+/// Fetch the mail that left the folder the app had it in but is still on the
+/// server: in another folder, or in the same one under a new UID, such as
+/// after another device deleted it and took that back. It is a list update,
+/// never new mail. `folders` are the ones this cycle syncs, in order. The
+/// ledger keeps what a lost connection or a folder that can't be opened
+/// leaves for the next check. Returns whether more is left than one check
+/// takes.
+async fn fetch_moved_mail(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    folders: &[i64],
+) -> Result<bool> {
+    let account_id = config.id;
+    let mut more = false;
+    let wanted = ctx
+        .db
+        .read(move |conn| repo::sync_failures::wanted_copies(conn, account_id))
+        .await?;
+    for &folder_id in folders {
+        if !wanted.iter().any(|(folder, _)| *folder == folder_id) {
+            continue;
+        }
+        // Mail the app has again, from this cycle's sync of the folders or
+        // from the folder before this one, needs no other copy.
+        let (folder, wanted) = ctx
+            .db
+            .write(move |conn| {
+                repo::sync_failures::settle_copies(conn, account_id)?;
+                Ok((
+                    repo::folders::get(conn, folder_id)?,
+                    repo::sync_failures::wanted_copies(conn, account_id)?,
+                ))
+            })
+            .await?;
+        let mut uids: Vec<u32> = wanted
+            .into_iter()
+            .filter(|(folder, _)| *folder == folder_id)
+            .filter_map(|(_, uid)| u32::try_from(uid).ok())
+            .collect();
+        let Some(folder) = folder.filter(|_| !uids.is_empty()) else {
+            continue;
+        };
+        let selected = match imap::select(session, &folder.path).await {
+            Ok(selected) => selected,
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(account_id, folder = %folder.path, "folder refused: {reply}");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        // The folder's next sync starts over with its new UIDs.
+        if let (Some(stored), Some(remote)) = (folder.uidvalidity, selected.uid_validity)
+            && stored != remote
+        {
+            continue;
+        }
+        more |= uids.len() > HEADER_CHUNK;
+        uids.truncate(HEADER_CHUNK);
+        let ListedHeaders { headers, closed } =
+            fetch_listed_headers(ctx, session, &folder, &uids, &[], None).await?;
+        // The server may send changes to other messages along with them.
+        let headers: Vec<FetchedHeader> = headers
+            .into_iter()
+            .filter(|header| uids.contains(&header.uid))
+            .collect();
+        uids.retain(|uid| !headers.iter().any(|header| header.uid == *uid));
+        let (thread_ids, _) =
+            store_headers(ctx, config, &folder, headers, None, NewHeaders::Found).await?;
+        if !thread_ids.is_empty() {
+            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+        }
+        // The server no longer has those that didn't come. Any it left out of
+        // a FETCH it cut short count as failures by now.
+        if !uids.is_empty() {
+            ctx.db
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    repo::sync_failures::forget_copies(&tx, folder_id, |uid| {
+                        !uids.iter().any(|gone| i64::from(*gone) == uid)
+                    })?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
+        }
+        if let Some(closed) = closed {
+            return Err(closed);
+        }
+    }
+    Ok(more)
 }
 
 /// Notes on a folder what the server said when it turned down its sync, or
@@ -2946,6 +3050,7 @@ async fn sync_folder(
         *inbox_baseline = Some(InboxBaseline {
             uid_validity: selected.uid_validity,
             first_live_uid: mailbox_high.unwrap_or(0).saturating_add(1).max(1),
+            removals_due: false,
         });
     }
 
@@ -3080,12 +3185,22 @@ async fn sync_folder(
                 })
                 .await?;
         }
-        let (flags, removals) = check.reconcile(arrivals, unseen_arrivals, !forward_remaining);
+        let (flags, mut removals) = check.reconcile(arrivals, unseen_arrivals, !forward_remaining);
+        // The scan first sees all the mail that came back under a new UID,
+        // over several cycles when it is a lot.
+        if is_inbox && let Some(baseline) = inbox_baseline.as_mut() {
+            removals |= baseline.removals_due;
+            baseline.removals_due = removals;
+            removals &= !forward_remaining;
+        }
         if flags {
             reconcile_flags(ctx, session, &fresh_folder).await?;
         }
         if removals {
             reconcile_mailbox(ctx, config, session, &fresh_folder).await?;
+            if is_inbox && let Some(baseline) = inbox_baseline.as_mut() {
+                baseline.removals_due = false;
+            }
         }
         // Historical backfill (extending the window downward) also runs on the
         // history connection; just make sure it's awake.
@@ -3960,8 +4075,9 @@ enum NewHeaders {
     /// hasn't fetched yet.
     Found,
     /// Mail fetched only to link waiting local messages with the same
-    /// Message-ID. Nothing else about it is kept, and the folder's scan
-    /// position stays where the live sync left it.
+    /// Message-ID. Of the rest, only other copies of local messages are
+    /// noted, and the folder's scan position stays where the live sync left
+    /// it.
     Skip,
 }
 
@@ -4104,9 +4220,9 @@ async fn store_headers(
                              WHERE a.message_id=?1 AND a.kind='send' AND a.state='inflight' AND m.is_draft=1)",
                             [existing.id], |r| r.get::<_, bool>(0),
                         )?;
-                    if (existing.uid.is_none() || sending)
-                        && !repo::actions::has_active_move_from(&tx, existing.id, folder_id)?
-                    {
+                    let linked = (existing.uid.is_none() || sending)
+                        && !repo::actions::has_active_move_from(&tx, existing.id, folder_id)?;
+                    if linked {
                         repo::messages::set_uid_and_folder(
                             &tx,
                             existing.id,
@@ -4126,7 +4242,22 @@ async fn store_headers(
                             plan,
                         )?);
                     }
-                    let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
+                    match existing.message_id.as_deref() {
+                        // Should the message leave its folder, it is still here.
+                        Some(message_id)
+                            if !linked && folder_role.as_deref() != Some(roles::ALL) =>
+                        {
+                            repo::sync_failures::note_copy(
+                                &tx,
+                                folder_id,
+                                fh.uid as i64,
+                                message_id,
+                            )?;
+                        }
+                        _ => {
+                            repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64)?;
+                        }
+                    }
                     continue;
                 }
                 if new_headers == NewHeaders::Skip {
@@ -4286,7 +4417,7 @@ async fn reconcile_mailbox(
     folder: &Folder,
 ) -> Result<()> {
     let remote_uids = imap::uid_search_undeleted(session).await?;
-    let folder_id = folder.id;
+    let (account_id, folder_id) = (config.id, folder.id);
     let cursor = folder.backfill_cursor.unwrap_or(i64::MAX);
     let last_seen = folder.last_seen_uid;
 
@@ -4314,6 +4445,8 @@ async fn reconcile_mailbox(
                 .take(HEADER_CHUNK)
                 .collect();
             let tx = conn.transaction()?;
+            repo::sync_failures::forget_copies(&tx, folder_id, |uid| remote.contains(&uid))?;
+            let mut left: Vec<String> = Vec::new();
             let mut changed_threads: Vec<i64> = Vec::new();
             for (id, uid) in local {
                 if uid >= cursor
@@ -4326,6 +4459,7 @@ async fn reconcile_mailbox(
                         continue;
                     }
                     repo::messages::delete(&tx, id)?;
+                    left.extend(row.message_id);
                     if let Some(tid) = row.thread_id {
                         repo::threads::recompute(&tx, tid)?;
                         if !changed_threads.contains(&tid) {
@@ -4334,6 +4468,9 @@ async fn reconcile_mailbox(
                     }
                 }
             }
+            // Mail that is elsewhere on the server too, or here under a new
+            // UID, is fetched from there at the end of the cycle.
+            repo::sync_failures::want_copies(&tx, account_id, &left)?;
             tx.commit()?;
             Ok((changed_threads, missing))
         })
