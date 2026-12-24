@@ -394,6 +394,12 @@ Compose key goes on, where Compose, space and `-` gave a space and `~`. winit
 gives such a key no text, nor one that ends a sequence that doesn't exist. Other
 keys type nothing then already. Slint's main branch still has both faults.
 
+`0025-blink-the-text-cursor-as-set-in-kde.patch` also asks the settings portal
+for KDE's `CursorBlinkRate`, a whole cycle in milliseconds, and leaves the
+cursor still when it is 0, as KDE's platform theme does. Slint's main branch
+asks only for GNOME's settings. KDE's portal doesn't announce a change of it, so
+one counts from the next start of the application.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -418,6 +424,7 @@ cargo test --locked --test windows_clipboard
 cargo test --locked --test fades
 cargo test --locked --test control_click
 cargo test --locked --test accent_keys
+cargo test --locked --test kde_settings
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -464,5 +471,7 @@ treats a Control-click as a right click. Patch 0021 goes with the core's 0018
 at Slint 1.20. Patch 0022 stays until a Slint release forgets a closed
 keyboard's place, and patch 0023 until one runs these handlers before it waits.
 Patch 0024 stays until a Slint release takes the space key's text, and its test,
-`tests/accent_keys.rs`, uses the patched module too.
+`tests/accent_keys.rs`, uses the patched module too. So does
+`tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
+KDE's setting.
 Remove the vendored crate when none is left.

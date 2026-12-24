@@ -39,6 +39,8 @@ pub(crate) mod event_loop;
 mod frame_throttle;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(xdg_desktop_settings)]
+mod kde_settings;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
