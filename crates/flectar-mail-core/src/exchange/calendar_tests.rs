@@ -3,9 +3,10 @@
 //! patterns included.
 
 use super::*;
+use crate::exchange::soap::FAILED;
 use crate::exchange::test_mailbox::{Item as Mail, Mailbox, ROOT, ago, meeting_id, zone_by_rules};
 use crate::exchange::test_server::{CERT, FakeExchange, Setup};
-use crate::exchange::{Credentials, Endpoint, xml};
+use crate::exchange::{Credentials, Endpoint, TOO_LARGE, xml};
 use crate::net::proxy::Owner;
 
 async fn start(mailbox: &Mailbox) -> (FakeExchange, Client) {
@@ -248,7 +249,7 @@ async fn events_are_read_with_their_people_and_pattern() {
     let (_server, client) = start(&mailbox).await;
 
     let mut items = client
-        .calendar_items(&ids(&["e-1", "gone"]))
+        .calendar_items(&ids(&["e-1", "gone"]), true)
         .await
         .unwrap()
         .into_iter();
@@ -345,7 +346,7 @@ async fn an_item_without_a_reminder_or_global_id_has_none() {
     ));
     let (_server, client) = start(&mailbox).await;
     let item = client
-        .calendar_items(&ids(&["e-1"]))
+        .calendar_items(&ids(&["e-1"]), true)
         .await
         .unwrap()
         .remove(0)
@@ -377,10 +378,92 @@ async fn the_rules_of_a_zone_are_read_on_their_own() {
     );
     let request = mailbox.requests("GetItem").remove(0);
     let shape = concat!(
-        "<t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>",
+        "<t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties>",
         r#"<t:FieldURI FieldURI="calendar:StartTimeZone"/></t:AdditionalProperties>"#,
     );
     assert!(request.contains(shape), "{request}");
+}
+
+#[tokio::test]
+async fn an_item_that_fails_the_request_fails_alone() {
+    let mailbox = Mailbox::new();
+    let names: Vec<String> = (0..BATCH).map(|at| format!("e-{at}")).collect();
+    for name in &names {
+        let subject = match name.as_str() {
+            "e-2" => "x".repeat(ITEMS_LIMIT),
+            _ => name.clone(),
+        };
+        mailbox.add_item(Mail::event(name, "f-calendar", &single(&subject)));
+    }
+    mailbox.damage_item("e-6", None);
+    let (_server, client) = start(&mailbox).await;
+    let answers = client.calendar_items(&names, true).await.unwrap();
+    assert_eq!(answers.len(), names.len());
+    for (name, answer) in names.iter().zip(answers) {
+        match (name.as_str(), answer) {
+            ("e-2", Err(problem)) => assert_eq!(problem.code(), TOO_LARGE),
+            ("e-6", Err(problem)) => {
+                assert_eq!(problem.code(), FAILED);
+                let error = client.error(problem).to_string();
+                assert!(error.contains("ErrorInternalServerError"), "{error}");
+                assert!(!error.contains(FAILED), "{error}");
+            }
+            (name, answer) => assert_eq!(answer.unwrap().subject.as_deref(), Some(name)),
+        }
+    }
+
+    // Each may, as long as the server answers the lightest request.
+    for name in &names {
+        mailbox.damage_item(name, None);
+    }
+    for answer in client.calendar_items(&names, true).await.unwrap() {
+        assert_eq!(answer.unwrap_err().code(), FAILED);
+    }
+    let asked = mailbox.requests("GetItem").len();
+    mailbox.refuse("GetFolder", "ErrorMailboxStoreUnavailable");
+    let error = client.calendar_items(&names, true).await.unwrap_err();
+    assert!(
+        error.to_string().contains("ErrorMailboxStoreUnavailable"),
+        "{error}"
+    );
+    assert_eq!(mailbox.requests("GetItem").len(), asked + 1);
+}
+
+#[tokio::test]
+async fn items_an_answer_lacks_are_asked_for_again() {
+    let mailbox = Mailbox::new();
+    let names: Vec<String> = (0..BATCH).map(|at| format!("e-{at}")).collect();
+    for name in &names {
+        mailbox.add_item(Mail::event(name, "f-calendar", &single(name)));
+    }
+    let (_server, client) = start(&mailbox).await;
+    let subjects = async || {
+        let answers = client.calendar_items(&names, true).await?;
+        let subjects = answers.into_iter().map(|answer| match answer {
+            Ok(item) => item.subject.unwrap(),
+            Err(problem) => problem.code().to_owned(),
+        });
+        Ok::<Vec<String>, CoreError>(subjects.collect())
+    };
+    // One cut short.
+    mailbox.hang_up_on("GetItem");
+    assert_eq!(subjects().await.unwrap(), names);
+
+    // One that stops at an item, as the server does when it takes the next
+    // ones to fail as well.
+    mailbox.stop_reading_at("e-3", "ErrorInternalServerError");
+    mailbox.stop_reading_at("e-9", "ErrorItemCorrupt");
+    let mut expected = names.clone();
+    expected[3] = "ErrorInternalServerError".into();
+    expected[9] = "ErrorItemCorrupt".into();
+    let asked = mailbox.requests("GetItem").len();
+    assert_eq!(subjects().await.unwrap(), expected);
+    assert_eq!(mailbox.requests("GetItem").len(), asked + 2);
+
+    // The server fails at everything.
+    mailbox.refuse("GetFolder", "ErrorMailboxStoreUnavailable");
+    let error = subjects().await.unwrap_err().to_string();
+    assert!(error.contains("ErrorMailboxStoreUnavailable"), "{error}");
 }
 
 /// The pattern and range of a `<t:Recurrence>` holding `parts`.

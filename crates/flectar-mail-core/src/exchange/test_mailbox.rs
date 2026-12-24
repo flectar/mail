@@ -270,6 +270,8 @@ struct State {
     refused_items: Vec<(String, String, bool)>,
     /// The server stopped at an item of the current request.
     stopped: bool,
+    /// The items that can't be read, by their ids.
+    damaged: HashMap<String, Damage>,
     /// Requests to hang up on, by operation, once read.
     hang_ups: Vec<String>,
     sent: Vec<Sent>,
@@ -288,6 +290,18 @@ struct State {
     /// Nothing goes out on connections for events, as behind a proxy that
     /// holds the answer back.
     held_back: bool,
+}
+
+/// What is wrong with an item that can't be read.
+#[derive(Debug)]
+struct Damage {
+    /// The response code that turns down reading it. Without one, the server
+    /// fails every request that asks for it.
+    code: Option<String>,
+    /// The property it can't be read with, when it reads fine without.
+    property: Option<String>,
+    /// The server doesn't get to the items after it.
+    stops: bool,
 }
 
 /// A streaming subscription to the mailbox's events.
@@ -573,6 +587,38 @@ impl Mailbox {
         self.state().refused_items.push(refused);
     }
 
+    /// Turns down reading the item `id` with `code` from now on, or fails
+    /// every request that asks for it when there is none.
+    pub(crate) fn damage_item(&self, id: &str, code: Option<&str>) {
+        self.damage(id, None, code, false);
+    }
+
+    /// The same for the item `id` with `property`, as `item:Body`, without
+    /// which it reads fine.
+    pub(crate) fn damage_property(&self, id: &str, property: &str, code: Option<&str>) {
+        self.damage(id, Some(property), code, false);
+    }
+
+    /// Turns down reading the item `id` with `code` from now on, and doesn't
+    /// get to those after it.
+    pub(crate) fn stop_reading_at(&self, id: &str, code: &str) {
+        self.damage(id, None, Some(code), true);
+    }
+
+    fn damage(&self, id: &str, property: Option<&str>, code: Option<&str>, stops: bool) {
+        let damage = Damage {
+            code: code.map(str::to_owned),
+            property: property.map(str::to_owned),
+            stops,
+        };
+        self.state().damaged.insert(id.into(), damage);
+    }
+
+    /// The item `id` reads fine again.
+    pub(crate) fn mend_item(&self, id: &str) {
+        self.state().damaged.remove(id);
+    }
+
     /// Hangs up on the next request for `operation` once it's read.
     pub(crate) fn hang_up_on(&self, operation: &str) {
         self.state().hang_ups.push(operation.into());
@@ -733,7 +779,10 @@ impl Mailbox {
             "GetFolder" => state.get_folder(&operation),
             "SyncFolderHierarchy" => vec![state.sync_hierarchy(&operation)],
             "SyncFolderItems" => vec![state.sync_items(&operation)],
-            "GetItem" => state.get_item(&operation),
+            "GetItem" => match state.get_item(&operation) {
+                Some(messages) => messages,
+                None => return Reply::new(500, FAULT),
+            },
             "UpdateItem" => state.update_items(&operation),
             "MoveItem" => state.move_items(&operation),
             "DeleteItem" => state.delete_items(&operation),
@@ -1665,6 +1714,11 @@ impl State {
                     let to = log.len().min(from + self.page);
                     let changes = log[from..to]
                         .iter()
+                        // Those that came since the state are no loss to it.
+                        .filter(|change| match change {
+                            Change::Deleted(id) => has_item(&log[..from], id),
+                            _ => true,
+                        })
                         .map(|change| self.item_change(change))
                         .collect::<String>();
                     (changes, format!("I{}:{to}", self.epoch), to == log.len())
@@ -1756,7 +1810,9 @@ impl State {
         }
     }
 
-    fn get_item(&self, operation: &Element) -> Vec<String> {
+    /// The messages that answer a GetItem request, or none when an item it
+    /// asks for makes the server fail.
+    fn get_item(&self, operation: &Element) -> Option<Vec<String>> {
         let shape = operation.child("ItemShape").expect("an item shape");
         let mime = shape.text_of("IncludeMimeContent") == Some("true");
         let asked = shape
@@ -1770,15 +1826,30 @@ impl State {
             })
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        let described = asked.iter().any(|property| property == "item:Body");
+        let mut stopped = false;
         operation
             .child("ItemIds")
             .expect("item ids")
             .children_named("ItemId")
             .map(|id| {
+                if stopped {
+                    return Some(error("GetItem", "ErrorBatchProcessingStopped", "Items"));
+                }
                 let id = id.attribute("Id").unwrap();
                 let Some(item) = self.items.iter().find(|item| item.id == id) else {
-                    return error("GetItem", "ErrorItemNotFound", "Items");
+                    return Some(error("GetItem", "ErrorItemNotFound", "Items"));
                 };
+                if let Some(damage) = self.damaged.get(id)
+                    && damage
+                        .property
+                        .as_ref()
+                        .is_none_or(|property| asked.contains(property))
+                {
+                    let code = damage.code.as_deref()?;
+                    stopped = damage.stops;
+                    return Some(error("GetItem", code, "Items"));
+                }
                 // Properties an item of its kind lacks turn the request down.
                 let lacks = |property: &str| match item.element {
                     "Item" => property.starts_with("message:"),
@@ -1786,7 +1857,7 @@ impl State {
                     _ => false,
                 };
                 if asked.iter().any(|property| lacks(property)) {
-                    return error("GetItem", "ErrorInvalidPropertyRequest", "Items");
+                    return Some(error("GetItem", "ErrorInvalidPropertyRequest", "Items"));
                 }
                 let body = if mime {
                     format!(
@@ -1795,21 +1866,27 @@ impl State {
                         xml::escape(&item.id)
                     )
                 } else if let Some(properties) = &item.properties {
+                    let (before, after) = match properties.split_once("<t:Body ") {
+                        Some((before, body)) if !described => {
+                            (before, body.split_once("</t:Body>").unwrap().1)
+                        }
+                        _ => (properties.as_str(), ""),
+                    };
                     format!(
-                        r#"<t:ItemId Id="{}" ChangeKey="{}"/>{properties}"#,
+                        r#"<t:ItemId Id="{}" ChangeKey="{}"/>{before}{after}"#,
                         xml::escape(&item.id),
                         item.key()
                     )
                 } else {
                     item_properties(item, &asked)
                 };
-                success(
+                Some(success(
                     "GetItem",
                     &format!(
                         "<m:Items><t:{element}>{body}</t:{element}></m:Items>",
                         element = item.element
                     ),
-                )
+                ))
             })
             .collect()
     }
@@ -1945,6 +2022,32 @@ fn error(operation: &str, code: &str, empty: &str) -> String {
         empty = empty,
     )
 }
+
+/// Whether the folder of `log` had the item `id` at the end of it.
+fn has_item(log: &[Change], id: &str) -> bool {
+    log.iter()
+        .rev()
+        .find_map(|change| match change {
+            Change::Created(known) if known == id => Some(true),
+            Change::Deleted(known) if known == id => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// The answer of a server that failed.
+const FAULT: &str = concat!(
+    r#"<?xml version="1.0" encoding="utf-8"?>"#,
+    r#"<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault>"#,
+    r#"<faultcode xmlns:a="http://schemas.microsoft.com/exchange/services/2006/types">"#,
+    "a:ErrorInternalServerError</faultcode>",
+    r#"<faultstring xml:lang="en-US">An internal server error occurred.</faultstring><detail>"#,
+    r#"<e:ResponseCode xmlns:e="http://schemas.microsoft.com/exchange/services/2006/errors">"#,
+    "ErrorInternalServerError</e:ResponseCode>",
+    r#"<e:Message xmlns:e="http://schemas.microsoft.com/exchange/services/2006/errors">"#,
+    "An internal server error occurred.</e:Message>",
+    "</detail></s:Fault></s:Body></s:Envelope>",
+);
 
 fn envelope_of(operation: &str, messages: &str) -> String {
     format!(

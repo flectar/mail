@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::calendar::IcsEvent;
-use crate::exchange::calendar::{Attendee, Occurrence};
+use crate::exchange::calendar::{Attendee, ITEMS_LIMIT, Occurrence};
 use crate::exchange::test_mailbox::{Item as Mail, Mailbox, ROOT, meeting_id, zone_by_rules};
 use crate::exchange::test_server::{CERT, FakeExchange, Setup};
 use crate::exchange::{Credentials, Endpoint};
@@ -794,13 +794,16 @@ async fn events_in_zones_known_by_their_rules_keep_their_days() {
         own: &own,
     };
     let hrefs = ["tokyo", "berlin", "auckland", "once", "named"].map(str::to_owned);
-    let (read, gone) = read_events(&client, &hrefs, &me).await.unwrap();
-    assert!(gone.is_empty());
+    let mut reading = Reading {
+        client: &client,
+        me: &me,
+        failures: 0,
+    };
+    let events = reading.events(&hrefs).await.unwrap();
+    assert_eq!(reading.failures, 0);
     let ics = |href: &str| {
-        read.iter()
-            .find(|event| event.href == href)
-            .map(|event| event.ics.as_str())
-            .unwrap()
+        let at = hrefs.iter().position(|known| known == href).unwrap();
+        events[at].as_ref().unwrap().ics.as_str()
     };
     assert_eq!(
         starts(ics("tokyo"), "2027-01-01T00:00:00Z", "2027-01-18T00:00:00Z"),
@@ -878,6 +881,56 @@ async fn stored(db: &Db, href: &str) -> Option<(Option<String>, Option<String>, 
     .unwrap()
 }
 
+/// The iCalendar stored for `href`.
+async fn raw(db: &Db, href: &str) -> String {
+    let href = href.to_owned();
+    db.read(move |conn| {
+        Ok(conn.query_row(
+            "SELECT ical_raw FROM calendar_events WHERE caldav_href = ?1",
+            [href],
+            |row| row.get(0),
+        )?)
+    })
+    .await
+    .unwrap()
+}
+
+/// One cycle of the connection, which finds its calendars the first time.
+async fn sync(db: &Db, client: &Client, connection: &ConnectionConfig) -> Synced {
+    let own = OwnAddresses::default();
+    let me = Me {
+        email: "me@example.test",
+        own: &own,
+    };
+    let (synced, _) = sync_connection(db, client, connection, &me, false)
+        .await
+        .unwrap();
+    synced
+}
+
+/// Lets the time pass that events the server failed at are put off for.
+async fn wait(db: &Db) {
+    db.write(|conn| {
+        let places: Vec<(i64, Option<String>)> = conn
+            .prepare("SELECT id, sync_token FROM calendars")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, token) in places {
+            let mut place = Place::of(token);
+            for pending in place.pending.values_mut() {
+                pending.at = 0;
+            }
+            conn.execute(
+                "UPDATE calendars SET sync_token = ?2 WHERE id = ?1",
+                rusqlite::params![id, serde_json::to_string(&place)?],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 async fn calendars(db: &Db, connection_id: i64) -> Vec<Calendar> {
     db.read(move |conn| repo::caldav::connection_calendars(conn, connection_id))
         .await
@@ -933,16 +986,7 @@ async fn the_calendars_sync_their_events_then_what_changes() {
     assert!(rule.unwrap().contains("COUNT=5"));
     assert_eq!(stored(&db, "e-2-x").await, None);
     assert_eq!(stored(&db, "e-3").await.unwrap().0.as_deref(), Some("Trip"));
-    let raw: String = db
-        .read(|conn| {
-            Ok(conn.query_row(
-                "SELECT ical_raw FROM calendar_events WHERE caldav_href = 'e-2'",
-                [],
-                |row| row.get(0),
-            )?)
-        })
-        .await
-        .unwrap();
+    let raw = raw(&db, "e-2").await;
     assert!(raw.contains(r"SUMMARY:Standup\, later"), "{raw}");
 
     // Nothing changed: nothing is read again.
@@ -1008,21 +1052,603 @@ async fn the_calendars_sync_their_events_then_what_changes() {
 #[tokio::test]
 async fn a_busy_server_is_asked_nothing_more_until_the_next_sync() {
     let mailbox = Mailbox::new();
-    mailbox.add_folder_as("f-team", ROOT, "Team", "CalendarFolder", "IPF.Appointment");
+    for (id, name) in [("f-team", "Team"), ("f-trips", "Trips")] {
+        mailbox.add_folder_as(id, ROOT, name, "CalendarFolder", "IPF.Appointment");
+    }
+    for (id, folder) in [("e-1", "f-calendar"), ("e-2", "f-team")] {
+        mailbox.add_item(Mail::event(
+            id,
+            folder,
+            &single("Plan", "2027-01-04T10:00:00Z"),
+        ));
+    }
     let (_server, client) = start(&mailbox).await;
     let (_dir, db, connection) = store().await;
-    let own = OwnAddresses::default();
-    let me = Me {
-        email: "me@example.test",
-        own: &own,
-    };
     mailbox.refuse("SyncFolderItems", "ErrorServerBusy");
-    let error = sync_connection(&db, &client, &connection, &me, false)
-        .await
-        .expect_err("a busy server");
-    assert!(matches!(error, CoreError::RateLimited { .. }), "{error}");
-    assert_eq!(calendars(&db, connection.id).await.len(), 2);
+    let synced = sync(&db, &client, &connection).await;
+    assert!(synced.calendar_error.unwrap().contains("ErrorServerBusy"));
+    assert_eq!(calendars(&db, connection.id).await.len(), 3);
     assert_eq!(mailbox.requests("SyncFolderItems").len(), 1);
+    assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
+
+    // What changed before it got busy counts.
+    mailbox.delete_item("e-1");
+    mailbox.change_item("e-2", |item| {
+        item.properties = Some(single("Plan B", "2027-01-04T10:00:00Z"));
+    });
+    mailbox.refuse("GetItem", "ErrorServerBusy");
+    let asked = mailbox.requests("SyncFolderItems").len();
+    let synced = sync(&db, &client, &connection).await;
+    assert!(synced.changed && synced.calendar_error.is_some());
+    assert_eq!(mailbox.requests("SyncFolderItems").len(), asked + 2);
+    assert_eq!(stored(&db, "e-1").await, None);
+    let summary = |stored: Option<(Option<String>, _, _)>| stored.unwrap().0.unwrap();
+    assert_eq!(summary(stored(&db, "e-2").await), "Plan");
+    assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
+    assert_eq!(summary(stored(&db, "e-2").await), "Plan B");
+}
+
+#[test]
+fn an_event_that_keeps_failing_is_asked_for_ever_less_often() {
+    let mut place = Place::default();
+    let minutes: Vec<i64> = (0..12)
+        .map(|_| {
+            place.put_off("e-1".into(), None, 0);
+            place.pending["e-1"].at / 60_000
+        })
+        .collect();
+    assert_eq!(
+        minutes,
+        [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1024, 1024]
+    );
+    // Those that failed the least come first.
+    place.put_off("e-2".into(), None, 0);
+    assert_eq!(place.due(2 * 60_000), ["e-2"]);
+    assert_eq!(place.due(1024 * 60_000), ["e-2", "e-1"]);
+}
+
+#[tokio::test]
+async fn an_event_that_fails_holds_up_no_other_and_is_read_later() {
+    // The server says so of the event alone, or fails the whole request.
+    for code in [Some("ErrorInternalServerError"), None] {
+        fails_and_is_read_later(code).await;
+    }
+}
+
+async fn fails_and_is_read_later(code: Option<&str>) {
+    let mailbox = Mailbox::new();
+    let event = |id: &str, subject: &str| {
+        mailbox.add_item(Mail::event(
+            id,
+            "f-calendar",
+            &single(subject, "2027-01-04T10:00:00Z"),
+        ));
+    };
+    event("e-1", "Plan");
+    event("e-2", "Review");
+    mailbox.damage_item("e-1", code);
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    // The requests for events since the first `from` of them.
+    let read = |from: usize| mailbox.requests("GetItem")[from..].concat();
+    let error = |synced: &Synced| synced.calendar_error.clone().unwrap();
+
+    let synced = sync(&db, &client, &connection).await;
+    let failed = error(&synced);
+    assert!(
+        failed.starts_with("Calendar: ") && failed.contains("an event couldn't be read"),
+        "{failed}"
+    );
+    assert!(failed.contains("ErrorInternalServerError"), "{failed}");
+    assert!(synced.changed);
+    assert_eq!(stored(&db, "e-1").await, None);
+    assert!(stored(&db, "e-2").await.is_some());
+
+    // It is asked for again alone, after a while.
+    let before = mailbox.requests("GetItem").len();
+    mailbox.mend_item("e-1");
+    assert_eq!(error(&sync(&db, &client, &connection).await), failed);
+    assert_eq!(read(before), "");
+    wait(&db).await;
+    let synced = sync(&db, &client, &connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert!(synced.changed && synced.new_events.is_empty());
+    assert!(stored(&db, "e-1").await.is_some());
+    assert!(!read(before).contains("e-2"), "{}", read(before));
+
+    // The same goes for what changes later, and for what is new.
+    mailbox.change_item("e-2", |item| {
+        item.properties = Some(single("Review B", "2027-01-04T10:00:00Z"));
+    });
+    event("e-3", "Lunch");
+    event("e-4", "Tea");
+    for id in ["e-2", "e-4"] {
+        mailbox.damage_item(id, code);
+    }
+    let news = |synced: &Synced| {
+        let events = synced.new_events.iter();
+        events
+            .map(|event| event.summary.clone())
+            .collect::<Vec<_>>()
+    };
+    let synced = sync(&db, &client, &connection).await;
+    let failed = error(&synced);
+    assert!(failed.contains("2 events couldn't be read"), "{failed}");
+    assert_eq!(news(&synced), [Some("Lunch".into())]);
+    assert_eq!(stored(&db, "e-2").await.unwrap().2.as_deref(), Some("k1"));
+    let before = mailbox.requests("GetItem").len();
+    for id in ["e-2", "e-4"] {
+        mailbox.mend_item(id);
+    }
+    wait(&db).await;
+    let synced = sync(&db, &client, &connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert_eq!(news(&synced), [Some("Tea".into())]);
+    assert_eq!(stored(&db, "e-2").await.unwrap().2.as_deref(), Some("k2"));
+    assert!(!read(before).contains("e-3"), "{}", read(before));
+
+    // All is here: nothing is read again.
+    let before = mailbox.requests("GetItem").len();
+    wait(&db).await;
+    assert!(!sync(&db, &client, &connection).await.changed);
+    assert_eq!(read(before), "");
+}
+
+#[tokio::test]
+async fn events_deleted_while_another_fails_go() {
+    let mailbox = Mailbox::new();
+    let event = |id: &str| {
+        mailbox.add_item(Mail::event(
+            id,
+            "f-calendar",
+            &single("Plan", "2027-01-04T10:00:00Z"),
+        ));
+    };
+    event("e-1");
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    sync(&db, &client, &connection).await;
+    event("e-2");
+    event("e-3");
+    mailbox.damage_item("e-3", None);
+    assert!(
+        sync(&db, &client, &connection)
+            .await
+            .calendar_error
+            .is_some()
+    );
+    assert!(stored(&db, "e-2").await.is_some());
+
+    mailbox.delete_item("e-2");
+    sync(&db, &client, &connection).await;
+    assert_eq!(stored(&db, "e-2").await, None);
+    assert!(stored(&db, "e-1").await.is_some());
+
+    // The one that failed is asked for no more.
+    mailbox.delete_item("e-3");
+    let asked = mailbox.requests("GetItem").len();
+    wait(&db).await;
+    assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
+    assert_eq!(mailbox.requests("GetItem").len(), asked);
+
+    // Nor is one that a new listing no longer has.
+    event("e-4");
+    mailbox.damage_item("e-4", None);
+    let failed = sync(&db, &client, &connection).await.calendar_error;
+    assert!(failed.is_some());
+    mailbox.delete_item("e-4");
+    mailbox.forget_states();
+    let asked = mailbox.requests("GetItem").len();
+    assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
+    assert_eq!(mailbox.requests("GetItem").len(), asked);
+}
+
+#[tokio::test]
+async fn an_event_made_again_takes_over_the_old_one_after_a_failed_sync() {
+    let mailbox = Mailbox::new();
+    let event = |id: &str, subject: &str, uid: &str| {
+        let event = single(subject, "2027-01-04T10:00:00Z");
+        let event = format!("{event}<t:UID>{uid}</t:UID>");
+        mailbox.add_item(Mail::event(id, "f-calendar", &event));
+    };
+    event("e-1", "Plan", "uid-1");
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    let row = async |href: &'static str| {
+        db.read(move |conn| {
+            let sql = "SELECT id FROM calendar_events WHERE caldav_href = ?1";
+            Ok(conn.query_row(sql, [href], |row| row.get::<_, i64>(0))?)
+        })
+        .await
+        .unwrap()
+    };
+    sync(&db, &client, &connection).await;
+    let old = row("e-1").await;
+
+    // This one learns that the old event went, but can't read the new one.
+    mailbox.delete_item("e-1");
+    event("e-2", "Plan", "uid-1");
+    mailbox.refuse("GetItem", "ErrorServerBusy");
+    let failed = sync(&db, &client, &connection).await.calendar_error;
+    assert!(failed.is_some());
+    // The next reads it with the second of its two pages.
+    event("e-3", "Lunch", "uid-3");
+    event("e-4", "Tea", "uid-4");
+    mailbox.set_page(1);
+    let synced = sync(&db, &client, &connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert_eq!(row("e-2").await, old);
+    assert_eq!(synced.new_events.len(), 2);
+}
+
+#[tokio::test]
+async fn events_that_fail_leave_the_server_time_and_the_others_their_turn() {
+    let mailbox = Mailbox::new();
+    let failing: Vec<String> = (0..3 * BATCH).map(|at| format!("e-{at}")).collect();
+    let healthy = ["h-1", "h-2"];
+    for id in failing.iter().map(String::as_str).chain(healthy) {
+        let event = single("Plan", "2027-01-04T10:00:00Z");
+        mailbox.add_item(Mail::event(id, "f-calendar", &event));
+    }
+    for id in &failing {
+        mailbox.damage_item(id, None);
+    }
+    mailbox.set_page(16);
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    // Each sync gets further, although those that failed may be asked for
+    // again each time.
+    let mut error = String::new();
+    for _ in 0..3 {
+        let asked = mailbox.requests("GetItem").len();
+        let synced = sync(&db, &client, &connection).await;
+        error = synced.calendar_error.unwrap();
+        assert!(synced.new_events.is_empty());
+        assert!(mailbox.requests("GetItem").len() - asked < 4 * MAX_FAILURES);
+        wait(&db).await;
+    }
+    assert!(error.contains("30 events couldn't be read"), "{error}");
+    for id in healthy {
+        assert!(stored(&db, id).await.is_some(), "{id}");
+    }
+
+    for id in &failing {
+        mailbox.mend_item(id);
+    }
+    let synced = sync(&db, &client, &connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert!(synced.new_events.is_empty());
+    for id in &failing {
+        assert!(stored(&db, id).await.is_some(), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_sync_cut_off_between_two_requests_loses_nothing() {
+    let mailbox = Mailbox::new();
+    let event = |id: &str| {
+        let event = single("Plan", "2027-01-04T10:00:00Z");
+        let body = r#"<t:Body BodyType="Text">Said</t:Body>"#;
+        mailbox.add_item(Mail::event(id, "f-calendar", &(event + body)));
+    };
+    event("old");
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    sync(&db, &client, &connection).await;
+
+    // Eleven come, of which the first request reads ten, one of them in part
+    // with a request of its own.
+    let ids: Vec<String> = (0..=BATCH).map(|at| format!("e-{at}")).collect();
+    for id in &ids {
+        event(id);
+    }
+    mailbox.damage_property("e-3", "item:Body", Some("ErrorInternalServerError"));
+    mailbox.delete_item("old");
+    let asked = || mailbox.requests("GetItem").len();
+    let before = asked();
+    tokio::select! {
+        // It is looked at first, and all of this runs on one thread, so the
+        // answer to the last request doesn't get read.
+        biased;
+        () = async {
+            while asked() < before + 3 {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+        _ = sync(&db, &client, &connection) => panic!("it wasn't cut off"),
+    }
+    for (at, id) in ids.iter().enumerate() {
+        assert_eq!(stored(&db, id).await.is_some(), at < BATCH, "{id}");
+    }
+    assert!(stored(&db, "old").await.is_some());
+
+    // The next goes on from there, and learns that one it had is gone.
+    mailbox.delete_item("e-1");
+    mailbox.mend_item("e-3");
+    let synced = sync(&db, &client, &connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert_eq!(synced.new_events.len(), 1);
+    for id in ["old", "e-1"] {
+        assert_eq!(stored(&db, id).await, None, "{id}");
+    }
+    let requests = mailbox.requests("GetItem")[before..].concat();
+    assert!(!requests.contains(r#"Id="old""#), "{requests}");
+    let etag = async |id: &str| stored(&db, id).await.unwrap().2.unwrap();
+    assert_eq!(etag("e-10").await, "k1");
+    assert_eq!(etag("e-3").await, "");
+    wait(&db).await;
+    assert!(sync(&db, &client, &connection).await.changed);
+    assert_eq!(etag("e-3").await, "k1");
+    assert!(raw(&db, "e-3").await.contains("DESCRIPTION:Said"));
+}
+
+#[tokio::test]
+async fn a_listing_cut_short_goes_on_with_what_it_lacks() {
+    let mailbox = Mailbox::new();
+    let ids: Vec<String> = (0..9).map(|at| format!("e-{at}")).collect();
+    for id in &ids {
+        let event = single("Plan", "2027-01-04T10:00:00Z");
+        mailbox.add_item(Mail::event(id, "f-calendar", &event));
+    }
+    mailbox.set_page(3);
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    let place = async || {
+        db.read(|conn| {
+            let sql = "SELECT sync_token FROM calendars";
+            Ok(Place::of(conn.query_row(sql, [], |row| row.get(0))?))
+        })
+        .await
+        .unwrap()
+    };
+    let read = || mailbox.requests("GetItem").len();
+
+    // The server gets busy at the second of three pages.
+    mailbox.stop_reading_at("e-3", "ErrorServerBusy");
+    let synced = sync(&db, &client, &connection).await;
+    let busy = synced.calendar_error.unwrap();
+    assert!(busy.contains("ErrorServerBusy"), "{busy}");
+    for (at, id) in ids.iter().enumerate() {
+        assert_eq!(stored(&db, id).await.is_some(), at < 3, "{id}");
+    }
+    let kept = place().await;
+    assert!(kept.state.is_none() && kept.pending.is_empty());
+
+    // The next listing brings the rest, and tells what went meanwhile.
+    mailbox.mend_item("e-3");
+    mailbox.delete_item("e-0");
+    let before = read();
+    let synced = sync(&db, &client, &connection).await;
+    assert_eq!(synced.calendar_error, None);
+    assert!(synced.new_events.is_empty());
+    assert_eq!(read(), before + 3);
+    for (at, id) in ids.iter().enumerate() {
+        assert_eq!(stored(&db, id).await.is_some(), at > 0, "{id}");
+    }
+    let kept = place().await;
+    assert!(kept.state.is_some() && kept.pending.is_empty());
+
+    // An event put off stays so when Exchange has all listed again.
+    mailbox.change_item("e-2", |_| {});
+    mailbox.damage_item("e-2", None);
+    let failed = sync(&db, &client, &connection).await.calendar_error;
+    assert!(failed.is_some());
+    mailbox.forget_states();
+    let before = read();
+    let synced = sync(&db, &client, &connection).await;
+    assert_eq!(synced.calendar_error, failed);
+    assert_eq!(read(), before);
+    let kept = place().await;
+    assert!(kept.state.is_some() && kept.pending.contains_key("e-2"));
+
+    // A place it can't read has the calendar listed again, which reads
+    // only what changed.
+    mailbox.mend_item("e-2");
+    db.write(|conn| {
+        conn.execute("UPDATE calendars SET sync_token = 'I1:9'", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
+    assert_eq!(read(), before + 1);
+    assert_eq!(stored(&db, "e-2").await.unwrap().2.as_deref(), Some("k2"));
+    assert!(place().await.state.is_some());
+}
+
+#[tokio::test]
+async fn an_event_read_in_part_is_read_again() {
+    let mailbox = Mailbox::new();
+    let (master, exception) = daily();
+    mailbox.add_item(Mail::event("e-2", "f-calendar", &master));
+    mailbox.add_item(Mail::event("e-2-x", "occurrences", &exception));
+    mailbox.damage_item("e-2-x", Some("ErrorInternalServerError"));
+    // 4 January in New Zealand, 13 hours before UTC.
+    let day = "<t:IsAllDayEvent>true</t:IsAllDayEvent>";
+    let zone = zone_by_rules("-PT13H", None);
+    let (start_at, end_at) = ("2027-01-03T11:00:00Z", "2027-01-04T11:00:00Z");
+    let event = made_on_a_phone(start_at, end_at, day, &zone);
+    mailbox.add_item(Mail::event("e-3", "f-calendar", &event));
+    mailbox.damage_property("e-3", "calendar:StartTimeZone", None);
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+
+    // The moved occurrence is where its master has it, and the day is one
+    // of UTC.
+    assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
+    let ics = raw(&db, "e-2").await;
+    assert!(
+        has_line(&ics, "DTSTART;TZID=Europe/Berlin:20270105T100000"),
+        "{ics}"
+    );
+    assert!(!ics.contains("later"), "{ics}");
+    let ics = raw(&db, "e-3").await;
+    assert!(has_line(&ics, "DTSTART;VALUE=DATE:20270103"), "{ics}");
+    for id in ["e-2", "e-3"] {
+        assert_eq!(stored(&db, id).await.unwrap().2.as_deref(), Some(""));
+    }
+
+    mailbox.mend_item("e-2-x");
+    mailbox.mend_item("e-3");
+    let asked = mailbox.requests("GetItem").len();
+    assert!(!sync(&db, &client, &connection).await.changed);
+    assert_eq!(mailbox.requests("GetItem").len(), asked);
+    wait(&db).await;
+    assert!(sync(&db, &client, &connection).await.changed);
+    let ics = raw(&db, "e-2").await;
+    assert!(ics.contains(r"SUMMARY:Standup\, later"), "{ics}");
+    assert_eq!(stored(&db, "e-2").await.unwrap().2.as_deref(), Some("k1"));
+    let ics = raw(&db, "e-3").await;
+    assert!(has_line(&ics, "DTSTART;VALUE=DATE:20270104"), "{ics}");
+}
+
+#[tokio::test]
+async fn a_series_behind_one_that_fails_keeps_its_changed_occurrences() {
+    let mailbox = Mailbox::new();
+    let (master, exception) = daily();
+    // Each of these fails twice, with its description and without, which
+    // makes more failures than a sync goes on after.
+    let failing: Vec<String> = (0..=MAX_FAILURES / 2)
+        .map(|at| format!("e-1-{at}"))
+        .collect();
+    let (before, rest) = master.split_once("<t:Occurrence>").unwrap();
+    let (occurrence, after) = rest.split_once("</t:ModifiedOccurrences>").unwrap();
+    let occurrences: String = failing
+        .iter()
+        .map(|id| format!("<t:Occurrence>{}", occurrence.replace("e-2-x", id)))
+        .collect();
+    let full = format!("{before}{occurrences}</t:ModifiedOccurrences>{after}");
+    mailbox.add_item(Mail::event("e-1", "f-calendar", &full));
+    mailbox.add_item(Mail::event("e-2", "f-calendar", &master));
+    for id in failing.iter().map(String::as_str).chain(["e-2-x"]) {
+        mailbox.add_item(Mail::event(id, "occurrences", &exception));
+    }
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    let kept = async |id: &str| {
+        let later = raw(&db, id).await.contains(r"SUMMARY:Standup\, later");
+        (stored(&db, id).await.unwrap().2.unwrap(), later)
+    };
+    sync(&db, &client, &connection).await;
+    assert_eq!(kept("e-1").await, ("k1".into(), true));
+    assert_eq!(kept("e-2").await, ("k1".into(), true));
+
+    for id in ["e-1", "e-2"] {
+        mailbox.change_item(id, |_| {});
+    }
+    for id in &failing {
+        mailbox.damage_item(id, Some("ErrorInternalServerError"));
+    }
+    sync(&db, &client, &connection).await;
+    assert_eq!(kept("e-1").await, (String::new(), false));
+    assert_eq!(kept("e-2").await, ("k1".into(), true), "as it was");
+    // Its turn comes with the next sync.
+    sync(&db, &client, &connection).await;
+    assert_eq!(kept("e-2").await, ("k2".into(), true));
+}
+
+#[tokio::test]
+async fn a_series_is_read_whole_behind_events_that_fail() {
+    let mailbox = Mailbox::new();
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    sync(&db, &client, &connection).await;
+
+    // Nine that fail twice each, then a series of which the first of twelve
+    // changed occurrences does.
+    for at in 1..BATCH {
+        let id = format!("e-{at}");
+        let event = single("Plan", "2027-01-04T10:00:00Z");
+        mailbox.add_item(Mail::event(&id, "f-calendar", &event));
+        mailbox.damage_item(&id, Some("ErrorInternalServerError"));
+    }
+    let (master, exception) = daily();
+    let on = |day: usize, text: &str| {
+        text.replace("2027-01-05", &format!("2027-01-{day:02}"))
+            .replace("e-2-x", &format!("x-{day}"))
+    };
+    let (before, rest) = master.split_once("<t:Occurrence>").unwrap();
+    let (occurrence, after) = rest.split_once("</t:ModifiedOccurrences>").unwrap();
+    let days = 5..17;
+    let occurrences: String = days
+        .clone()
+        .map(|day| on(day, &format!("<t:Occurrence>{occurrence}")))
+        .collect();
+    let full = format!("{before}{occurrences}</t:ModifiedOccurrences>{after}")
+        .replace("<t:NumberOfOccurrences>5<", "<t:NumberOfOccurrences>20<");
+    mailbox.add_item(Mail::event("e-0", "f-calendar", &full));
+    for day in days {
+        let id = format!("x-{day}");
+        mailbox.add_item(Mail::event(&id, "occurrences", &on(day, &exception)));
+    }
+    mailbox.damage_item("x-5", Some("ErrorInternalServerError"));
+
+    let failed = sync(&db, &client, &connection).await.calendar_error;
+    assert!(failed.unwrap().contains("9 events couldn't be read"));
+    let ics = raw(&db, "e-0").await;
+    let changed = ics.matches(r"SUMMARY:Standup\, later").count();
+    assert_eq!(changed, 11, "{ics}");
+}
+
+#[tokio::test]
+async fn an_event_comes_without_a_description_too_long_or_damaged() {
+    let mailbox = Mailbox::new();
+    let long = "x".repeat(ITEMS_LIMIT * 2 / 3);
+    let longest = "x".repeat(ITEMS_LIMIT);
+    for (id, description) in [
+        // Two that are too much for one answer.
+        ("e-1", long.as_str()),
+        ("e-2", long.as_str()),
+        ("e-3", longest.as_str()),
+        ("e-4", "Damaged"),
+        ("e-5", "Damaged"),
+        ("e-6", "Damaged"),
+        ("e-7", "Damaged"),
+    ] {
+        let event = single("Plan", "2027-01-04T10:00:00Z");
+        let body = format!(r#"<t:Body BodyType="Text">{description}</t:Body>"#);
+        mailbox.add_item(Mail::event(id, "f-calendar", &(event + &body)));
+    }
+    for (id, code) in [
+        ("e-4", Some("ErrorItemCorrupt")),
+        ("e-5", Some("ErrorContentConversionFailed")),
+        // The server fails at these, which may pass.
+        ("e-6", Some("ErrorInternalServerError")),
+        ("e-7", None),
+    ] {
+        mailbox.damage_property(id, "item:Body", code);
+    }
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+
+    let described = async |expected: &[&str]| {
+        for at in 1..=7 {
+            let href = format!("e-{at}");
+            let ics = raw(&db, &href).await;
+            assert!(has_line(&ics, "SUMMARY:Plan"), "{href}");
+            let described = expected.contains(&href.as_str());
+            assert_eq!(ics.contains("DESCRIPTION:"), described, "{href}");
+            // A description that may still come leaves the event without its
+            // change key.
+            let key = if described || at < 6 { "k1" } else { "" };
+            assert_eq!(stored(&db, &href).await.unwrap().2.as_deref(), Some(key));
+        }
+    };
+    assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
+    described(&["e-1", "e-2"]).await;
+    let asked = mailbox.requests("GetItem").len();
+    assert!(!sync(&db, &client, &connection).await.changed);
+    assert_eq!(mailbox.requests("GetItem").len(), asked);
+
+    // Those two are asked for again.
+    mailbox.mend_item("e-6");
+    mailbox.mend_item("e-7");
+    wait(&db).await;
+    assert!(sync(&db, &client, &connection).await.changed);
+    described(&["e-1", "e-2", "e-6", "e-7"]).await;
+    let requests = mailbox.requests("GetItem");
+    assert_eq!(requests.len(), asked + 1);
+    assert_eq!(requests[asked].matches("<t:ItemId ").count(), 2);
 }
 
 #[tokio::test]

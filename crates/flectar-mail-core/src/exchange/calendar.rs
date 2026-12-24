@@ -39,11 +39,20 @@ const MAX_CHANGES: usize = 512;
 /// descriptions come as plain text.
 const HIERARCHY_LIMIT: usize = 32 * 1024 * 1024;
 const CHANGES_LIMIT: usize = 8 * 1024 * 1024;
-const ITEMS_LIMIT: usize = 16 * 1024 * 1024;
+pub(crate) const ITEMS_LIMIT: usize = if cfg!(test) {
+    64 * 1024
+} else {
+    16 * 1024 * 1024
+};
 
 /// How many pages of the folder tree one listing reads at most. Exchange
 /// gives the whole tree in one.
 const MAX_TREE_PAGES: usize = 64;
+
+/// What Exchange answers for the items of a request that it didn't get to,
+/// as it failed at the one before them in a way that is likely to go for
+/// them too ("ResponseCode", EWS reference).
+const STOPPED: &str = "ErrorBatchProcessingStopped";
 
 /// How many folders up the place of a calendar folder is followed.
 const MAX_DEPTH: usize = 32;
@@ -52,7 +61,7 @@ const MAX_DEPTH: usize = 32;
 /// later know each, as requests ask for Exchange2013_SP1.
 const PROPERTIES: [&str; 26] = [
     "item:Subject",
-    "item:Body",
+    DESCRIPTION,
     "item:Categories",
     "item:Sensitivity",
     "item:ReminderIsSet",
@@ -78,6 +87,9 @@ const PROPERTIES: [&str; 26] = [
     "calendar:DeletedOccurrences",
     "calendar:StartTimeZoneId",
 ];
+
+/// The property of an item's description, by far its largest.
+const DESCRIPTION: &str = "item:Body";
 
 /// PidLidCleanGlobalObjectId, the id of a meeting that its every copy and
 /// occurrence shares ([MS-OXOCAL] 2.2.1.28), in PSETID_Meeting
@@ -507,16 +519,86 @@ impl Client {
     }
 
     /// What the calendar items `ids` say, in that order, with their
-    /// descriptions as plain text.
+    /// descriptions as plain text when `described`.
     pub(crate) async fn calendar_items(
         &self,
         ids: &[String],
+        described: bool,
     ) -> Result<Vec<Outcome<CalendarItem>>> {
         let properties: String = PROPERTIES
             .iter()
+            .filter(|property| described || **property != DESCRIPTION)
             .map(|property| format!(r#"<t:FieldURI FieldURI="{property}"/>"#))
             .chain(std::iter::once(CLEAN_GLOBAL_OBJECT_ID.to_owned()))
             .collect();
+        self.each_item(ids, &properties, calendar_item).await
+    }
+
+    /// The rules of the time zones that the calendar items `ids` start in,
+    /// in that order. None for an item without a zone, or with one whose
+    /// rules can't be followed.
+    pub(crate) async fn zone_rules(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Outcome<Option<ZoneRules>>>> {
+        let zone = r#"<t:FieldURI FieldURI="calendar:StartTimeZone"/>"#;
+        self.each_item(ids, zone, start_zone_rules).await
+    }
+
+    /// What `read` finds in the answer for each of the calendar items
+    /// `ids`, in that order, asked for `properties`. One item can make the
+    /// server fail the whole request, or its answer larger than this app
+    /// takes. So the request then goes out for each half of the items,
+    /// down to the ones it fails for, which are a [`super::soap::FAILED`] or
+    /// a [`super::TOO_LARGE`] problem of their own. A server that fails at
+    /// the lightest request too isn't failing at an item, and is asked
+    /// nothing more.
+    async fn each_item<T>(
+        &self,
+        ids: &[String],
+        properties: &str,
+        read: fn(&Element) -> Outcome<T>,
+    ) -> Result<Vec<Outcome<T>>> {
+        let mut found = Vec::with_capacity(ids.len());
+        let mut batches = vec![ids];
+        while let Some(batch) = batches.pop() {
+            let problem = match self.items_at_once(batch, properties, read).await {
+                Ok(mut items) => {
+                    let stopped = items
+                        .iter()
+                        .position(|item| matches!(item, Err(problem) if problem.code() == STOPPED));
+                    if let Some(at @ 1..) = stopped {
+                        self.check_sign_in().await?;
+                        items.truncate(at);
+                        batches.push(&batch[at..]);
+                    }
+                    found.extend(items);
+                    continue;
+                }
+                Err(CoreError::ResponseTooLarge { .. }) => Problem::too_large(),
+                Err(CoreError::Exchange(error) | CoreError::Network(error)) => {
+                    self.check_sign_in().await?;
+                    Problem::failed(error)
+                }
+                Err(error) => return Err(error),
+            };
+            if batch.len() > 1 {
+                let (first, second) = batch.split_at(batch.len() / 2);
+                batches.extend([second, first]);
+            } else {
+                found.push(Err(problem));
+            }
+        }
+        Ok(found)
+    }
+
+    /// [`Self::each_item`] in one request.
+    async fn items_at_once<T>(
+        &self,
+        ids: &[String],
+        properties: &str,
+        read: fn(&Element) -> Outcome<T>,
+    ) -> Result<Vec<Outcome<T>>> {
         let operation = format!(
             concat!(
                 "<m:GetItem>",
@@ -530,30 +612,7 @@ impl Client {
         );
         let answer = self.call(&operation, ITEMS_LIMIT).await?;
         let messages = self.response_messages(&answer, ids.len())?;
-        Ok(messages.iter().map(calendar_item).collect())
-    }
-
-    /// The rules of the time zones that the calendar items `ids` start in,
-    /// in that order. None for an item without a zone, or with one whose
-    /// rules can't be followed.
-    pub(crate) async fn zone_rules(
-        &self,
-        ids: &[String],
-    ) -> Result<Vec<Outcome<Option<ZoneRules>>>> {
-        let operation = format!(
-            concat!(
-                "<m:GetItem>",
-                "<m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>",
-                r#"<t:FieldURI FieldURI="calendar:StartTimeZone"/>"#,
-                "</t:AdditionalProperties></m:ItemShape>",
-                "<m:ItemIds>{ids}</m:ItemIds>",
-                "</m:GetItem>",
-            ),
-            ids = item_ids(ids),
-        );
-        let answer = self.call(&operation, ITEMS_LIMIT).await?;
-        let messages = self.response_messages(&answer, ids.len())?;
-        Ok(messages.iter().map(start_zone_rules).collect())
+        Ok(messages.iter().map(read).collect())
     }
 }
 
