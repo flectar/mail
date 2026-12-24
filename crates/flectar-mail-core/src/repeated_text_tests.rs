@@ -340,6 +340,42 @@ fn a_color_counts_where_it_changes_within_the_quote() {
     assert!(!is_quote_of(&marked, &nested));
 }
 
+/// Programs move the look of links from a style sheet onto each link.
+#[test]
+fn the_color_and_line_of_a_link_are_no_change() {
+    let message = |sheet: &str, link: &str| {
+        format!(
+            "{sheet}<p>Dear Ana,</p><p>See <a href=\"https://example.com/a\"{link}</a> and \
+             <span style=\"color:#1F497D\">more</span>.</p>"
+        )
+    };
+    let sheet = "<style>a:link{color:#0563C1;text-decoration:underline} a{color:#06c}</style>";
+    let plain = "text-decoration:none";
+    let earlier = message(sheet, ">the list");
+    for link in [
+        ">the list".to_owned(),
+        " style=\"color:#0563C1;text-decoration:underline\">the list".to_owned(),
+        format!(" style=\"color:#06c;{plain}\"><span style=\"color:#06c\">the</span> list"),
+        "><u><font color=\"blue\">the list</font></u>".to_owned(),
+    ] {
+        assert!(is_quote_of(&message("", &link), &earlier), "{link}");
+    }
+    for link in [
+        "><s>the list</s>",
+        "><b>the</b> list",
+        " style=\"text-decoration:line-through\">the list",
+        " style=\"background:yellow\">the list",
+        " style=\"color:#fff\">the list",
+    ] {
+        assert!(!is_quote_of(&message("", link), &earlier), "{link}");
+    }
+    // A quote that begins with a link.
+    let first = |style: &str| {
+        format!("<p><a href=\"https://example.com\"{style}>Here</a> is <b>all</b> of it.</p>")
+    };
+    assert!(is_quote_of(&first(" style=\"color:#06c\""), &first("")));
+}
+
 /// Whoever opens the quote would read something else than what they know, or
 /// never knew what it says.
 #[test]

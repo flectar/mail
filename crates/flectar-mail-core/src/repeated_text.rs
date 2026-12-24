@@ -68,6 +68,9 @@ struct Marks {
     color: Option<Rgb>,
     background: Option<Arc<str>>,
     link: Option<Arc<str>>,
+    /// In a link, wherever it leads. Programs write its color and its line
+    /// into a style sheet or onto the link, so neither counts there.
+    in_link: bool,
     direction: Direction,
     /// It may not show, or not as it is written.
     hidden: bool,
@@ -311,13 +314,18 @@ impl ComparedText {
 
     /// Writes how the next character is marked, if that changes there.
     fn mark(&mut self, begins: bool) {
-        let color = self.marks.color.unwrap_or_default();
+        let color = match self.marks.in_link {
+            true => self.base,
+            false => self.marks.color.unwrap_or_default(),
+        };
         let recolored = (begins || self.last.is_none()) && color != self.base;
         if recolored {
             self.base = color;
         }
         let marks = Marks {
             color: (color != self.base).then_some(color),
+            underlined: self.marks.underlined && !self.marks.in_link,
+            in_link: false,
             hidden: self.marks.hidden || self.marks.are_unreadable(self.page),
             ..self.marks.clone()
         };
@@ -396,6 +404,7 @@ impl ComparedText {
             && let Some(address) = attribute("href")
         {
             self.marks.link = link(address, &content());
+            self.marks.in_link = true;
         }
         self.marks.hidden |= found.hides || self.size < SMALLEST_TEXT;
         if !found.what.is_empty() {
