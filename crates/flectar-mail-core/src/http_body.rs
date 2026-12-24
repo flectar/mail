@@ -163,6 +163,8 @@ mod tests {
         let client = crate::net::tls::client_builder()
             .no_proxy()
             .http2_prior_knowledge()
+            // So that a stall fails instead of hanging.
+            .timeout(std::time::Duration::from_secs(60))
             .build()
             .unwrap();
         let response = client.get(url).send().await.unwrap();
