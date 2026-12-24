@@ -1168,8 +1168,6 @@ fn only_earlier_messages_that_are_here_count() {
         ("date", "3000"),
         ("body_state", "none"),
         ("is_draft", "1"),
-        // Nobody saw its text.
-        ("is_read", "0"),
     ] {
         let conversation = Conversation::new();
         conversation.set(conversation.first, column, value);
@@ -1186,23 +1184,13 @@ fn only_earlier_messages_that_are_here_count() {
     assert!(!conversation.repeats());
 }
 
-/// One's own message is known, however the server has it.
+/// Unread ones are compared as well, so that the reader knows which message's
+/// text it shows with this one.
 #[test]
-fn what_one_sent_counts_unread_too() {
+fn an_unread_message_is_compared_too() {
     let conversation = Conversation::new();
     conversation.set(conversation.first, "is_read", "0");
-    conversation.set(conversation.first, "is_outgoing", "1");
     assert!(conversation.repeats());
-}
-
-/// The newest message is unread as a rule, and folds what one read before.
-#[test]
-fn an_unread_message_repeats_one_that_was_read() {
-    let conversation = Conversation::new();
-    conversation.set(conversation.second, "is_read", "0");
-    let newer = conversation.add(1500, "ben@example.com", QUESTION);
-    conversation.set(newer, "is_read", "0");
-    assert_eq!(conversation.compared(), [conversation.first]);
 }
 
 /// The reader hasn't seen what is in Spam, be it a folder or a label.

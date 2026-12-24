@@ -626,8 +626,12 @@ fn render(windows: &Windows, reader: &WindowReader) {
     );
     reminder.set_open_due(shown.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    let id = i64::from(shown.id);
     if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
+    } else if let Some(core) = &windows.state.borrow().core {
+        let end = &reader.renderer.borrow().repeated_end;
+        core.repeated_ends.shown(id, end.as_ref());
     }
 }
 

@@ -1304,7 +1304,6 @@ fn may_quote(text: Option<&str>, html: Option<&str>) -> bool {
 /// Who an earlier message is from and who got it.
 struct Earlier {
     id: i64,
-    seen: bool,
     bytes: usize,
     from: String,
     from_list: bool,
@@ -1347,9 +1346,8 @@ fn lower(email: &str) -> String {
 }
 
 /// The earlier messages of the conversation that `recipients` may be sent the
-/// quote of, the newest first, and no more than may be read. One that is
-/// unread doesn't count, as nobody saw its text. It reads how long their
-/// bodies are, and not the bodies.
+/// quote of, the newest first, and no more than may be read. It reads how long
+/// their bodies are, and not the bodies.
 fn earlier_messages(
     conn: &Connection,
     thread_id: i64,
@@ -1366,8 +1364,7 @@ fn earlier_messages(
     let mut statement = conn.prepare_cached(
         "SELECT m.id, m.from_addr, m.reply_to, m.to_json, m.cc_json,
                 m.list_unsubscribe IS NOT NULL,
-                COALESCE(octet_length(b.html_body), 0) + COALESCE(octet_length(b.text_body), 0),
-                m.is_read = 1 OR m.is_outgoing = 1
+                COALESCE(octet_length(b.html_body), 0) + COALESCE(octet_length(b.text_body), 0)
          FROM messages m JOIN message_bodies b ON b.message_id = m.id
          WHERE m.thread_id = ?1 AND m.date < ?2 AND m.is_draft = 0 AND m.body_state = 'cached'
            AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')
@@ -1386,7 +1383,6 @@ fn earlier_messages(
                 recipients: to,
                 from_list: row.get(5)?,
                 bytes: usize::try_from(row.get::<_, i64>(6)?).unwrap_or(usize::MAX),
-                seen: row.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1401,7 +1397,7 @@ fn earlier_messages(
     let mut left = MOST_BYTES;
     Ok(earlier
         .iter()
-        .filter(|message| message.seen && message.is_answered_by(recipients, &writers, &own))
+        .filter(|message| message.is_answered_by(recipients, &writers, &own))
         .filter(|message| {
             let fits = message.bytes <= left;
             left -= if fits { message.bytes } else { 0 };
@@ -1504,14 +1500,9 @@ impl Core {
     /// the other until it finds the quoted one, so nothing else that asks the
     /// database waits long.
     ///
-    /// `was_unread` tells of messages that were unread when the conversation
-    /// opened and may have been marked as read since. It is asked after the
-    /// database, so one that is noted before it is marked is never missed.
-    pub async fn repeated_end(
-        &self,
-        reply: ReplyBody,
-        was_unread: impl Fn(i64) -> bool + Send,
-    ) -> RepeatedEnd {
+    /// Nobody may have seen the messages it repeats yet
+    /// ([`Core::are_read`]).
+    pub async fn repeated_end(&self, reply: ReplyBody) -> RepeatedEnd {
         let started = Instant::now();
         let ReplyBody {
             thread_id,
@@ -1519,12 +1510,11 @@ impl Core {
             recipients,
             body,
         } = reply;
-        let mut earlier = self
+        let earlier = self
             .db
             .read(move |conn| earlier_messages(conn, thread_id, date, &recipients))
             .await
             .unwrap_or_default();
-        earlier.retain(|&id| !was_unread(id));
         if earlier.is_empty() {
             return RepeatedEnd::default();
         }

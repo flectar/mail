@@ -1297,6 +1297,7 @@ fn show_selected(
             state.kept.open.images_loaded(display_email.id),
         )
     };
+    let shown_id = i64::from(display_email.id);
     let applied = apply_email(
         &ReaderRef::main(app),
         display_email,
@@ -1306,6 +1307,12 @@ fn show_selected(
     );
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
+    if applied.is_ok()
+        && let Some(core) = &state.core
+    {
+        let end = &email_renderer.borrow().repeated_end;
+        core.repeated_ends.shown(shown_id, end.as_ref());
+    }
     if kept_messages::paint(app, &mut state) {
         refresh_thread_rows(app, &state);
     }

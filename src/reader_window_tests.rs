@@ -790,6 +790,12 @@ fn mark_opened(inbox: &Inbox, row: &MailMessage) {
         .unwrap();
 }
 
+/// The reader shows the row's message, and all of its text.
+fn on_screen(inbox: &Inbox, row: &MailMessage) {
+    let ends = &inbox.core.repeated_ends;
+    ends.shown(i64::from(row.id), Some(&Default::default()));
+}
+
 /// Whether the newest message of a conversation repeats an earlier one, once
 /// the search for that is over.
 fn repeats(inbox: &Inbox, row: &MailMessage) -> bool {
@@ -826,10 +832,66 @@ fn a_quote_of_a_message_that_was_unread_shows_whole_at_first() {
         show(&inbox, &row);
         assert!(!repeats(&inbox, &row), "marked first: {first}");
 
+        on_screen(&inbox, &row);
         show(&inbox, &other);
         show(&inbox, &row);
         assert!(repeats(&inbox, &row), "marked first: {first}");
     }
+}
+
+/// A conversation can open at another message than the unread one, or than the
+/// one that quotes it. Until the text of the first was on the screen, the quote
+/// of it stays open.
+#[test]
+fn a_quote_of_a_message_that_never_showed_stays_whole() {
+    let inbox = inbox();
+    let other = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let visit = |row: &MailMessage| {
+        show(&inbox, &other);
+        show(&inbox, row);
+    };
+    // Then the message shows, or the answer with all of the quote.
+    for (number, shows_quote) in [(2, false), (3, true)] {
+        let row = reply_row(&inbox, number, "Re: Plan", meeting());
+        let ben = row.thread_id.unwrap();
+        set_unread(&inbox, ben);
+        show(&inbox, &row);
+        mark_opened(&inbox, &row);
+        let ends = &inbox.core.repeated_ends;
+        // Another one shows, and one whose text isn't there yet.
+        ends.shown(9_999, Some(&Default::default()));
+        ends.shown(ben, None);
+        for _ in 0..2 {
+            visit(&row);
+            assert!(!repeats(&inbox, &row), "with its quote: {shows_quote}");
+        }
+        if shows_quote {
+            on_screen(&inbox, &row);
+        } else {
+            ends.shown(ben, Some(&Default::default()));
+        }
+        assert!(!repeats(&inbox, &row), "with its quote: {shows_quote}");
+        visit(&row);
+        assert!(repeats(&inbox, &row), "with its quote: {shows_quote}");
+    }
+}
+
+/// One's own message is known, however the server has it.
+#[test]
+fn a_quote_of_what_one_sent_folds_unread_too() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let first = row.thread_id.unwrap();
+    set_unread(&inbox, first);
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET is_outgoing=1 WHERE id=?1", [first])?;
+            Ok(())
+        }))
+        .unwrap();
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
 }
 
 /// A conversation that opens notes by itself what is unread in it, whoever
@@ -868,6 +930,7 @@ fn what_was_unread_in_a_window_stays_noted_while_it_is_open() {
     let main = other.thread_id.unwrap() + 100;
     ends.show(main, None, &[thread]);
     assert!(!repeats(&inbox, &row));
+    on_screen(&inbox, &row);
     ends.show_in_window(thread);
     assert!(repeats(&inbox, &row));
 }

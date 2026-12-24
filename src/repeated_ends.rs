@@ -7,8 +7,8 @@
 //!
 //! A message that was unread as its conversation opened isn't what another
 //! repeats there: opening marks all of a conversation as read, and nobody saw
-//! that message's text by then. The next time that the conversation opens, the
-//! text was on the screen once.
+//! that message's text by then. That goes on until the conversation opens
+//! again after the message, or one that shows all of it, was on the screen.
 
 use flectar_mail_core::Core;
 use flectar_mail_core::models::MessageDetail;
@@ -39,6 +39,22 @@ struct Unread {
     shown: Option<(i64, Option<i64>)>,
     /// By conversation.
     noted: HashMap<i64, HashSet<i64>>,
+    /// The messages whose text was on the screen since then.
+    seen: HashSet<i64>,
+}
+
+impl Unread {
+    /// Forgets what was unread in these conversations and was seen since.
+    fn forget_seen(&mut self, conversation: impl Fn(i64) -> bool) {
+        let Self { noted, seen, .. } = self;
+        noted.retain(|&thread, messages| {
+            if conversation(thread) {
+                messages.retain(|id| !seen.contains(id));
+            }
+            !messages.is_empty()
+        });
+        seen.retain(|id| noted.values().any(|noted| noted.contains(id)));
+    }
 }
 
 /// A search, or what an earlier one found.
@@ -56,12 +72,13 @@ fn bytes(end: &RepeatedEnd) -> usize {
 }
 
 impl RepeatedEnds {
-    /// The main window opens a row. What was unread in the one before is
-    /// forgotten, but for the conversations in windows of their own.
+    /// The main window opens a row. What was unread in the one before and was
+    /// seen there is forgotten, but for the conversations in windows of their
+    /// own.
     pub(crate) fn show(&self, thread_id: i64, message_id: Option<i64>, windows: &[i64]) {
         let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
         if unread.shown.replace((thread_id, message_id)) != Some((thread_id, message_id)) {
-            unread.noted.retain(|thread, _| windows.contains(thread));
+            unread.forget_seen(|thread| !windows.contains(&thread));
         }
     }
 
@@ -70,8 +87,24 @@ impl RepeatedEnds {
     pub(crate) fn show_in_window(&self, thread_id: i64) {
         let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
         if unread.shown.is_none_or(|(shown, _)| shown != thread_id) {
-            unread.noted.remove(&thread_id);
+            unread.forget_seen(|thread| thread == thread_id);
         }
+    }
+
+    /// The reader shows message `id`, whose end folds as `end` tells, or none
+    /// while its body isn't there. One that doesn't fold shows the text of the
+    /// message that it repeats, too.
+    pub(crate) fn shown(&self, id: i64, end: Option<&RepeatedEnd>) {
+        let Some(end) = end else {
+            return;
+        };
+        let repeated = (*end == RepeatedEnd::default())
+            .then(|| self.found(id))
+            .flatten()
+            .map_or_else(Vec::new, |found| found.messages);
+        let mut unread = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
+        unread.seen.insert(id);
+        unread.seen.extend(repeated);
     }
 
     /// These messages of an open conversation are unread. Whoever marks them
@@ -111,9 +144,7 @@ impl RepeatedEnds {
     ) -> Search {
         if let Some(found) = self.found(message.id) {
             // The user can have marked a message as unread since.
-            let read = core.are_read(found.messages.clone()).await
-                && !found.messages.iter().any(|&id| self.was_unread(id));
-            return Search::Found(if read { found } else { RepeatedEnd::default() });
+            return Search::Found(self.if_read(core, found).await);
         }
         if wait.is_zero() {
             return Search::Found(RepeatedEnd::default());
@@ -124,10 +155,19 @@ impl RepeatedEnds {
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
         Search::Runs(tokio::spawn(async move {
             let _turn = ends.turn.lock().await;
-            let end = core.repeated_end(reply, |id| ends.was_unread(id)).await;
+            let end = core.repeated_end(reply).await;
             ends.keep(id, &end);
-            end
+            ends.if_read(&core, end).await
         }))
+    }
+
+    /// `end`, unless a message that it repeats is unread, or was as the
+    /// conversation opened. The store is asked before the notes, so a message
+    /// that is noted before it is marked as read is never missed.
+    async fn if_read(&self, core: &Core, end: RepeatedEnd) -> RepeatedEnd {
+        let read = core.are_read(end.messages.clone()).await
+            && !end.messages.iter().any(|&id| self.was_unread(id));
+        if read { end } else { RepeatedEnd::default() }
     }
 
     /// What `search` finds within `wait`, or nothing.
