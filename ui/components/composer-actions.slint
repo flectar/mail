@@ -9,7 +9,7 @@ import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
-import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
+import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
 import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
@@ -435,7 +435,9 @@ export component ComposerToolbar inherits Rectangle {
     in property <string> active-highlight: "none";
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
     in property <int> active-indent: 0;
     in property <int> active-heading: 0;
     in property <bool> link-active: false;
@@ -492,10 +494,26 @@ export component ComposerToolbar inherits Rectangle {
     private property <bool> templates-tool: root.templates-shown && !root.insert-tool;
     // The writing tools offer translating when they are set up.
     private property <bool> translate-tool: root.translate-shown && !root.improve-shown;
-    // Align shows the alignment the selection has.
+    // The icon shows the edge the paragraph is aligned to. Automatic alignment
+    // follows the paragraph's direction.
     private property <image> alignment-icon: root.active-align == "center" ? Icons.align-center
-        : root.active-align == "right" ? Icons.align-right
+        : root.active-align == "right" || (root.active-align == "auto" && root.auto-align-right) ? Icons.align-right
         : Icons.align-left;
+    // Menu for the current paragraph in the message being written.
+    private property <string> paragraph-label: @tr("Alignment and direction");
+    private property <[PopupMenuEntry]> paragraph-options: [
+        // Align the paragraph to the edge where its writing starts.
+        { id: "align:auto", title: @tr("Automatic alignment"), checkable: true, checked: root.active-align == "auto" },
+        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
+        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
+        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
+        // Detect the writing direction from the paragraph's text.
+        { id: "direction:auto", title: @tr("Automatic direction"), checkable: true, checked: root.active-direction == "auto", group: 1 },
+        // Set the paragraph's writing direction, as in English.
+        { id: "direction:ltr", title: @tr("Left to right"), checkable: true, checked: root.active-direction == "ltr", group: 1 },
+        // Set the paragraph's writing direction, as in Arabic.
+        { id: "direction:rtl", title: @tr("Right to left"), checkable: true, checked: root.active-direction == "rtl", group: 1 },
+    ];
     // The writing tools stay at the start of the row.
     private property <length> writing-end: root.improve-shown ? root.button + root.gap + 1px : -root.gap;
     private property <length> font-end: root.after(root.writing-end, root.font-tools, root.button);
@@ -719,18 +737,14 @@ export component ComposerToolbar inherits Rectangle {
                     icon: root.alignment-icon;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
-                    tooltip-text: @tr("Align");
+                    tooltip-text: root.paragraph-label;
                     opens-menu: true;
                     clicked => { align-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 }
 
                 align-menu := PopupMenu {
-                    label: @tr("Align");
-                    entries: [
-                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
-                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
-                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
-                    ];
+                    label: root.paragraph-label;
+                    entries: root.paragraph-options;
                     activated(id, index) => { root.apply-format(id); }
                 }
             }
@@ -852,7 +866,7 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "text-color", title: @tr("Text color"), icon: Icons.text-color, group: 1, hidden: !root.formatted || root.in-row(root.color-end) },
                         { id: "highlight", title: @tr("Highlight"), icon: Icons.highlight, group: 1, hidden: !root.formatted || root.in-row(root.highlight-end) },
                         { id: "clear", title: @tr("Remove formatting"), icon: Icons.remove-formatting, shortcut: KeyboardKeys.text(@keys(Control + BackSlash)), group: 1, hidden: !root.formatted || root.in-row(root.clear-end) },
-                        { id: "align", title: @tr("Align"), icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
+                        { id: "align", title: root.paragraph-label, icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
                         { id: "paragraph", title: @tr("Paragraph style"), icon: Icons.heading, submenu: "paragraph", group: 2, hidden: !root.paragraph-tool || root.in-row(root.paragraph-end) },
                         { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
                         { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
@@ -878,9 +892,6 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "size:normal", title: @tr("text size" => "Normal"), checkable: true, checked: root.active-size == "normal", parent: "size" },
                         { id: "size:large", title: @tr("text size" => "Large"), checkable: true, checked: root.active-size == "large", parent: "size" },
                         { id: "size:huge", title: @tr("text size" => "Huge"), checkable: true, checked: root.active-size == "huge", parent: "size" },
-                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left", parent: "align" },
-                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center", parent: "align" },
-                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right", parent: "align" },
                         { id: "heading:0", title: @tr("Normal text"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit0)), checkable: true, checked: root.active-heading == 0, parent: "paragraph" },
                         { id: "heading:1", title: @tr("Heading 1"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit1)), checkable: true, checked: root.active-heading == 1, parent: "paragraph" },
                         { id: "heading:2", title: @tr("Heading 2"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit2)), checkable: true, checked: root.active-heading == 2, parent: "paragraph" },
@@ -891,6 +902,8 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "rule", title: @tr("Horizontal line"), icon: Icons.horizontal-rule, hidden: !root.paragraph-tool, parent: "insert" },
                         { id: "templates", title: @tr("Email template…"), icon: Icons.book, group: 1, hidden: !root.templates-shown, parent: "insert" },
                     ];
+                    model: root.paragraph-options;
+                    model-page: "align";
                     activated(id, index) => {
                         if id == "text-color" {
                             more-color.open-palette();

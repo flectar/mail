@@ -2134,6 +2134,79 @@ pub(crate) fn mime_guess_from_name(name: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn paragraph_direction_survives_local_drafts_sanitizers_and_mime() {
+        use crate::{Core, config::Paths, db::testutil, models::SaveDraftArgs};
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let text = "می\u{200c}روم\nשלום 👩\u{200d}💻\nAda موعد";
+        let draft = concat!(
+            "<div dir=\"auto\">می\u{200c}روم</div>",
+            "<div dir=\"ltr\">שלום 👩\u{200d}💻</div>",
+            "<div dir=\"rtl\">Ada موعد</div>"
+        );
+        let sent = draft.replace("dir=\"auto\"", "dir=\"rtl\"");
+        let mut id = None;
+        // A saved draft, its send revision, and the same message in plain-only mode.
+        for html in [Some(draft), Some(sent.as_str()), None] {
+            let saved = core
+                .save_draft(SaveDraftArgs {
+                    draft_id: id,
+                    account_id: 1,
+                    from: None,
+                    to: vec![Address {
+                        name: None,
+                        email: "alice@test.dev".into(),
+                    }],
+                    cc: vec![],
+                    bcc: vec![],
+                    subject: "Paragraph direction".into(),
+                    body_text: text.into(),
+                    body_html: html.map(str::to_owned),
+                    mode: "new".into(),
+                    in_reply_to_message_id: None,
+                    in_reply_to_header: None,
+                    attachments: vec![],
+                    request_read_receipt: false,
+                    importance: Default::default(),
+                })
+                .await
+                .unwrap();
+            id = Some(saved);
+            let reopened = core.get_draft(saved).await.unwrap();
+            assert_eq!(reopened.body_text, text);
+            assert_eq!(reopened.body_html.as_deref(), html);
+            let outgoing = build_outgoing(&core.db, &core.paths, 1, saved)
+                .await
+                .unwrap();
+            let message = mail_parser::MessageParser::default()
+                .parse(&outgoing.raw)
+                .unwrap();
+            let decoded = crate::mime::parse_message(&outgoing.raw).unwrap();
+            let logical = decoded.text.unwrap().replace("\r\n", "\n");
+            assert_eq!(logical.trim_end_matches('\n'), text);
+            let rich = message.parts.iter().find_map(|part| match &part.body {
+                mail_parser::PartType::Html(body) => Some(body.trim_end_matches(['\r', '\n'])),
+                _ => None,
+            });
+            assert_eq!(rich, html);
+            if let Some(expected) = html {
+                assert!(decoded.html.unwrap().contains(expected));
+                assert_eq!(crate::signatures::sanitize_html(expected), expected);
+            }
+        }
+    }
+
     #[test]
     fn timed_out_action_forces_a_fresh_session() {
         assert!(is_connection_failure("UID MOVE timed out after 30s"));

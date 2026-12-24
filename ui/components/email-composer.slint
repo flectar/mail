@@ -95,7 +95,9 @@ export component EmailComposer inherits Rectangle {
     in property <string> active-highlight: "none";
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
     // Whether the caret is in a list item, how far its paragraph is indented,
     // and its heading level (0 for body text).
     in property <bool> active-list: false;
@@ -824,6 +826,8 @@ export component EmailComposer inherits Rectangle {
             active-size: root.active-size;
             active-family: root.active-family;
             active-align: root.active-align;
+            active-direction: root.active-direction;
+            auto-align-right: root.auto-align-right;
             active-indent: root.active-indent;
             active-heading: root.active-heading;
             link-active: root.active-link-url != "";
@@ -886,6 +890,8 @@ export component EmailComposer inherits Rectangle {
                     y: 16px;
                     width: body-scroll.visible-width - 36px;
                     text: body-scroll.body-hint;
+                    horizontal-alignment: root.active-align == "center" ? center
+                        : root.active-align == "right" || root.auto-align-right ? right : left;
                     color: root.muted-color;
                     font-size: TypeScale.body-large;
                     wrap: word-wrap;
@@ -941,6 +947,8 @@ export component EmailComposer inherits Rectangle {
                     }
                     key-pressed(event) => {
                         root.pending-key-text = "";
+                        // Let the input method finish composing before acting on the draft.
+                        if self.preedit-text != "" { return reject; }
                         if (event.text == Key.Escape) {
                             root.tab-leaves-text = true;
                             return reject;

@@ -532,6 +532,8 @@ pub(super) fn apply_rich_compose_state(
             .into(),
     );
     ui.set_active_align(active.align.name().into());
+    ui.set_active_direction(active.direction.name().into());
+    ui.set_auto_align_right(active.auto_align_right);
     ui.set_active_list(active.list);
     ui.set_active_indent(i32::try_from(active.indent).unwrap_or(0));
     ui.set_active_heading(i32::from(active.heading));
