@@ -714,6 +714,7 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     super::jmap_contacts::note_kept_contacts(conn, id)?;
     super::graph_sends::forget(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+    crate::open_messages::forget_parts_without_message(conn)?;
     Ok(())
 }
 

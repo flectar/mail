@@ -4,6 +4,7 @@
 //! main window free to read mail or start another message.
 
 use super::*;
+use crate::mail::NotQueued;
 use crate::rich_compose::{EditMark, EditState, PastedLayout};
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
@@ -15,6 +16,7 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
 mod forward;
+mod kept;
 #[cfg(all(test, desktop))]
 mod kept_drafts_tests;
 mod link_block;
@@ -25,6 +27,9 @@ mod photos;
 mod placeholders;
 mod plain_text;
 mod suggestions;
+pub(crate) use kept::tell_what_came_back;
+#[cfg(mobile)]
+pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
 pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
 use photos::MessagePhotos;
@@ -108,6 +113,8 @@ pub(super) struct ComposeSession {
     /// Keeps the saved draft this composer edits open, so that the files it
     /// opened stay for its own save when an agent replaces them (#1023).
     draft_hold: RefCell<Option<flectar_mail_core::DraftHold>>,
+    /// The message as it's kept while it's written.
+    kept: kept::Kept,
     /// The original a reply or forward carries below the editor.
     quote: RefCell<Option<ComposeQuote>>,
     /// Draws the original read-only while it is shown, as the reader does.
@@ -694,6 +701,9 @@ pub(super) fn save_open_messages() {
             let ui = host.ui();
             let body = ui.get_body();
             if !session.should_save_on_quit(&ui, &body) {
+                // Nothing is left of what was written.
+                session.settle_kept();
+                session.take_back();
                 continue;
             }
             session.save(
@@ -705,6 +715,11 @@ pub(super) fn save_open_messages() {
                 &body,
                 false,
             );
+            // One that couldn't be saved is at the next start.
+            if !session.disposed.get() {
+                session.keep_now(false);
+                session.settle_kept();
+            }
         }
     });
 }
@@ -971,6 +986,9 @@ impl Composers {
 
     /// The open composer editing the saved draft `draft_id`.
     fn holding_draft(&self, draft_id: i64) -> Option<Rc<ComposeSession>> {
+        for session in self.sessions.borrow().iter() {
+            session.take_note_of_saves();
+        }
         self.sessions
             .borrow()
             .iter()
@@ -978,6 +996,20 @@ impl Composers {
                 !session.disposed.get() && session.intent.borrow().draft_id == Some(draft_id)
             })
             .cloned()
+    }
+
+    /// The account a draft from `account_id` is kept in: a draft can wait in any until its
+    /// sender is chosen.
+    fn draft_account(&self, account_id: i32) -> i32 {
+        if account_id > 0 {
+            return account_id;
+        }
+        self.state
+            .borrow()
+            .connected_accounts
+            .first()
+            .and_then(|account| i32::try_from(account.id).ok())
+            .unwrap_or(account_id)
     }
 
     /// Whether any account can send a message.
@@ -1075,6 +1107,7 @@ impl Composers {
             contact_lookup: company_directory::Lookup::default(),
             intent: RefCell::default(),
             draft_hold: RefCell::default(),
+            kept: kept::Kept::default(),
             quote: RefCell::default(),
             quote_renderer: RefCell::default(),
             quote_unavailable: Cell::new(false),
@@ -1126,6 +1159,7 @@ impl Composers {
         ui.set_from_label(app.get_compose_from_label());
         apply_email_templates(&ui, &self.templates.borrow());
         session.clear_fields(&host);
+        session.start_keeping();
         self.sessions.borrow_mut().push(Rc::clone(&session));
         Some(session)
     }
@@ -1784,6 +1818,11 @@ impl Composers {
         if let Some(core) = self.core() {
             session.attach_originals(&core, missing_files);
         }
+        if session.intent.borrow().draft_id.is_some()
+            && let Some(host) = session.host()
+        {
+            session.opened_saved_draft(&host);
+        }
         Some(session)
     }
 
@@ -2369,6 +2408,7 @@ impl ComposeSession {
         if let Some(draft_id) = self.reviewing.take() {
             crate::agents::review_ended(draft_id);
         }
+        self.stop_keeping();
         self.files.borrow_mut().clear();
         self.attaching.set(0);
         // Files already shared stay so: a sent message links to them.
@@ -2448,6 +2488,15 @@ impl ComposeSession {
     }
 
     fn current_draft_snapshot(&self, ui: &ComposerUi<'_>, body: &str) -> OpenedDraft {
+        OpenedDraft {
+            body: body.to_owned(),
+            ..self.fields_now(ui)
+        }
+        .normalized(self.signature.borrow().as_deref())
+    }
+
+    /// The message's fields and files, without its text.
+    fn fields_now(&self, ui: &ComposerUi<'_>) -> OpenedDraft {
         let files = self
             .files
             .borrow()
@@ -2467,9 +2516,8 @@ impl ComposeSession {
             files,
             has_links: !self.links.borrow().is_empty(),
             has_quote: self.quote.borrow().is_some(),
-            body: body.to_owned(),
+            body: String::new(),
         }
-        .normalized(self.signature.borrow().as_deref())
     }
 
     fn record_opened(&self, ui: &ComposerUi<'_>) {
@@ -2949,6 +2997,7 @@ impl ComposeSession {
         self.quote_unavailable.set(false);
         *self.left_out_quote.borrow_mut() = None;
         *self.quote.borrow_mut() = quote;
+        self.quote_changed();
     }
 
     /// Move the original into the editor as text, a reply's in a quote
@@ -4337,76 +4386,49 @@ impl ComposeSession {
     /// The plain-text and HTML parts the message saves as, from `body`, the editor's text:
     /// as it goes out when `send`, or else as a draft.
     fn saved_parts(&self, body: &str, send: bool) -> (String, Option<String>) {
-        let rich = !self.plain_text.get();
         // Files sent by link go in a block after what's written, above the signature. A draft
         // keeps the block in its HTML only, with each link's details, to reopen as the files.
         let links = self.link_blocks(!send);
-        let signature = self.signature.borrow();
-        let (body, body_html) = {
-            let mut document = self.document.borrow_mut();
-            if document.text() != body {
-                document.synchronize(body, body.len() as i32, body.len() as i32);
-            }
-            let block_at = |text: &str| link_block::block_offset(text, signature.as_deref());
-            let html_block = links
-                .as_ref()
-                .filter(|_| rich)
-                .map(|(html, _)| (block_at(document.text()), html.as_str()));
-            // Blank lines at the end give way to the one above the quote, in
-            // both parts, so a reopened draft finds where the quote starts.
+        let mut document = self.document.borrow_mut();
+        if document.text() != body {
+            document.synchronize(body, body.len() as i32, body.len() as i32);
+        }
+        written_parts(
+            &document,
+            &Around {
+                html: None,
+                quote: self.quote.borrow().as_ref(),
+                links: links.as_ref(),
+                signature: self.signature.borrow().as_deref(),
+                rich: !self.plain_text.get(),
+                send,
+            },
             // Photos go out shrunk when the message's photos do.
-            let purpose = if send {
-                crate::rich_compose::HtmlPurpose::Outgoing
-            } else {
-                crate::rich_compose::HtmlPurpose::Editable
-            };
-            let html = document
-                .body_html_with(
-                    purpose,
-                    self.quote.borrow().is_some(),
-                    html_block,
-                    |image| self.photos.shrunk(image),
-                )
-                .or_else(|| html_block.map(|(_, html)| html.to_owned()));
-            // Mail read as plain text has each link's address and each image's name in
-            // its place. So does a draft's, as servers, other mail apps and saved files
-            // show it, and its HTML reopens as what was written (load_html). A
-            // plain-text draft has no HTML to reopen from, and keeps its text as the
-            // editor writes it.
-            let text = match &links {
-                Some((_, block)) if send => {
-                    let (above, below) = document.plain_text_around(block_at(document.text()));
-                    link_block::with_block_text(&above, block, &below)
-                }
-                Some((_, block)) if !rich => {
-                    let (above, below) = body.split_at(block_at(body));
-                    link_block::with_block_text(above, block, below)
-                }
-                _ if send || rich => document.plain_text(),
-                _ => body.to_owned(),
-            };
-            (text, html)
-        };
-        let body = body.as_str();
-        // The original goes below what the user wrote, in both parts.
-        let (body, body_html) = match self.quote.borrow().as_ref() {
-            Some(quote) => {
-                let (text, html) = quote.below(body, body_html);
-                (text, Some(html))
-            }
-            None => (body.to_owned(), body_html),
-        };
-        // A plain-text message goes out, and saves, without HTML.
-        let body_html = body_html.filter(|_| !self.plain_text.get());
-        // Recipients reading plain text see quote blocks as quotes, and so does a
-        // draft's plain text. A plain-text draft keeps them as the editor writes
-        // them, to reopen as blocks.
-        let body = if send || !self.plain_text.get() {
-            crate::rich_compose::with_plain_text_quotes(&body)
-        } else {
-            body
-        };
-        (body, body_html)
+            |image| self.photos.shrunk(image),
+        )
+    }
+
+    /// The files attached to the message with their names and sizes, those that wait to be
+    /// shrunk too.
+    fn attached_files(&self) -> Vec<(PathBuf, String, u64)> {
+        let waiting = self.photos.waiting_files();
+        self.files
+            .borrow()
+            .iter()
+            .map(|file| (file.path.clone(), file.filename.clone(), file.size))
+            .chain(waiting)
+            .collect()
+    }
+
+    fn draft_attachments(&self) -> Vec<DraftAttachmentIn> {
+        self.attached_files()
+            .into_iter()
+            .map(|(path, filename, _)| DraftAttachmentIn {
+                file_path: path.to_string_lossy().into_owned(),
+                filename,
+                mime_type: None,
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4471,17 +4493,10 @@ impl ComposeSession {
                 return;
             }
         }
-        // A draft can wait in any account until its sender is chosen.
-        let account_id = if send || account_id > 0 {
+        let account_id = if send {
             account_id
         } else {
-            composers
-                .state
-                .borrow()
-                .connected_accounts
-                .first()
-                .and_then(|account| i32::try_from(account.id).ok())
-                .unwrap_or(account_id)
+            composers.draft_account(account_id)
         };
         if account_id <= 0 {
             ui.set_notice(
@@ -4504,16 +4519,11 @@ impl ComposeSession {
             app.set_sync_status(message);
             return;
         };
-        let attachments = self
-            .files
-            .borrow()
-            .iter()
-            .map(|file| DraftAttachmentIn {
-                file_path: file.path.to_string_lossy().into_owned(),
-                filename: file.filename.clone(),
-                mime_type: None,
-            })
-            .collect::<Vec<_>>();
+        // What is being written of it goes first, so that the save takes it over.
+        self.settle_kept();
+        let kept = self.kept_key();
+        let kept = kept.as_deref();
+        let attachments = self.draft_attachments();
         let (body, body_html) = self.saved_parts(body, send);
         let body = body.as_str();
         let intent = self.intent.borrow().clone();
@@ -4547,9 +4557,10 @@ impl ComposeSession {
         if let Some(send_at) = send_at {
             match composers
                 .runtime
-                .block_on(core.schedule_new_message(message, send_at, remind_at))
+                .block_on(core.schedule_new_message(message, send_at, remind_at, kept))
             {
                 Ok(_) => {
+                    self.kept_as_draft();
                     self.dispose();
                     app.set_sync_status(UiMessage::detail(
                         "Scheduled to send {}",
@@ -4559,7 +4570,10 @@ impl ComposeSession {
                         refresh_from_source(&app, &composers.state, &composers.runtime, true, &[]);
                     mailto_links::open_pending_soon(&app);
                 }
-                Err(error) => {
+                Err(NotQueued { error, draft_id }) => {
+                    if let Some(draft_id) = draft_id {
+                        self.not_queued(&core, draft_id);
+                    }
                     let message = UiMessage::detail("Could not schedule the message: {}", error);
                     ui.set_notice(message.clone(), true);
                     app.set_sync_status(message);
@@ -4570,7 +4584,7 @@ impl ComposeSession {
         if send {
             let queued = composers
                 .runtime
-                .block_on(core.send_new_message(message, remind_at))
+                .block_on(core.send_new_message(message, remind_at, kept))
                 .and_then(|queued| {
                     let held = crate::undo::holds(&queued);
                     // Without an undo delay the message leaves now, and the
@@ -4578,10 +4592,17 @@ impl ComposeSession {
                     if !held {
                         composers
                             .runtime
-                            .block_on(core.send_now(queued.action_id))?;
+                            .block_on(core.send_now(queued.action_id))
+                            .map_err(|error| NotQueued {
+                                error,
+                                draft_id: Some(queued.draft_id),
+                            })?;
                     }
                     Ok((queued, held))
                 });
+            if queued.is_ok() {
+                self.kept_as_draft();
+            }
             match queued {
                 // With one, the composer closes at once, and a notice in the
                 // main window can take the message back until it leaves.
@@ -4609,7 +4630,10 @@ impl ComposeSession {
                         let _ = updates.send(ComposeSendUpdate { action_id, result }).await;
                     });
                 }
-                Err(error) => {
+                Err(NotQueued { error, draft_id }) => {
+                    if let Some(draft_id) = draft_id {
+                        self.not_queued(&core, draft_id);
+                    }
                     let message = UiMessage::detail("Compose failed: {}", error);
                     ui.set_notice(message.clone(), true);
                     app.set_sync_status(message);
@@ -4620,9 +4644,10 @@ impl ComposeSession {
 
         match composers
             .runtime
-            .block_on(core.save_new_draft(message, self.missing_files()))
+            .block_on(core.save_new_draft(message, self.missing_files(), kept))
         {
             Ok(draft_id) => {
+                self.kept_as_draft();
                 self.dispose();
                 app.set_sync_status(UiMessage::detail("Draft saved locally (#{}).", draft_id));
                 let _ = refresh_from_source(&app, &composers.state, &composers.runtime, true, &[]);
@@ -5159,6 +5184,7 @@ impl ComposeSession {
         let first = !self.sender_chosen.replace(true);
         if first && mode == "draft" {
             *self.added_copies.borrow_mut() = automatic_copies::adopt(&cc, &bcc, &copies);
+            self.saved_draft_sender(sender);
             return;
         }
         let (new_cc, new_bcc, added) =
@@ -5396,6 +5422,82 @@ struct SignatureTarget {
     account_id: i64,
     id: String,
     return_to_settings: bool,
+}
+
+/// What goes around a message's own text.
+struct Around<'a> {
+    /// Writes the HTML in place of the document, whose text it has.
+    html: Option<&'a RichComposeDocument>,
+    quote: Option<&'a ComposeQuote>,
+    /// The block of files sent by link, in HTML and in plain text.
+    links: Option<&'a (String, String)>,
+    signature: Option<&'a str>,
+    /// The message has formatting.
+    rich: bool,
+    /// It goes out, rather than into a draft.
+    send: bool,
+}
+
+/// The plain-text and HTML parts of a message whose text is `document`'s. A picture `file`
+/// gives another file for is written with that one.
+fn written_parts(
+    document: &RichComposeDocument,
+    around: &Around<'_>,
+    file: impl Fn(&crate::rich_compose::InlineImage) -> Option<std::sync::Arc<[u8]>>,
+) -> (String, Option<String>) {
+    let block_at = |text: &str| link_block::block_offset(text, around.signature);
+    let html_block = around
+        .links
+        .filter(|_| around.rich)
+        .map(|(html, _)| (block_at(document.text()), html.as_str()));
+    // Blank lines at the end give way to the one above the quote, in
+    // both parts, so a reopened draft finds where the quote starts.
+    let purpose = if around.send {
+        crate::rich_compose::HtmlPurpose::Outgoing
+    } else {
+        crate::rich_compose::HtmlPurpose::Editable
+    };
+    let body_html = around
+        .html
+        .unwrap_or(document)
+        .body_html_with(purpose, around.quote.is_some(), html_block, file)
+        .or_else(|| html_block.map(|(_, html)| html.to_owned()));
+    // Mail read as plain text has each link's address and each image's name in
+    // its place. So does a draft's, as servers, other mail apps and saved files
+    // show it, and its HTML reopens as what was written (load_html). A
+    // plain-text draft has no HTML to reopen from, and keeps its text as the
+    // editor writes it.
+    let body = match around.links {
+        Some((_, block)) if around.send => {
+            let (above, below) = document.plain_text_around(block_at(document.text()));
+            link_block::with_block_text(&above, block, &below)
+        }
+        Some((_, block)) if !around.rich => {
+            let (above, below) = document.text().split_at(block_at(document.text()));
+            link_block::with_block_text(above, block, below)
+        }
+        _ if around.send || around.rich => document.plain_text(),
+        _ => document.text().to_owned(),
+    };
+    // The original goes below what the user wrote, in both parts.
+    let (body, body_html) = match around.quote {
+        Some(quote) => {
+            let (text, html) = quote.below(&body, body_html);
+            (text, Some(html))
+        }
+        None => (body, body_html),
+    };
+    // A plain-text message goes out, and saves, without HTML.
+    let body_html = body_html.filter(|_| around.rich);
+    // Recipients reading plain text see quote blocks as quotes, and so does a
+    // draft's plain text. A plain-text draft keeps them as the editor writes
+    // them, to reopen as blocks.
+    let body = if around.send || around.rich {
+        crate::rich_compose::with_plain_text_quotes(&body)
+    } else {
+        body
+    };
+    (body, body_html)
 }
 
 /// A file to attach: where it is, the name it goes out with, and the copy that keeps it

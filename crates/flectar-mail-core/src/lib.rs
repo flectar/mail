@@ -59,6 +59,7 @@ mod network;
 pub mod new_file;
 pub mod oauth;
 mod open_drafts;
+pub mod open_messages;
 pub mod pop3;
 mod prefetch;
 pub mod queue;
@@ -237,6 +238,8 @@ struct DraftSave {
     /// It is saved from the account's default sender when its own can't
     /// send any more, rather than not at all.
     any_sender: bool,
+    /// The open message it saves, and whether that closes with it.
+    open: Option<(String, bool)>,
 }
 
 /// Forgets the files staged for messages that are no longer drafts and
@@ -1586,6 +1589,7 @@ pub struct Core {
     /// The drafts that a composer or an agent's call has open, and the files
     /// that saves replaced meanwhile ([`Core::hold_draft`]).
     open_drafts: Arc<open_drafts::OpenDrafts>,
+    open_messages: Arc<open_messages::OpenMessages>,
 }
 
 /// Searches of the servers and the messages each found, newest search first.
@@ -1825,6 +1829,7 @@ impl Core {
             server_found: Arc::default(),
             stale_mail_links: Arc::default(),
             open_drafts: Arc::default(),
+            open_messages: Arc::default(),
         };
 
         // Finish any destructive operation interrupted between the mail and
@@ -1845,6 +1850,11 @@ impl Core {
         {
             without_a_damaged_side_store(core.recover_files().await)?;
             core.files_db.release_idle_connections().await?;
+        }
+        // Before the files no draft has are removed: these messages have some.
+        if let Err(error) = core.recover_open_messages().await {
+            let error = open_messages::without_names(&error);
+            tracing::warn!(%error, "could not look for messages that were being written");
         }
         let removed_staged_files = core.cleanup_orphaned_draft_files().await?;
         if removed_staged_files > 0 {
@@ -5450,7 +5460,7 @@ impl Core {
     }
 
     async fn cleanup_orphaned_draft_files(&self) -> Result<usize> {
-        let (stale_paths, referenced_paths) = self
+        let (stale_paths, referenced_paths, known) = self
             .db
             .write(|conn| {
                 let stale_paths = {
@@ -5459,13 +5469,16 @@ impl Core {
                         .query_map([], |row| row.get::<_, String>(0))?
                         .collect::<rusqlite::Result<Vec<_>>>()?
                 };
-                let referenced_paths = {
+                let mut referenced_paths = {
                     let mut statement = conn.prepare("SELECT file_path FROM draft_attachments")?;
                     statement
                         .query_map([], |row| row.get::<_, String>(0))?
                         .collect::<rusqlite::Result<Vec<_>>>()?
                 };
-                Ok((stale_paths, referenced_paths))
+                let kept = open_messages::files_in_use(conn)?;
+                let known = kept.is_some();
+                referenced_paths.extend(kept.unwrap_or_default());
+                Ok((stale_paths, referenced_paths, known))
             })
             .await?;
 
@@ -5476,6 +5489,9 @@ impl Core {
                 remove_staged_attachment(&root, &path).await;
                 removed += 1;
             }
+        }
+        if !known {
+            return Ok(removed);
         }
         let Ok(canonical_root) = tokio::fs::canonicalize(&root).await else {
             return Ok(removed);
@@ -5737,7 +5753,9 @@ impl Core {
         self.db
             .write(|conn| {
                 conn.execute_batch(
-                    "DELETE FROM contact_entries;
+                    "DELETE FROM open_messages;
+                     DELETE FROM open_message_parts;
+                     DELETE FROM contact_entries;
                      DELETE FROM contacts;
                      DELETE FROM snippets;
                      DELETE FROM route_cache;
@@ -9538,6 +9556,7 @@ impl Core {
             unfinished,
             missing_files,
             any_sender,
+            open,
         } = save;
         // Resolve the visible From address independently of the authenticated
         // account identity. Only provider-discovered, verified identities can
@@ -9635,6 +9654,12 @@ impl Core {
                 reusable_canonical_paths.insert(path);
             }
         }
+        // So may one of an open message, whose files become the draft's.
+        if replaced.is_none()
+            && let Some((key, _)) = &open
+        {
+            reusable_canonical_paths.extend(self.open_messages.staged_files(key));
+        }
         let mut staged: Vec<crate::models::DraftAttachmentIn> =
             Vec::with_capacity(args.attachments.len());
         let mut created_paths: Vec<String> = Vec::new();
@@ -9672,15 +9697,17 @@ impl Core {
             .iter()
             .map(|attachment| attachment.file_path.clone())
             .collect();
+        let open_messages = self.open_messages.clone();
+        // On stable storage, as the note of an open message goes with it.
+        let closing = open.clone().filter(|(_, closes)| *closes);
         let save_result = self
             .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
+            .write_durable(move |tx| {
                 // An agent changes only its own draft, unchanged and not in
                 // Trash or Spam. The check is part of the save transaction.
                 if agent.is_some()
                     && let Some(id) = in_place
-                    && !repo::agent_drafts::unchanged(&tx, id)?
+                    && !repo::agent_drafts::unchanged(tx, id)?
                 {
                     return Err(CoreError::NotFound("draft".into()));
                 }
@@ -9696,13 +9723,13 @@ impl Core {
                 // home up front; Gmail's names match the native label/synthetic
                 // folders that label reconciliation will reuse.
                 let drafts_folder = match repo::folders::by_role(
-                    &tx,
+                    tx,
                     args.account_id,
                     roles::DRAFTS,
                 )? {
                     Some(folder) => folder.id,
                     None => repo::folders::upsert(
-                        &tx,
+                        tx,
                         args.account_id,
                         if gmail { "DRAFT" } else { "Drafts" },
                         Some("/"),
@@ -9710,10 +9737,10 @@ impl Core {
                     )?,
                 };
                 let gmail_all_folder = if gmail {
-                    Some(match repo::folders::by_role(&tx, args.account_id, roles::ALL)? {
+                    Some(match repo::folders::by_role(tx, args.account_id, roles::ALL)? {
                         Some(folder) => folder.id,
                         None => repo::folders::upsert(
-                            &tx,
+                            tx,
                             args.account_id,
                             "[Gmail]/All Mail",
                             Some("/"),
@@ -9764,7 +9791,7 @@ impl Core {
                                 rusqlite::params![id, args.mode],
                             )?;
                         }
-                        left_thread = crate::sync::threading::place_reply_draft(&tx, id)?;
+                        left_thread = crate::sync::threading::place_reply_draft(tx, id)?;
                         id
                     }
                     None => {
@@ -9774,13 +9801,13 @@ impl Core {
                         // save. One sent from another account, such as a reply
                         // to local mail, starts a thread of its own there.
                         let parent = match args.in_reply_to_message_id {
-                            Some(parent_id) => repo::messages::get_row(&tx, parent_id)?
+                            Some(parent_id) => repo::messages::get_row(tx, parent_id)?
                                 .filter(|parent| parent.account_id == args.account_id),
                             None => None,
                         };
                         let thread_id = match &parent {
                             Some(parent) => crate::sync::threading::reply_thread(
-                                &tx,
+                                tx,
                                 parent,
                                 &args.subject,
                                 None,
@@ -9790,7 +9817,7 @@ impl Core {
                         let tid = match thread_id {
                             Some(t) => t,
                             None => repo::threads::create(
-                                &tx,
+                                tx,
                                 args.account_id,
                                 None,
                                 &crate::mime::base_subject(&args.subject),
@@ -9830,7 +9857,7 @@ impl Core {
                             receipt_handled: false,
                             importance: args.importance,
                         };
-                        let id = repo::messages::insert(&tx, &nm, tid)?;
+                        let id = repo::messages::insert(tx, &nm, tid)?;
                         let in_reply_to_header = args
                             .in_reply_to_message_id
                             .is_none()
@@ -9866,11 +9893,11 @@ impl Core {
                     "UPDATE messages SET body_state = 'cached', snippet = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, crate::mime::make_snippet(&args.body_text)],
                 )?;
-                repo::draft_gaps::set_unfinished(&tx, draft_id, &unfinished)?;
+                repo::draft_gaps::set_unfinished(tx, draft_id, &unfinished)?;
                 // Another device or app would open, and send, a draft that
                 // lacks files as if it were whole. It goes up once it is.
                 let whole = missing_files.is_empty();
-                repo::draft_gaps::set_missing_files(&tx, draft_id, missing_files)?;
+                repo::draft_gaps::set_missing_files(tx, draft_id, missing_files)?;
                 // Staged outgoing attachments: replace on every save.
                 let old_paths = {
                     let mut statement = tx.prepare(
@@ -9907,20 +9934,20 @@ impl Core {
                 )?;
                 if let Some(all_folder) = gmail_all_folder {
                     // A draft edited in Trash goes back to Drafts.
-                    repo::messages::set_uid_and_folder(&tx, draft_id, drafts_folder, None)?;
+                    repo::messages::set_uid_and_folder(tx, draft_id, drafts_folder, None)?;
                     repo::gmail::set_message_folders(
-                        &tx,
+                        tx,
                         draft_id,
                         &[drafts_folder, all_folder],
                     )?;
                 }
                 let thread_id =
-                    repo::messages::get_row(&tx, draft_id)?.and_then(|r| r.thread_id);
+                    repo::messages::get_row(tx, draft_id)?.and_then(|r| r.thread_id);
                 if let Some(tid) = thread_id {
-                    repo::threads::recompute(&tx, tid)?;
+                    repo::threads::recompute(tx, tid)?;
                 }
-                repo::search::index_message(&tx, draft_id)?;
-                let security = repo::accounts::get_config(&tx, args.account_id)?.ok_or_else(|| CoreError::NotFound("account".into()))?.settings.security;
+                repo::search::index_message(tx, draft_id)?;
+                let security = repo::accounts::get_config(tx, args.account_id)?.ok_or_else(|| CoreError::NotFound("account".into()))?.settings.security;
                 // Protected drafts stay local until explicit Send. Even incomplete
                 // recipient lists must never cause a plaintext server upload.
                 let uploads_drafts = match mail_protocol {
@@ -9938,7 +9965,7 @@ impl Core {
                     )?;
                     if whole {
                         repo::actions::enqueue(
-                            &tx,
+                            tx,
                             args.account_id,
                             "save_draft",
                             Some(draft_id),
@@ -9952,10 +9979,19 @@ impl Core {
                     None
                 };
                 match &agent {
-                    Some(agent) => repo::agent_drafts::record(&tx, draft_id, agent)?,
-                    None => repo::agent_drafts::forget(&tx, draft_id)?,
+                    Some(agent) => repo::agent_drafts::record(tx, draft_id, agent)?,
+                    None => repo::agent_drafts::forget(tx, draft_id)?,
                 }
-                tx.commit()?;
+                if let Some((key, closes)) = &open {
+                    if *closes {
+                        open_messages::remove(tx, key)?;
+                    } else {
+                        open_messages::saved_as(tx, key, draft_id)?;
+                    }
+                }
+                if let Some((key, true)) = &open {
+                    open_messages.saved(key, true);
+                }
                 Ok((draft_id, thread_id, left_thread, sync_remote_account, old_paths))
             })
             .await;
@@ -9964,6 +10000,9 @@ impl Core {
             Err(error) => {
                 for path in &created_paths {
                     remove_staged_attachment(&staging_root, path).await;
+                }
+                if let Some((key, _)) = &closing {
+                    self.open_messages.saved(key, false);
                 }
                 return Err(error);
             }
@@ -10136,6 +10175,16 @@ impl Core {
     /// Delete a draft, and stop its scheduled send. Says whether a send was
     /// waiting, and whether another of the user's devices may still send it.
     pub async fn delete_draft(&self, draft_id: i64) -> Result<CancelledSend> {
+        self.delete_draft_and_note(draft_id, None).await
+    }
+
+    /// [`Self::delete_draft`], with what is kept of the open message `note`
+    /// going in the same step.
+    async fn delete_draft_and_note(
+        &self,
+        draft_id: i64,
+        note: Option<String>,
+    ) -> Result<CancelledSend> {
         // Deleting the Email would not stop the mail server's hold on it
         // (RFC 8621 §7): the hold is cancelled first.
         let held = self
@@ -10155,7 +10204,10 @@ impl Core {
         let group = self.group_view().await;
         let (thread_id, nudge_account, staged_paths, original, stopped, shared) = self
             .db
-            .write(move |conn| {
+            .write_durable(move |conn| {
+                if let Some(key) = &note {
+                    open_messages::forget(conn, key)?;
+                }
                 let row = conn
                     .query_row(
                         "SELECT m.account_id, m.thread_id, m.folder_id, m.uid, m.is_draft,
@@ -17627,13 +17679,14 @@ async fn stage_draft_attachment(
             "attachment name did not reduce to a safe file name".into(),
         ));
     }
-    let size = match crate::file_io::copy(&canon_src, &dst, max_bytes, "draft attachment").await {
-        Ok(size) => size,
-        Err(error) => {
-            let _ = tokio::fs::remove_dir(&sub).await;
-            return Err(error);
-        }
-    };
+    let size =
+        match crate::file_io::copy_durable(&canon_src, &dst, max_bytes, "draft attachment").await {
+            Ok(size) => size,
+            Err(error) => {
+                let _ = tokio::fs::remove_dir(&sub).await;
+                return Err(error);
+            }
+        };
     Ok((dst.to_string_lossy().into_owned(), size, true))
 }
 

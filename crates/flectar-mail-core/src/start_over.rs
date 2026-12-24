@@ -60,6 +60,10 @@ const CARRIED: &[&str] = &[
     "link_services",
     "mail_rules",
     "oldest_first_lists",
+    // What was being written becomes a draft at the launch after, and names the
+    // mail it answers by its Message-ID: see `open_messages::without_other_mail`.
+    "open_message_parts",
+    "open_messages",
     "pop3_sync_state",
     "returned_receipts",
     "sender_identities",
@@ -508,6 +512,7 @@ impl Plan for MailPlan<'_> {
         let folders = folders_there(&tx)?;
         device_folders(&tx)?;
         contacts(&tx, taken, now)?;
+        crate::open_messages::without_other_mail(&tx)?;
         tx.commit()?;
 
         let waiting = Waiting::read(conn, taken)?;
@@ -4705,6 +4710,58 @@ mod tests {
         for number in &shown {
             assert!(!repo::notifications::names_its_message(&conn, 1, *number).unwrap());
         }
+    }
+
+    /// The numbers it names are other mail's in the new store.
+    #[test]
+    fn a_message_being_written_goes_on_as_one_of_its_own() {
+        let profile = profile();
+        let conn = Connection::open(profile.paths.db_file()).unwrap();
+        conn.execute(
+            "INSERT INTO open_messages (key, account_id, message_json) VALUES ('open', ?1, ?2)",
+            params![
+                profile.pop3,
+                r#"{"draft":{"draftId":3,"accountId":2,"to":[],"subject":"Tulips",
+                    "bodyText":"About [1]","inReplyToMessageId":1,
+                    "inReplyToHeader":"tulip@example.test"},
+                    "missingFiles":[{"messageId":1,"headerId":"tulip@example.test",
+                    "attachmentId":4,"filename":"a.pdf","size":9}]}"#
+            ],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO open_message_parts (key, name, content) VALUES ('open', '[1]', 'them');
+             INSERT INTO open_messages (key, account_id, saved_as)
+             SELECT 'saved', account_id, 3 FROM open_messages;
+             INSERT INTO open_messages (key, account_id, message_json)
+             SELECT 'unread', account_id, 'no message' FROM open_messages WHERE key = 'open';",
+        )
+        .unwrap();
+        drop(conn);
+
+        let (_, conn) = started_over(&profile);
+        let messages: Vec<(String, String)> = conn
+            .prepare("SELECT key, message_json FROM open_messages ORDER BY key")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1], ("unread".into(), "no message".into()));
+        let open: crate::open_messages::OpenMessage = serde_json::from_str(&messages[0].1).unwrap();
+        assert_eq!(open.draft.subject, "Tulips");
+        assert_eq!(open.draft.body_text, "About [1]");
+        assert_eq!(open.draft.draft_id, None);
+        assert_eq!(open.draft.in_reply_to_message_id, None);
+        assert_eq!(
+            open.draft.in_reply_to_header.as_deref(),
+            Some("tulip@example.test")
+        );
+        let file = &open.missing_files[0];
+        assert_eq!((file.message_id, file.attachment_id), (0, Some(0)));
+        assert_eq!(file.header_id.as_deref(), Some("tulip@example.test"));
+        assert_eq!(count(&conn, "SELECT count(*) FROM open_message_parts"), 1);
     }
 
     fn tables_of(conn: &Connection) -> Vec<String> {

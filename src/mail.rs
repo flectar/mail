@@ -22,6 +22,7 @@ use flectar_mail_core::{
         ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnfinishedRecipients,
         UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
+    open_messages::{OpenMessage, OpenSave},
 };
 use std::pin::Pin;
 use std::sync::Arc;
@@ -4256,17 +4257,53 @@ impl CoreMailSource {
 
     /// Save the composer's message as a draft, with all it holds: also what
     /// is typed as a recipient and is no address yet, and which files of the
-    /// message it forwards are still to come.
+    /// message it forwards are still to come. `kept` is the key of what was
+    /// kept of it while it was written, which the draft takes the place of.
     pub async fn save_new_draft(
         &self,
         message: ComposeMessage<'_>,
         missing_files: Vec<MissingFile>,
+        kept: Option<&str>,
     ) -> Result<i64, String> {
-        let unfinished = unfinished_recipients(&message);
+        let message = open_message(message, missing_files)?;
+        match kept {
+            Some(key) => {
+                self.core
+                    .save_open_message(key, message, OpenSave::Closes)
+                    .await
+            }
+            None => {
+                self.core
+                    .save_incomplete_draft(message.draft, message.unfinished, message.missing_files)
+                    .await
+            }
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    /// Save the composer's message, all of it, as the draft that goes out.
+    async fn save_to_send(
+        &self,
+        message: ComposeMessage<'_>,
+        kept: Option<&str>,
+    ) -> Result<i64, NotQueued> {
+        let refused = |error| NotQueued {
+            error,
+            draft_id: None,
+        };
+        let draft = compose_args(message, true).map_err(refused)?;
+        let Some(key) = kept else {
+            return self.save_draft(draft).await.map_err(refused);
+        };
+        let message = OpenMessage {
+            draft,
+            unfinished: UnfinishedRecipients::default(),
+            missing_files: Vec::new(),
+        };
         self.core
-            .save_incomplete_draft(compose_args(message, false)?, unfinished, missing_files)
+            .save_open_message(key, message, OpenSave::ToSend)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| refused(error.to_string()))
     }
 
     /// The recipients of a saved draft that are no addresses yet.
@@ -4295,14 +4332,19 @@ impl CoreMailSource {
         message: ComposeMessage<'_>,
         send_at: i64,
         remind_at: Option<i64>,
-    ) -> Result<QueueSendResult, String> {
-        let draft_id = self.save_draft(compose_args(message, true)?).await?;
+        kept: Option<&str>,
+    ) -> Result<QueueSendResult, NotQueued> {
+        let draft_id = self.save_to_send(message, kept).await?;
         self.queue_send(QueueSendArgs {
             draft_id,
             send_at: Some(send_at),
             remind_at,
         })
         .await
+        .map_err(|error| NotQueued {
+            error,
+            draft_id: Some(draft_id),
+        })
     }
 
     /// Save the message and queue it to leave once the user's undo delay
@@ -4312,14 +4354,19 @@ impl CoreMailSource {
         &self,
         message: ComposeMessage<'_>,
         remind_at: Option<i64>,
-    ) -> Result<QueueSendResult, String> {
-        let draft_id = self.save_draft(compose_args(message, true)?).await?;
+        kept: Option<&str>,
+    ) -> Result<QueueSendResult, NotQueued> {
+        let draft_id = self.save_to_send(message, kept).await?;
         self.queue_send(QueueSendArgs {
             draft_id,
             send_at: None,
             remind_at,
         })
         .await
+        .map_err(|error| NotQueued {
+            error,
+            draft_id: Some(draft_id),
+        })
     }
 
     /// Send a queued message without waiting for the rest of its delay.
@@ -4385,6 +4432,27 @@ impl CoreMailSource {
             .await
             .map_err(|error| error.to_string())
     }
+}
+
+/// Why a message didn't go to be sent, and the draft it is in, if it was
+/// saved to one by then.
+#[derive(Debug)]
+pub struct NotQueued {
+    pub error: String,
+    pub draft_id: Option<i64>,
+}
+
+/// The composer's message with all it holds, finished or not.
+pub(crate) fn open_message(
+    message: ComposeMessage<'_>,
+    missing_files: Vec<MissingFile>,
+) -> Result<OpenMessage, String> {
+    let unfinished = unfinished_recipients(&message);
+    Ok(OpenMessage {
+        draft: compose_args(message, false)?,
+        unfinished,
+        missing_files,
+    })
 }
 
 /// The composer's message as the core saves it. One that goes out

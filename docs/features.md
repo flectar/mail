@@ -1306,6 +1306,19 @@ there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
 is written in the font it's read in. A draft opens again as it was saved.
 
+A message is kept on this device while you write it, a second or two after you
+pause and every ten seconds while you type on. If the app or the computer stops
+without warning, the message waits in **Drafts** at the next start, with its
+attachments and the recipients you hadn't finished, and a notice says so. Gmail
+and JMAP accounts without mail security also get it as a draft on the server
+every few minutes. Leaving the app on a phone does that too, but no sooner than
+a few minutes after the last time. A message with more than 2 MB of files goes
+there only when you save it, or when you leave the app on a phone whose
+connection isn't metered. A new message or reply you haven't written in isn't
+kept, and one you discard is gone from both places. A forward saved before its
+files have arrived fetches them when you open it again, and can't be sent
+without them unless you remove them.
+
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its

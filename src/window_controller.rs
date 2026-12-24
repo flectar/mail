@@ -314,6 +314,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         lifecycle.hidden_state.take()
     });
     restore_window_state(app, maximized, fullscreen);
+    crate::composer::tell_what_came_back(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {

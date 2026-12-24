@@ -326,6 +326,15 @@ impl ComposeSession {
             });
     }
 
+    /// The files sent by link, and which of them are up.
+    pub(super) fn link_states(&self) -> Vec<(u64, bool)> {
+        self.links
+            .borrow()
+            .iter()
+            .map(|file| (file.id, matches!(file.state, LinkState::Shared(_))))
+            .collect()
+    }
+
     /// The first file that couldn't go up, which the message can't be sent with.
     pub(super) fn failed_link(&self) -> Option<String> {
         self.links

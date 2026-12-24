@@ -147,6 +147,7 @@ const MIGRATIONS: &[Migration] = &[
     )),
     Migration::Plain(include_str!("migrations/117_unfinished_recipients.sql")),
     Migration::Plain(include_str!("migrations/118_draft_missing_files.sql")),
+    Migration::Plain(include_str!("migrations/119_open_messages.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -795,6 +796,8 @@ mod tests {
             "messages_fts",
             "notification_outbox",
             "oldest_first_lists",
+            "open_message_parts",
+            "open_messages",
             "pending_actions",
             "pop3_sync_state",
             "pop3_uidls",
