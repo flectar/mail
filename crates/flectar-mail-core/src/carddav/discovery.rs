@@ -50,7 +50,7 @@ fn join(base: &str, href: &str) -> Result<(url::Url, url::Url)> {
     let base = validated_url(base)?;
     let joined = base
         .join(href)
-        .map_err(|e| super::err(format!("invalid href {href}: {e}")))?;
+        .map_err(|e| super::err(format!("invalid href: {e}")))?;
     validated_url(joined.as_str())?;
     Ok((base, joined))
 }
