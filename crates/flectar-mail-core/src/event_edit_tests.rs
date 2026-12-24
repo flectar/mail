@@ -3737,11 +3737,79 @@ async fn mailed_meanwhile(core: &Core, count: usize) -> Vec<(String, String, Str
 }
 
 #[tokio::test]
+async fn a_meeting_is_over_when_nothing_of_it_is_left() {
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 24 * HOUR;
+    let (_temp, core, id) = core(EVENT).await;
+    let event = listed(&core, id).await;
+    let start = event.starts_at;
+    let over = |rrule: Option<&str>, raw: &str, now: i64| {
+        let event = CalendarEvent {
+            rrule: rrule.map(str::to_owned),
+            ..event.clone()
+        };
+        super::is_over(&event, Some(raw), now)
+    };
+    let thrice = Some("FREQ=DAILY;COUNT=3");
+    let twice = Some("FREQ=YEARLY;INTERVAL=2;COUNT=2");
+    for (rrule, last) in [
+        (None, start),
+        (thrice, start + 2 * DAY),
+        (twice, start + 731 * DAY),
+    ] {
+        assert!(!over(rrule, EVENT, last + HOUR / 2), "{rrule:?}");
+        assert!(over(rrule, EVENT, last + HOUR), "{rrule:?}");
+    }
+    assert!(!over(twice, EVENT, start + HOUR));
+    // Dates that no rule makes count too.
+    let further = EVENT.replace("SUMMARY:", "RDATE:20261220T090000Z\r\nSUMMARY:");
+    assert!(!over(None, &further, start + 5 * DAY));
+    assert!(over(None, &further, start + 10 * DAY + HOUR));
+    // Ones that go on, however rarely, and one whose rule isn't read.
+    for rrule in [
+        "FREQ=DAILY",
+        "FREQ=YEARLY;INTERVAL=2",
+        "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29",
+        "FREQ=SOMETIMES",
+    ] {
+        assert!(!over(Some(rrule), EVENT, start + 900 * DAY), "{rrule}");
+    }
+    // An all-day one, also without an end, lasts as long as its day does here.
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+    let stored = date.and_time(chrono::NaiveTime::MIN).and_utc();
+    let next_day = (date + chrono::Days::new(1)).and_time(chrono::NaiveTime::MIN);
+    let next_day = next_day.and_local_timezone(chrono::Local).earliest();
+    let next_day = next_day.unwrap().timestamp_millis();
+    let raw = EVENT
+        .replace(":20261210T090000Z", ";VALUE=DATE:20261210")
+        .replace("DTEND:20261210T100000Z\r\n", "");
+    for ends_at in [None, Some(stored.timestamp_millis() + DAY)] {
+        let event = CalendarEvent {
+            all_day: true,
+            starts_at: stored.timestamp_millis(),
+            ends_at,
+            ..event.clone()
+        };
+        assert!(
+            !super::is_over(&event, Some(&raw), next_day - 1),
+            "{ends_at:?}"
+        );
+        assert!(super::is_over(&event, Some(&raw), next_day), "{ends_at:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_jmap_server_tells_a_meetings_guests_of_what_they_are_to_hear_of() {
+    let tomorrow = chrono::Utc::now().timestamp_millis() + 24 * 3_600_000;
+    let planning = || CreateEventArgs {
+        starts_at: tomorrow,
+        ends_at: tomorrow + 3_600_000,
+        ..planning(Some(1))
+    };
     // One that schedules for the organizer is asked to as the changes go
     // up, and this app doesn't mail them.
     let (_temp, core, _) = core_on_jmap().await;
-    let event = core.create_event(planning(Some(1))).await.unwrap();
+    let event = core.create_event(planning()).await.unwrap();
     assert!(server_schedules_of(&core, event.id).await);
     // As though it went up.
     let id = event.id;
@@ -3769,12 +3837,22 @@ async fn a_jmap_server_tells_a_meetings_guests_of_what_they_are_to_hear_of() {
     .await
     .unwrap();
     assert!(server_schedules_of(&core, id).await);
-    // A deletion goes as it says alone, and the server cancels it.
+    // It cancels one deleted, as a CalDAV server does of itself, also when
+    // no mail was to go from here.
     core.delete_event(id, false).await.unwrap();
-    assert!(!server_schedules_of(&core, id).await);
-    let event = core.create_event(planning(Some(1))).await.unwrap();
+    assert!(server_schedules_of(&core, id).await);
+    let event = core.create_event(planning()).await.unwrap();
     core.delete_event(event.id, true).await.unwrap();
     assert!(server_schedules_of(&core, event.id).await);
+    // One that is over is cleared away without a word.
+    let over = CreateEventArgs {
+        starts_at: tomorrow - 7 * 24 * 3_600_000,
+        ends_at: tomorrow - 6 * 24 * 3_600_000,
+        ..planning()
+    };
+    let event = core.create_event(over).await.unwrap();
+    core.delete_event(event.id, false).await.unwrap();
+    assert!(!server_schedules_of(&core, event.id).await);
     assert!(mailed(&core).await.is_empty());
 
     // One that doesn't leaves the guests to this app.
@@ -3785,16 +3863,27 @@ async fn a_jmap_server_tells_a_meetings_guests_of_what_they_are_to_hear_of() {
         })
         .await
         .unwrap();
-    let event = core.create_event(planning(Some(1))).await.unwrap();
+    let event = core.create_event(planning()).await.unwrap();
     assert!(!server_schedules_of(&core, event.id).await);
     core.delete_event(event.id, true).await.unwrap();
+    assert!(!server_schedules_of(&core, event.id).await);
+    // Deleted without a mail, its cancellation reaches no one.
+    let event = core.create_event(planning()).await.unwrap();
+    core.delete_event(event.id, false).await.unwrap();
     assert!(!server_schedules_of(&core, event.id).await);
     let mailed = mailed(&core).await;
     let subjects = mailed
         .iter()
         .map(|(_, subject, _)| subject.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(subjects, ["Invitation: Planning", "Cancelled: Planning"]);
+    assert_eq!(
+        subjects,
+        [
+            "Invitation: Planning",
+            "Cancelled: Planning",
+            "Invitation: Planning"
+        ]
+    );
 }
 
 #[tokio::test]

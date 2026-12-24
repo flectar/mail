@@ -2,10 +2,12 @@
 //! what its server says, not from which client made the event.
 
 use crate::caldav::discovery::Scheduling;
+use crate::caldav::rrule::expand;
 use crate::calendar::{ScheduleAgent, invitees, parse_ics};
 use crate::db::repo::calendar::SyncRow;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
+use chrono::{Local, TimeZone};
 
 /// Whether the user may edit `event` here: one made here, or one in a
 /// calendar of its account that the user may write and that isn't an
@@ -91,12 +93,41 @@ pub(crate) fn allowed(
             })
 }
 
+/// Whether `event`, whose calendar is `raw`, is over at `now`, with every
+/// occurrence of a series and any further date it names (RDATE). One whose
+/// rule isn't read may have more.
+pub(crate) fn is_over(event: &CalendarEvent, raw: Option<&str>, now: i64) -> bool {
+    let start = event.starts_at;
+    let length = event.ends_at.map(|end| end - start).filter(|ms| *ms > 0);
+    // An all-day event is stored at midnight UTC of its dates and lasts until
+    // midnight where the user is, a day later unless it says when.
+    let (length, now) = if event.all_day {
+        let here = Local.timestamp_millis_opt(now).single();
+        let offset = here.map_or(0, |here| here.offset().local_minus_utc());
+        (
+            length.unwrap_or(86_400_000),
+            now + i64::from(offset) * 1_000,
+        )
+    } else {
+        (length.unwrap_or(0), now)
+    };
+    let rule = event.rrule.as_deref().unwrap_or("FREQ=DAILY;COUNT=1");
+    // `expand` looks a year and a half ahead, and a series may well repeat
+    // every other year, or on February 29.
+    const YEAR: i64 = 365 * 86_400_000;
+    (0..12).all(|years| {
+        let from = now + years * YEAR;
+        expand(rule, start, length, event.all_day, raw, from, i64::MAX)
+            .is_some_and(|left| left.is_empty())
+    })
+}
+
 /// Whether the JMAP server of `calendar` is to tell the people of the
 /// meeting `event` of a change made to it here, rather than this app's
 /// mail (sendSchedulingMessages, draft-ietf-jmap-calendars section 5.9.2):
 /// the guests when it schedules for the organizer, as `scheduling` says,
 /// and, for a deletion, the organizer when it schedules for a guest, who
-/// declines (as a CalDAV server does, RFC 6638 §3.2.2.3). A CalDAV server
+/// declines (as a CalDAV server does, RFC 6638 §3.2.2.4). A CalDAV server
 /// schedules without being asked. It is decided as the change is made and
 /// kept with it, so that the guests hear of it once (see
 /// [`guests_to_tell`]), whatever the server says of its scheduling by the

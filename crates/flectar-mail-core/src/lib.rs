@@ -13140,22 +13140,20 @@ impl Core {
     }
 
     /// Delete an event. The guests of a meeting made here hear of its
-    /// cancellation (METHOD:CANCEL) with `notify`: from its JMAP server, as
-    /// the deletion goes up, when that schedules for the organizer, and
-    /// otherwise by mail from here (see [`Self::mail_cancellation`]).
+    /// cancellation (METHOD:CANCEL) from its server, as the deletion goes up,
+    /// when that schedules for the organizer: a CalDAV one of itself (RFC 6638
+    /// section 3.2.1.3), and a JMAP one as it's asked to, unless the meeting is
+    /// over (see [`event_edit::is_over`]). With `notify` they hear of it in any
+    /// case, otherwise by mail from here (see [`Self::mail_cancellation`]).
     /// CalDAV-backed rows become tombstones deleted at the next push, purely
     /// local rows disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
-        let ev = self
-            .calendar_db
-            .read(move |conn| repo::calendar::get(conn, event_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("event".into()))?;
-        let server_tells = notify
-            && self
-                .calendar_db
-                .read(move |conn| Self::server_schedules_in(conn, event_id, true))
-                .await?;
+        let (row, calendar, scheduling) = self.edit_context(event_id).await?;
+        let raw = row.ical_raw;
+        let ev = row.event;
+        let tell = notify || (ev.is_local && !event_edit::is_over(&ev, raw.as_deref(), now_ms()));
+        let server_tells =
+            tell && event_edit::server_schedules(&ev, calendar.as_ref(), scheduling.as_ref(), true);
         if notify && !server_tells && ev.is_local && !ev.attendees.is_empty() {
             let (uid, sequence) = self
                 .calendar_db
