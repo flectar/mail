@@ -56,6 +56,29 @@ that holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
 
+### Which Mac jobs go first
+
+GitHub gives the organization five Macs at once
+([Actions limits](https://docs.github.com/en/actions/reference/limits#job-concurrency-limits-for-github-hosted-runners))
+and promises no order for the jobs that wait. A release starts the four Mac
+builds and the iPhone app first. The `first-macs` job holds back the iPhone
+app's Apple-style look and the Apple lints until each of those five has a Mac
+or is over (`scripts/wait-for-first-macs.py`). It also lets them go once two of
+the five are over, because the three that are left and these two then have a Mac
+each. As a last resort it gives up after three hours. If it fails, only the
+order is lost. Runs without a tag have no such job.
+
+The lints don't run at all when they have passed on the tagged commit on
+`main`, in the push's own run or in an **Apple lints** run started by hand on
+`main` (`scripts/apple-lints-passed.py`). A release asks that when `first-macs`
+is done.
+
+So before tagging, let the lints of the commit's own run on `main` finish. If
+that run was cancelled, start **Actions › Apple lints › Run workflow** on `main`
+while the commit is still its newest, and tag when it has passed. A tag without
+them still works and has its Mac apps as early, but it lints after the first
+builds, where a warning costs the release. Don't tag while other runs hold Macs.
+
 ### The Intel Macs
 
 Building on Intel Macs is a bridge until autumn 2027. GitHub
