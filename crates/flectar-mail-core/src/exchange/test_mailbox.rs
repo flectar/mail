@@ -1872,8 +1872,14 @@ impl State {
                         }
                         _ => (properties.as_str(), ""),
                     };
+                    let folder = if asked.iter().any(|property| property == "item:ParentFolderId") {
+                        let id = xml::escape(&item.folder);
+                        format!(r#"<t:ParentFolderId Id="{id}" ChangeKey="c"/>"#)
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        r#"<t:ItemId Id="{}" ChangeKey="{}"/>{before}{after}"#,
+                        r#"<t:ItemId Id="{}" ChangeKey="{}"/>{folder}{before}{after}"#,
                         xml::escape(&item.id),
                         item.key()
                     )

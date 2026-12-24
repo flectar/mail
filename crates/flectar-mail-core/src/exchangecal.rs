@@ -305,6 +305,7 @@ async fn sync_calendar(
     let mut reading = Reading {
         client,
         me,
+        folder: &calendar.url,
         failures: 0,
     };
     for _ in 0..MAX_PAGES {
@@ -330,21 +331,31 @@ async fn sync_calendar(
         let mut seen = HashSet::new();
         for change in &page.changes {
             match change {
-                Change::Changed { id, key, event } => {
+                Change::Changed {
+                    id,
+                    key,
+                    event,
+                    new,
+                } => {
                     if !*event {
                         continue;
                     }
                     place.gone.remove(id);
-                    let mut waits = false;
                     if let Some(listed) = &mut listed {
                         listed.insert(id.clone());
-                        // It is listed whether it changed or not. One that
-                        // the server failed at comes after the others.
+                        // A listing has every event as new. The calendar may
+                        // have it as it is, and one that the server failed at
+                        // waits for the others. A change is read also with
+                        // the change key the calendar has, as an event that
+                        // moves can keep it.
+                        let kept = key.is_some() && etags.get(id) == Some(key);
                         let pending = place.pending.get(id);
-                        waits = pending.is_some_and(|pending| pending.tries > 0);
+                        let failed = pending.is_some_and(|pending| pending.tries > 0);
+                        if *new && (kept || failed) {
+                            continue;
+                        }
                     }
-                    let unchanged = key.is_some() && etags.get(id).is_some_and(|etag| etag == key);
-                    if !unchanged && !waits && seen.insert(id.clone()) {
+                    if seen.insert(id.clone()) {
                         wanted.push(id.clone());
                     }
                 }
@@ -508,6 +519,8 @@ enum Missing {
 struct Reading<'a> {
     client: &'a Client,
     me: &'a Me<'a>,
+    /// The id of the calendar's folder.
+    folder: &'a str,
     /// How often the server failed at an event, or at a part of one.
     failures: usize,
 }
@@ -534,6 +547,15 @@ impl Reading<'_> {
 
     /// The event that `item` is, read `partly`.
     async fn event(&mut self, item: CalendarItem, partly: bool) -> Result<Found<Fetched>> {
+        // One moved to Deleted Items may keep its id, and its change key
+        // too ("Deleting items by using EWS in Exchange").
+        if item
+            .folder
+            .as_deref()
+            .is_some_and(|folder| folder != self.folder)
+        {
+            return Ok(Err(Missing::Gone));
+        }
         // A folder's changes name masters and events of their own; the
         // occurrences of a series come with its master.
         if matches!(item.kind, ItemType::Occurrence | ItemType::Exception) {

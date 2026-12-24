@@ -820,6 +820,7 @@ async fn events_in_zones_known_by_their_rules_keep_their_days() {
     let mut reading = Reading {
         client: &client,
         me: &me,
+        folder: "f-calendar",
         failures: 0,
     };
     let events = reading.events(&hrefs).await.unwrap();
@@ -1264,6 +1265,72 @@ async fn events_deleted_while_another_fails_go() {
     let asked = mailbox.requests("GetItem").len();
     assert_eq!(sync(&db, &client, &connection).await.calendar_error, None);
     assert_eq!(mailbox.requests("GetItem").len(), asked);
+}
+
+#[tokio::test]
+async fn events_moved_out_of_a_calendar_go() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder_as("f-team", ROOT, "Team", "CalendarFolder", "IPF.Appointment");
+    let event = |id: &str| {
+        let event = single("Plan", "2027-01-04T10:00:00Z");
+        Mail::event(id, "f-calendar", &event)
+    };
+    for id in ["e-1", "e-2", "e-3", "e-4"] {
+        mailbox.add_item(event(id));
+    }
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    let shown = async || {
+        db.read(|conn| {
+            Ok(conn
+                .prepare(
+                    "SELECT c.display_name || ' ' || e.caldav_href
+                     FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
+                     WHERE e.deleted = 0 ORDER BY 1",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+        .await
+        .unwrap()
+    };
+    sync(&db, &client, &connection).await;
+    assert_eq!(shown().await.len(), 4);
+
+    // They keep their ids, and unless they changed before, their change keys.
+    // The calendar one went to tells of it.
+    mailbox.relocate_item("e-1", "f-deleted");
+    mailbox.change_item("e-2", |_| {});
+    mailbox.relocate_item("e-2", "f-deleted");
+    mailbox.relocate_item("e-3", "f-team");
+    mailbox.change_item("e-3", |_| {});
+    assert!(sync(&db, &client, &connection).await.changed);
+    assert_eq!(shown().await, ["Calendar e-4", "Team e-3"]);
+    // One taken out of Deleted Items is back, and one put back by its id
+    // after it was deleted stays.
+    mailbox.relocate_item("e-1", "f-calendar");
+    mailbox.change_item("e-1", |_| {});
+    mailbox.delete_item("e-4");
+    mailbox.add_item(event("e-4"));
+    assert!(sync(&db, &client, &connection).await.changed);
+    assert_eq!(shown().await, ["Calendar e-1", "Calendar e-4", "Team e-3"]);
+
+    // Two that move while their calendar is listed whole, one after its page
+    // and one before.
+    mailbox.forget_states();
+    mailbox.set_page(1);
+    let listed = || mailbox.requests("SyncFolderItems").len();
+    let before = listed();
+    tokio::join!(sync(&db, &client, &connection), async {
+        // The first request has the state it no longer takes.
+        while listed() < before + 2 {
+            tokio::task::yield_now().await;
+        }
+        for id in ["e-1", "e-4"] {
+            mailbox.relocate_item(id, "f-deleted");
+        }
+    });
+    assert_eq!(shown().await, ["Team e-3"]);
 }
 
 #[tokio::test]

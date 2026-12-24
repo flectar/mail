@@ -134,15 +134,13 @@ async fn a_calendar_lists_its_events_then_their_changes() {
         .unwrap()
         .unwrap();
     assert!(page.last);
-    let changed = |id: &str, key: &str, event: bool| Change::Changed {
+    let listed = |id: &str, event: bool| Change::Changed {
         id: id.into(),
-        key: Some(key.into()),
+        key: Some("k1".into()),
         event,
+        new: true,
     };
-    assert_eq!(
-        page.changes,
-        vec![changed("e-1", "k1", true), changed("e-2", "k1", true)]
-    );
+    assert_eq!(page.changes, vec![listed("e-1", true), listed("e-2", true)]);
     let request = mailbox.requests("SyncFolderItems").remove(0);
     assert!(
         request.contains(r#"<t:FolderId Id="f-calendar"/>"#),
@@ -163,9 +161,14 @@ async fn a_calendar_lists_its_events_then_their_changes() {
     assert_eq!(
         next.changes,
         vec![
-            changed("e-1", "k2", true),
+            Change::Changed {
+                id: "e-1".into(),
+                key: Some("k2".into()),
+                event: true,
+                new: false,
+            },
             Change::Deleted { id: "e-2".into() },
-            changed("m-1", "k1", false),
+            listed("m-1", false),
         ]
     );
 
@@ -262,6 +265,7 @@ async fn events_are_read_with_their_people_and_pattern() {
     let request = mailbox.requests("GetItem").remove(0);
     for asked in [
         "<t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType>",
+        r#"<t:FieldURI FieldURI="item:ParentFolderId"/>"#,
         r#"<t:FieldURI FieldURI="calendar:ModifiedOccurrences"/>"#,
         r#"<t:FieldURI FieldURI="calendar:StartTimeZoneId"/>"#,
         r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Meeting" PropertyId="35" PropertyType="Binary"/>"#,
@@ -275,6 +279,7 @@ async fn events_are_read_with_their_people_and_pattern() {
         CalendarItem {
             id: "e-1".into(),
             key: Some("k1".into()),
+            folder: Some("f-calendar".into()),
             kind: ItemType::RecurringMaster,
             global_object_id: Some(global_id),
             uid: Some("040000008200E00074C5B7101A82E008".into()),

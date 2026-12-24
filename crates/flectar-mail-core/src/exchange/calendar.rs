@@ -59,7 +59,8 @@ const MAX_DEPTH: usize = 32;
 
 /// The properties of a calendar item that a sync reads. Exchange 2013 and
 /// later know each, as requests ask for Exchange2013_SP1.
-const PROPERTIES: [&str; 26] = [
+const PROPERTIES: [&str; 27] = [
+    "item:ParentFolderId",
     "item:Subject",
     DESCRIPTION,
     "item:Categories",
@@ -117,12 +118,14 @@ pub(crate) struct ChangePage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// An item new to this sync, or changed since, with its change key.
-    /// `event` is false for an item that isn't a calendar item.
+    /// An item that the state before this page didn't have, when `new`, or
+    /// that changed since, with its change key. `event` is false for an item
+    /// that isn't a calendar item.
     Changed {
         id: String,
         key: Option<String>,
         event: bool,
+        new: bool,
     },
     Deleted {
         id: String,
@@ -321,6 +324,8 @@ pub(crate) struct Recurrence {
 pub(crate) struct CalendarItem {
     pub(crate) id: String,
     pub(crate) key: Option<String>,
+    /// The id of the folder it is in.
+    pub(crate) folder: Option<String>,
     pub(crate) kind: ItemType,
     /// The id of the meeting every copy of it shares, without the date of
     /// an occurrence ([MS-OXOCAL] 2.2.1.28).
@@ -657,6 +662,7 @@ fn change_page(message: &Element) -> Outcome<ChangePage> {
                     id,
                     key: change_key(item),
                     event: item.name == "CalendarItem",
+                    new: change.name == "Create",
                 });
             }
             "Delete" => {
@@ -719,6 +725,7 @@ fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
     }
     Ok(CalendarItem {
         key: change_key(item),
+        folder: id_of(item, "ParentFolderId"),
         kind: match item.text_of("CalendarItemType") {
             Some("Occurrence") => ItemType::Occurrence,
             Some("Exception") => ItemType::Exception,
