@@ -7,6 +7,7 @@ import { TypeScale } from "../typography.slint";
 import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
@@ -1746,7 +1747,7 @@ export component ImageAltEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     changed open => {
         if (root.open) {
@@ -1846,7 +1847,7 @@ export component LayoutHtmlEditor inherits Rectangle {
     // (docs/design-system.md).
     if root.open : Rectangle {
         background: AppTheme.scrim;
-        TouchArea { }
+        InputShield { }
 
         FocusScope {
             capture-key-pressed(event) => {
@@ -1934,7 +1935,7 @@ export component LinkEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     changed open => {
         if (root.open) {
@@ -2054,7 +2055,7 @@ export component TranslateEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     DialogSurface {
         x: (parent.width - self.width) / 2;

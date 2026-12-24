@@ -1,6 +1,7 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { TypeScale } from "../typography.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { DialogBack } from "../dialog-back.slint";
@@ -58,7 +59,7 @@ export component UnsubscribeDialog inherits Rectangle {
     }
 
     // Consume pointer input over the scrim.
-    TouchArea { }
+    InputShield { }
 
     panel := DialogSurface {
         x: (parent.width - self.width) / 2;

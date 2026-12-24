@@ -1,11 +1,14 @@
 //! Back closes the question or the picker that is open over the content, as
 //! Escape closes it: Android's back, a mouse's back button and, on a desktop,
-//! the window's own close button before it closes the window (#963).
+//! the window's own close button before it closes the window (#963). Until
+//! then the wheel scrolls nothing behind it, as a click does nothing there
+//! (#1525).
 
 use flectar_mail::{
     AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm, CalendarEventRow,
-    ContactImport, ExchangeSetup, LinkWarning, MailRules, MotionSettings, MovePickerUi,
-    MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi, SyncUi, Unsubscribe, WhenUi,
+    ComposerUi, ContactImport, EmailRow, ExchangeSetup, LinkWarning, MailListEntry, MailRules,
+    MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi, SyncUi,
+    TabsUi, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -14,7 +17,7 @@ use slint::platform::{
     Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
 use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
@@ -199,6 +202,75 @@ fn desktop_back_and_the_close_button_close_them_too() {
         !app.invoke_system_back_requested(),
         "with none open the close button closes the window"
     );
+    app.hide().unwrap();
+}
+
+/// Whether the wheel scrolls the message list there, down and back up.
+fn list_scrolls(app: &AppWindow, x: f32) -> bool {
+    let turn = |delta_y| {
+        app.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, 400.0),
+            delta_x: 0.0,
+            delta_y,
+        });
+        // A change handler tells the list's place, which takes no frame.
+        slint::platform::update_timers_and_animations();
+        app.global::<TabsUi>().get_list_offset()
+    };
+    turn(-60.0) > turn(60.0)
+}
+
+/// The wheel stops at each of them, on the card and beside it, and so it does
+/// at the composer and at a phone's folders (#1525).
+#[test]
+fn the_wheel_scrolls_nothing_behind_them() {
+    let (app, draw) = window(1320, 800, true);
+    let resize = |width, height| {
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        settled(&draw)();
+    };
+    let entries: Vec<_> = (0..60)
+        .map(|index| MailListEntry {
+            email_index: index,
+            email: EmailRow {
+                id: index + 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .collect();
+    let emails: Vec<_> = entries.iter().map(|entry| entry.email.clone()).collect();
+    app.set_emails(ModelRc::new(VecModel::from(emails)));
+    app.set_mail_list_entries(ModelRc::new(VecModel::from(entries)));
+    draw();
+
+    // Both lie over the list, the second under a card.
+    let scrolls = || [310.0, 650.0].map(|x| list_scrolls(&app, x));
+    for (name, open, _) in DIALOGS {
+        assert_eq!(scrolls(), [true, true], "with nothing over the list");
+        open(&app);
+        draw();
+        assert_eq!(scrolls(), [false, false], "behind the {name}");
+        assert!(app.invoke_navigate_back(), "the {name} was open");
+        draw();
+    }
+
+    // The composer is wider, so the list shows beside it in a wide window.
+    resize(1920, 800);
+    assert_eq!(scrolls(), [true, true], "with nothing over the wide list");
+    let composer = app.global::<ComposerUi>();
+    composer.set_open(true);
+    draw();
+    assert_eq!(scrolls(), [false, false], "behind the composer");
+    composer.set_open(false);
+
+    resize(390, 844);
+    assert!(list_scrolls(&app, 380.0), "a phone's list");
+    app.invoke_swiped_from_edge();
+    draw();
+    assert!(!list_scrolls(&app, 380.0), "beside the folders");
+    assert!(app.invoke_navigate_back(), "the folders were in front");
     app.hide().unwrap();
 }
 

@@ -10,6 +10,7 @@ import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
 import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
 import { ComposerContactMenu } from "../components/composer-contact-menu.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
@@ -436,7 +437,7 @@ export component CalendarEventDialog inherits FocusScope {
             height: parent.height;
             background: AppTheme.scrim;
             z: 500;
-            TouchArea { clicked => { root.request-close(); } }
+            InputShield { clicked => { root.request-close(); } }
 
             DialogSurface {
                 accessible-role: groupbox;

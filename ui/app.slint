@@ -125,6 +125,7 @@ import { MoveDialog, MovePickerUi } from "dialogs/move-dialog.slint";
 export { ReminderUi, SendLaterUi, SnoozeUi, WhenChoice, WhenUi } from "dialogs/when-dialog.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { ConfirmationDialog } from "components/confirmation-dialog.slint";
+import { InputShield } from "components/input-shield.slint";
 import { SettingsDialog } from "dialogs/settings-dialog.slint";
 import { AccountImport, ImportDialog } from "dialogs/import-dialog.slint";
 export { LocalMailUi } from "local-mail.slint";
@@ -3670,7 +3671,7 @@ export component AppWindow inherits Window {
         height: root.keyboard-inset;
         background: root.page-foot;
         // Nothing under it reacts.
-        TouchArea { }
+        InputShield { }
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
@@ -4172,7 +4173,8 @@ export component AppWindow inherits Window {
     }
 
     // Keep the progressively painted shell inert until its callbacks have a
-    // core behind them. This disappears as soon as the first page lands.
+    // core behind them. This disappears as soon as the first page lands. The
+    // wheel goes through and scrolls the mail kept from the last run.
     // In a slow launch the pointer says that the window is busy, as a click
     // does nothing yet. After a quick one it would go on saying so until the
     // mouse moves. A launch that failed waits for nothing.

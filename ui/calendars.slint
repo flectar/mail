@@ -6,6 +6,7 @@ import { Badge } from "components/badge.slint";
 import { Button } from "components/button.slint";
 import { CalendarAgendaStyle } from "components/calendar-agenda.slint";
 import { IconButton, Switch } from "components/controls.slint";
+import { InputShield } from "components/input-shield.slint";
 import { PopupMenu } from "components/popup-menu.slint";
 import { ProfileColorChoice } from "components/profile-controls.slint";
 import { DialogSurface, FormTitle, Icons } from "look.slint";
@@ -376,7 +377,7 @@ export component CalendarColorDialog inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: heading.text;
 
-    TouchArea { }
+    InputShield { }
 
     keys := FocusScope {
         init => { self.focus(); }

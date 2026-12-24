@@ -30,6 +30,7 @@ import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { ActionTooltipLayer } from "../components/tooltip-bubble.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
@@ -3635,7 +3636,7 @@ export component MailReadingPane inherits FocusScope {
                     height: parent.height - WindowChrome.keyboard-inset;
                     background: AppTheme.scrim;
 
-                    TouchArea {
+                    InputShield {
                         width: parent.width;
                         height: parent.height;
                         clicked => { root.label-editor-open = false; }
