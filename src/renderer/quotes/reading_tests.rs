@@ -320,6 +320,53 @@ fn changed_direction_is_new() {
     }
 }
 
+/// A message is quoted within one that is written the other way.
+#[test]
+fn text_from_right_to_left_is_compared_as_any_other() {
+    let words = "<p>שלום Ana, 12 - 3?</p><ol><li>לחם</li><li>חלב</li></ol>";
+    let earlier = format!("<div dir=\"rtl\">{words}</div>");
+    assert!(is_quote_of(&earlier, &earlier));
+    // The first letter tells the same.
+    let automatic = format!("<div dir=\"auto\">{words}</div>");
+    assert!(is_quote_of(&automatic, &earlier));
+    // The other way round the numbers stand on the other side.
+    assert!(!is_quote_of(words, &earlier));
+    assert!(!is_quote_of(&earlier, words));
+    let struck = earlier.replace("Ana", "<s>Ana</s>");
+    assert!(!is_quote_of(&struck, &earlier));
+
+    let shown = crate::plain_text_view::compared_document;
+    let text = "שלום Ana,\n\n12 - 3?\nHello שלום\n> לחם 2\nאנה";
+    let quoted: String = text.lines().map(|line| format!("> {line}\n")).collect();
+    let reply = |quoted: &str| shown(&format!("Yes!\n\n{quoted}"));
+    assert!(repeats(&reply(&quoted), &shown(text)));
+    assert!(!repeats(
+        &reply(&quoted.replace("> > לחם", "> לחם")),
+        &shown(text)
+    ));
+    // Answered in HTML.
+    let one = "<div dir=\"rtl\">שלום Ana, 12 - 3?</div>";
+    assert!(is_quote_of(one, &shown("שלום Ana, 12 - 3?")));
+    assert!(!is_quote_of(
+        &one.replace("rtl", "ltr"),
+        &shown("שלום Ana, 12 - 3?")
+    ));
+    // On a line of their own the numbers stand in another order.
+    let (one, two) = ("<p>שלום 12 - 3</p>", "<p>שלום<br>12 - 3</p>");
+    assert!(!is_quote_of(two, one));
+    assert!(!is_quote_of(one, two));
+    assert!(is_quote_of("<div>שלום</div><div>12 - 3</div>", two));
+    // Each line of these has a side of its own.
+    for lines in [
+        "שלום<br>12 - 3",
+        "<p>שלום</p>12 - 3",
+        "<bdi>שלום</bdi> 12 - 3",
+    ] {
+        let own = format!("<div style=\"unicode-bidi:plaintext\">{lines}</div>");
+        assert!(!is_quote_of(&own, &own), "{lines}");
+    }
+}
+
 /// What isn't known to change nothing keeps a message whole, unless the
 /// earlier one has the same.
 #[test]
@@ -830,6 +877,7 @@ fn the_exceptions_are_these_and_no_others() {
             "box-sizing",
             "color",
             "cursor",
+            "direction",
             "display",
             "font-size",
             "height",

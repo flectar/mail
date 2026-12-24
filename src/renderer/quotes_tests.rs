@@ -206,13 +206,17 @@ fn a_sender_cannot_fold_text_or_change_the_button() {
 #[test]
 fn a_message_in_a_right_to_left_language_folds_with_the_button_at_its_side() {
     let earlier = "مرحبا آنا، هل يناسبك يوم الثلاثاء أم الأربعاء؟ نلتقي في المحطة.";
-    let renderer = renderer_of(
+    let mut renderer = renderer_of(
         &format!("<div dir=\"rtl\"><p>الثلاثاء</p><blockquote>{earlier}</blockquote></div>"),
         &repeated(earlier, false),
     );
     let button = renderer.quote_button().expect("a button");
     assert!(!button.open);
     assert!(button.x > renderer.layout_width / 2.0, "{}", button.x);
+    assert!(renderer.toggle_section(button.section as usize));
+    let items = renderer.reader_items();
+    let quote = items.iter().find(|item| item.name.contains("المحطة"));
+    assert!(quote.is_some_and(|item| item.rtl), "{items:?}");
 }
 
 #[test]

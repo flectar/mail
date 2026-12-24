@@ -28,9 +28,11 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use style::computed_values::{direction::T as Direction, unicode_bidi::T as UnicodeBidi};
 use style::properties::{ComputedValues, LonghandId, NonCustomPropertyId, style_structs};
 use style::servo_arc::Arc as StyleArc;
 use style_traits::ToCss;
+use unicode_bidi::{BidiClass, bidi_class, get_base_direction};
 
 /// Text of these sizes, in pixels, reads the same. Smaller text is easily
 /// overlooked, and larger text can leave the page.
@@ -184,6 +186,9 @@ enum Shown {
     Element(usize, usize, String, Option<[u8; 3]>),
     /// Someone else's words, up to the second place.
     Quote(usize, usize),
+    /// The first words of a line. In text from right to left it decides the
+    /// order of the numbers and signs, and in any other it is no matter.
+    Line(usize),
     /// What can't be compared.
     Unknown,
 }
@@ -197,6 +202,8 @@ struct Look {
     /// Whether a line goes through the text and under it, with its color
     /// where that isn't the text's.
     lines: [Option<Option<[u8; 3]>>; 2],
+    /// Whether the lines begin at the right.
+    rtl: bool,
     /// None in a link, and for the color of the whole quote. Programs give
     /// both a color of their own.
     color: Option<[u8; 3]>,
@@ -220,6 +227,8 @@ struct Around {
     linked: bool,
     /// The inherited values of the block around.
     block: Rc<str>,
+    /// The lines of the block around begin at the right.
+    rtl: bool,
     /// The color behind the text.
     behind: Color,
     /// Its children stand beside each other.
@@ -292,6 +301,7 @@ impl<'a> Reading<'a> {
                     lines: Default::default(),
                     linked: false,
                     block: Rc::default(),
+                    rtl: false,
                     behind: look.map_or(Color::WHITE, EmailAppearance::canvas),
                     in_row: false,
                     one_cell: false,
@@ -318,14 +328,20 @@ impl<'a> Reading<'a> {
             let nodes = text.nodes_of_end(document, body, end)?;
             (words.len() - end.len(), text.places(&nodes), "")
         } else {
-            (0, vec![0..usize::MAX], words.strip_prefix(end)?)
+            let all = std::iter::once(0..usize::MAX).collect();
+            (0, all, words.strip_prefix(end)?)
         };
         let first = places.first()?.start;
         if limit.is_over() || !(rest.is_empty() || rest.starts_with(' ')) {
             return None;
         }
+        let lines_count = end
+            .chars()
+            .any(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL));
+        let shown = reading.shown.into_iter();
+        let shown = shown.filter(|(_, shown)| lines_count || !matches!(shown, Shown::Line(_)));
         // What is in those nodes, and the elements around them.
-        let shown = reading.shown.into_iter().filter(|&(place, _)| {
+        let shown = shown.filter(|&(place, _)| {
             let after = places.partition_point(|nodes| nodes.end <= place);
             places
                 .get(after)
@@ -440,6 +456,39 @@ impl<'a> Reading<'a> {
             })
     }
 
+    /// Whether the lines of a block begin at the right. None where each line of
+    /// it, or each part, has a side of its own.
+    fn is_rtl(&self, node: &Node, style: &ComputedValues) -> Option<bool> {
+        if style.clone_unicode_bidi() != UnicodeBidi::Plaintext {
+            return Some(style.clone_direction() == Direction::Rtl);
+        }
+        // Its first letter tells, but not one in an element that stands apart.
+        let mut words = String::new();
+        let mut breaks = false;
+        let mut left: Vec<NodeId> = node.children.iter().rev().copied().collect();
+        while let Some(node) = left.pop().and_then(|id| self.document.get_node(id)) {
+            if let Some(text) = node.text_data() {
+                words.push_str(&text.content);
+            } else if tag(node) == "br" {
+                breaks = true;
+            } else if let Some(style) = node.primary_styles() {
+                if !style.clone_display().is_inline_flow()
+                    || style.clone_unicode_bidi() != UnicodeBidi::Normal
+                {
+                    return None;
+                }
+                left.extend(node.children.iter().rev());
+            }
+        }
+        let words = words.trim();
+        let kept = style.clone_white_space_collapse().to_css_string() != "collapse";
+        if !words.is_empty() && (breaks || kept && words.contains('\n')) {
+            return None;
+        }
+        let words: String = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(get_base_direction(words.as_str()) == unicode_bidi::Direction::Rtl)
+    }
+
     fn unusual(&mut self, style: &StyleArc<ComputedValues>) -> Rc<Unusual> {
         let values: &ComputedValues = style;
         let fonts = &mut self.fonts;
@@ -488,6 +537,11 @@ impl Visit for Reading<'_> {
         around.in_row = false;
         around.one_cell &= matches!(shown_as.as_str(), "table-row" | "table-row-group");
         let direction = || style.clone_direction().to_css_string();
+        let rtl = self.is_rtl(node, &style).filter(|_| !inline);
+        unknown |= !inline && rtl.is_none();
+        if inline && style.clone_unicode_bidi() != UnicodeBidi::Normal {
+            add(&mut does, "direction", &direction());
+        }
         let mut sign = None;
         match shown_as.as_str() {
             "block" | "inline" => {
@@ -507,6 +561,7 @@ impl Visit for Reading<'_> {
             "list-item" if is_item(node, &style) => {
                 let kind = marker(&style.clone_list_style_type().to_css_string());
                 add(&mut does, "item", &kind);
+                add(&mut does, "direction", &direction());
                 let color = style.clone_color().as_color_color();
                 unknown |= kind != "none" && !is_seen(color, around.behind);
                 sign = Some(rgb(color));
@@ -557,6 +612,7 @@ impl Visit for Reading<'_> {
         }
         if !inline {
             around.block = Rc::clone(&values.inherited);
+            around.rtl = rtl.unwrap_or_default();
             self.down += top;
             self.end_line();
         }
@@ -615,6 +671,7 @@ impl Visit for Reading<'_> {
             return;
         };
         let kept = style.clone_white_space_collapse().to_css_string() != "collapse";
+        let begins = !self.line_has_text;
         for c in line.chars() {
             match c {
                 '\t' if kept => self.spaces += COLUMN_SPACES,
@@ -645,21 +702,27 @@ impl Visit for Reading<'_> {
             let color = style.clone_color().as_color_color();
             let [through, under] = around.lines;
             // Links have a line of their own.
-            let under = Some(under).filter(|_| !around.linked).unwrap_or_default();
+            let under = if around.linked {
+                Line::default()
+            } else {
+                under
+            };
             let unknown = !is_seen(color, around.behind)
                 || through.outside
                 || under.outside
                 || self.down > MOST_ROOM_DOWN;
             let look = Look {
                 values: [Rc::clone(&values.inherited), Rc::clone(&around.block)],
-                lines: [through, under].map(|line| {
-                    line.color
-                        .map(|line| Some(line).filter(|&line| line != rgb(color)))
-                }),
+                rtl: around.rtl,
+                lines: [through, under]
+                    .map(|line| line.color.map(|line| (line != rgb(color)).then_some(line))),
                 color: (!around.linked).then(|| rgb(color)),
             };
             if unknown {
                 self.show(place, Shown::Unknown);
+            }
+            if begins {
+                self.show(place, Shown::Line(at));
             }
             self.show(place, Shown::Words(at, look));
             self.down = 0.0;
@@ -689,7 +752,8 @@ fn compared(
         read.push(match shown {
             Shown::Unknown => return None,
             Shown::Words(at, look) if at < range.end => Shown::Words(within(at), look),
-            Shown::Words(..) => continue,
+            Shown::Line(at) if at < range.end => Shown::Line(within(at)),
+            Shown::Words(..) | Shown::Line(_) => continue,
             // What the earlier message goes on with can still act on it.
             Shown::Element(from, ..) if !whole && from >= range.end => return None,
             Shown::Quote(from, _) if !whole && from >= range.end => continue,
@@ -715,7 +779,7 @@ fn compared(
         let color = match shown {
             Shown::Words(_, look) => &mut look.color,
             Shown::Element(.., sign) => sign,
-            Shown::Quote(..) | Shown::Unknown => return true,
+            Shown::Quote(..) | Shown::Line(_) | Shown::Unknown => return true,
         };
         *color = color.filter(|_| *color != own);
         match shown {
@@ -734,7 +798,7 @@ fn color_of(shown: &Shown) -> Option<[u8; 3]> {
     match shown {
         Shown::Words(_, look) => look.color,
         Shown::Element(.., sign) => *sign,
-        Shown::Quote(..) | Shown::Unknown => None,
+        Shown::Quote(..) | Shown::Line(_) | Shown::Unknown => None,
     }
 }
 
@@ -856,9 +920,12 @@ fn is_harmless(property: &str, value: &str, style: &ComputedValues) -> bool {
     let inline = display.is_inline_flow();
     match property {
         // Read by themselves for every element (`Reading::open`).
-        "display" | "color" | "background-color" | "list-style-type" | "text-decoration-color" => {
-            true
-        }
+        "direction"
+        | "display"
+        | "color"
+        | "background-color"
+        | "list-style-type"
+        | "text-decoration-color" => true,
         "text-decoration-line" => !value.contains("overline"),
         "font-size" => px(value).is_some_and(|size| TEXT_SIZES.contains(&size)),
         "line-height" => {
@@ -906,8 +973,9 @@ fn is_harmless(property: &str, value: &str, style: &ComputedValues) -> bool {
         // Alone it moves nothing: each inset counts.
         "position" => value == "relative",
         "top" | "right" | "bottom" | "left" => value == "0px",
-        // A block is a paragraph of its own without it.
-        "unicode-bidi" => value == "isolate" && !inline,
+        // A block is a paragraph of its own without it, and which side its
+        // lines begin on is read by itself (`Reading::is_rtl`).
+        "unicode-bidi" => matches!(value, "isolate" | "plaintext") && !inline,
         // The shape of a line under text.
         "text-decoration-style" => !style
             .clone_text_decoration_line()

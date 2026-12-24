@@ -811,6 +811,7 @@ fn the_reader_finds_every_end_that_the_core_finds() {
     let text = [
         "Would Tuesday suit you?\n\n> 10 to 12 people & more\n\nBen\n",
         "See www.example.com, https://example.com/?a=1&b=2 or ben@example.org\n",
+        "שלום Ana,\n\n12 - 3?\nHello שלום\n",
     ]
     .map(|ben| {
         let quote: String = ben.lines().map(|line| format!("> {line}\n")).collect();
