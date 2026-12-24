@@ -41,7 +41,7 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 # (GB2312/GBK/Big5, Shift-JIS, EUC-KR, ...) decode correctly instead of
 # turning into U+FFFD replacement chars. Default features are empty in 0.11.
 mail-parser = { version = "0.11", features = ["full_encoding"] }
-mail-builder = "0.4"
+mail-builder = "0.5"
 
 # TLS, with ring as its one crypto library (`net::tls` installs it). The
 # default features of these crates, and reqwest's `rustls` feature, would

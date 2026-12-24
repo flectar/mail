@@ -44,7 +44,7 @@ mod tests;
 pub(crate) mod time_zone;
 mod xml;
 
-pub(crate) use soap::Problem;
+pub(crate) use soap::{Problem, TOO_LARGE};
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::net;

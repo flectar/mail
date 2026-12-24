@@ -176,16 +176,15 @@ pub(crate) fn export_bytes(
 pub fn default_provider() -> std::sync::Arc<dyn DocumentProvider> {
     std::sync::Arc::new(DesktopDocuments)
 }
-pub(crate) fn safe_name(name: &str) -> String {
-    // Bidirectional controls would make the saved file read as another, an
-    // `.exe` as `invoice_exe.pdf`.
-    let name = flectar_mail_core::mime::without_bidi_controls(name);
-    if flectar_mail_core::files::validate_name(&name).is_err() {
-        "download".into()
-    } else if cfg!(windows) {
+/// The name to save a file under that a message or a server calls `name`. One
+/// without an extension gets the one of `media`, its type. Every such file that
+/// the user saves is named here.
+pub(crate) fn safe_name(name: &str, media: Option<&str>) -> String {
+    let name = flectar_mail_core::attachment_file_name(name, media);
+    if cfg!(windows) {
         without_shell_type(&name)
     } else {
-        name.into_owned()
+        name
     }
 }
 
@@ -401,11 +400,41 @@ mod tests {
 
     #[test]
     fn saved_names_keep_no_bidirectional_controls() {
+        let safe_name = |name| safe_name(name, None);
         assert_eq!(safe_name("invoice_\u{202E}fdp.exe"), "invoice_fdp.exe");
         assert_eq!(safe_name("\u{2067}report\u{2069}.pdf"), "report.pdf");
-        assert_eq!(safe_name("\u{202E}"), "download");
+        assert_eq!(safe_name("\u{202E}"), "attachment");
         // Joiners belong to the name.
         assert_eq!(safe_name("می\u{200C}خواهم.txt"), "می\u{200C}خواهم.txt");
+    }
+
+    #[test]
+    fn saved_names_sanitize_slashes_control_chars_and_long_names_keeping_extension() {
+        let safe_name = |name: &str| safe_name(name, None);
+        assert_eq!(safe_name("FT 2026/00123.pdf"), "FT 2026_00123.pdf");
+        assert_eq!(safe_name("dir\\sub/invoice.pdf"), "dir_sub_invoice.pdf");
+        assert_eq!(safe_name("report\r\n\t2026.pdf"), "report 2026.pdf");
+        for unusable in ["", ".", "..", "   \t\n  "] {
+            assert_eq!(safe_name(unusable), "attachment", "{unusable:?}");
+        }
+
+        let long = safe_name(&format!("{}.pdf", "a".repeat(300)));
+        assert!(long.ends_with(".pdf"));
+        assert!(flectar_mail_core::files::validate_name(&long).is_ok());
+    }
+
+    /// The check for shell files sees the name that is saved, after the
+    /// characters that hid the type are gone.
+    #[test]
+    fn shell_files_are_found_in_the_final_name() {
+        // What `safe_name` does on Windows.
+        let saved =
+            |name: &str| without_shell_type(&flectar_mail_core::attachment_file_name(name, None));
+        for name in ["a/b.lnk", "b.ln\u{202E}k", "b.lnk\r\n", "b.lnk \u{a0}."] {
+            assert!(saved(name).ends_with("b.lnk.download"), "{name:?}");
+        }
+        let long = saved(&format!("{}.url", "a".repeat(300)));
+        assert!(long.ends_with(".url.download") && long.len() <= 255);
     }
 
     #[test]

@@ -594,18 +594,16 @@ export component EmailComposer inherits Rectangle {
     private property <bool> framed: !root.compact && !root.windowed;
     // A phone held sideways with its keyboard open: only what is needed to write shows.
     private property <bool> short: root.compact && root.compact-height < 240px;
-    // Where the recipient row with the cursor ends, or 0px without one.
-    private property <length> cursor-row-end: 0px;
-    // As the rows get more or less room, the one with the cursor stays in view, and
-    // the last one beside the text while the cursor is in there.
-    function settle-rows() {
+    // What the rows and the text share then. If that isn't enough for a row and a line, the
+    // text has it all to itself while the cursor is in there, and the rows come first else.
+    private property <length> writing-room: max(0px, root.compact-height - 1px - notice-row.height - footer.height);
+    private property <bool> crowded: root.short && root.writing-room < 78px;
+    private property <bool> text-alone: root.crowded && body-input.has-focus;
+    // As the rows or the room for them change, the one with the cursor stays in view,
+    // and the last one beside the text while the cursor is in there.
+    function scroll-rows(y: length) {
         // An assignment to `content-y` would let a movement that is already running go on.
-        rows.scroll-to({
-            x: 0px,
-            y: root.cursor-row-end > 0px ? root.cursor-row-end + 1px - rows.height
-                : subject-row.has-cursor || body-input.has-focus ? rows.content-height - rows.height
-                : -rows.content-y,
-        }, ScrollBehavior.instant);
+        rows.scroll-to({ x: 0px, y: y }, ScrollBehavior.instant);
     }
 
     background: root.background-color;
@@ -624,11 +622,16 @@ export component EmailComposer inherits Rectangle {
         // one held sideways. They scroll then, and the text and the bar with Send stay.
         rows := Flickable {
             content-height: upper.preferred-height;
-            min-height: root.compact ? min(42px, upper.preferred-height) : upper.preferred-height;
-            preferred-height: upper.preferred-height;
-            max-height: upper.preferred-height;
+            min-height: root.text-alone ? 0px
+                : root.compact ? min(root.crowded ? root.writing-room : 42px, 42px, upper.preferred-height)
+                : upper.preferred-height;
+            preferred-height: root.text-alone ? 0px : upper.preferred-height;
+            max-height: self.preferred-height;
             interactive: root.compact;
-            changed height => { root.settle-rows(); }
+            property <length> furthest: self.content-height - self.height;
+            changed furthest => {
+                root.scroll-rows(subject-row.has-cursor || body-input.has-focus ? self.furthest : -self.content-y);
+            }
 
             upper := VerticalLayout {
                 if !root.windowed : ComposerHeader {
@@ -756,9 +759,21 @@ export component EmailComposer inherits Rectangle {
                         root.contact-suggestion-pitch = self.suggestion-pitch;
                     }
                     changed menu-y => { root.contact-menu-y = self.menu-y; }
+                    // The row with the cursor scrolls into view from in here. Outside this
+                    // `if`, `changed` doesn't hear that a new message starts in To.
+                    property <length> cursor-row-end: self.cursor-row-y + self.cursor-row-height + 1px;
                     changed cursor-row-end => {
-                        root.cursor-row-end = self.cursor-row-end;
-                        if self.cursor-row-end > 0px { root.settle-rows(); }
+                        // A row that is in view stays under the finger that chose it.
+                        if self.cursor-row-height > 0px {
+                            root.scroll-rows(max(self.cursor-row-end - self.room, min(self.cursor-row-y, -rows.content-y)));
+                        }
+                    }
+                    property <length> room: rows.height;
+                    changed room => {
+                        // What is above the row comes back as there is room for it again.
+                        if self.cursor-row-height > 0px {
+                            root.scroll-rows(self.cursor-row-end - self.room);
+                        }
                     }
                     changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
                     search-contacts(value) => {
@@ -852,7 +867,9 @@ export component EmailComposer inherits Rectangle {
             vertical-stretch: 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
             // held sideways, so that the bar with Send stays above it.
-            min-height: root.compact ? max(48px, min(96px, root.compact-height - 96px)) : 110px;
+            min-height: root.crowded ? max(0px, root.writing-room - rows.min-height)
+                : root.compact ? max(36px, min(96px, root.compact-height - 96px))
+                : 110px;
             background: root.background-color;
             clip: true;
 
@@ -1496,15 +1513,16 @@ export component EmailComposer inherits Rectangle {
             toggled(on) => { root.shrink-photos-toggled(on); }
         }
 
-        ComposerNotice {
+        notice-row := ComposerNotice {
             notice: root.notice;
             notice-is-error: root.notice-is-error;
             accent-background: root.accent-background;
             accent-color: root.accent-color;
         }
 
-        ComposerFooter {
+        footer := ComposerFooter {
             compact: root.compact;
+            short: root.short;
             attachment-picker-supported: root.attachment-picker-supported;
             attachment-count: root.attachment-count;
             attachment-size: root.attachment-size;

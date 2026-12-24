@@ -62,6 +62,9 @@ modules:
         - FLECTAR_GOOGLE_DESKTOP_CLIENT_ID
         - FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET
         - FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID
+        # The commit for Settings → About, as the sources here come without
+        # .git. scripts/build-flatpak.sh gives it.
+        - FLECTAR_MAIL_COMMIT
     build-commands:
       # The runtime's glibc takes packed relative relocations, as the RPM has them.
       - cargo rustc --offline --locked --release --no-default-features --features remote-content,gpu-renderer,flatpak --bin flectar-mail -- -C link-arg=-Wl,-z,pack-relative-relocs -C linker=scripts/link-in-order.py

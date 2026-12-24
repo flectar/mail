@@ -263,7 +263,9 @@ handled (and asserted) in the script, do not "simplify" them away:
   keyboard events are translated (key codes to text, modifiers, auto-repeat)
   in `backend/src/xcomponent.rs`, and wheel/touchpad axis events reach the
   same module through the XComponent UI input callback (Slint's flickables
-  then scroll without any application-side change).
+  then scroll without any application-side change). ArkUI reports the left
+  button of a mouse as a touch and again as a mouse event, so the module passes
+  it on once, as the mouse's.
 - **Privacy**: Flectar publishes the app-specific policy at
   `https://flectar.com/mail/privacy/`. The shared app links it from the
   welcome screen and Settings > About, in the UI language. The port also shows

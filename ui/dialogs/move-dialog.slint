@@ -81,6 +81,9 @@ export component MoveDialog inherits Rectangle {
     private property <int> opened-rows: 0;
     // Everything on the card but the rows.
     private property <length> chrome-height: root.compact ? 136px : 124px;
+    // Beside the keyboard of a phone held sideways, the search field takes the
+    // title's place.
+    private property <bool> short: root.compact && root.height < 240px;
     // "New folder…" asks for the folder's name in place of the list.
     private property <bool> naming: false;
     private property <string> folder-name: "";
@@ -181,7 +184,7 @@ export component MoveDialog inherits Rectangle {
         // to the list as it was.
         visible: !root.naming;
         width: root.compact ? root.width - 24px : min(440px, root.width - 32px);
-        height: min(root.height - (root.compact ? 48px : 64px),
+        height: min(root.height - (root.short ? 8px : root.compact ? 48px : 64px),
             root.chrome-height + max(4, root.opened-rows) * root.row-height);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
@@ -223,14 +226,18 @@ export component MoveDialog inherits Rectangle {
             }
 
             VerticalLayout {
-                padding: 12px;
-                padding-bottom: 8px;
-                spacing: 10px;
+                padding: root.short ? 16px : 12px;
+                padding-top: root.short ? 6px : 12px;
+                padding-bottom: root.short ? 4px : 8px;
+                spacing: root.short ? 4px : 10px;
 
-                HorizontalLayout {
-                    spacing: 8px;
+                GridLayout {
+                    spacing-horizontal: 8px;
+                    spacing-vertical: 10px;
 
-                    FormTitle {
+                    if !root.short : FormTitle {
+                        row: 0;
+                        col: 0;
                         text: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
                         color: AppTheme.title;
                         vertical-alignment: center;
@@ -238,6 +245,8 @@ export component MoveDialog inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     ToolbarIconButton {
+                        row: 0;
+                        col: 1;
                         compact: root.compact;
                         icon: Icons.x;
                         icon-color: AppTheme.secondary;
@@ -245,17 +254,19 @@ export component MoveDialog inherits Rectangle {
                         tooltip-text: @tr("Close");
                         clicked => { MovePickerUi.open = false; }
                     }
-                }
-
-                search-field := LineEdit {
-                    height: root.compact ? LayoutMetrics.touch-target : 36px;
-                    text <=> MovePickerUi.query;
-                    placeholder-text: @tr("Search folders");
-                    input-label: @tr("Search folders");
-                    show-leading-icon: true;
-                    leading-icon: Icons.search;
-                    leading-icon-color: AppTheme.muted;
-                    edited(value) => { MovePickerUi.search(value); }
+                    search-field := LineEdit {
+                        row: root.short ? 0 : 1;
+                        col: 0;
+                        colspan: root.short ? 1 : 2;
+                        height: root.compact ? LayoutMetrics.touch-target : 36px;
+                        text <=> MovePickerUi.query;
+                        placeholder-text: @tr("Search folders");
+                        input-label: @tr("Search folders");
+                        show-leading-icon: true;
+                        leading-icon: Icons.search;
+                        leading-icon-color: AppTheme.muted;
+                        edited(value) => { MovePickerUi.search(value); }
+                    }
                 }
 
                 Rectangle {
