@@ -1,4 +1,5 @@
 • Material look, under Look in Settings › General › Appearance
+• On phones, swipe a message to archive it or mark it read
 • Event reminders, even while the app is closed
 • A fuller event editor with guests, repeats and formatted descriptions
 • Built-in sign-in for Outlook and Microsoft 365
