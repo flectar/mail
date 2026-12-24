@@ -1,13 +1,14 @@
 # The demo data with an invented inbox and invented contacts, for the Google
-# Play listing: Play's listing rules don't allow other brands' names or logos
-# without permission. scripts/generate-store-assets.sh applies this to
+# Play and App Store listings: neither store allows other brands' names or
+# logos without permission. scripts/generate-store-assets.sh applies this to
 # resources/screenshots/demo-data.json before scripts/prepare-screenshot-data.jq.
 # Every address needs a picture in resources/store/senders, named after its
 # domain. Accounts keep the demo names here, because the screenshot data maps
 # them to account ids; store-view.jq renames them afterwards.
 #
-# The open message is the first row's, which the list screenshots show as
-# selected, or with $open set, the row from that address, for the reader's.
+# The open message is the first row's, or with $open set, the row from that
+# address, for the reader's. The list marks its row as selected, as an iPad
+# shows it beside the reader.
 def row($sender; $account; $initials; $address; $subject; $preview):
   . + {sender: $sender, account: $account, initials: $initials, address: $address,
        subject: $subject, preview: $preview,
@@ -58,6 +59,7 @@ def contact($name; $initials; $email; $company; $detail):
 | .contact_notes = "Planning the Lisbon trip together."
 | .contact_tags = "friends, travel"
 | (.emails | map(.address) | index($open) // 0) as $index
+| .emails |= [to_entries[] | .value.selected = (.key == $index) | .value]
 | .emails[$index] as $row
 | .selected_sender = $row.sender
 | .selected_address = $row.address

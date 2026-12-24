@@ -170,6 +170,9 @@ every build:
   of the app, such as the file picker, in them. A test in
   `src/ui_language.rs` keeps the list in step with `UI_LANGUAGES`.
 
+[docs/app-store.md](../../docs/app-store.md) describes the listing and what
+App Store Connect asks for.
+
 ## Known limitations
 
 - Without a push server, new mail arrives when iOS runs a background app
