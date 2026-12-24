@@ -33,13 +33,18 @@ fn boundary(output: &mut String, count: usize) {
 /// with, so it shows what the section holds, as mail clients without
 /// collapsible sections do.
 pub(super) fn plain_text(document: &HtmlDocument) -> String {
-    text_under(document, document.root_node().id, true)
+    text_under(document, document.root_node().id, None, true)
 }
 /// The text under `root` that the reader shows.
 pub(super) fn subtree_text(document: &HtmlDocument, root: NodeId) -> String {
-    text_under(document, root, false)
+    text_under(document, root, None, false)
 }
-fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> String {
+fn text_under(
+    document: &HtmlDocument,
+    root: NodeId,
+    without: Option<NodeId>,
+    closed_sections: bool,
+) -> String {
     let mut output = String::new();
     let mut stack = vec![(root, false, false)];
     while let Some((id, end, pre)) = stack.pop() {
@@ -47,6 +52,7 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
             continue;
         };
         if metadata(node)
+            || without == Some(id)
             // Text right inside a section has no box of its own to be hidden.
             || (!closed_sections && details::hidden_by_closed_section(document, id))
             || (!visible(node)
@@ -125,6 +131,34 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
     output.trim().to_owned()
 }
 
+/// Whether the rows that are no links hold all of the text that shows, once.
+fn hold_all<'a>(rows: impl Iterator<Item = &'a crate::ReaderItem>, shown: &str) -> bool {
+    let rows = rows
+        .filter(|item| item.url.is_empty())
+        .map(|item| item.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    shown.is_empty() || normalized(&rows) == normalized(shown)
+}
+
+/// One row with all of the text, and those of links and sections.
+fn put_all_first(rows: &mut Vec<crate::ReaderItem>, shown: String) {
+    rows.retain(is_action);
+    rows.insert(
+        0,
+        crate::ReaderItem {
+            name: shown.into(),
+            kind: "text".into(),
+            ..Default::default()
+        },
+    );
+}
+
+fn is_action(item: &crate::ReaderItem) -> bool {
+    !item.url.is_empty() || item.kind == "section"
+}
+
 impl GpuEmailRenderer {
     pub fn reader_items(&self) -> Vec<crate::ReaderItem> {
         let Some(email) = &self.email else {
@@ -132,8 +166,11 @@ impl GpuEmailRenderer {
         };
         let sections = details::sections(&email.document);
         let mut items = Vec::new();
-        // The button of what the message repeats, whose words aren't its text.
-        let mut interface_item = None;
+        // The button of what the message repeats, and how many rows are in
+        // the section that it opens.
+        let quote = quotes::section(&email.document);
+        let mut button = None;
+        let mut quoted = 0;
         email.document.visit(|id, node| {
             let chain = email.document.node_chain(id);
             if !visible(node)
@@ -148,12 +185,11 @@ impl GpuEmailRenderer {
                 return;
             }
             if let Some((section, open)) = details::summarized_section(&email.document, id) {
-                let repeated = email
-                    .document
-                    .get_node(section)
-                    .is_some_and(quotes::is_repeated);
+                let repeated = quote == Some(section);
                 if repeated {
-                    interface_item = Some(items.len());
+                    button = Some(items.len());
+                } else if quote.is_some_and(|quote| chain.contains(&quote)) {
+                    quoted += 1;
                 }
                 items.push(crate::ReaderItem {
                     name: if repeated {
@@ -217,6 +253,7 @@ impl GpuEmailRenderer {
             } else {
                 String::new()
             };
+            quoted += usize::from(quote.is_some_and(|quote| chain.contains(&quote)));
             items.push(crate::ReaderItem {
                 name: name.into(),
                 url: url.into(),
@@ -232,35 +269,38 @@ impl GpuEmailRenderer {
                 ..Default::default()
             });
         });
-        let shown = subtree_text(&email.document, email.document.root_node().id);
-        if !shown.is_empty() {
-            // Mixed inline/block containers can leave visible text in an
-            // anonymous layout box with no semantic element of its own. A
-            // reader projection built only from retained element layouts
-            // would silently omit that text. Verify that the non-action rows
-            // partition the complete shown text; if they do not, use the
-            // authoritative text projection and retain link and section
-            // actions.
-            let projected = items
-                .iter()
-                .enumerate()
-                .filter(|(index, item)| item.url.is_empty() && Some(*index) != interface_item)
-                .map(|(_, item)| item.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if normalized(&projected) != normalized(&shown) {
-                items.retain(|item| !item.url.is_empty() || item.kind == "section");
-                items.insert(
-                    0,
-                    crate::ReaderItem {
-                        name: shown.into(),
-                        kind: "text".into(),
-                        ..Default::default()
-                    },
-                );
+        // Mixed inline/block containers can leave visible text in an
+        // anonymous layout box with no semantic element of its own. A reader
+        // projection built only from retained element layouts would silently
+        // omit that text. Verify that the non-action rows partition the
+        // complete shown text; if they do not, use the authoritative text
+        // projection and retain link and section actions.
+        let document = &email.document;
+        let root = document.root_node().id;
+        let Some((quote, button)) = quote.zip(button) else {
+            let shown = subtree_text(document, root);
+            if !hold_all(items.iter(), &shown) {
+                put_all_first(&mut items, shown);
             }
+            return items;
+        };
+        // What the message repeats is checked apart, so that its rows come
+        // after its button and the button stays where it is.
+        let mut after = items.split_off(button + 1 + quoted);
+        let mut repeated = items.split_off(button + 1);
+        let button = items.pop();
+        let shown = text_under(document, root, Some(quote), false);
+        if !hold_all(items.iter().chain(&after), &shown) {
+            after.retain(is_action);
+            put_all_first(&mut items, shown);
         }
+        let shown = subtree_text(document, quote);
+        if !hold_all(repeated.iter(), &shown) {
+            put_all_first(&mut repeated, shown);
+        }
+        items.extend(button);
+        items.append(&mut repeated);
+        items.append(&mut after);
         items
     }
     pub fn plain_text(&self) -> String {

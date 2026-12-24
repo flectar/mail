@@ -225,30 +225,79 @@ fn a_link_into_the_quote_opens_it() {
     assert_eq!(is_open(&renderer), Some(true));
 }
 
+/// Each row of reader mode, by its kind and text.
+fn rows(renderer: &GpuEmailRenderer) -> Vec<(String, String)> {
+    renderer
+        .reader_items()
+        .iter()
+        .map(|item| (item.kind.to_string(), item.name.to_string()))
+        .collect()
+}
+
 #[test]
-fn reader_mode_names_the_button_and_lists_the_new_text() {
-    let mut renderer = reply(&format!(
-        "<p>Tuesday!</p><blockquote><p>{EARLIER}</p></blockquote>"
-    ));
-    let rows = |renderer: &GpuEmailRenderer| -> Vec<(String, String)> {
-        renderer
-            .reader_items()
-            .iter()
-            .map(|item| (item.kind.to_string(), item.name.to_string()))
-            .collect()
-    };
+fn reader_mode_opens_the_quote_below_its_button() {
     let row = |kind: &str, name: &str| (kind.to_owned(), name.to_owned());
-    assert_eq!(
-        rows(&renderer),
-        [row("p", "Tuesday!"), row("section", "Quoted text")]
-    );
-    let section = renderer.quote_button().unwrap().section;
-    renderer.toggle_section(section as usize);
-    assert!(
-        rows(&renderer)
+    let line =
+        "<p>Hello Ana, would Tuesday or Wednesday suit you?</p><p>We meet at the station.</p>";
+    for (before, quote) in [
+        // Each as rows of its own, and as one that the rows don't add up to.
+        ("<p>Tuesday!</p>", format!("<div><p>{EARLIER}</p></div>")),
+        (
+            "<p>Tuesday!</p>",
+            format!("<blockquote>{line}</blockquote>"),
+        ),
+        (
+            "<p>Tuesday!</p>",
+            format!("<blockquote><p>{EARLIER}</p></blockquote>"),
+        ),
+        (
+            "<div>Tuesday!<p>Ana</p></div>",
+            format!("<blockquote>{line}</blockquote>"),
+        ),
+    ] {
+        let mut renderer = reply(&format!("{before}{quote}"));
+        let closed = rows(&renderer);
+        let button = row("section", "Quoted text");
+        assert_eq!(closed.last(), Some(&button), "{quote}");
+        assert!(closed[0].1.contains("Tuesday!"), "{closed:?}");
+
+        let section = renderer.quote_button().unwrap().section;
+        renderer.toggle_section(section as usize);
+        let open = rows(&renderer);
+        // The button keeps its place, and with it the keyboard focus.
+        assert_eq!(open[..closed.len()], closed, "{quote}");
+        let text: Vec<&str> = open[closed.len()..]
             .iter()
-            .any(|(_, name)| name.contains(EARLIER))
+            .map(|(_, name)| name.as_str())
+            .collect();
+        assert_eq!(
+            text.join(" ").split_whitespace().collect::<Vec<_>>(),
+            EARLIER.split_whitespace().collect::<Vec<_>>(),
+            "{quote}"
+        );
+
+        renderer.toggle_section(section as usize);
+        assert_eq!(rows(&renderer), closed, "{quote}");
+    }
+}
+
+#[test]
+fn reader_mode_lists_a_message_shown_inside_after_the_quote() {
+    let html = format!(
+        "<p>Tuesday!</p><blockquote><p>{EARLIER}</p></blockquote>\
+         <div class=\"{EMBEDDED_CLASS}\"><p>The attached message</p></div>"
     );
+    let mut renderer = GpuEmailRenderer::default();
+    let email = renderer
+        .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated(EARLIER, true))
+        .unwrap();
+    renderer.set_email(email);
+    let names: Vec<String> = rows(&renderer).into_iter().map(|(_, name)| name).collect();
+    let at = |words: &str| names.iter().position(|name| name.contains(words));
+    assert_eq!(at("Tuesday!"), Some(0), "{names:?}");
+    assert_eq!(at("Quoted text"), Some(1), "{names:?}");
+    assert!(at("station") > Some(1), "{names:?}");
+    assert!(at("attached") > at("station"), "{names:?}");
 }
 
 #[test]
