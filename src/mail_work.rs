@@ -246,6 +246,8 @@ impl Operation {
             "archive" => Some("archive"),
             "trash" => Some("trash"),
             "spam" => Some("spam"),
+            // Back to the Inbox, from Spam or from Archive.
+            "not_spam" | "unarchive" => Some("move"),
             "mark_read" => Some("read"),
             "mark_unread" => Some("unread"),
             "star" => Some("star"),
@@ -1557,6 +1559,32 @@ mod tests {
                 kind: "move",
                 conversations: false,
                 count: 1,
+                partly: false,
+            })
+        );
+
+        // Back to the Inbox is a move too, from Spam, Archive or a folder.
+        let to_inbox = collect_results(
+            1,
+            [
+                MailDropDestination::Action("not_spam"),
+                MailDropDestination::Action("unarchive"),
+                MailDropDestination::Folder { id: 9, from: None },
+            ]
+            .into_iter()
+            .zip(1..)
+            .map(|(destination, id)| (0, MailTarget::Thread(id), Operation::Drop(destination)))
+            .collect(),
+            queued,
+        )
+        .await;
+        assert_eq!(to_inbox.action_ids, vec![1, 2, 3]);
+        assert_eq!(
+            to_inbox.undoable,
+            Some(UndoableBatch {
+                kind: "move",
+                conversations: true,
+                count: 3,
                 partly: false,
             })
         );
