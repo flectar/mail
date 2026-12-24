@@ -743,11 +743,13 @@ export struct ComposeAttachment {
     size: string,
 }
 
-// A file the message sends by link: its name, and how its upload went.
+// A file the message sends by link: its name, and how its upload went. Or an
+// `attached` file of the forwarded message, which couldn't be fetched.
 export struct ComposeLink {
     name: string,
     detail: string,
     failed: bool,
+    attached: bool,
 }
 
 // A deliberately small contact shape for compose autocomplete. The core

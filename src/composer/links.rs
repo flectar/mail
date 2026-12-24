@@ -215,11 +215,15 @@ impl ComposeSession {
         let Ok(index) = usize::try_from(index) else {
             return;
         };
-        let removed = {
+        let (removed, links) = {
             let mut links = self.links.borrow_mut();
-            (index < links.len()).then(|| links.remove(index))
+            let removed = (index < links.len()).then(|| links.remove(index));
+            (removed, links.len())
         };
         let Some(file) = removed else {
+            // The original's files that couldn't be fetched show after the links.
+            self.drop_failed_original(index - links);
+            self.refresh_links();
             return;
         };
         match file.state {
@@ -230,7 +234,8 @@ impl ComposeSession {
         self.refresh_links();
     }
 
-    /// Shows the files sent by link, and how far along those on their way are.
+    /// Shows the files sent by link, and how far along those on their way are, then the files
+    /// of a forwarded message that couldn't be fetched.
     pub(super) fn refresh_links(&self) {
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
@@ -281,8 +286,19 @@ impl ComposeSession {
                     name: file.name.as_str().into(),
                     detail,
                     failed,
+                    attached: false,
                 }
             })
+            .chain(
+                self.failed_originals()
+                    .into_iter()
+                    .map(|(name, error)| ComposeLink {
+                        name: name.into(),
+                        detail: error.into(),
+                        failed: true,
+                        attached: true,
+                    }),
+            )
             .collect::<Vec<_>>();
         host.ui().set_links(ModelRc::new(VecModel::from(rows)));
     }

@@ -52,6 +52,7 @@ pub mod message_links;
 pub mod mid_url;
 pub mod migration;
 pub mod mime;
+pub mod missing_files;
 pub mod models;
 pub mod net;
 mod network;
@@ -231,6 +232,8 @@ struct DraftSave {
     /// The AI agent that wrote it.
     agent: Option<String>,
     unfinished: UnfinishedRecipients,
+    /// The files of the message it forwards that aren't here yet.
+    missing_files: Vec<MissingFile>,
     /// It is saved from the account's default sender when its own can't
     /// send any more, rather than not at all.
     any_sender: bool,
@@ -9487,16 +9490,19 @@ impl Core {
         self.save_draft_with(args, DraftSave::default()).await
     }
 
-    /// Saves a draft along with the recipients that are no addresses yet,
-    /// which [`Core::unfinished_recipients`] gives back. It can't be sent
-    /// while it has any. A sender the account lost gives way to its default.
-    pub async fn save_unfinished_draft(
+    /// Saves a draft along with the recipients that are no addresses yet and
+    /// the files it still lacks, which [`Core::unfinished_recipients`] and
+    /// [`Core::missing_files`] give back. It can't be sent while it has any.
+    /// A sender the account lost gives way to its default.
+    pub async fn save_incomplete_draft(
         &self,
         args: SaveDraftArgs,
         unfinished: UnfinishedRecipients,
+        missing_files: Vec<MissingFile>,
     ) -> Result<i64> {
         let save = DraftSave {
             unfinished,
+            missing_files,
             any_sender: true,
             ..DraftSave::default()
         };
@@ -9530,6 +9536,7 @@ impl Core {
         let DraftSave {
             agent,
             unfinished,
+            missing_files,
             any_sender,
         } = save;
         // Resolve the visible From address independently of the authenticated
@@ -9860,6 +9867,10 @@ impl Core {
                     rusqlite::params![draft_id, crate::mime::make_snippet(&args.body_text)],
                 )?;
                 repo::draft_gaps::set_unfinished(&tx, draft_id, &unfinished)?;
+                // Another device or app would open, and send, a draft that
+                // lacks files as if it were whole. It goes up once it is.
+                let whole = missing_files.is_empty();
+                repo::draft_gaps::set_missing_files(&tx, draft_id, missing_files)?;
                 // Staged outgoing attachments: replace on every save.
                 let old_paths = {
                     let mut statement = tx.prepare(
@@ -9925,16 +9936,18 @@ impl Core {
                          WHERE message_id=?1 AND kind='save_draft' AND state='pending'",
                         rusqlite::params![draft_id, now_ms()],
                     )?;
-                    repo::actions::enqueue(
-                        &tx,
-                        args.account_id,
-                        "save_draft",
-                        Some(draft_id),
-                        thread_id,
-                        &serde_json::json!({ "draftId": draft_id }),
-                        None,
-                    )?;
-                    Some(args.account_id)
+                    if whole {
+                        repo::actions::enqueue(
+                            &tx,
+                            args.account_id,
+                            "save_draft",
+                            Some(draft_id),
+                            thread_id,
+                            &serde_json::json!({ "draftId": draft_id }),
+                            None,
+                        )?;
+                    }
+                    whole.then_some(args.account_id)
                 } else {
                     None
                 };
@@ -10407,6 +10420,12 @@ impl Core {
                     .next()
                 {
                     return Err(CoreError::Other(format!("invalid recipient: {entry}")));
+                }
+                if let Some(file) = repo::draft_gaps::missing_files(conn, draft_id)?.first() {
+                    return Err(CoreError::Other(format!(
+                        "the message still lacks {}",
+                        file.name()
+                    )));
                 }
                 let mut recipients = detail.to;
                 recipients.extend(detail.cc);

@@ -15,9 +15,12 @@ use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
 mod forward;
+#[cfg(all(test, desktop))]
+mod kept_drafts_tests;
 mod link_block;
 mod links;
 mod message_spelling;
+mod originals;
 mod photos;
 mod placeholders;
 mod plain_text;
@@ -87,6 +90,8 @@ pub(super) struct ComposeSession {
     /// are.
     links: RefCell<Vec<links::LinkedFile>>,
     next_link: Cell<u64>,
+    /// Files of the forwarded message that aren't here yet, which sending waits for.
+    originals: RefCell<Vec<originals::Original>>,
     link_timer: Timer,
     /// Bumped when the message is cleared, so a file picker or a download of
     /// the original's files that finishes later attaches to nothing.
@@ -1059,6 +1064,7 @@ impl Composers {
             attaching: Cell::new(0),
             links: RefCell::default(),
             next_link: Cell::new(0),
+            originals: RefCell::default(),
             link_timer: Timer::default(),
             generation: Cell::new(0),
             document: RefCell::default(),
@@ -1455,7 +1461,10 @@ impl Composers {
         session.show_window();
         // A forward, and a message edited as new, carry the original's files.
         if matches!(action, "forward" | "edit_as_new") {
-            session.attach_original_files(&core, source.attachments);
+            session.attach_originals(
+                &core,
+                originals::files_of(source.message_id, source.attachments),
+            );
         }
         Some(session)
     }
@@ -1690,6 +1699,16 @@ impl Composers {
                     .ok()
             })
             .unwrap_or_default();
+        let missing_files = draft
+            .draft_id
+            .zip(self.core())
+            .and_then(|(draft_id, core)| {
+                self.runtime
+                    .block_on(core.missing_files(draft_id))
+                    .inspect_err(|error| tracing::warn!(%error, "missing files"))
+                    .ok()
+            })
+            .unwrap_or_default();
         ui.set_to(reopened_recipients(&draft.to, &unfinished.to).into());
         ui.set_cc(reopened_recipients(&draft.cc, &unfinished.cc).into());
         ui.set_bcc(reopened_recipients(&draft.bcc, &unfinished.bcc).into());
@@ -1761,6 +1780,10 @@ impl Composers {
         session.show(mode, Some(draft_sender_email));
         #[cfg(desktop)]
         session.show_window();
+        // A forward saved before all of its original's files were here gets them now.
+        if let Some(core) = self.core() {
+            session.attach_originals(&core, missing_files);
+        }
         Some(session)
     }
 
@@ -2350,6 +2373,7 @@ impl ComposeSession {
         self.attaching.set(0);
         // Files already shared stay so: a sent message links to them.
         self.links.borrow_mut().clear();
+        self.originals.borrow_mut().clear();
         self.link_timer.stop();
         self.templated.set(false);
         self.placeholder_warning.borrow_mut().clear();
@@ -4281,125 +4305,6 @@ impl ComposeSession {
         }
     }
 
-    /// Attaches a forwarded or edited message's files once they are here, the
-    /// way the attachment picker adds files, unless the message was sent,
-    /// discarded or replaced meanwhile.
-    fn attach_original_files(
-        self: &Rc<Self>,
-        core: &CoreMailSource,
-        attachments: Vec<AttachmentMeta>,
-    ) {
-        if attachments.is_empty() {
-            return;
-        }
-        let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
-            return;
-        };
-        host.ui()
-            .set_notice(UiMessage::plain("Attaching the original's files…"), false);
-        self.count_attaching(true);
-        core.file_core().ask_for_credentials_again();
-        let core = core.clone();
-        let request: documents::DocumentFuture<FetchedFiles> = Box::pin(async move {
-            let mut fetched = Vec::with_capacity(attachments.len());
-            for attachment in attachments {
-                // A winmail.dat goes as the files inside it, and an Outlook
-                // message file as the message it holds (#257).
-                let files = if attachment.holds_files {
-                    match core.files_inside(attachment.id).await {
-                        Ok(files) => files,
-                        Err(_) => vec![attachment],
-                    }
-                } else {
-                    vec![attachment]
-                };
-                for attachment in files {
-                    let name = attachment
-                        .filename
-                        .clone()
-                        .unwrap_or_else(|| "attachment".into());
-                    fetched.push(match core.attachment_path(attachment.id).await {
-                        Ok(path) => {
-                            let size = tokio::fs::metadata(&path)
-                                .await
-                                .map(|metadata| metadata.len())
-                                .unwrap_or_default();
-                            Ok((PathBuf::from(path), name, size))
-                        }
-                        Err(error) => Err(format!("{name}: {error}")),
-                    });
-                }
-            }
-            Ok(fetched)
-        });
-        let weak = Rc::downgrade(self);
-        let started_in = self.generation.get();
-        documents::run_request(&composers.runtime, request, move |fetched| {
-            let Some(session) = weak.upgrade() else {
-                return;
-            };
-            if session.generation.get() != started_in {
-                return;
-            }
-            session.count_attaching(false);
-            let Some(host) = session.host() else {
-                return;
-            };
-            let mut files = session.files.borrow_mut();
-            let mut total_size = files
-                .iter()
-                .map(|file| file.size)
-                .sum::<u64>()
-                .saturating_add(session.photos.image_bytes(&session.document.borrow()));
-            let mut failure = None;
-            let mut too_large = false;
-            let mut added_originals = Vec::new();
-            for file in fetched.unwrap_or_else(|error| vec![Err(error)]) {
-                match file {
-                    Ok((path, filename, size)) => {
-                        if total_size.saturating_add(size) > MAX_COMPOSE_ATTACHMENT_BYTES {
-                            too_large = true;
-                            continue;
-                        }
-                        total_size += size;
-                        added_originals.push((filename.clone(), size));
-                        files.push(ComposeFile {
-                            shrinkable: crate::photo_shrink::can_shrink_file(&path),
-                            path,
-                            filename,
-                            size,
-                            _import: None,
-                            original: None,
-                        });
-                    }
-                    Err(error) => {
-                        failure.get_or_insert(error);
-                    }
-                }
-            }
-            let ui = host.ui();
-            apply_compose_files(&ui, &files);
-            if !added_originals.is_empty()
-                && let Some(opened) = session.opened_draft.borrow_mut().as_mut()
-            {
-                opened.files.extend(added_originals);
-            }
-            let notice = match failure {
-                Some(error) => {
-                    UiMessage::detail("Could not attach the original's files: {}", error)
-                }
-                None if too_large => UiMessage::plain(
-                    "Some of the original's files are over the 25 MB limit for attachments.",
-                ),
-                None => UiMessage::EMPTY,
-            };
-            let error = notice != UiMessage::EMPTY;
-            ui.set_notice(notice, error);
-            drop(files);
-            session.refresh_photos();
-        });
-    }
-
     /// Count a download of a forward's files starting or finishing: sending waits while any
     /// is on its way.
     fn count_attaching(&self, started: bool) {
@@ -4541,6 +4446,16 @@ impl ComposeSession {
                 UiMessage::detail("Remove {} to send the message.", name),
                 true,
             );
+            return;
+        }
+        // So does a file of the forwarded message that couldn't be fetched, which is tried
+        // again meanwhile.
+        if send && let Some((name, _)) = self.failed_originals().into_iter().next() {
+            ui.set_notice(
+                UiMessage::detail("Remove {} to send the message.", name),
+                true,
+            );
+            self.retry_originals();
             return;
         }
         // A message from a template says which placeholders it still has, and goes as it is
@@ -4703,7 +4618,10 @@ impl ComposeSession {
             return;
         }
 
-        match composers.runtime.block_on(core.save_new_draft(message)) {
+        match composers
+            .runtime
+            .block_on(core.save_new_draft(message, self.missing_files()))
+        {
             Ok(draft_id) => {
                 self.dispose();
                 app.set_sync_status(UiMessage::detail("Draft saved locally (#{}).", draft_id));
@@ -5470,8 +5388,6 @@ impl ComposeSession {
             || flectar_mail_core::signatures::insertion_point(rest) < rest.len()
     }
 }
-
-type FetchedFiles = Vec<Result<(PathBuf, String, u64), String>>;
 
 /// The signature a composer writes: its account, its id, empty for a new one, and whether
 /// Settings comes back when it closes, as on phones, where the composer took its place.

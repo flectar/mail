@@ -1,7 +1,7 @@
 //! What a draft still lacks before it can be sent.
 
 use crate::error::Result;
-use crate::models::UnfinishedRecipients;
+use crate::models::{MissingFile, UnfinishedRecipients};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Keeps what was typed as a recipient of `draft_id` and is no address yet,
@@ -52,6 +52,52 @@ pub fn unfinished(conn: &Connection, draft_id: i64) -> Result<UnfinishedRecipien
         to: serde_json::from_str(&to)?,
         cc: serde_json::from_str(&cc)?,
         bcc: serde_json::from_str(&bcc)?,
+    })
+}
+
+/// Keeps which files of the message it forwards `draft_id` was saved without,
+/// in place of what was kept before. The message's Message-ID goes along, to
+/// find it once it is stored again under another id.
+pub fn set_missing_files(
+    conn: &Connection,
+    draft_id: i64,
+    mut files: Vec<MissingFile>,
+) -> Result<()> {
+    if files.is_empty() {
+        conn.execute(
+            "DELETE FROM draft_missing_files WHERE draft_id = ?1",
+            params![draft_id],
+        )?;
+        return Ok(());
+    }
+    for file in files.iter_mut().filter(|file| file.header_id.is_none()) {
+        file.header_id = conn
+            .query_row(
+                "SELECT message_id FROM messages WHERE id = ?1",
+                params![file.message_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO draft_missing_files (draft_id, files_json) VALUES (?1, ?2)",
+        params![draft_id, serde_json::to_string(&files)?],
+    )?;
+    Ok(())
+}
+
+pub fn missing_files(conn: &Connection, draft_id: i64) -> Result<Vec<MissingFile>> {
+    let stored = conn
+        .query_row(
+            "SELECT files_json FROM draft_missing_files WHERE draft_id = ?1",
+            params![draft_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(match stored {
+        Some(files) => serde_json::from_str(&files)?,
+        None => Vec::new(),
     })
 }
 
@@ -106,7 +152,7 @@ mod tests {
             bcc: vec!["\"Doe, Ja".into(), "x".into()],
         };
         let id = core
-            .save_unfinished_draft(draft(None), unfinished.clone())
+            .save_incomplete_draft(draft(None), unfinished.clone(), Vec::new())
             .await
             .unwrap();
         assert_eq!(core.unfinished_recipients(id).await.unwrap(), unfinished);
@@ -163,7 +209,7 @@ mod tests {
         };
         assert!(core.save_draft(lost()).await.is_err());
         let id = core
-            .save_unfinished_draft(lost(), UnfinishedRecipients::default())
+            .save_incomplete_draft(lost(), UnfinishedRecipients::default(), Vec::new())
             .await
             .unwrap();
         let from = core.get_draft(id).await.unwrap().from.unwrap();

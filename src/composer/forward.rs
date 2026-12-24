@@ -2,7 +2,7 @@
 //! mail apps open as a message.
 
 use super::*;
-use flectar_mail_core::models::{ActionTarget, ForwardedMessage};
+use flectar_mail_core::models::{ActionTarget, ForwardedMessage, MissingFile};
 
 impl Composers {
     /// Forward the message `reader` shows as an attachment.
@@ -136,7 +136,17 @@ impl Composers {
         session.show("forward", Some(sender_email));
         session.record_opened(&ui);
         let fallback = translated(app, &UiMessage::plain("Forwarded message")).to_string();
-        session.attach_forwarded(&core, messages, &fallback);
+        let files = file_names(&messages, &fallback)
+            .into_iter()
+            .map(|(message_id, name)| MissingFile {
+                message_id,
+                header_id: None,
+                attachment_id: None,
+                filename: Some(name),
+                size: None,
+            })
+            .collect();
+        session.attach_originals(&core, files);
     }
 
     /// The message row `reader` shows, and the message of its conversation it shows when the
@@ -161,86 +171,6 @@ impl Composers {
             ReaderKey::Window(id) => crate::reader_window::shown_conversation_message(id),
         };
         (row, shown)
-    }
-}
-
-impl ComposeSession {
-    /// Attach the originals of `messages` once they're fetched, unless the message was sent,
-    /// discarded or replaced meanwhile. `fallback` names those without a subject.
-    fn attach_forwarded(
-        self: &Rc<Self>,
-        core: &CoreMailSource,
-        messages: Vec<ForwardedMessage>,
-        fallback: &str,
-    ) {
-        let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
-            return;
-        };
-        host.ui().set_notice(
-            UiMessage::detail("Attaching {} messages…", messages.len()),
-            false,
-        );
-        let names = file_names(&messages, fallback);
-        let ids = messages.iter().map(|message| message.message_id).collect();
-        let core = core.clone();
-        let request: documents::DocumentFuture<_> =
-            Box::pin(async move { Ok(core.forwarded_originals(ids).await) });
-        let weak = Rc::downgrade(self);
-        let started_in = self.generation.get();
-        self.count_attaching(true);
-        // Files that reach no message are removed as they're dropped.
-        documents::run_request(&composers.runtime, request, move |fetched| {
-            let Some(session) = weak.upgrade() else {
-                return;
-            };
-            if session.generation.get() != started_in {
-                return;
-            }
-            session.count_attaching(false);
-            let mut attachments = Vec::new();
-            let mut failure = None;
-            for (id, file) in fetched.unwrap_or_else(|error| vec![(0, Err(error))]) {
-                match file {
-                    Ok(file) => {
-                        let path = file.to_path_buf();
-                        attachments.push(NewAttachment {
-                            filename: names
-                                .iter()
-                                .find(|(message_id, _)| *message_id == id)
-                                .map(|(_, name)| name.clone()),
-                            // The file goes with the attachment.
-                            import: Some(documents::ImportedDocument::temporary(
-                                path.clone(),
-                                move |_| {
-                                    let _ = file.close();
-                                },
-                            )),
-                            path,
-                        });
-                    }
-                    Err(error) => {
-                        failure.get_or_insert(error);
-                    }
-                }
-            }
-            let before = session.files.borrow().len();
-            session.attach(attachments);
-            if let Some(opened) = session.opened_draft.borrow_mut().as_mut() {
-                opened.files.extend(
-                    session.files.borrow()[before..]
-                        .iter()
-                        .map(|file| (file.filename.clone(), file.size)),
-                );
-            }
-            if let Some(error) = failure
-                && let Some(host) = session.host()
-            {
-                host.ui().set_notice(
-                    UiMessage::detail("Could not attach a forwarded message: {}", error),
-                    true,
-                );
-            }
-        });
     }
 }
 

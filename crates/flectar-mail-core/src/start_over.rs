@@ -87,6 +87,7 @@ const LEFT: &[&str] = &[
     "device_sync_mirror",
     "device_sync_outbox",
     "draft_attachments",
+    "draft_missing_files",
     "drafts_meta",
     "ews_folders",
     "ews_sync_state",

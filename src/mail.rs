@@ -6,6 +6,7 @@ use flectar_mail_core::{
     config::Paths,
     error::CoreError,
     events::CoreEvent,
+    missing_files::FetchedFile,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
         AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer,
@@ -15,7 +16,7 @@ use flectar_mail_core::{
         ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
         JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
         MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts, MessageCursor,
-        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
+        MessageDetail, MessageSearchCursor, MessageSummary, MissingFile, PerformActionArgs,
         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs,
         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
         ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnfinishedRecipients,
@@ -1938,26 +1939,6 @@ impl CoreMailSource {
         })
     }
 
-    /// The files a message's file stands for: those inside a winmail.dat
-    /// (#257), else the file itself.
-    pub async fn files_inside(
-        &self,
-        attachment_id: i64,
-    ) -> Result<Vec<flectar_mail_core::models::AttachmentMeta>, String> {
-        self.core
-            .files_inside(attachment_id)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    /// Where a message's file is kept here, downloading it first if needed.
-    pub async fn attachment_path(&self, attachment_id: i64) -> Result<String, String> {
-        self.core
-            .get_attachment(attachment_id)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
     /// The messages of `target` to forward as attachments, with their subjects.
     pub async fn forwarded_messages(
         &self,
@@ -2127,17 +2108,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The originals of `message_ids` in files of their own to attach, which go when their
-    /// paths are dropped, or why they couldn't be fetched.
-    pub async fn forwarded_originals(
+    /// Gets the files a forward lacks, downloading what isn't here, or says why each
+    /// couldn't be fetched.
+    pub async fn fetch_missing_files(
         &self,
-        message_ids: Vec<i64>,
-    ) -> Vec<(i64, Result<tempfile::TempPath, String>)> {
+        files: Vec<MissingFile>,
+    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>, String>)> {
         self.core
-            .forwarded_originals(message_ids)
+            .fetch_missing_files(files)
             .await
             .into_iter()
-            .map(|(id, file)| (id, file.map_err(|error| error.to_string())))
+            .map(|(file, fetched)| (file, fetched.map_err(|error| error.to_string())))
             .collect()
     }
 
@@ -4274,11 +4255,16 @@ impl CoreMailSource {
     }
 
     /// Save the composer's message as a draft, with all it holds: also what
-    /// is typed as a recipient and is no address yet.
-    pub async fn save_new_draft(&self, message: ComposeMessage<'_>) -> Result<i64, String> {
+    /// is typed as a recipient and is no address yet, and which files of the
+    /// message it forwards are still to come.
+    pub async fn save_new_draft(
+        &self,
+        message: ComposeMessage<'_>,
+        missing_files: Vec<MissingFile>,
+    ) -> Result<i64, String> {
         let unfinished = unfinished_recipients(&message);
         self.core
-            .save_unfinished_draft(compose_args(message, false)?, unfinished)
+            .save_incomplete_draft(compose_args(message, false)?, unfinished, missing_files)
             .await
             .map_err(|error| error.to_string())
     }
@@ -4290,6 +4276,14 @@ impl CoreMailSource {
     ) -> Result<UnfinishedRecipients, String> {
         self.core
             .unfinished_recipients(draft_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The files of the message it forwards that a draft was saved without.
+    pub async fn missing_files(&self, draft_id: i64) -> Result<Vec<MissingFile>, String> {
+        self.core
+            .missing_files(draft_id)
             .await
             .map_err(|error| error.to_string())
     }

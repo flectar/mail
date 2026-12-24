@@ -146,6 +146,7 @@ const MIGRATIONS: &[Migration] = &[
         "migrations/116_contacts_escaped_line_ends.sql"
     )),
     Migration::Plain(include_str!("migrations/117_unfinished_recipients.sql")),
+    Migration::Plain(include_str!("migrations/118_draft_missing_files.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -764,6 +765,7 @@ mod tests {
             "device_sync_mirror",
             "device_sync_outbox",
             "draft_attachments",
+            "draft_missing_files",
             "drafts_meta",
             "ews_folders",
             "ews_sync_state",
