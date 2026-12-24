@@ -4612,7 +4612,7 @@ pub(super) async fn send_action(
     // server deleted that submission. A cancelled one, as when the server's
     // hold was taken back, never went out. The state comes first, so a
     // submission made after these checks makes the server refuse this one.
-    let state = super::held::submission_state(c).await;
+    let state = super::held::submission_state(c).await?;
     let already_submitted = submission_accepted
         || super::held::live_submission(c, &remote_email)
             .await?
