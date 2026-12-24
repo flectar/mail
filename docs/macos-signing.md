@@ -1,11 +1,10 @@
 # macOS signing and notarization
 
-Release builds of the macOS app are signed with Flectar's Developer ID and
-notarized by Apple once the credentials below are in GitHub. Until then, the
-app keeps the ad-hoc signature that `scripts/package-macos.sh` gives it, and so
-do forks and runs dispatched on other branches, which can't see the
-credentials. Pull requests and nightly runs build no macOS app. The release
-notes say which signing shipped.
+From 0.1.0-beta.2 on, release builds of the macOS app are signed with Flectar's
+Developer ID and notarized by Apple. Forks and runs dispatched on other
+branches can't see the credentials below, so their app keeps the ad-hoc
+signature that `scripts/package-macos.sh` gives it. Pull requests and nightly
+runs build no macOS app.
 
 ## How a release is signed
 
