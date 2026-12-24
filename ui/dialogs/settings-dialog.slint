@@ -650,6 +650,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> remote-images-enabled: false;
     in-out property <bool> keep_running_on_close: false;
     in-out property <bool> show_tray_icon: false;
+    in-out property <bool> hide_dock_icon: false;
     in-out property <bool> start_in_background: false;
     // The Flatpak waits for the desktop to allow running in the background.
     in property <bool> background_busy: false;
@@ -820,6 +821,7 @@ export component SettingsDialog inherits Rectangle {
     callback clear_contact_suggestions() -> bool;
     callback set_keep_running_on_close(bool);
     callback set_show_tray_icon(bool);
+    callback set_hide_dock_icon(bool);
     callback quit_app();
     callback set_start_in_background(bool);
     callback set_launch_at_login(bool);
@@ -1265,6 +1267,7 @@ export component SettingsDialog inherits Rectangle {
                 : @tr("System integration")
                     + (root.tray_supported ? " " + root.tray-icon-title : "")
                     + " " + @tr("Keep running in the background") + " " + @tr("Quit Flectar Mail")
+                    + (WindowChrome.platform == "macos" ? " " + @tr("Hide Dock icon in the background") + " " + @tr("dock icon menu bar only") : "")
                     + (root.launch_at_login_available ? " " + @tr("Start automatically") + " " + @tr("Start in the background") : "")
                     + (DefaultEmailApp.status != "" ? " " + @tr("Default email app") : "")
                     + " " + @tr("system integration tray icon notification area close window minimized start automatically default email app mailto links"))
@@ -2898,6 +2901,20 @@ export component SettingsDialog inherits Rectangle {
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             toggled(checked) => { root.set_keep_running_on_close(checked); }
+                                        }
+                                        if WindowChrome.platform == "macos" : VerticalLayout {
+                                            spacing: 7px;
+                                            Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                            SettingsSwitchRow {
+                                                compact: root.compact;
+                                                title: @tr("Hide Dock icon in the background");
+                                                description: @tr("Removes Flectar Mail from the Dock and app switcher while its windows are closed. Requires the menu bar icon.");
+                                                checked <=> root.hide_dock_icon;
+                                                enabled: root.show_tray_icon && (root.keep_running_on_close || (root.launch_at_login && root.start_in_background)) && !root.background_busy;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                toggled(checked) => { root.set_hide_dock_icon(checked); }
+                                            }
                                         }
                                         if root.launch_at_login_available : VerticalLayout {
                                             spacing: 7px;

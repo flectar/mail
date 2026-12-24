@@ -954,6 +954,12 @@ on or off without changing what happens when you close the window or sign
 in. On Linux the icon needs a desktop with a tray, which GNOME has only
 with an extension such as AppIndicator.
 
+On macOS, **Hide Dock icon in the background** removes Flectar Mail from
+the Dock and app switcher while all of its windows are closed, leaving it
+in the menu bar. Opening a window restores the Dock icon, app switcher
+entry, and main menu bar. The option requires **Show menu bar icon** so
+the app always remains reachable from the menu bar.
+
 **Start automatically** adds Flectar Mail to your system's startup apps.
 Turn on **Start in the background** too to sync mail without opening a
 window when you sign in. Opening Flectar Mail yourself shows the window.

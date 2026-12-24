@@ -1431,6 +1431,7 @@ pub(super) fn register_data_management_callbacks(
                     "showTrayIcon": settings.background.show_tray_icon,
                     "keepRunningOnClose": settings.background.keep_running_on_close,
                     "startInBackground": settings.background.start_in_background,
+                    "hideDockIcon": settings.background.hide_dock_icon,
                     "windowFrame": settings.window_frame,
                     "showAccountMarkers": settings.show_account_badges,
                     "excludeSpamTrashFromAccountUnread": settings
@@ -1983,11 +1984,12 @@ mod tests {
         );
         assert!(settings.background.show_tray_icon);
         assert!(settings.background.start_in_background);
-        restore_preferences(&mut settings, &json!({"showTrayIcon": false}));
+        restore_preferences(&mut settings, &json!({"showTrayIcon": false, "hideDockIcon": true}));
         let hidden = BackgroundSettings {
             show_tray_icon: false,
             keep_running_on_close: true,
             start_in_background: true,
+            hide_dock_icon: true,
         };
         assert_eq!(settings.background, hidden);
         restore_preferences(&mut settings, &json!({"theme": "light"}));

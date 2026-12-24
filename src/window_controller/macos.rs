@@ -10,6 +10,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{NSAppleEventManager, NSObject};
 use std::cell::{OnceCell, RefCell};
 
@@ -68,4 +69,22 @@ pub(super) fn on_reopen(callback: impl Fn() + 'static) {
             ];
         }
     });
+}
+
+/// Show or hide the application's Dock icon by switching its activation policy
+/// between `Regular` (Dock, app switcher, main menu bar) and `Accessory`
+/// (menu bar item only).
+pub(super) fn set_dock_icon_visible(visible: bool) {
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    let desired = if visible {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    };
+    if app.activationPolicy() != desired {
+        app.setActivationPolicy(desired);
+    }
 }
