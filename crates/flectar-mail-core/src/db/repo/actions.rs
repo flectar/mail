@@ -1333,12 +1333,40 @@ pub fn note_moved(
 
 /// Note that the server is about to copy the message of the move `id`, and
 /// the UIDVALIDITY and next UID that the folder has where the copy goes. If the
-/// answer never comes, the copy is found among the mail since then.
-pub fn note_copies_start(conn: &Connection, id: i64, start: (i64, u32)) -> Result<()> {
+/// answer never comes, the copy is found among the mail since then. Without a
+/// `start`, there is none to look for.
+pub fn note_copies_start(conn: &Connection, id: i64, start: Option<(i64, u32)>) -> Result<()> {
+    match start {
+        Some((uid_validity, next)) => conn.execute(
+            "UPDATE pending_actions
+             SET payload = json_set(payload, '$.copiesStart', json_array(?2, ?3)) WHERE id = ?1",
+            params![id, uid_validity, next],
+        )?,
+        None => conn.execute(
+            "UPDATE pending_actions
+             SET payload = json_remove(payload, '$.copiesStart') WHERE id = ?1",
+            params![id],
+        )?,
+    };
+    Ok(())
+}
+
+/// Note the UID that the server has the message of the move `id` under in the
+/// folder it comes from, should it go back there. UIDs count here only under
+/// the UIDVALIDITY that is known here, and only for one message.
+pub fn note_source_uid(
+    conn: &Connection,
+    id: i64,
+    folder_id: i64,
+    uid_validity: Option<i64>,
+    uid: u32,
+) -> Result<()> {
     conn.execute(
-        "UPDATE pending_actions
-         SET payload = json_set(payload, '$.copiesStart', json_array(?2, ?3)) WHERE id = ?1",
-        params![id, start.0, start.1],
+        "UPDATE pending_actions SET payload = json_set(payload, '$.srcUid', ?4)
+         WHERE id = ?1
+           AND EXISTS (SELECT 1 FROM folders WHERE id = ?2 AND uidvalidity = ?3)
+           AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id = ?2 AND uid = ?4)",
+        params![id, folder_id, uid_validity, uid],
     )?;
     Ok(())
 }
