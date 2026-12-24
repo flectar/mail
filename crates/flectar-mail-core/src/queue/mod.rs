@@ -279,6 +279,12 @@ async fn execute_actions(
                     error: Some(message),
                 });
             }
+            // The server saw nothing of it, so it keeps its tries (see
+            // `batch::Turn::failed`).
+            Err(e @ CoreError::NotConnected(_)) if matches!(target, ActionTarget::Exchange(..)) => {
+                batch::wait_again(ctx, &[action_id]).await?;
+                return Err(e);
+            }
             Err(e) => {
                 let msg = e.to_string();
                 if action.kind == "send"
@@ -349,7 +355,9 @@ async fn execute_actions(
                         error: Some(msg.clone()),
                     });
                     // Connection-level errors: bail out, actor reconnects.
-                    if is_connection_failure(&msg) {
+                    let no_answer = matches!(target, ActionTarget::Exchange(..))
+                        && matches!(e, CoreError::Network(_));
+                    if no_answer || is_connection_failure(&msg) {
                         return Err(e);
                     }
                 }

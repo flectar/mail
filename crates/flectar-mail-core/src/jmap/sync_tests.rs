@@ -8234,6 +8234,40 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
     mock.task.abort();
 }
 
+#[tokio::test]
+async fn a_jmap_account_is_back_soon_after_its_server() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, mut config) = fixture().await;
+    credentials::store_async(
+        ctx.credentials.clone(),
+        config.id,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    config.jmap_url = format!("http://127.0.0.1:{}", server.port);
+    config.settings.push = false;
+    let (commands, rx) = mpsc::channel(8);
+    let (_contacts, contacts_rx) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(config.settings.clone());
+    let worker = tokio::spawn(actor(
+        ctx.clone(),
+        config,
+        rx,
+        settings,
+        FolderChecks::default(),
+        ContactRequests {
+            rx: contacts_rx,
+            waiting: Vec::new(),
+        },
+    ));
+    server
+        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    worker.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn wakes_tell_whether_contacts_sync() {
     let (_dir, ctx, _) = fixture().await;
