@@ -1440,6 +1440,65 @@ mod tests {
         assert!(ids("body:quarterlyplan").is_empty());
     }
 
+    /// Words the index cuts at punctuation or at a mark are found as typed.
+    #[test]
+    fn words_with_punctuation_and_marks_are_found_as_written() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let ids = |query: &str| {
+            chronological(&c, &crate::search::parse(query), 20)
+                .unwrap()
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>()
+        };
+        for (word, typed, other) in [
+            ("l'offre", "l'offre", "loffre"),
+            ("l\u{2019}offre", "l'offre", "loffre"),
+            ("don't", "don\u{2019}t", "dont"),
+            ("TCP/IP", "tcp/ip", "tcpip"),
+            ("1,000", "1,000", "1000"),
+            ("24/12/2026", "24/12/2026", "24122026"),
+            // Marks the index cuts at: Hindi's virama, and a joiner in Persian.
+            (
+                "ह\u{93f}न\u{94d}द\u{940}",
+                "ह\u{93f}न\u{94d}द\u{940}",
+                "मर\u{93e}ठ\u{940}",
+            ),
+            (
+                "م\u{6cc}\u{200c}خواهم",
+                "م\u{6cc}\u{200c}خواهم",
+                "م\u{6cc}خواهم",
+            ),
+            // And one it drops.
+            ("cafe\u{301}", "cafe", "cafes"),
+        ] {
+            let (in_subject, subject) =
+                testutil::seed_message(&c, "sender@test.dev", &format!("About {word} now"), false);
+            index_message(&c, subject).unwrap();
+            let (in_body, body) = testutil::seed_message(&c, "sender@test.dev", "Hello", false);
+            let text = format!("Please see {word}, thanks");
+            messages::store_body(&c, body, Some(&text), None, None, false, Some(&text)).unwrap();
+            index_message(&c, body).unwrap();
+
+            let mut both = ids(typed);
+            both.sort_unstable();
+            assert_eq!(both, [in_subject, in_body], "{word}");
+            assert_eq!(ids(&format!("\"{typed}\"")).len(), 2, "{word}");
+            assert_eq!(ids(&format!("\"{typed} now\"")), [in_subject], "{word}");
+            assert_eq!(ids(&format!("subject:{typed}")), [in_subject], "{word}");
+            assert_eq!(ids(&format!("body:{typed}")), [in_body], "{word}");
+            assert_eq!(ids(&format!("thanks {typed}")), [in_body], "{word}");
+            assert!(
+                !ids(&format!("from:sender -{typed}")).contains(&in_body),
+                "{word}"
+            );
+            assert!(ids(other).is_empty(), "{word}");
+            c.execute("DELETE FROM messages", []).unwrap();
+            c.execute("DELETE FROM messages_fts", []).unwrap();
+        }
+    }
+
     #[test]
     fn account_id_scopes_results_to_one_account() {
         let c = testutil::conn();
