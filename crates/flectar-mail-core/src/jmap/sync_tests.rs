@@ -143,6 +143,23 @@ struct MockJmap {
     /// The next change by Email/set meets another one, which Stalwart turns
     /// down as `forbidden`.
     conflict: AtomicBool,
+    /// The drafts that Email/import made, for a server that keeps them, each
+    /// a copy of the draft of [`with_draft`].
+    imported: Option<Arc<std::sync::Mutex<Vec<Value>>>>,
+    /// The answer to the next Email/import is lost.
+    lose_import: Arc<AtomicBool>,
+    /// The server takes no second Email with a Message-ID (RFC 8621 section
+    /// 4.8). It takes the last by its id for the one that is there.
+    one_per_message: bool,
+    /// It doesn't say which one is there, though it must.
+    hides_existing: bool,
+    /// Its search doesn't know the Emails that it took since the start.
+    search_behind: bool,
+    /// The server gets to an earlier Email/import, as Email `E-late`, only
+    /// right before the next one.
+    late_import: Arc<AtomicBool>,
+    /// It got to that one, which changed the state of its mail.
+    late_arrived: AtomicBool,
     /// Email/import takes no mail.
     refuse_imports: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
@@ -225,6 +242,13 @@ impl Default for MockJmap {
             refuse_updates: false,
             read_only: false,
             conflict: AtomicBool::new(false),
+            imported: None,
+            lose_import: Arc::default(),
+            one_per_message: false,
+            hides_existing: false,
+            search_behind: false,
+            late_import: Arc::default(),
+            late_arrived: AtomicBool::new(false),
             refuse_imports: false,
             ignore_holds: false,
             gone: Vec::new(),
@@ -630,10 +654,11 @@ impl MockJmap {
                     .map_or(usize::MAX, |limit| limit as usize);
                 let position = args["position"].as_u64().unwrap_or(0) as usize;
                 let places = self.places.lock().unwrap();
-                let emails = self
-                    .emails
-                    .iter()
-                    .filter_map(|email| current(email, &places));
+                let mut kept = self.kept();
+                if message_id.is_some() && self.search_behind {
+                    kept.truncate(self.emails.len());
+                }
+                let emails = kept.iter().filter_map(|email| current(email, &places));
                 let matching = emails
                     .filter(|email| {
                         after.is_none_or(|after| received(&email["receivedAt"]) >= after)
@@ -691,6 +716,21 @@ impl MockJmap {
             }
             // Each import is a new Email, named after its blob.
             "Email/import" => {
+                if let Some(imported) = &self.imported
+                    && self.late_import.swap(false, Ordering::SeqCst)
+                {
+                    let mut places = self.places.lock().unwrap();
+                    places.insert("E-late".to_owned(), draft_in("drafts-remote"));
+                    imported.lock().unwrap().push(plans_draft("E-late"));
+                    self.late_arrived.store(true, Ordering::SeqCst);
+                }
+                let state = self.mail_state();
+                if args["ifInState"]
+                    .as_str()
+                    .is_some_and(|wanted| wanted != state)
+                {
+                    return Err(json!({"type": "stateMismatch"}));
+                }
                 let mut created = serde_json::Map::new();
                 let mut not_created = serde_json::Map::new();
                 for (create_id, import) in args["emails"].as_object().into_iter().flatten() {
@@ -699,6 +739,25 @@ impl MockJmap {
                         continue;
                     }
                     let blob = import["blobId"].as_str().unwrap();
+                    if let Some(imported) = &self.imported {
+                        let mut places = self.places.lock().unwrap();
+                        if self.one_per_message
+                            && let Some((id, _)) = places
+                                .iter()
+                                .filter(|(_, place)| !place.is_null())
+                                .max_by_key(|(id, _)| id.as_str())
+                        {
+                            let mut refused = json!({"type": "alreadyExists"});
+                            if !self.hides_existing {
+                                refused["existingId"] = json!(id);
+                            }
+                            not_created.insert(create_id.clone(), refused);
+                            continue;
+                        }
+                        let id = format!("E-{blob}");
+                        places.insert(id.clone(), draft_in("drafts-remote"));
+                        imported.lock().unwrap().push(plans_draft(&id));
+                    }
                     created.insert(
                         create_id.clone(),
                         json!({
@@ -706,6 +765,9 @@ impl MockJmap {
                             "threadId": "t-imported", "size": 100
                         }),
                     );
+                }
+                if self.lose_import.swap(false, Ordering::SeqCst) {
+                    return Err(json!({"type": "serverPartialFail"}));
                 }
                 json!({
                     "accountId": "mail-account", "oldState": "state-0", "newState": "state-1",
@@ -719,11 +781,12 @@ impl MockJmap {
                 }) {
                     return Err(json!({"type": "serverFail"}));
                 }
+                let kept = self.kept();
                 let places = self.places.lock().unwrap();
                 let mut list = Vec::new();
                 let mut not_found = Vec::new();
                 for id in ids {
-                    let known = self.emails.iter().find(|email| &email["id"] == id);
+                    let known = kept.iter().find(|email| &email["id"] == id);
                     let tracked = id.as_str().is_some_and(|id| places.contains_key(id));
                     let known = known.cloned().or(tracked.then(|| json!({"id": id})));
                     let email = known
@@ -735,11 +798,7 @@ impl MockJmap {
                         None => not_found.push(id),
                     }
                 }
-                let state = match &self.mail_log {
-                    Some(log) => logged_state(log.lock().unwrap().len()),
-                    None if self.changes.is_some() => "state-1".to_owned(),
-                    None => "state-0".to_owned(),
-                };
+                let state = self.mail_state();
                 json!({"accountId": "mail-account", "state": state, "list": list, "notFound": not_found})
             }
             // Like Stalwart, a Mailbox/get without ids returns no more than
@@ -888,6 +947,25 @@ impl MockJmap {
             }
             other => panic!("unexpected method {other}"),
         })
+    }
+
+    /// The state of the server's mail.
+    fn mail_state(&self) -> String {
+        match &self.mail_log {
+            Some(log) => logged_state(log.lock().unwrap().len()),
+            None if self.late_arrived.load(Ordering::SeqCst) => "state-late".to_owned(),
+            None if self.changes.is_some() => "state-1".to_owned(),
+            None => "state-0".to_owned(),
+        }
+    }
+
+    /// The Emails the server was started with, and those it took since.
+    fn kept(&self) -> Vec<Value> {
+        let mut kept = self.emails.clone();
+        if let Some(imported) = &self.imported {
+            kept.extend(imported.lock().unwrap().iter().cloned());
+        }
+        kept
     }
 
     /// Add to what Email/changes tells, if the server keeps track.
@@ -6176,9 +6254,14 @@ async fn an_agents_save_leaves_a_draft_gone_meanwhile_gone() {
     execute_actions(&ctx, &config, &mock.connected)
         .await
         .unwrap();
-    assert!(mock.calls("Email/import").is_empty());
+    // The version that the save added goes again.
+    assert_eq!(destroyed(&mock), [json!("E1"), json!("E-uploaded-1")]);
     assert_eq!(action(&ctx, save).await.0, "done");
     assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+    let linked = ctx
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, draft)?.unwrap().jmap_id));
+    assert_eq!(linked.await.unwrap().as_deref(), Some("E1"));
     mock.task.abort();
 }
 
@@ -11359,6 +11442,8 @@ mod calendar_live_tests;
 
 #[path = "changes_tests.rs"]
 mod changes_tests;
+#[path = "draft_tests.rs"]
+mod draft_tests;
 #[path = "filing_tests.rs"]
 mod filing_tests;
 #[path = "mail_live_tests.rs"]

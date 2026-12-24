@@ -888,6 +888,27 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
     Ok((n > 0).then_some(ended))
 }
 
+/// Have a send that waits or failed go out at `not_before`, as `payload` says
+/// now. A version of its draft that an earlier try may have left on a JMAP
+/// server stays noted (see [`super::draft_versions`]).
+pub fn queue_send_again(
+    conn: &Connection,
+    id: i64,
+    not_before: i64,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
+                last_error = NULL, finished_at = NULL,
+                payload = CASE WHEN json_extract(payload, '$.jmapImporting') = 1
+                               THEN json_set(?3, '$.jmapImporting', json('true'))
+                               ELSE ?3 END
+         WHERE id = ?1",
+        params![id, not_before, payload.to_string()],
+    )?;
+    Ok(())
+}
+
 /// Why a send that stopped after the end of its message isn't sent again.
 pub(crate) const STOPPED_AFTER_END: &str = "the mail server may have accepted the message, but the app stopped before its reply came; check Sent before sending it again";
 

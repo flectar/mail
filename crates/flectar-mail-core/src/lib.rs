@@ -10259,15 +10259,18 @@ impl Core {
                                AND state IN ('pending','inflight')",
                             rusqlite::params![draft_id, now_ms()],
                         )?;
-                        if let Some(remote_id) = row.9.as_deref() {
-                            repo::actions::enqueue(
+                        // A save that stopped may have left a version on the
+                        // server that isn't known here (#1493).
+                        let unknown = repo::draft_versions::interrupted_by(conn, draft_id)?
+                            .and(repo::messages::get_row(conn, draft_id)?)
+                            .and_then(|row| row.message_id);
+                        if row.9.is_some() || unknown.is_some() {
+                            repo::draft_versions::remove(
                                 conn,
                                 row.0,
-                                "delete_draft",
-                                None,
                                 row.1,
-                                &serde_json::json!({ "jmapEmailId": remote_id }),
-                                None,
+                                row.9.as_deref(),
+                                unknown.as_deref(),
                             )?;
                             nudge_account = Some(row.0);
                         }
@@ -10578,12 +10581,7 @@ impl Core {
                         repo::synced_sends::set_action(conn, &send.sync_id, None)?;
                         unshared = true;
                     }
-                    conn.execute(
-                        "UPDATE pending_actions SET state = 'pending', not_before = ?2,
-                                payload = ?3, attempts = 0, last_error = NULL
-                         WHERE id = ?1",
-                        rusqlite::params![action_id, not_before, payload.to_string()],
-                    )?;
+                    repo::actions::queue_send_again(conn, action_id, not_before, &payload)?;
                     tx.commit()?;
                     return Ok((action_id, row.account_id, row.thread_id, unshared));
                 }
@@ -17744,12 +17742,7 @@ fn schedule_shared_send(
             return Err(CoreError::Other("this message is being sent".into()));
         }
         Some((action_id, _, _)) => {
-            conn.execute(
-                "UPDATE pending_actions SET state = 'pending', not_before = ?2, payload = ?3,
-                        attempts = 0, last_error = NULL, finished_at = NULL
-                 WHERE id = ?1",
-                rusqlite::params![action_id, repo::actions::HELD, payload.to_string()],
-            )?;
+            repo::actions::queue_send_again(conn, action_id, repo::actions::HELD, &payload)?;
             action_id
         }
         None => repo::actions::enqueue(
@@ -22373,6 +22366,53 @@ mod draft_staging_tests {
         assert!(!original.exists());
     }
 
+    /// A save that stopped halfway may have left a version of the draft on its
+    /// JMAP server that this device doesn't know, so deleting the draft has to
+    /// find that one too (#1493).
+    #[tokio::test]
+    async fn deleting_a_draft_also_deletes_what_an_interrupted_save_left() {
+        for interrupted in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+                .await
+                .unwrap();
+            let seed = core.db.write(move |conn| {
+                db::testutil::seed_account(conn);
+                conn.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])?;
+                let (_, draft) = db::testutil::seed_message(conn, "me@test.dev", "Plans", false);
+                conn.execute(
+                    "UPDATE messages SET is_draft = 1, jmap_id = 'E1', message_id = 'plans@test.dev'",
+                    [],
+                )?;
+                let payload = serde_json::json!({ "draftId": draft });
+                let of = Some(draft);
+                let save =
+                    repo::actions::enqueue(conn, 1, "save_draft", of, None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, save)?);
+                if interrupted {
+                    assert!(repo::draft_versions::note_import(conn, save)?);
+                }
+                Ok(draft)
+            });
+            let draft = seed.await.unwrap();
+            core.delete_draft(draft).await.unwrap();
+            let deletion = core.db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT payload FROM pending_actions WHERE kind = 'delete_draft'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )?)
+            });
+            let deletion: serde_json::Value =
+                serde_json::from_str(&deletion.await.unwrap()).unwrap();
+            let mut expected = serde_json::json!({"jmapEmailId": "E1"});
+            if interrupted {
+                expected["messageId"] = "plans@test.dev".into();
+            }
+            assert_eq!(deletion, expected);
+        }
+    }
+
     #[tokio::test]
     async fn a_draft_sent_or_deleted_elsewhere_is_saved_again() {
         let temp = tempfile::tempdir().unwrap();
@@ -22985,6 +23025,47 @@ mod read_receipt_answer_tests {
             .await
             .unwrap();
         assert_eq!(waiting, 0);
+    }
+
+    /// Sent again after it failed, a message still has the note that an earlier
+    /// try may have left a version of it on its JMAP server (#1493).
+    #[tokio::test]
+    async fn a_failed_send_queued_again_keeps_its_note() {
+        let (_temp, core) = core_with_identity().await;
+        let (draft_id, note) = core
+            .db
+            .write(|conn| {
+                conn.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])?;
+                let (_, draft) = db::testutil::seed_message(conn, "me@test.dev", "Plans", false);
+                conn.execute(
+                    "UPDATE messages SET is_draft = 1, message_id = 'plans@test.dev',
+                            to_json = '[{\"email\":\"alice@test.dev\"}]' WHERE id = ?1",
+                    [draft],
+                )?;
+                let payload = serde_json::json!({ "draftId": draft });
+                let send =
+                    repo::actions::enqueue(conn, 1, "send", Some(draft), None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, send)?);
+                assert!(repo::draft_versions::note_import(conn, send)?);
+                repo::actions::set_state(conn, send, "failed", Some("refused"))?;
+                Ok((draft, repo::draft_versions::interrupted_by(conn, draft)?))
+            })
+            .await
+            .unwrap();
+        assert!(note.is_some());
+        let queued = core
+            .queue_send(QueueSendArgs {
+                draft_id,
+                send_at: Some(now_ms() + 3_600_000),
+                remind_at: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(Some(queued.action_id), note);
+        let kept = core
+            .db
+            .read(move |conn| repo::draft_versions::interrupted_by(conn, draft_id));
+        assert_eq!(kept.await.unwrap(), note);
     }
 
     #[tokio::test]
