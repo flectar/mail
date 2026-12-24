@@ -713,6 +713,7 @@ impl FilesService {
             core.files_db.write(move |c|{c.execute("UPDATE connections SET selected_space=(SELECT remote_id FROM spaces WHERE id=?2) WHERE account_id=?1",rusqlite::params![account,space])?;Ok(())}).await.map_err(|e|e.to_string())?;
             match self.client.as_mut().unwrap() {
                 FileClient::Jmap(client) => {
+                    let state = client.state.clone();
                     let page = client
                         .list_options(
                             parent.as_deref(),
@@ -720,8 +721,13 @@ impl FilesService {
                             if more { self.next.unwrap_or(0) } else { 0 },
                             &self.browse,
                         )
-                        .await
-                        .map_err(|e| e.to_string())?;
+                        .await;
+                    // The rows from before are still on the screen, so a change
+                    // to one of them has to be refused if they are out of date.
+                    if more {
+                        client.state = state;
+                    }
+                    let page = page.map_err(|e| e.to_string())?;
                     if more
                         && self
                             .query_state

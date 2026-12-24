@@ -184,8 +184,16 @@ impl Storage {
                     .filter(|item| item.2.as_deref() == parent)
                     .collect::<Vec<_>>();
                 found.sort_by(|one, other| one.1.cmp(&other.1));
-                let ids = found.iter().map(|item| &item.0).collect::<Vec<_>>();
-                json!({"accountId": account, "ids": ids, "total": ids.len(), "queryState": state})
+                let total = found.len();
+                let ids = found
+                    .iter()
+                    .skip(args["position"].as_u64().unwrap() as usize)
+                    .take(args["limit"].as_u64().unwrap() as usize)
+                    .map(|item| &item.0)
+                    .collect::<Vec<_>>();
+                // It moves on only when the folder itself has changed.
+                let query = format!("q{total}");
+                json!({"accountId": account, "ids": ids, "total": total, "queryState": query})
             }
             "FileNode/get" => {
                 let ids = args["ids"].as_array().unwrap().iter();
@@ -781,5 +789,44 @@ async fn a_copy_out_of_a_storage_is_no_change_to_it() {
         store::finish(db, id, "completed", None).await.unwrap();
         let changed = store::changed_later(db, 1, id - 1, "team".into()).await;
         assert_eq!(changed.unwrap(), changes, "{action} to {to}");
+    }
+}
+
+#[tokio::test]
+async fn loading_more_leaves_the_list_as_old_as_it_was() {
+    for same_folder in [true, false] {
+        let mut profile = Profile::offline().await;
+        profile.files.offline = false;
+        let add = |storage: &mut Storage, id: String| {
+            let name = format!("{id}.txt");
+            storage
+                .items
+                .push((id, name, Some("docs".into()), Some("more".into())));
+        };
+        for number in 0..150 {
+            add(
+                &mut profile.storage.lock().unwrap(),
+                format!("more{number:03}"),
+            );
+        }
+        profile.run("refresh", "", "").await.unwrap();
+        assert_eq!(profile.files.entries.len(), 100);
+
+        // Somebody else changes something before the rest is loaded.
+        {
+            let mut storage = profile.storage.lock().unwrap();
+            storage.state += 1;
+            if same_folder {
+                add(&mut storage, "theirs".into());
+            }
+        }
+        let more = profile.run("more", "", "").await;
+        assert_eq!(more.is_err(), same_folder);
+        let shown = if same_folder { 100 } else { 152 };
+        assert_eq!(profile.files.entries.len(), shown);
+
+        let error = profile.run("delete", "", "").await.err().unwrap();
+        assert!(error.contains("Storage changed"), "{error}");
+        assert!(profile.storage.lock().unwrap().changes.is_empty());
     }
 }
