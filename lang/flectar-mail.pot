@@ -4837,12 +4837,14 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Copied"
 msgstr ""
 
 #: ui/app.slint
 #: ui/components/copyable-diagnostic.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr ""

@@ -42,6 +42,8 @@ pub mod jscontact;
 pub(crate) mod jsconvert;
 pub mod link_safety;
 pub mod links;
+#[cfg(desktop)]
+pub mod log_words;
 mod mail_files;
 pub mod mail_import;
 pub mod mail_security;

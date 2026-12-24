@@ -109,7 +109,8 @@ impl Hunspell {
                 }
             });
             if let Err(error) = indexed {
-                tracing::warn!(%error, dictionary = %dictionary.name, "spelling dictionary unusable");
+                // A file of the user's own, so not a name the log writes.
+                tracing::warn!(%error, name = %dictionary.name, "spelling dictionary unusable");
                 self.failed
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -373,6 +374,30 @@ mod tests {
         let checker = open();
         assert_eq!((misspelled(&checker), misspelled(&checker)), (1, 1));
         assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_log_leaves_out_what_a_dictionarys_file_is_called() {
+        let system = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        for extension in ["aff", "dic"] {
+            std::fs::write(system.path().join(format!("ana_lopez.{extension}")), "").unwrap();
+        }
+        let checker = Hunspell::with(
+            cache.path().to_owned(),
+            vec![system.path().to_owned()],
+            None,
+            |_, _| Err("timed out".into()),
+        );
+        checker.languages();
+        let (terminal, file) = crate::app_log::tests::logged(None, false, || {
+            let own = ["ana_lopez".to_owned()];
+            assert!(checker.check("Teh", &own, &[], &[]).unwrap().is_empty());
+        });
+        for log in [terminal, file] {
+            assert!(log.contains("unusable error=\"timed out\""), "{log}");
+            assert!(!log.contains("ana"), "{log}");
+        }
     }
 
     #[test]

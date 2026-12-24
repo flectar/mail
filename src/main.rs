@@ -123,6 +123,8 @@ pub use notifications::{
     refresh_notification_availability, respond,
 };
 mod app_language;
+#[cfg(desktop)]
+mod app_log;
 mod automatic_copies;
 pub use app_language::AppLanguage;
 mod number_format;
@@ -2284,6 +2286,10 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
     #[cfg(not(desktop))]
     let result = run(platform);
     #[cfg(desktop)]
+    if let Err(error) = &result {
+        tracing::error!(%error, "the app ended with an error");
+    }
+    #[cfg(desktop)]
     if let Err(error) = &result
         && error.is::<renderer_preferences::GpuStartupError>()
         && !renderer_preferences::gpu_startup_failed()
@@ -2321,6 +2327,8 @@ fn about_names_the_commit_of_the_build() {
 }
 
 pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(desktop)]
+    app_log::install();
     let startup_metrics = StartupMetrics::from_environment();
     let benchmark_tray = startup_metrics.enabled()
         && std::env::var_os("FLECTAR_BENCHMARK_TRAY_INTERVAL_MS").is_some();
@@ -2371,6 +2379,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         }
     };
+    #[cfg(desktop)]
+    app_log::keep(Paths::log_dir());
     // Set up by the process that owns the profile, before any window: Windows
     // takes the app's identity before the first one, and macOS needs the
     // notification delegate before the application finishes launching, so a
@@ -2525,6 +2535,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     platform::watch_edge_swipes(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
+    #[cfg(desktop)]
+    {
+        let diagnostics = app.global::<Diagnostics>();
+        diagnostics.set_offered(true);
+        diagnostics.on_text(|| rendering_report::diagnostics().into());
+    }
     let privacy_consent = platform.privacy_consent.clone();
     app.set_privacy_consent_withdrawable(privacy_consent.is_supported());
     app.on_withdraw_privacy_consent(move || {
