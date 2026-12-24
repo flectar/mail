@@ -2422,6 +2422,45 @@ fn highlighted_text_paints_as_blink_paints_find_matches() {
 }
 
 #[test]
+fn text_beside_a_highlight_stays_wherever_its_line_is() {
+    // Only the match changes, also in a line that is centered, set to the
+    // right or lower than its text.
+    for style in [
+        "",
+        "text-align:center",
+        "text-align:right",
+        "direction:rtl",
+        "text-align:justify;text-align-last:justify",
+        "line-height:0;padding:40px 0",
+    ] {
+        let mut doc = document(&format!(
+            "<p id=p style='margin:0;font:20px/30px sans-serif;{style}'>one two six</p>"
+        ));
+        let p = node(&doc, "#p").id;
+        let plain = paint(&mut doc);
+        doc.set_text_highlights(vec![blitz_dom::TextHighlight {
+            node: p,
+            range: 4..7,
+            active: true,
+        }]);
+        let marked = paint(&mut doc);
+        let mark = bounds_where(&marked, |pixel| *pixel == [255, 150, 50, 255]).unwrap();
+        // The text left and right of the match.
+        for columns in [0..mark.0 - 1, mark.2 + 2..400] {
+            let ink = |pixels: &[u8]| -> Vec<u8> {
+                let rows = pixels.as_chunks::<{ 400 * 4 }>().0.iter();
+                rows.flat_map(|row| &row[columns.start * 4..columns.end * 4])
+                    .copied()
+                    .collect()
+            };
+            let (before, after) = (ink(&plain), ink(&marked));
+            assert!(before.iter().any(|&value| value < 100), "{style}");
+            assert!(before == after, "{style}: {columns:?}");
+        }
+    }
+}
+
+#[test]
 fn cell_percentage_padding_resolves_against_the_table() {
     // As in Blink, a cell's percentage padding is a share of the table's
     // content width, not of its own column, so MJML's hero spacer cell with

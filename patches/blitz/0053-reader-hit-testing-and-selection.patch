@@ -278,7 +278,7 @@ index 0280cde6a..c32d37382 100644
  
  use anyrender::{PaintScene, Scene};
 diff --git a/crates/blitz-paint/src/text.rs b/crates/blitz-paint/src/text.rs
-index 6f684ed85..2145f0893 100644
+index cd881dc55..2cde9531c 100644
 --- a/crates/blitz-paint/src/text.rs
 +++ b/crates/blitz-paint/src/text.rs
 @@ -1461,7 +1461,7 @@ fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {

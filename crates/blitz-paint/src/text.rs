@@ -1550,8 +1550,7 @@ pub(crate) fn text_range_rects(
 }
 
 /// Strokes a line's text, in black where `highlights` cover it, as Blink
-/// paints the text of find-in-page matches. `area` holds all of the line's
-/// ink.
+/// paints the text of find-in-page matches.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stroke_highlighted_text(
     scene: &mut impl PaintScene,
@@ -1563,7 +1562,6 @@ pub(crate) fn stroke_highlighted_text(
     context: &mut DrawTextContext,
     paint: TextPaint<'_>,
     highlights: &[Rect],
-    area: Rect,
 ) {
     if highlights.is_empty() {
         stroke_text(
@@ -1578,6 +1576,17 @@ pub(crate) fn stroke_highlighted_text(
         );
         return;
     }
+    // All of the line's ink. A line that is centered or set to the right
+    // starts further in, and text can be taller than its line.
+    let area = {
+        let metrics = line.metrics();
+        let left = metrics.inline_min_coord + metrics.offset;
+        let right = metrics.inline_max_coord.max(left + metrics.advance);
+        let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
+        let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
+        let margin = f64::from(bottom - top) * 2.0;
+        Rect::new(left.into(), top.into(), right.into(), bottom.into()).inflate(margin, margin)
+    };
     let mut outside = BezPath::new();
     let mut inside = BezPath::new();
     outside.extend(area.path_elements(0.1));

@@ -1046,7 +1046,6 @@ impl ElementCx<'_, '_> {
                     (line, rect, active)
                 })
                 .collect();
-            let layout_width = f64::from(text_layout.layout.full_width());
 
             let rtl = text_layout.layout.is_rtl();
             // Inline elements with `opacity` are painted as groups.
@@ -1095,16 +1094,6 @@ impl ElementCx<'_, '_> {
                     scene.fill(Fill::NonZero, transform, color, None, rect);
                     line_highlights.push(*rect);
                 }
-                let line_area = {
-                    let metrics = line.metrics();
-                    let margin = f64::from(metrics.line_height) * 2.0;
-                    Rect::new(
-                        -margin,
-                        f64::from(metrics.block_min_coord) - margin,
-                        layout_width + margin,
-                        f64::from(metrics.block_max_coord) + margin,
-                    )
-                };
                 let ungrouped = |id: NodeId| groups.group_of(id).is_none();
                 crate::text::stroke_highlighted_text(
                     scene,
@@ -1123,7 +1112,6 @@ impl ElementCx<'_, '_> {
                         text_color: None,
                     },
                     &line_highlights,
-                    line_area,
                 );
                 // Each group on the line, its decorations and text in a layer
                 // with its opacity.
@@ -1162,7 +1150,6 @@ impl ElementCx<'_, '_> {
                                     text_color: None,
                                 },
                                 &line_highlights,
-                                line_area,
                             );
                         },
                     );

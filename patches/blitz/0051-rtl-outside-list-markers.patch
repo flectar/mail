@@ -15,7 +15,7 @@ index 596a2fe16..5f4b0b740 100644
              match &marker {
                  Marker::Char(char) => {
 diff --git a/crates/blitz-paint/src/render.rs b/crates/blitz-paint/src/render.rs
-index 20db40097..c622b6c5f 100644
+index c2a3633c5..38e9b5e85 100644
 --- a/crates/blitz-paint/src/render.rs
 +++ b/crates/blitz-paint/src/render.rs
 @@ -29,6 +29,7 @@ use blitz_traits::devtools::DevtoolSettings;
@@ -26,7 +26,7 @@ index 20db40097..c622b6c5f 100644
      dom::TElement,
      properties::{
          ComputedValues, generated::longhands::visibility::computed_value::T as StyloVisibility,
-@@ -1250,18 +1251,19 @@ impl ElementCx<'_, '_> {
+@@ -1237,18 +1238,19 @@ impl ElementCx<'_, '_> {
              position: ListItemLayoutPosition::Outside(layout),
          }) = self.list_item
          {
