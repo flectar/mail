@@ -5,16 +5,16 @@
 //! (#1525).
 
 use flectar_mail::{
-    AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm, CalendarEventRow,
-    ComposerUi, ContactImport, EmailRow, ExchangeSetup, LinkWarning, MailListEntry, MailRules,
-    MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages, SavedSearchUi, SyncUi,
-    TabsUi, Unsubscribe, WhenUi,
+    AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
+    CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
+    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
+    SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Key, Platform, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent, WindowEventDispatchResult,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
@@ -271,6 +271,74 @@ fn the_wheel_scrolls_nothing_behind_them() {
     draw();
     assert!(!list_scrolls(&app, 380.0), "beside the folders");
     assert!(app.invoke_navigate_back(), "the folders were in front");
+    app.hide().unwrap();
+}
+
+/// What hides a view: its name, the view and what opens and closes it. The
+/// last leaves the band alone that moves a narrow window.
+type Cover = (&'static str, &'static str, fn(&AppWindow, bool));
+
+const COVERS: [Cover; 3] = [
+    ("list of transfers", "files", |app, open| {
+        app.global::<FilesUi>().set_transfers_open(open)
+    }),
+    ("OpenPGP message", "mail", |app, open| {
+        app.global::<AccountMailPreferences>().set_reader_open(open)
+    }),
+    ("menu of a phone's files", "files", |app, open| {
+        app.global::<FilesUi>().set_navigation_open(open)
+    }),
+];
+
+/// The wheel stops at each of them too. Nothing takes it over an empty list.
+#[test]
+fn the_wheel_stops_at_what_hides_a_view() {
+    let (app, draw) = window(390, 844, true);
+    let draw = settled(draw);
+    let taken = || {
+        let turn = WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(380.0, 400.0),
+            delta_x: 0.0,
+            delta_y: -60.0,
+        };
+        app.window().dispatch_event_with_result(turn).unwrap()
+            == WindowEventDispatchResult::Accepted
+    };
+    for (name, view, set_open) in COVERS {
+        app.set_active_view(view.into());
+        draw();
+        assert!(!taken(), "without the {name}");
+        set_open(&app, true);
+        draw();
+        assert!(taken(), "over the {name}");
+        set_open(&app, false);
+    }
+    app.hide().unwrap();
+}
+
+/// A page over the band that moves a narrow window has that band at its top.
+#[test]
+fn a_page_over_a_view_still_moves_the_window() {
+    let (app, draw) = window(390, 844, true);
+    let draw = settled(draw);
+    let chrome = app.global::<WindowChrome>();
+    chrome.set_platform("linux".into());
+    chrome.set_integrated(true);
+    let gestures = Rc::new(Cell::new(0));
+    let count = gestures.clone();
+    chrome.on_title_bar_gesture(move |_, _, _| count.set(count.get() + 1));
+    for (name, view, set_open) in &COVERS[..2] {
+        app.set_active_view((*view).into());
+        set_open(&app, true);
+        draw();
+        let position = LogicalPosition::new(130.0, 10.0);
+        let button = PointerEventButton::Middle;
+        let window = app.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(gestures.take(), 1, "by the {name}");
+        set_open(&app, false);
+    }
     app.hide().unwrap();
 }
 

@@ -1064,6 +1064,8 @@ export component FilesView inherits Rectangle {
     if FilesUi.transfers-open : Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.surface;
+        InputShield { }
+        if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
         VerticalBox {
             padding: 16px; padding-bottom: 16px + root.end-cover - root.navigation-cover; spacing: 12px;
             HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
