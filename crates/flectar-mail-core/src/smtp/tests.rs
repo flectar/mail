@@ -586,3 +586,47 @@ fn smtp_errors_leave_out_exchanges_diagnostics() {
         assert_eq!(without_exchange_diagnostics(reply), reply);
     }
 }
+
+/// Only a connection that never opened counts as never made: a server that
+/// turns the app away, or whose certificate isn't trusted, was reached.
+#[tokio::test]
+async fn a_failure_tells_whether_a_connection_was_made() {
+    let failure = async |config: AccountConfig| {
+        send_raw_before(
+            &config,
+            &SmtpAuth::Password("secret".into()),
+            "me@example.test",
+            &["alice@example.test".into()],
+            &message(1),
+            None,
+            Box::pin(async { Ok(()) }),
+        )
+        .await
+        .unwrap_err()
+    };
+    let (closed, _port_in_use) = net::closed_loopback_port().await;
+    let error = failure(account(closed)).await;
+    assert!(error.never_connected(), "{error:?}");
+    assert_eq!(error.code(), "smtp");
+    assert!(
+        error
+            .to_string()
+            .starts_with("smtp error: could not connect to 127.0.0.1:"),
+        "{error}"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let _ = tcp.write_all(b"421 4.3.2 Closing connection\r\n").await;
+        let (tcp, _) = listener.accept().await.unwrap();
+        let _ = crate::sieve::test_server::acceptor().accept(tcp).await;
+    });
+    let error = failure(account(port)).await;
+    assert!(!error.never_connected(), "{error:?}");
+    let mut untrusted = account(port);
+    untrusted.settings.connection.smtp_security = ConnectionSecurity::Tls;
+    let error = failure(untrusted).await;
+    assert!(!error.never_connected(), "{error:?}");
+}

@@ -389,11 +389,16 @@ impl Flickable {
         delta: LogicalVector,
         self_rc: &ItemRc,
     ) -> InputEventFilterResult {
-        if self.accepts_pan_event(press) {
+        if self.accepts_pan_event(press) && FlickableData::can_pan(self, self_rc) {
             self.data.filter_drag(delta, self, self_rc)
         } else {
             InputEventFilterResult::ForwardAndIgnore
         }
+    }
+
+    /// Whether a pressed pointer moves the content.
+    pub(crate) fn is_dragged(self: Pin<&Self>) -> bool {
+        self.data.inner.borrow().capture_events == Some(CaptureEvents::MouseMove)
     }
 
     fn choose_min_move(

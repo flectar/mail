@@ -95,8 +95,6 @@ pub(super) struct ComposeSession {
     pub(super) editor: RefCell<LazyComposeEditor>,
     /// Where a finger pressed in the editor, while it's down.
     touch_down: Cell<Option<(f32, f32)>>,
-    /// Whether the button of a mouse is down in the editor.
-    mouse_down: Cell<bool>,
     /// Whether the system's magnifier shows the text under a finger.
     magnifying: Cell<bool>,
     contacts: RefCell<Vec<Address>>,
@@ -1064,7 +1062,6 @@ impl Composers {
             document: RefCell::default(),
             editor: RefCell::default(),
             touch_down: Cell::new(None),
-            mouse_down: Cell::new(false),
             magnifying: Cell::new(false),
             contacts: RefCell::default(),
             contact_lookup: company_directory::Lookup::default(),
@@ -3773,11 +3770,7 @@ impl ComposeSession {
     ) {
         match kind {
             "down" => {
-                // Android and HarmonyOS report the button of a mouse as a
-                // finger as well, which can press after the mouse does.
-                let mouse = !touch || self.mouse_down.get();
-                self.mouse_down.set(mouse);
-                self.touch_down.set((!mouse).then_some((x, y)));
+                self.touch_down.set(touch.then_some((x, y)));
                 self.dismiss_magnifier();
             }
             "move" if dragged => {
@@ -3800,7 +3793,6 @@ impl ComposeSession {
                 crate::platform::show_magnifier(window_x * scale, line_middle * scale);
             }
             "up" | "cancel" => {
-                self.mouse_down.set(false);
                 self.touch_down.set(None);
                 self.dismiss_magnifier();
             }
@@ -7016,13 +7008,6 @@ mod tests {
         pointer("move", false, 60.0, 40.0);
         pointer("up", false, 60.0, 40.0);
         assert!(taken().is_empty(), "a mouse drag shows no magnifier");
-
-        pointer("down", false, 4.0, 4.0);
-        pointer("down", true, 4.0, 4.0);
-        pointer("move", true, 60.0, 40.0);
-        pointer("up", false, 60.0, 40.0);
-        pointer("up", true, 60.0, 40.0);
-        assert!(taken().is_empty(), "nor one reported as a finger as well");
 
         pointer("down", true, 300.0, 4.0);
         pointer("move", true, 305.0, 9.0);

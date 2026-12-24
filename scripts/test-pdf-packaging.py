@@ -243,7 +243,16 @@ class PackagingTests(unittest.TestCase):
                 'if [[ "$1" == "create" ]]; then : > "${@: -1}"; else test -f "$2"; fi\n',
             )
 
-            for architecture, pdfium_target in (("arm64", "mac-arm64"), ("x64", "mac-x64")):
+            executable(
+                "lipo",
+                'test "$1" = -archs\n'
+                'if [[ "$2" == *.dylib ]]; then echo "$LOOK_ARCHITECTURE"; else echo "$PROGRAM_ARCHITECTURE"; fi\n',
+            )
+
+            for architecture, pdfium_target, built in (
+                ("arm64", "mac-arm64", "arm64"),
+                ("x64", "mac-x64", "x86_64"),
+            ):
                 with self.subTest(architecture=architecture):
                     output_dir = root / f"target/macos-{architecture}"
                     codesign_log = root / f"codesign-{architecture}.log"
@@ -261,6 +270,7 @@ class PackagingTests(unittest.TestCase):
                             "PATH": f"{tools}:{os.environ['PATH']}",
                             "CODESIGN_LOG": str(codesign_log),
                             "EXPECTED_PDFIUM_TARGET": pdfium_target,
+                            "PROGRAM_ARCHITECTURE": built,
                         },
                         capture_output=True,
                         text=True,
@@ -300,12 +310,48 @@ class PackagingTests(unittest.TestCase):
                     "CODESIGN_LOG": str(root / "codesign-unhardened.log"),
                     "CODESIGN_FLAGS": "0x2(adhoc)",
                     "EXPECTED_PDFIUM_TARGET": "mac-arm64",
+                    "PROGRAM_ARCHITECTURE": "arm64",
                 },
                 capture_output=True,
                 text=True,
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not signed with the hardened runtime", result.stderr)
+
+            # So does a program or a look that isn't built for exactly the
+            # architecture the package is for.
+            look = root / "target/release/libflectar_mail.dylib"
+            look.write_bytes(b"look")
+            for architecture, program, library, wrong in (
+                ("arm64", "x86_64", "arm64", "flectar-mail is built for x86_64, not arm64."),
+                ("x64", "arm64", "x86_64", "flectar-mail is built for arm64, not x86_64."),
+                ("arm64", "x86_64 arm64", "arm64", "flectar-mail is built for x86_64 arm64, not arm64."),
+                ("arm64", "arm64", "x86_64", "libflectar_mail.dylib is built for x86_64, not arm64."),
+            ):
+                with self.subTest(architecture=architecture, program=program, library=library):
+                    output_dir = root / "target/macos-wrong"
+                    result = subprocess.run(
+                        [
+                            "bash",
+                            str(root / "scripts/package-macos.sh"),
+                            str(root / "target/release/flectar-mail"),
+                            str(output_dir),
+                            architecture,
+                            str(look),
+                        ],
+                        cwd=root,
+                        env={
+                            **os.environ,
+                            "PATH": f"{tools}:{os.environ['PATH']}",
+                            "PROGRAM_ARCHITECTURE": program,
+                            "LOOK_ARCHITECTURE": library,
+                        },
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(wrong, result.stderr)
+                    self.assertFalse(output_dir.exists())
 
     def test_apk_requires_pdfium_notices_and_aligned_native_libraries(self):
         with tempfile.TemporaryDirectory() as directory:

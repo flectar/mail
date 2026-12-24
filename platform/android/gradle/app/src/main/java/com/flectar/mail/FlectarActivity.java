@@ -7,6 +7,7 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -197,6 +198,23 @@ public final class FlectarActivity extends NativeActivity {
                 ? insets.getSystemGestureInsets()
                 : insets.getInsets(WindowInsets.Type.systemGestures());
         return x < sides.left || x >= window.getWidth() - sides.right;
+    }
+
+    /**
+     * Called from Rust as the bar at the end of the screen changes. Android
+     * has nothing to tap there with its gestures, only a line. Asks where
+     * Slint takes the bar's height from, so that the two agree.
+     */
+    @SuppressWarnings("deprecation")
+    public boolean navigationHasButtons() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsets insets =
+                    getWindowManager().getCurrentWindowMetrics().getWindowInsets();
+            return insets.getInsets(WindowInsets.Type.tappableElement()).bottom > 0;
+        }
+        WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+        return Build.VERSION.SDK_INT < 29 || insets == null
+                || insets.getTappableElementInsets().bottom > 0;
     }
 
     private Magnifier selectionMagnifier;
@@ -428,9 +446,15 @@ public final class FlectarActivity extends NativeActivity {
     private static native void nativeMicrosoftRedirect(String redirectUri);
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Without a color for their bar, Android colors its buttons for
+            // the light background of the theme, on a dark page too.
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");

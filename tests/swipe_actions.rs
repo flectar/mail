@@ -1,5 +1,6 @@
 //! Swiping a message across a phone's list to act on it (#256), and the
-//! drags that go on scrolling that list (0015 to 0017 in patches/slint-core).
+//! drags that go on scrolling that list (0015 to 0017 and 0020 in
+//! patches/slint-core).
 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
@@ -39,7 +40,14 @@ slint::slint! {
         in-out property <bool> leaves: false;
         out property <length> offset: row.offset;
         callback acted(string);
+        public function open-menu() { menu.show({ x: 0px, y: 0px }); }
         init => { MotionSettings.enabled = false; }
+
+        menu := ContextMenuArea {
+            Menu {
+                MenuItem { title: "Copy"; }
+            }
+        }
 
         row := SwipeRow {
             message-id: root.message;
@@ -82,24 +90,46 @@ slint::slint! {
             search_query: root.query;
             message_action_for_email(id, action) => { root.acted(id, action); }
             select_email(id) => { root.acted(id, "open"); }
+            set_email_checked(id, on) => { root.acted(id, on ? "tick" : "untick"); }
             check_mail_in_view => { root.acted(-1, "check"); }
         }
     }
 
     // A list without swipes, and in it a strip that scrolls sideways, with a
-    // button in front of it.
+    // button in front of it. A popup with a list of its own can cover the middle,
+    // a text field the top, and a divider lies across the strip.
     export component ScrollHarness inherits Window {
         width: 400px;
         height: 400px;
+        in property <bool> field-shown;
+        in property <bool> divider-shown;
         out property <length> down: list.content-y;
         out property <length> aside: strip.content-x;
+        out property <length> popup-down;
+        out property <bool> row-hovered: row.has-hover;
+        out property <bool> typing: field.has-focus;
+        out property <int> caret: field.cursor-position-byte-offset;
         callback pressed(string);
+        public function open-popup() { popup.show(); }
         init => { MotionSettings.enabled = false; }
+
+        popup := PopupWindow {
+            x: 100px;
+            y: 100px;
+            width: 200px;
+            height: 200px;
+            close-policy: close-on-click-outside;
+
+            Flickable {
+                content-height: 9000px;
+                changed content-y => { root.popup-down = self.content-y; }
+            }
+        }
 
         list := Flickable {
             content-height: 9000px;
 
-            TouchArea {
+            row := TouchArea {
                 x: 0px;
                 y: 0px;
                 width: 400px;
@@ -131,6 +161,24 @@ slint::slint! {
                     if event.kind == PointerEventKind.down { root.pressed("button"); }
                 }
             }
+        }
+
+        field := TextInput {
+            visible: root.field-shown;
+            x: 0px;
+            y: 0px;
+            width: 400px;
+            height: 60px;
+            text: "Some words to put the caret in";
+        }
+
+        // It has no use for a click.
+        if root.divider-shown: TouchArea {
+            x: 0px;
+            y: 240px;
+            width: 400px;
+            height: 20px;
+            moved => { root.pressed("divider"); }
         }
     }
 }
@@ -355,14 +403,58 @@ fn a_swipe_that_is_the_systems_own_does_nothing() {
 
 /// Only the finger that moves the row can let it go.
 #[test]
-fn a_second_finger_returns_the_row() {
+fn a_second_finger_leaves_the_row_to_the_first() {
     let (screen, ui, log) = row();
     screen.touch((300.0, 40.0), TouchPhase::Started);
     screen.touch((200.0, 40.0), TouchPhase::Moved);
-    assert_eq!(ui.get_offset(), -92.0);
-    screen.touch_by(1, (100.0, 20.0), TouchPhase::Started);
+    for (x, phase) in [
+        (100.0, TouchPhase::Started),
+        (20.0, TouchPhase::Moved),
+        (20.0, TouchPhase::Ended),
+    ] {
+        screen.touch_by(1, (x, 20.0), phase);
+        assert_eq!(ui.get_offset(), -92.0);
+    }
     assert_eq!(log.take(), [""; 0]);
-    assert_eq!(ui.get_offset(), 0.0);
+    screen.touch((200.0, 40.0), TouchPhase::Ended);
+    assert_eq!(log.take(), ["archive"]);
+}
+
+/// Wherever the finger that is left over goes (#1491).
+#[test]
+fn two_fingers_on_a_row_are_no_tap() {
+    let (screen, _ui, log) = row();
+    let [one, other] = [(80.0, 40.0), (300.0, 40.0)];
+    for by in [0.0, 4.0, 30.0] {
+        screen.touch(one, TouchPhase::Started);
+        screen.touch_by(1, other, TouchPhase::Started);
+        screen.touch_by(1, other, TouchPhase::Ended);
+        screen.touch((one.0, one.1 + by), TouchPhase::Moved);
+        screen.touch(one, TouchPhase::Ended);
+        assert_eq!(log.take(), [""; 0], "{by}");
+    }
+    screen.finger(&[one]);
+    assert_eq!(log.take(), ["tap"], "one finger still taps");
+}
+
+/// A touch beside an open menu only closes it, and the next one is a tap.
+#[test]
+fn two_fingers_beside_a_menu_cost_no_later_tap() {
+    let (screen, ui, log) = row();
+    let [one, other] = [(300.0, 40.0), (350.0, 40.0)];
+    for fingers in [1, 2] {
+        ui.invoke_open_menu();
+        screen.advance(16);
+        screen.touch(one, TouchPhase::Started);
+        if fingers == 2 {
+            screen.touch_by(1, other, TouchPhase::Started);
+            screen.touch_by(1, other, TouchPhase::Ended);
+        }
+        screen.touch(one, TouchPhase::Ended);
+        assert_eq!(log.take(), [""; 0], "{fingers}");
+        screen.finger(&[one]);
+        assert_eq!(log.take(), ["tap"], "{fingers}");
+    }
 }
 
 /// On a computer with a touch screen.
@@ -932,6 +1024,93 @@ fn a_drag_along_the_list_scrolls_it_even_if_it_starts_sideways() {
     assert!(ui.get_scroll() < -100.0, "{}", ui.get_scroll());
 }
 
+/// Two fingers open no message and select none, whichever lifts first (#1491).
+#[test]
+fn two_fingers_on_the_list_click_nothing() {
+    let (screen, ui, log) = list(|_| {});
+    let places = [(200.0, 300.0), (200.0, 500.0)];
+    let at = |finger: usize, phase| screen.touch_by(finger as i32, places[finger], phase);
+    // In a wide window, a message opens once it is pressed, and the list holds
+    // that back for 100 ms.
+    for (compact, apart) in [(true, 0), (true, 150), (false, 0)] {
+        ui.set_compact(compact);
+        screen.advance(16);
+        for (first, last) in [(0, 1), (1, 0)] {
+            at(0, TouchPhase::Started);
+            screen.advance(apart);
+            at(1, TouchPhase::Started);
+            at(first, TouchPhase::Ended);
+            // Longer than it takes to select a message.
+            screen.advance(1100);
+            at(last, TouchPhase::Ended);
+            let case = format!("compact {compact}, {apart} ms apart, {first} first");
+            assert_eq!(log.take(), [""; 0], "{case}");
+        }
+        at(0, TouchPhase::Started);
+        at(0, TouchPhase::Ended);
+        assert_eq!(log.take().len(), 1, "one finger still opens a message");
+    }
+
+    // Nothing takes a drag to the side there.
+    at(0, TouchPhase::Started);
+    at(1, TouchPhase::Started);
+    at(0, TouchPhase::Ended);
+    screen.touch_by(1, (240.0, 500.0), TouchPhase::Moved);
+    screen.advance(1100);
+    screen.touch_by(1, (240.0, 500.0), TouchPhase::Ended);
+    assert_eq!(log.take(), [""; 0]);
+}
+
+/// The other finger neither stops the list nor throws it on, and the message
+/// under the first one stays closed (#1491).
+#[test]
+fn a_scroll_goes_on_when_another_finger_touches_the_list() {
+    let (screen, ui, log) = list(|_| {});
+    screen.touch((200.0, 600.0), TouchPhase::Started);
+    screen.touch((200.0, 560.0), TouchPhase::Moved);
+    let scroll = ui.get_scroll();
+    assert_eq!(scroll, -32.0, "less the 8px that start it");
+    screen.touch_by(1, (300.0, 300.0), TouchPhase::Started);
+    screen.touch_by(1, (300.0, 300.0), TouchPhase::Ended);
+    screen.advance(100);
+    assert_eq!(ui.get_scroll(), scroll);
+    screen.touch((200.0, 500.0), TouchPhase::Moved);
+    assert_eq!(ui.get_scroll(), scroll - 60.0);
+    screen.advance(100);
+    screen.touch((200.0, 500.0), TouchPhase::Ended);
+    screen.advance(1100);
+    assert_eq!(ui.get_scroll(), scroll - 60.0);
+    assert_eq!(log.take(), [""; 0]);
+}
+
+/// As with two thumbs that take turns.
+#[test]
+fn a_finger_that_is_left_over_can_scroll_and_swipe() {
+    let (screen, ui, log) = list(|_| {});
+    screen.touch((100.0, 600.0), TouchPhase::Started);
+    screen.touch((100.0, 500.0), TouchPhase::Moved);
+    screen.touch_by(1, (300.0, 600.0), TouchPhase::Started);
+    screen.advance(100);
+    screen.touch((100.0, 500.0), TouchPhase::Ended);
+    let scroll = ui.get_scroll();
+    screen.touch_by(1, (300.0, 594.0), TouchPhase::Moved);
+    assert_eq!(ui.get_scroll(), scroll);
+    screen.touch_by(1, (300.0, 540.0), TouchPhase::Moved);
+    assert_eq!(ui.get_scroll(), scroll - 52.0, "less the 8px that start it");
+    screen.advance(100);
+    screen.touch_by(1, (300.0, 540.0), TouchPhase::Ended);
+    assert_eq!(log.take(), [""; 0]);
+
+    screen.touch((100.0, 300.0), TouchPhase::Started);
+    screen.touch_by(1, (300.0, 400.0), TouchPhase::Started);
+    screen.touch((100.0, 300.0), TouchPhase::Ended);
+    screen.touch_by(1, (180.0, 400.0), TouchPhase::Moved);
+    screen.touch_by(1, (180.0, 400.0), TouchPhase::Ended);
+    let done = log.take();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert!(done[0].starts_with("archive "), "{done:?}");
+}
+
 /// Nothing scrolls there, so the press only comes once the finger lifts.
 #[test]
 fn a_quick_flick_over_a_short_list_opens_nothing() {
@@ -1044,6 +1223,180 @@ fn a_flick_moves_an_inner_list_as_far_as_an_outer_one() {
     screen.advance(3000);
     assert_eq!(ui.get_down(), aside);
     assert_eq!(ui.get_aside(), aside);
+    assert_eq!(log.take(), [""; 0]);
+}
+
+/// The list gets its press late, with the time when the other finger lifted.
+#[test]
+fn a_finger_that_is_left_over_flicks_as_far_as_one_alone() {
+    let (screen, ui, log) = scrolling();
+    let flick = [0.0, -20.0, -70.0, -120.0].map(|y| (200.0, 380.0 + y));
+    screen.finger(&flick);
+    screen.advance(3000);
+    let alone = ui.get_down();
+    assert!(alone < -200.0, "{alone}");
+
+    screen.touch(flick[0], TouchPhase::Started);
+    screen.touch_by(1, (100.0, 100.0), TouchPhase::Started);
+    screen.touch_by(1, (100.0, 100.0), TouchPhase::Ended);
+    for point in &flick[1..] {
+        screen.touch(*point, TouchPhase::Moved);
+    }
+    screen.touch(flick[3], TouchPhase::Ended);
+    screen.advance(3000);
+    let left_over = ui.get_down() - alone;
+    assert!((left_over - alone).abs() < 0.1, "{left_over} and {alone}");
+    assert_eq!(log.take(), [""; 0]);
+}
+
+/// Its press would close the popup as well.
+#[test]
+fn a_finger_that_is_left_over_scrolls_nothing_behind_a_popup() {
+    let (screen, ui, _log) = scrolling();
+    ui.invoke_open_popup();
+    screen.advance(16);
+    // In the popup, and beside it.
+    for (x, down) in [(150.0, -52.0), (50.0, 0.0)] {
+        screen.touch((250.0, 250.0), TouchPhase::Started);
+        screen.touch_by(1, (x, 250.0), TouchPhase::Started);
+        screen.touch((250.0, 250.0), TouchPhase::Ended);
+        let before = ui.get_popup_down();
+        screen.touch_by(1, (x, 190.0), TouchPhase::Moved);
+        assert_eq!(ui.get_popup_down() - before, down);
+        screen.advance(100);
+        screen.touch_by(1, (x, 190.0), TouchPhase::Ended);
+        assert_eq!(ui.get_down(), 0.0);
+    }
+    let before = ui.get_popup_down();
+    screen.drag((250.0, 250.0), (0.0, -60.0), 4);
+    assert!(ui.get_popup_down() < before, "it is still open");
+}
+
+/// Nor does it put the caret into a text field or scroll what is behind it.
+#[test]
+fn a_finger_that_is_left_over_leaves_a_text_field_alone() {
+    let (screen, ui, _log) = scrolling();
+    ui.set_field_shown(true);
+    screen.advance(16);
+    screen.touch((200.0, 300.0), TouchPhase::Started);
+    screen.touch_by(1, (100.0, 10.0), TouchPhase::Started);
+    screen.touch((200.0, 300.0), TouchPhase::Ended);
+    screen.touch_by(1, (100.0, 50.0), TouchPhase::Moved);
+    screen.touch_by(1, (100.0, 50.0), TouchPhase::Ended);
+    assert_eq!((ui.get_caret(), ui.get_typing()), (0, false));
+    assert_eq!(ui.get_down(), 0.0);
+
+    screen.finger(&[(100.0, 10.0)]);
+    assert!(ui.get_caret() > 0 && ui.get_typing(), "one finger does");
+}
+
+#[test]
+fn a_finger_that_is_left_over_moves_no_divider() {
+    let (screen, ui, log) = scrolling();
+    ui.set_divider_shown(true);
+    screen.advance(16);
+    screen.touch((200.0, 100.0), TouchPhase::Started);
+    screen.touch_by(1, (100.0, 250.0), TouchPhase::Started);
+    screen.touch((200.0, 100.0), TouchPhase::Ended);
+    screen.touch_by(1, (100.0, 200.0), TouchPhase::Moved);
+    screen.touch_by(1, (100.0, 200.0), TouchPhase::Ended);
+    assert_eq!(log.take(), [""; 0]);
+    assert_eq!(ui.get_down(), 0.0);
+
+    screen.finger(&[(100.0, 250.0), (100.0, 200.0)]);
+    assert_eq!(log.take(), ["divider"], "one finger does");
+}
+
+/// On X11 the mouse moves with a finger. Nothing looks pointed at once all
+/// fingers are gone.
+#[test]
+fn a_finger_that_is_left_over_leaves_no_hover() {
+    let (screen, ui, _log) = scrolling();
+    screen.touch((200.0, 100.0), TouchPhase::Started);
+    screen.touch_by(1, (200.0, 300.0), TouchPhase::Started);
+    screen.touch_by(1, (200.0, 300.0), TouchPhase::Ended);
+    screen.pointer(moved(0, (204.0, 100.0)));
+    assert!(ui.get_row_hovered());
+    screen.touch((204.0, 100.0), TouchPhase::Ended);
+    assert!(!ui.get_row_hovered());
+}
+
+/// The row between them would see no end of it.
+#[test]
+fn two_fingers_that_move_apart_leave_no_hover() {
+    let (screen, ui, _log) = scrolling();
+    screen.touch((200.0, 100.0), TouchPhase::Started);
+    screen.touch_by(1, (200.0, 130.0), TouchPhase::Started);
+    for y in [150.0, 170.0] {
+        screen.touch_by(1, (200.0, y), TouchPhase::Moved);
+        assert!(!ui.get_row_hovered());
+    }
+    screen.touch_by(1, (200.0, 170.0), TouchPhase::Ended);
+    screen.touch((200.0, 100.0), TouchPhase::Ended);
+    assert!(!ui.get_row_hovered());
+}
+
+/// The mouse still points at what it is over.
+#[test]
+fn a_pinch_on_a_trackpad_keeps_the_hover() {
+    let (screen, ui, _log) = scrolling();
+    screen.pointer(moved(0, (200.0, 100.0)));
+    for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+        screen.pointer(BackendMouseEvent::PinchGesture {
+            position: LogicalPoint::new(200.0, 100.0),
+            delta: 0.1,
+            phase,
+        });
+    }
+    assert!(ui.get_row_hovered());
+}
+
+/// As when a click on the tray icon hides it. No event ends the touches then.
+#[test]
+fn a_window_that_was_hidden_under_fingers_takes_a_tap() {
+    let (screen, ui, log) = scrolling();
+    for (fingers, pressed) in [(1, vec!["strip"]), (2, vec![])] {
+        for finger in 0..fingers {
+            screen.touch_by(finger, (200.0, 300.0), TouchPhase::Started);
+        }
+        screen.advance(150);
+        screen.advance(150);
+        assert_eq!(log.take(), pressed);
+        ui.hide().unwrap();
+        ui.show().unwrap();
+        screen.advance(16);
+        screen.finger(&[(200.0, 100.0)]);
+        assert_eq!(log.take(), ["row"]);
+    }
+}
+
+/// The list is still moving, and the strip that would scroll sideways gives way
+/// to the row above it.
+#[test]
+fn a_finger_that_is_left_over_presses_nothing_that_moves_under_it() {
+    let (screen, ui, log) = scrolling();
+    let strip = || 200.0 + ui.get_down();
+    screen.touch((100.0, 380.0), TouchPhase::Started);
+    screen.touch((100.0, 222.0), TouchPhase::Moved);
+    screen.advance(100);
+    screen.touch((100.0, 222.0), TouchPhase::Ended);
+    assert_eq!(strip(), 50.0);
+
+    // A flick back to the top, with another finger on the strip.
+    screen.touch((100.0, 100.0), TouchPhase::Started);
+    screen.touch((100.0, 125.0), TouchPhase::Moved);
+    screen.touch_by(1, (300.0, 150.0), TouchPhase::Started);
+    screen.touch((100.0, 180.0), TouchPhase::Moved);
+    screen.touch((100.0, 180.0), TouchPhase::Ended);
+    assert!(strip() < 150.0, "{}", strip());
+    // The next frame takes long.
+    let late = screen.clock.get() + Duration::from_millis(150);
+    screen.clock.set(late);
+    screen.touch_by(1, (260.0, 150.0), TouchPhase::Moved);
+    assert!(strip() > 150.0, "{}", strip());
+    screen.advance(200);
+    screen.touch_by(1, (260.0, 150.0), TouchPhase::Ended);
+    assert_eq!(ui.get_aside(), 0.0);
     assert_eq!(log.take(), [""; 0]);
 }
 

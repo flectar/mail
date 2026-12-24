@@ -14,29 +14,36 @@
 //! An event keeps the time zone it was made in, by its id or by the rules
 //! Exchange has of it (see [`crate::exchange::time_zone`]). A single event
 //! in a zone no id names is kept in UTC, which says when it is as well.
+//!
+//! An occurrence the user was invited to without its series is an item of
+//! its own ("orphan instance", [MS-OXOCAL]), and several of one series share
+//! their UID, so each is known by an id of its own (see
+//! [`crate::calendar::lone_occurrence`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{NaiveDateTime, NaiveTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::caldav::sync::Synced;
-use crate::calendar::{iana_wall, parse_ics_on};
+use crate::caldav::task::error_text;
+use crate::calendar::{iana_wall, lone_occurrence, parse_ics_on};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::caldav::ConnectionConfig;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, NewEventInfo};
-use crate::exchange::Client;
 use crate::exchange::calendar::{
     CalendarItem, Change, Day, Days, End, Index, ItemType, Pattern, Recurrence, Response, Role,
     Sensitivity,
 };
 use crate::exchange::mail::BATCH;
 use crate::exchange::time_zone;
+use crate::exchange::{Client, Problem, TOO_LARGE};
 use crate::jscalendar::uuid5;
 use crate::models::{AccountConfig, Address, Calendar, CalendarConnectionKind, now_ms};
 use crate::sync::engine::SyncCtx;
@@ -48,17 +55,20 @@ const FOLDER_NOT_FOUND: &str = "ErrorFolderNotFound";
 const SYNC_FOLDER_NOT_FOUND: &str = "ErrorSyncFolderNotFound";
 const ITEM_NOT_FOUND: &str = "ErrorItemNotFound";
 /// What it answers for an item whose properties can't be read, which no
-/// retry changes.
-const UNREADABLE: [&str; 4] = [
+/// retry changes. Without its description it may be read all the same
+/// ("ResponseCode", EWS reference).
+const UNREADABLE: [&str; 5] = [
+    TOO_LARGE,
     "ErrorItemCorrupt",
     "ErrorCorruptData",
     "ErrorContentConversionFailed",
     "ErrorInvalidPropertyRequest",
 ];
 
-/// How many events one request reads the time zones of, each of about
-/// 2 KB.
-const ZONE_BATCH: usize = 100;
+/// How often the server may fail at an event, or at a part of one, before a
+/// sync leaves the others for the next: finding out which it fails at takes
+/// several requests each time.
+const MAX_FAILURES: usize = 20;
 
 /// The pages of changes one calendar reads at most in a cycle, of 512
 /// changes each.
@@ -130,19 +140,21 @@ pub(crate) async fn sync_connection(
         synced.changed |= shown(&calendars) != before;
     }
     for calendar in calendars.into_iter().filter(|calendar| calendar.enabled) {
-        match sync_calendar(db, client, &calendar, me).await {
-            Ok((changed, fresh)) => {
-                synced.changed |= changed;
-                synced.add_new_events(fresh);
-            }
+        match sync_calendar(db, client, &calendar, me, &mut synced).await {
+            Ok(()) => {}
             // The other calendars share the sign-in, and how much the server
-            // takes from the mailbox before it asks to wait.
+            // takes from the mailbox before it asks to wait. What synced
+            // before counts all the same.
             Err(
                 error @ (CoreError::NeedsReauth
                 | CoreError::Offline
                 | CoreError::Auth(_)
                 | CoreError::RateLimited { .. }),
-            ) => return Err(signed_out(error)),
+            ) => {
+                tracing::warn!("Exchange calendars stopped syncing: {error}");
+                synced.calendar_error = Some(error_text(&signed_out(error)));
+                break;
+            }
             Err(error) => {
                 tracing::warn!("Exchange calendar {} sync failed: {error}", calendar.id);
                 let name = calendar.display_name.unwrap_or(calendar.url);
@@ -172,39 +184,135 @@ fn signed_out(error: CoreError) -> CoreError {
     }
 }
 
-/// An event read to be stored.
-struct Fetched {
-    href: String,
-    etag: String,
-    ics: String,
+/// Where the sync of a calendar is, as `calendars.sync_token` keeps it.
+///
+/// Exchange tells each change once, and an event's deletion only for a state
+/// that has the event ("Determining What Differences To Download",
+/// [MS-OXCFXICS]). So a state is kept with the events whose last change isn't
+/// here yet: those to ask for by their ids, which a sync didn't get to or
+/// the server failed at, and those that are gone.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Place {
+    /// The sync state Exchange gave last. None until all of the folder was
+    /// listed once.
+    state: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<String, Pending>,
+    /// The events to take off the calendar.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    gone: BTreeSet<String>,
+}
+
+/// An event to ask for.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Pending {
+    /// How many times the server failed at it.
+    tries: u32,
+    /// When to ask for it.
+    at: i64,
+    /// It is news when the calendar doesn't have it yet, unlike what was
+    /// there when the folder was listed.
+    news: bool,
+    /// What the server failed with, unless the calendar has some of the
+    /// event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    missing: Option<String>,
+}
+
+impl Place {
+    /// The place `token` keeps, or the start without one it can read.
+    fn of(token: Option<String>) -> Self {
+        token
+            .and_then(|token| serde_json::from_str(&token).ok())
+            .unwrap_or_default()
+    }
+
+    /// The events whose time to be asked for has come, those the server
+    /// failed at least first.
+    fn due(&self, now: i64) -> Vec<String> {
+        let mut due: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.at <= now)
+            .collect();
+        due.sort_by_key(|(_, pending)| pending.tries);
+        due.into_iter().map(|(href, _)| href.clone()).collect()
+    }
+
+    /// Has the event `href`, which changed, asked for at once.
+    fn note(&mut self, href: &str, news: bool) {
+        let pending = self
+            .pending
+            .entry(href.to_owned())
+            .or_insert_with(|| Pending {
+                news,
+                ..Pending::default()
+            });
+        pending.at = 0;
+    }
+
+    /// Puts off the event `href`, which the server failed at: for two
+    /// minutes at first, and for twice as long each time, up to 17 hours.
+    fn put_off(&mut self, href: String, missing: Option<String>, now: i64) {
+        let pending = self.pending.entry(href).or_default();
+        pending.tries += 1;
+        pending.at = now + (60_000_i64 << pending.tries.min(10));
+        pending.missing = missing;
+    }
+
+    /// The error of a calendar that lacks events, if this one does.
+    fn check(&self) -> Result<()> {
+        let mut missing = self
+            .pending
+            .values()
+            .filter_map(|pending| pending.missing.as_deref());
+        let Some(error) = missing.next() else {
+            return Ok(());
+        };
+        let events = match missing.count() {
+            0 => "an event".to_owned(),
+            others => format!("{} events", others + 1),
+        };
+        Err(CoreError::Exchange(format!(
+            "{events} couldn't be read for now ({error})"
+        )))
+    }
 }
 
 /// One calendar's changes since its last sync, or all its events at first
-/// and when Exchange no longer takes the state it was at. Whether anything
-/// changed here, and the events new since the last sync.
+/// and when Exchange no longer takes the state it was at. The events are
+/// stored as they are read, a request at a time, always with the place that
+/// says what is left, so a sync cut off anywhere goes on from there. `synced`
+/// hears of what is stored, also when something later fails.
 async fn sync_calendar(
     db: &Db,
     client: &Client,
     calendar: &Calendar,
     me: &Me<'_>,
-) -> Result<(bool, Vec<NewEventInfo>)> {
-    let (account_id, calendar_id) = (calendar.account_id, calendar.id);
-    let (mut state, mut etags) = db
+    synced: &mut Synced,
+) -> Result<()> {
+    let calendar_id = calendar.id;
+    let (mut place, mut etags) = db
         .read(move |conn| {
-            let (_, state) = repo::caldav::sync_state(conn, calendar_id)?;
+            let (_, token) = repo::caldav::sync_state(conn, calendar_id)?;
             let etags: HashMap<String, Option<String>> =
                 repo::calendar::hrefs_for_calendar(conn, calendar_id)?
                     .into_iter()
                     .map(|(_, href, etag)| (href, etag))
                     .collect();
-            Ok((state, etags))
+            Ok((Place::of(token), etags))
         })
         .await?;
+    let mut state = place.state.take();
     // While the folder is listed whole, every event it has. Its state is
     // kept only once it is all listed, when the events it no longer has go.
     let mut listed: Option<HashSet<String>> = state.is_none().then(HashSet::new);
-    let mut changed = false;
-    let mut fresh = Vec::new();
+    let mut reading = Reading {
+        client,
+        me,
+        folder: &calendar.url,
+        failures: 0,
+    };
     for _ in 0..MAX_PAGES {
         let page = match client
             .calendar_changes(&calendar.url, state.as_deref())
@@ -219,205 +327,399 @@ async fn sync_calendar(
             Err(problem) if matches!(problem.code(), FOLDER_NOT_FOUND | SYNC_FOLDER_NOT_FOUND) => {
                 db.write(move |conn| repo::caldav::forget_calendar(conn, calendar_id))
                     .await?;
-                return Ok((true, Vec::new()));
+                synced.changed = true;
+                return Ok(());
             }
             Err(problem) => return Err(client.error(problem)),
         };
         let mut wanted = Vec::new();
-        let mut gone = Vec::new();
         let mut seen = HashSet::new();
         for change in &page.changes {
             match change {
-                Change::Changed { id, key, event } => {
+                Change::Changed {
+                    id,
+                    key,
+                    event,
+                    new,
+                } => {
                     if !*event {
                         continue;
                     }
+                    place.gone.remove(id);
                     if let Some(listed) = &mut listed {
                         listed.insert(id.clone());
+                        // A listing has every event as new. The calendar may
+                        // have it as it is, and one that the server failed at
+                        // waits for the others. A change is read also with
+                        // the change key the calendar has, as an event that
+                        // moves can keep it.
+                        let kept = key.is_some() && etags.get(id) == Some(key);
+                        let pending = place.pending.get(id);
+                        let failed = pending.is_some_and(|pending| pending.tries > 0);
+                        if *new && (kept || failed) {
+                            continue;
+                        }
                     }
-                    let unchanged = key.is_some() && etags.get(id).is_some_and(|etag| etag == key);
-                    if !unchanged && seen.insert(id.clone()) {
+                    if seen.insert(id.clone()) {
                         wanted.push(id.clone());
                     }
                 }
-                Change::Deleted { id } => gone.push(id.clone()),
+                Change::Deleted { id } => {
+                    place.pending.remove(id);
+                    place.gone.insert(id.clone());
+                }
             }
         }
-        let (read, missing) = read_events(client, &wanted, me).await?;
-        gone.extend(missing);
-        if page.last
-            && let Some(listed) = &listed
-        {
-            gone.extend(etags.keys().filter(|href| !listed.contains(*href)).cloned());
-        }
-        gone.retain(|href| etags.contains_key(href));
-        gone.sort();
-        gone.dedup();
-        for event in &read {
-            etags.insert(event.href.clone(), Some(event.etag.clone()));
-        }
-        for href in &gone {
-            etags.remove(href);
+        if page.last {
+            if let Some(listed) = &listed {
+                let gone = etags.keys().filter(|href| !listed.contains(*href));
+                place.gone.extend(gone.cloned());
+                place.pending.retain(|href, _| listed.contains(href));
+            }
+            let due = place.due(now_ms()).into_iter();
+            wanted.extend(due.filter(|id| !seen.contains(id)));
         }
         let incremental = listed.is_none();
-        let keep = (incremental || page.last).then(|| page.state.clone());
-        let (wrote, new) = db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let mut wrote = !gone.is_empty();
-                let mut new = Vec::new();
-                for event in &read {
-                    let events = parse_ics_on(&event.ics, false);
-                    let Some(master) = events
-                        .iter()
-                        .find(|event| event.recurrence_id_ms.is_none())
-                        .or_else(|| events.first())
-                    else {
-                        continue;
-                    };
-                    let inserted = repo::calendar::upsert_remote(
-                        &tx,
-                        account_id,
-                        calendar_id,
-                        &event.href,
-                        &event.etag,
-                        &event.ics,
-                        master,
-                    )?;
-                    wrote = true;
-                    // A calendar listed whole brings what was there before.
-                    if inserted && incremental {
-                        new.push(NewEventInfo {
-                            summary: master.summary.clone(),
-                            starts_at: master.starts_at_ms,
-                            all_day: master.all_day,
-                        });
-                    }
-                }
-                for href in &gone {
-                    repo::calendar::delete_by_href(&tx, calendar_id, href)?;
-                }
-                if let Some(state) = &keep {
-                    repo::caldav::set_sync_state(&tx, calendar_id, None, Some(state), now_ms())?;
-                }
-                tx.commit()?;
-                Ok((wrote, new))
-            })
-            .await?;
-        changed |= wrote;
-        fresh.extend(new);
-        state = Some(page.state);
-        if page.last {
-            return Ok((changed, fresh));
+        if incremental || page.last {
+            // Exchange won't tell of these changes again, so what they are
+            // is kept before the first event is asked for.
+            place.state = Some(page.state.clone());
+            for href in &wanted {
+                place.note(href, incremental);
+            }
+            if !wanted.is_empty() {
+                save(db, calendar, &place, Vec::new(), Vec::new()).await?;
+            }
         }
+        for hrefs in wanted.chunks(BATCH) {
+            if reading.is_over() {
+                break;
+            }
+            let answers = reading.events(hrefs).await?;
+            let mut events = Vec::new();
+            for (href, answer) in hrefs.iter().cloned().zip(answers) {
+                match answer {
+                    Ok(event) => {
+                        let pending = place.pending.get(&href);
+                        let news = pending.is_some_and(|pending| pending.news);
+                        if event.partly {
+                            place.put_off(href.clone(), None, now_ms());
+                        } else {
+                            place.pending.remove(&href);
+                        }
+                        etags.insert(href.clone(), Some(event.etag.clone()));
+                        events.push((href, event, news));
+                    }
+                    Err(Missing::Failed(error)) => place.put_off(href, Some(error), now_ms()),
+                    Err(Missing::ForGood) => {
+                        place.pending.remove(&href);
+                    }
+                    Err(Missing::Gone) => {
+                        place.pending.remove(&href);
+                        place.gone.insert(href);
+                    }
+                    Err(Missing::Left) => {}
+                }
+            }
+            synced.changed |= !events.is_empty();
+            synced.add_new_events(save(db, calendar, &place, events, Vec::new()).await?);
+        }
+        let done = page.last || reading.is_over();
+        // They go last of all, as an event made again by a new id takes over
+        // the row of the old one.
+        let mut gone = Vec::new();
+        if done {
+            gone.extend(std::mem::take(&mut place.gone));
+            gone.retain(|href| etags.contains_key(href));
+        }
+        synced.changed |= !gone.is_empty();
+        save(db, calendar, &place, Vec::new(), gone).await?;
+        if done {
+            return place.check();
+        }
+        state = Some(page.state);
     }
     Err(CoreError::Exchange(
         "the server kept sending calendar changes".into(),
     ))
 }
 
-/// The events `hrefs` as iCalendar, and those gone since they were
-/// listed.
-async fn read_events(
-    client: &Client,
-    hrefs: &[String],
-    me: &Me<'_>,
-) -> Result<(Vec<Fetched>, Vec<String>)> {
-    let mut items = Vec::new();
-    let mut gone = Vec::new();
-    for batch in hrefs.chunks(BATCH) {
-        for (href, answer) in batch.iter().zip(client.calendar_items(batch).await?) {
-            match answer {
-                // A folder's changes name masters and events of their own;
-                // the occurrences of a series come with its master.
-                Ok(item) if matches!(item.kind, ItemType::Occurrence | ItemType::Exception) => {}
-                Ok(item) => items.push((href.clone(), item)),
-                Err(problem) if problem.code() == ITEM_NOT_FOUND => gone.push(href.clone()),
-                Err(problem) if UNREADABLE.contains(&problem.code()) => {
-                    tracing::warn!(
-                        code = problem.code(),
-                        "Exchange: an event's properties couldn't be read"
-                    );
-                }
-                Err(problem) => return Err(client.error(problem)),
+/// Stores the `events` of `calendar`, each with its href and whether it is
+/// news when the calendar doesn't have it yet, takes those `gone` off it, and
+/// keeps the `place` its sync is at then. Returns the events that are news.
+async fn save(
+    db: &Db,
+    calendar: &Calendar,
+    place: &Place,
+    events: Vec<(String, Fetched, bool)>,
+    gone: Vec<String>,
+) -> Result<Vec<NewEventInfo>> {
+    let (account_id, calendar_id) = (calendar.account_id, calendar.id);
+    let token = serde_json::to_string(place)?;
+    db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let mut new = Vec::new();
+        for (href, event, news) in &events {
+            let parsed = parse_ics_on(&event.ics, false);
+            let Some(master) = parsed
+                .iter()
+                .find(|event| event.recurrence_id_ms.is_none())
+                .or_else(|| parsed.first())
+            else {
+                continue;
+            };
+            let upsert = if event.lone {
+                repo::calendar::lone_occurrences::upsert
+            } else {
+                repo::calendar::upsert_remote
+            };
+            let inserted = upsert(
+                &tx,
+                account_id,
+                calendar_id,
+                href,
+                &event.etag,
+                &event.ics,
+                master,
+            )?;
+            if inserted && *news {
+                new.push(NewEventInfo {
+                    summary: master.summary.clone(),
+                    starts_at: master.starts_at_ms,
+                    all_day: master.all_day,
+                });
             }
         }
+        for href in &gone {
+            repo::calendar::delete_by_href(&tx, calendar_id, href)?;
+        }
+        repo::caldav::set_sync_state(&tx, calendar_id, None, Some(&token), now_ms())?;
+        tx.commit()?;
+        Ok(new)
+    })
+    .await
+}
+
+/// An event read to be stored.
+struct Fetched {
+    /// Its change key, unless it was read in part.
+    etag: String,
+    ics: String,
+    /// It is an occurrence without its series.
+    lone: bool,
+    /// The server failed at some of it.
+    partly: bool,
+}
+
+/// What came of asking for something.
+type Found<T> = std::result::Result<T, Missing>;
+
+/// Why something asked for didn't come.
+#[derive(Debug)]
+enum Missing {
+    /// It is no longer in the folder.
+    Gone,
+    /// It is no event of its own, or can't be read, whenever it is asked for.
+    ForGood,
+    /// The server failed at it, with this error.
+    Failed(String),
+    /// The server failed at too much before the rest of it could be read.
+    Left,
+}
+
+/// Reads events for one sync of a calendar.
+struct Reading<'a> {
+    client: &'a Client,
+    me: &'a Me<'a>,
+    /// The id of the calendar's folder.
+    folder: &'a str,
+    /// How often the server failed at an event, or at a part of one.
+    failures: usize,
+}
+
+impl Reading<'_> {
+    /// Whether the server failed at too much to be asked for more.
+    fn is_over(&self) -> bool {
+        self.failures >= MAX_FAILURES
     }
-    read_zone_rules(client, &mut items).await?;
-    let mut read = Vec::new();
-    for (href, item) in items {
+
+    /// The events `hrefs` of one request as iCalendar, in that order.
+    async fn events(&mut self, hrefs: &[String]) -> Result<Vec<Found<Fetched>>> {
+        let mut items = self.items(hrefs).await?;
+        self.read_zone_rules(hrefs, &mut items).await?;
+        let mut events = Vec::with_capacity(items.len());
+        for item in items {
+            events.push(match item {
+                Ok((item, partly)) => self.event(item, partly).await?,
+                Err(missing) => Err(missing),
+            });
+        }
+        Ok(events)
+    }
+
+    /// The event that `item` is, read `partly`.
+    async fn event(&mut self, item: CalendarItem, partly: bool) -> Result<Found<Fetched>> {
+        // One moved to Deleted Items may keep its id, and its change key
+        // too ("Deleting items by using EWS in Exchange").
+        if item
+            .folder
+            .as_deref()
+            .is_some_and(|folder| folder != self.folder)
+        {
+            return Ok(Err(Missing::Gone));
+        }
+        // A folder's changes name masters and events of their own, among
+        // them occurrences without their series, whose id has their day. The
+        // others come with their master.
+        if item.day.is_none() && matches!(item.kind, ItemType::Occurrence | ItemType::Exception) {
+            return Ok(Err(Missing::ForGood));
+        }
         if item.kind == ItemType::RecurringMaster && item.recurrence.is_none() {
             tracing::warn!("Exchange: a series' pattern couldn't be read");
         }
-        let exceptions = exceptions_of(client, &item).await?;
-        let Some(ics) = icalendar(&item, &exceptions, me) else {
-            continue;
+        if self.is_over() && !item.modified.is_empty() {
+            return Ok(Err(Missing::Left));
+        }
+        let (exceptions, failed) = self.exceptions(&item).await?;
+        let Some(ics) = icalendar(&item, &exceptions, self.me) else {
+            return Ok(Err(Missing::ForGood));
         };
-        read.push(Fetched {
-            href,
-            etag: item.key.unwrap_or_default(),
+        let partly = partly || failed;
+        Ok(Ok(Fetched {
+            lone: lone_day(&item).is_some(),
+            etag: item.key.filter(|_| !partly).unwrap_or_default(),
             ics,
-        });
+            partly,
+        }))
     }
-    Ok((read, gone))
-}
 
-/// Reads the rules of the time zones that no id names, for the events
-/// whose days follow from their zone: a series repeats on its clock, and
-/// an all-day event starts at its midnight.
-async fn read_zone_rules(client: &Client, items: &mut [(String, CalendarItem)]) -> Result<()> {
-    let mut unnamed: Vec<_> = items
-        .iter_mut()
-        .filter(|(_, item)| {
-            (item.all_day || item.kind == ItemType::RecurringMaster)
-                && item
-                    .time_zone
-                    .as_deref()
-                    .and_then(time_zone::named)
-                    .is_none()
-        })
-        .collect();
-    for batch in unnamed.chunks_mut(ZONE_BATCH) {
-        let hrefs: Vec<String> = batch.iter().map(|(href, _)| href.clone()).collect();
-        for ((_, item), answer) in batch.iter_mut().zip(client.zone_rules(&hrefs).await?) {
+    /// What the calendar items `ids` of one request say, in that order, each
+    /// with whether the server failed at some of it. One that can't be read
+    /// with its description is read without it.
+    async fn items(&mut self, ids: &[String]) -> Result<Vec<Found<(CalendarItem, bool)>>> {
+        let mut items = Vec::with_capacity(ids.len());
+        let mut undescribed = Vec::new();
+        for (id, answer) in ids.iter().zip(self.client.calendar_items(ids, true).await?) {
+            let item = match answer {
+                Ok(item) => Ok((item, false)),
+                Err(problem) => Err(self.missing(problem)?),
+            };
+            if matches!(item, Err(Missing::ForGood | Missing::Failed(_))) {
+                undescribed.push(id.clone());
+            }
+            items.push(item);
+        }
+        if undescribed.is_empty() {
+            return Ok(items);
+        }
+        let mut answers = self
+            .client
+            .calendar_items(&undescribed, false)
+            .await?
+            .into_iter();
+        for item in &mut items {
+            let failed = match item {
+                Err(Missing::ForGood) => false,
+                Err(Missing::Failed(_)) => true,
+                _ => continue,
+            };
+            let Some(answer) = answers.next() else { break };
+            *item = match answer {
+                Ok(item) => Ok((item, failed)),
+                Err(problem) => Err(self.missing(problem)?),
+            };
+        }
+        Ok(items)
+    }
+
+    /// Reads the rules of the time zones that no id names, for the `items`
+    /// of `hrefs` whose days follow from their zone: a series repeats on its
+    /// clock, the one of an occurrence without its series has it start on
+    /// its day there, and an all-day event starts at its midnight.
+    async fn read_zone_rules(
+        &mut self,
+        hrefs: &[String],
+        items: &mut [Found<(CalendarItem, bool)>],
+    ) -> Result<()> {
+        let (ids, unnamed): (Vec<String>, Vec<_>) = hrefs
+            .iter()
+            .zip(items)
+            .filter_map(|(href, item)| Some((href.clone(), item.as_mut().ok()?)))
+            .filter(|(_, (item, _))| {
+                (item.all_day || item.kind == ItemType::RecurringMaster || item.day.is_some())
+                    && item
+                        .time_zone
+                        .as_deref()
+                        .and_then(time_zone::named)
+                        .is_none()
+            })
+            .unzip();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let answers = self.client.zone_rules(&ids).await?;
+        for ((item, partly), answer) in unnamed.into_iter().zip(answers) {
             match answer {
                 Ok(rules) => item.zone_rules = rules,
-                Err(problem)
-                    if problem.code() == ITEM_NOT_FOUND || UNREADABLE.contains(&problem.code()) => {
-                }
-                Err(problem) => return Err(client.error(problem)),
+                Err(problem) => *partly |= matches!(self.missing(problem)?, Missing::Failed(_)),
             }
         }
+        Ok(())
     }
-    Ok(())
-}
 
-/// What the occurrences of a series changed on their own say, by id. One
-/// gone or unreadable keeps the times its master gives it.
-async fn exceptions_of(
-    client: &Client,
-    master: &CalendarItem,
-) -> Result<HashMap<String, CalendarItem>> {
-    let ids: Vec<String> = master
-        .modified
-        .iter()
-        .map(|occurrence| occurrence.id.clone())
-        .collect();
-    let mut exceptions = HashMap::new();
-    for batch in ids.chunks(BATCH) {
-        for (id, answer) in batch.iter().zip(client.calendar_items(batch).await?) {
-            match answer {
-                Ok(exception) => {
-                    exceptions.insert(id.clone(), exception);
+    /// What the occurrences of the series `master` changed on their own say,
+    /// by id, and whether the server failed at some of it. One gone or
+    /// unreadable keeps the times its master gives it.
+    async fn exceptions(
+        &mut self,
+        master: &CalendarItem,
+    ) -> Result<(HashMap<String, CalendarItem>, bool)> {
+        let ids: Vec<String> = master
+            .modified
+            .iter()
+            .map(|occurrence| occurrence.id.clone())
+            .collect();
+        let mut exceptions = HashMap::new();
+        let mut failed = false;
+        // The server's failures at other events don't cut this one short.
+        let before = self.failures;
+        for batch in ids.chunks(BATCH) {
+            if self.failures - before >= MAX_FAILURES {
+                return Ok((exceptions, true));
+            }
+            for (id, answer) in batch.iter().zip(self.items(batch).await?) {
+                match answer {
+                    Ok((exception, partly)) => {
+                        failed |= partly;
+                        exceptions.insert(id.clone(), exception);
+                    }
+                    Err(missing) => failed |= matches!(missing, Missing::Failed(_)),
                 }
-                Err(problem)
-                    if problem.code() == ITEM_NOT_FOUND || UNREADABLE.contains(&problem.code()) => {
-                }
-                Err(problem) => return Err(client.error(problem)),
             }
         }
+        Ok((exceptions, failed))
     }
-    Ok(exceptions)
+
+    /// What the `problem` with an item means for it, unless it goes for
+    /// every item, as when the server asks to wait.
+    fn missing(&mut self, problem: Problem) -> Result<Missing> {
+        let code = problem.code();
+        if code == ITEM_NOT_FOUND {
+            return Ok(Missing::Gone);
+        }
+        if UNREADABLE.contains(&code) {
+            tracing::warn!(code, "Exchange: an event's properties couldn't be read");
+            return Ok(Missing::ForGood);
+        }
+        match self.client.error(problem) {
+            CoreError::Exchange(error) => {
+                tracing::warn!("Exchange: an event couldn't be read this time: {error}");
+                self.failures += 1;
+                Ok(Missing::Failed(error))
+            }
+            error => Err(error),
+        }
+    }
 }
 
 /// The iCalendar of an event, with the occurrences of a series changed on
@@ -429,7 +731,10 @@ fn icalendar(
 ) -> Option<String> {
     let event = event(item, exceptions, me)?;
     match crate::jscalendar::to_icalendar(&event) {
-        Ok(ics) => Some(ics),
+        Ok(ics) => Some(match lone_id(item) {
+            Some(id) => lone_occurrence::own(&ics, &id),
+            None => ics,
+        }),
         Err(error) => {
             tracing::warn!(%error, "Exchange: an event couldn't be written as iCalendar");
             None
@@ -444,20 +749,24 @@ struct Clock {
     /// The IANA name of its zone.
     name: String,
     zone: TimeZone,
+    /// It is the event's, not UTC in its place.
+    known: bool,
 }
 
 impl Clock {
     fn of(item: &CalendarItem) -> Self {
-        let (name, zone) = item
+        let found = item
             .time_zone
             .as_deref()
             .and_then(time_zone::named)
-            .or_else(|| item.zone_rules.as_ref()?.zone(item.start_ms?))
-            .unwrap_or_else(|| ("Etc/UTC".into(), TimeZone::UTC));
+            .or_else(|| item.zone_rules.as_ref()?.zone(item.start_ms?));
+        let known = found.is_some();
+        let (name, zone) = found.unwrap_or_else(|| ("Etc/UTC".into(), TimeZone::UTC));
         Self {
             all_day: item.all_day,
             name,
             zone,
+            known,
         }
     }
 
@@ -481,6 +790,33 @@ impl Clock {
             return Some(format!("P{days}D"));
         }
         Some(exact(end.saturating_sub(start).max(0) / 1_000))
+    }
+
+    /// When the series of `item`, its occurrence on `day` alone, has it
+    /// start, as Exchange tells others ([MS-OXCICAL] 2.1.3.1.1.20.20): when
+    /// its invitation said, or else on that day at the time of the series,
+    /// or at its own when Exchange kept neither. For an all-day event it is
+    /// that day. The name of its time zone comes with it. In one this app
+    /// doesn't know, what the invitation said is in UTC, and the rest stands
+    /// without a zone.
+    fn original(
+        &self,
+        item: &CalendarItem,
+        day: NaiveDate,
+    ) -> Option<(NaiveDateTime, Option<&str>)> {
+        if self.all_day {
+            return Some((day.and_time(NaiveTime::MIN), None));
+        }
+        if let Some(said) = item.replaced_ms {
+            return Some((self.local(said)?, Some(&self.name)));
+        }
+        if !self.known {
+            return Some((day.and_time(item.series_time.unwrap_or_default()), None));
+        }
+        let time = item
+            .series_time
+            .or_else(|| Some(self.local(item.start_ms?)?.time()))?;
+        Some((day.and_time(time), Some(&self.name)))
     }
 
     /// The days that something with hours of its own is on: the midnight
@@ -527,7 +863,18 @@ fn uid(item: &CalendarItem) -> String {
         .unwrap_or_else(|| item.id.clone())
 }
 
-/// The JSCalendar Event of an item, a series with its overrides.
+/// The day in its series of an item that is an occurrence without it.
+fn lone_day(item: &CalendarItem) -> Option<NaiveDate> {
+    item.day.filter(|_| item.kind != ItemType::RecurringMaster)
+}
+
+/// The id of an item that is an occurrence without its series.
+fn lone_id(item: &CalendarItem) -> Option<String> {
+    Some(lone_occurrence::id(&uid(item), lone_day(item)?))
+}
+
+/// The JSCalendar Event of an item, a series with its overrides. An
+/// occurrence without its series is one with a recurrence id.
 fn event(
     item: &CalendarItem,
     exceptions: &HashMap<String, CalendarItem>,
@@ -541,6 +888,13 @@ fn event(
     let mut event = Map::new();
     event.insert("@type".into(), "Event".into());
     event.insert("uid".into(), uid.clone().into());
+    if let Some(day) = lone_day(item) {
+        let (original, zone) = clock.original(item, day)?;
+        event.insert("recurrenceId".into(), local_text(original).into());
+        if let Some(zone) = zone {
+            event.insert("recurrenceIdTimeZone".into(), zone.into());
+        }
+    }
     event.insert("start".into(), local_text(start).into());
     event.insert("duration".into(), duration.clone().into());
     if clock.all_day {
@@ -566,7 +920,7 @@ fn event(
             calendar_address(organizer).into(),
         );
     }
-    let details = details(item, &uid, me);
+    let details = details(item, &lone_id(item).unwrap_or_else(|| uid.clone()), me);
     event.extend(details.clone());
     if item.kind == ItemType::RecurringMaster
         && let Some(recurrence) = &item.recurrence
@@ -602,39 +956,36 @@ const DETAILS: [&str; 8] = [
     "participants",
 ];
 
+/// `text` as iCalendar can carry it, which has no control characters but
+/// line feeds and tabs (RFC 5545 section 3.3.11): those that break lines
+/// as line feeds, without the others. None when that leaves nothing.
+fn plain(text: &str) -> Option<String> {
+    let mut plain = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{b}', '\u{c}'], "\n");
+    plain.retain(|character| !character.is_control() || matches!(character, '\n' | '\t'));
+    Some(plain.trim().to_owned()).filter(|plain| !plain.is_empty())
+}
+
 /// What an event says beyond its times, in the members of [`DETAILS`].
 fn details(item: &CalendarItem, uid: &str, me: &Me<'_>) -> Map<String, Value> {
     let mut details = Map::new();
-    if let Some(title) = item
-        .subject
-        .as_deref()
-        .filter(|title| !title.trim().is_empty())
-    {
+    if let Some(title) = item.subject.as_deref().and_then(plain) {
         details.insert("title".into(), title.into());
     }
-    let description = item
-        .body
-        .as_deref()
-        .map(|body| body.replace("\r\n", "\n").trim_end().to_owned())
-        .filter(|body| !body.trim().is_empty());
-    if let Some(description) = description {
+    if let Some(description) = item.body.as_deref().and_then(plain) {
         details.insert("description".into(), description.into());
     }
-    if let Some(name) = item
-        .location
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
+    if let Some(name) = item.location.as_deref().and_then(plain) {
         details.insert(
             "locations".into(),
-            json!({ uuid5(name): {"@type": "Location", "name": name} }),
+            json!({ uuid5(&name): {"@type": "Location", "name": name} }),
         );
     }
     let keywords: Map<String, Value> = item
         .categories
         .iter()
-        .map(|category| (category.clone(), Value::Bool(true)))
+        .filter_map(|category| Some((plain(category)?, Value::Bool(true))))
         .collect();
     if !keywords.is_empty() {
         details.insert("keywords".into(), Value::Object(keywords));
@@ -749,11 +1100,7 @@ fn person<'a>(
             let mut person = Map::new();
             person.insert("@type".into(), "Participant".into());
             person.insert("calendarAddress".into(), calendar_address(address).into());
-            if let Some(name) = address
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-            {
+            if let Some(name) = address.name.as_deref().and_then(plain) {
                 person.insert("name".into(), name.into());
             }
             people.push((email, person));

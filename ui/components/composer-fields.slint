@@ -768,17 +768,25 @@ export component ComposerRecipients inherits Rectangle {
     in property <color> title-color;
     // Which field owns the current query, for keyboard and pointer selection.
     in-out property <int> active-recipient: 0;
-    private property <bool> field-focused: root.active-recipient == 1 ? cc-row.has-focus && root.show-cc
-        : root.active-recipient == 2 ? bcc-row.has-focus && root.show-bcc : to-row.has-focus;
-    out property <bool> contact-menu-open: root.open && root.field-focused && !root.suggestions-dismissed && root.contacts.length > 0;
+    // The field with the cursor, or -1. A tap into a field doesn't make it the
+    // active one, typing does.
+    private property <int> cursor-recipient: to-row.has-focus ? 0
+        : cc-row.has-focus && root.show-cc ? 1
+        : bcc-row.has-focus && root.show-bcc ? 2 : -1;
+    out property <bool> contact-menu-open: root.open && root.cursor-recipient == root.active-recipient && !root.suggestions-dismissed && root.contacts.length > 0;
     in-out property <int> highlighted-contact: 0;
     in-out property <bool> suggestions-dismissed: false;
     in property <int> accept-revision: 0;
-    private property <length> active-row-end: self.y + (root.active-recipient == 1 ? cc-row.y + cc-row.height
-        : root.active-recipient == 2 ? bcc-row.y + bcc-row.height : to-row.height);
-    out property <length> menu-y: root.active-row-end - 3px;
-    // Where the row with the cursor ends, or 0px without one.
-    out property <length> cursor-row-end: root.field-focused ? root.active-row-end : 0px;
+    out property <length> menu-y: root.row-y(root.active-recipient) + root.row-height(root.active-recipient) - 3px;
+    // Where the row of the field with the cursor is, 0px high without one.
+    out property <length> cursor-row-y: root.row-y(root.cursor-recipient);
+    out property <length> cursor-row-height: root.row-height(root.cursor-recipient);
+    pure function row-y(field: int) -> length {
+        return root.y + (field == 1 ? cc-row.y : field == 2 ? bcc-row.y : to-row.y);
+    }
+    pure function row-height(field: int) -> length {
+        return field == 0 ? to-row.height : field == 1 ? cc-row.height : field == 2 ? bcc-row.height : 0px;
+    }
     // Suggestion rows hold a name and an address that grow with the platform font.
     out property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
         + max(15px, suggestion-email-probe.preferred-height);
@@ -801,6 +809,40 @@ export component ComposerRecipients inherits Rectangle {
         } else {
             to-row.focus();
             to-row.move-caret-to-end();
+        }
+    }
+
+    // Cc and Bcc open with the cursor in them, as what is typed next is meant
+    // for them, and without suggestions until something is typed. A field that
+    // closes gives the cursor it has back to To, which always shows.
+    function toggle-cc() {
+        root.suggestions-dismissed = true;
+        if !root.show-cc {
+            root.show-cc = true;
+            root.active-recipient = 1;
+            cc-row.focus();
+        } else {
+            root.leave-row(cc-row.has-focus);
+            root.show-cc = false;
+        }
+    }
+
+    function toggle-bcc() {
+        root.suggestions-dismissed = true;
+        if !root.show-bcc {
+            root.show-bcc = true;
+            root.active-recipient = 2;
+            bcc-row.focus();
+        } else {
+            root.leave-row(bcc-row.has-focus);
+            root.show-bcc = false;
+        }
+    }
+
+    function leave-row(has-cursor: bool) {
+        if has-cursor {
+            root.active-recipient = 0;
+            to-row.focus();
         }
     }
 
@@ -939,7 +981,7 @@ export component ComposerRecipients inherits Rectangle {
                     selected-text-color: AppTheme.accent-text;
                     hover-color: root.control-hover-color;
                     selected-background: root.accent-background;
-                    clicked => { root.show-cc = !root.show-cc; }
+                    clicked => { root.toggle-cc(); }
                 }
                 bcc-mode := ModeButton {
                     width: max(38px, self.label-width + 12px);
@@ -949,7 +991,7 @@ export component ComposerRecipients inherits Rectangle {
                     selected-text-color: AppTheme.accent-text;
                     hover-color: root.control-hover-color;
                     selected-background: root.accent-background;
-                    clicked => { root.show-bcc = !root.show-bcc; }
+                    clicked => { root.toggle-bcc(); }
                 }
             }
 

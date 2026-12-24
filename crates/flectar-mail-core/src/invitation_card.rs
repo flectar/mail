@@ -3,7 +3,9 @@
 //! the message has it, set against the user's calendar now, as Outlook,
 //! Apple Mail, Gmail and Thunderbird do above theirs.
 
+use crate::calendar::lone_occurrence::{Named, about};
 use crate::db::repo;
+use crate::db::repo::calendar::lone_occurrences;
 use crate::db::repo::calendar::{CalendarVersion, NewEvents};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
@@ -48,6 +50,8 @@ struct Shown {
     /// For a message about one occurrence of a repeating event, that
     /// occurrence's RECURRENCE-ID.
     recurrence_id: Option<i64>,
+    /// That occurrence, as the message names it.
+    named: Option<Named>,
     location: Option<String>,
     join_url: Option<String>,
     organizer: Option<Address>,
@@ -65,15 +69,11 @@ struct Shown {
 }
 
 impl Shown {
-    /// The message's version of its event: the series it is about, or its
-    /// first occurrence when it is about occurrences alone.
+    /// The message's version of its event (see [`about`]).
     fn of_calendar(text: String) -> Option<Self> {
         let events = calendar::parse_ics(&text);
         let uid = events.first()?.uid.clone();
-        let shown = events
-            .iter()
-            .filter(|event| event.uid == uid)
-            .min_by_key(|event| (event.recurrence_id_ms.is_some(), event.recurrence_id_ms))?;
+        let shown = about(&events, &uid)?;
         let more_events = events
             .iter()
             .map(|event| event.uid.as_str())
@@ -95,6 +95,7 @@ impl Shown {
             all_day: shown.all_day,
             rrule: shown.rrule.clone(),
             recurrence_id: shown.recurrence_id_ms,
+            named: Named::of(shown),
             location: shown.location.clone(),
             join_url: shown.join_url.clone(),
             organizer: shown.organizer.clone().map(|email| Address {
@@ -137,6 +138,7 @@ impl Shown {
             all_day: event.all_day,
             rrule: event.rrule.clone(),
             recurrence_id: None,
+            named: None,
             location: event.location.clone(),
             join_url: event.join_url.clone(),
             organizer,
@@ -211,15 +213,16 @@ impl Core {
         if self.mail_links_are_stale() {
             return Err(CoreError::NotFound("invitation".into()));
         }
-        let text = self
+        let (cal_account_id, text) = self
             .calendar_db
-            .read(move |conn| repo::calendar::message_calendar(conn, message_id))
+            .read(move |conn| repo::calendar::message_calendar_entry(conn, message_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("invitation".into()))?;
+        let events = calendar::parse_ics(&text);
         let mut seen = std::collections::HashSet::new();
-        let uids: Vec<String> = calendar::parse_ics(&text)
-            .into_iter()
-            .map(|event| event.uid)
+        let uids: Vec<String> = events
+            .iter()
+            .map(|event| event.uid.clone())
             .filter(|uid| seen.insert(uid.clone()))
             .collect();
         let uid = uids
@@ -231,6 +234,9 @@ impl Core {
             .read(move |conn| {
                 let row = repo::messages::get_row(conn, message_id)?
                     .ok_or_else(|| CoreError::NotFound("message".into()))?;
+                if row.account_id != cal_account_id {
+                    return Err(CoreError::NotFound("invitation".into()));
+                }
                 // Calendar data in Spam, in Trash or from a blocked sender
                 // stays out of the calendar (RFC 9671 section 5).
                 if repo::messages::kept_from_calendar(conn, &[message_id])?.contains(&message_id) {
@@ -254,9 +260,15 @@ impl Core {
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 for uid in &uids {
-                    if let Some(removed) = repo::calendar::version(&tx, account_id, uid)?
-                        .filter(|stored| stored.deleted)
+                    let mut known = vec![repo::calendar::version(&tx, account_id, uid)?];
+                    for named in events
+                        .iter()
+                        .filter(|event| event.uid == *uid)
+                        .filter_map(Named::of)
                     {
+                        known.push(lone_occurrences::version(&tx, account_id, uid, named)?);
+                    }
+                    for removed in known.into_iter().flatten().filter(|stored| stored.deleted) {
                         let id = removed.event.id;
                         let on_server = repo::calendar::sync_row_for(&tx, id)?
                             .is_some_and(|row| row.caldav_href.is_some());
@@ -296,7 +308,8 @@ impl Core {
                 for event_id in &added {
                     Self::queue_cal_push(&tx, *event_id, account_id, "cal_put", false)?;
                 }
-                let event_id = repo::calendar::version(&tx, account_id, &uid)?
+                let occurrence = about(&events, &uid).and_then(Named::of);
+                let event_id = repo::calendar::version_about(&tx, account_id, &uid, occurrence)?
                     .filter(|stored| !stored.deleted)
                     .map(|stored| stored.event.id)
                     .ok_or_else(|| CoreError::Other("this message has no event to add".into()))?;
@@ -364,14 +377,14 @@ impl Core {
                     .is_none_or(|config| config.sends_mail()))
             })
             .await?;
-        self.rsvp_event(RsvpEventArgs {
+        let args = RsvpEventArgs {
             event_id,
             response: response.to_owned(),
             comment: None,
             notify,
             occurrence,
-        })
-        .await
+        };
+        self.answer_event(args, Some(message_id)).await
     }
 
     /// The card above a message that carries a calendar, or None for a
@@ -380,20 +393,20 @@ impl Core {
         if self.mail_links_are_stale() {
             return Ok(None);
         }
-        let (text, recorded_uid) = self
+        let (calendar_entry, recorded_uid) = self
             .calendar_db
             .read(move |conn| {
-                let text = repo::calendar::message_calendar(conn, message_id)?;
-                let uid = match text {
+                let entry = repo::calendar::message_calendar_entry(conn, message_id)?;
+                let uid = match entry {
                     Some(_) => None,
                     None => repo::calendar::message_meeting(conn, message_id)?,
                 };
-                Ok((text, uid))
+                Ok((entry, uid))
             })
             .await?;
-        let shown = match text {
-            Some(text) => Shown::of_calendar(text),
-            None => None,
+        let (cal_account_id, shown) = match calendar_entry {
+            Some((account_id, text)) => (Some(account_id), Shown::of_calendar(text)),
+            None => (None, None),
         };
         let Some(uid) = shown
             .as_ref()
@@ -420,7 +433,11 @@ impl Core {
         let Some((account_id, own, kept_out, (from, confirmed))) = mail else {
             return Ok(None);
         };
+        if cal_account_id.is_some_and(|owner| owner != account_id) {
+            return Ok(None);
+        }
         let lookup = uid.clone();
+        let occurrence = shown.as_ref().and_then(|shown| shown.named);
         let mine = own.clone();
         let unconfirmed_text = shown
             .as_ref()
@@ -430,7 +447,7 @@ impl Core {
             .calendar_db
             .read(move |conn| {
                 Ok((
-                    repo::calendar::version(conn, account_id, &lookup)?,
+                    repo::calendar::version_about(conn, account_id, &lookup, occurrence)?,
                     repo::calendar::meeting_rows(conn, account_id, &lookup)?,
                     match unconfirmed_text {
                         Some(text) => {

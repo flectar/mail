@@ -23,10 +23,15 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patches for Back, read-only text menus, touches outside popups,
-text composition, keyboard event ordering, the keyboard of a turned device and
-change handlers are documented in
+and its patches for Back, read-only text menus, touches outside popups, mouse
+clicks, text composition, keyboard event ordering, the keyboard of a turned
+device, change handlers, the keyboard's movement and the view's focus are
+documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
+The patch for the keyboard's movement is adapted from
+[Jetpack Compose](https://github.com/androidx/androidx), copyright © 2022 The
+Android Open Source Project and used under the Apache-2.0 license, whose text is
+in [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
 [`crates/i-slint-renderer-software/LICENSES`](crates/i-slint-renderer-software/LICENSES),
