@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::HashMap};
 pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
+pub(crate) mod lone_occurrence;
 mod timezones;
 pub use timezones::{WrittenZone, written_zone};
 pub(crate) use timezones::{local_zone, vtimezone};
@@ -84,6 +85,8 @@ pub struct IcsEvent {
     /// For recurrence overrides: the original occurrence start this VEVENT
     /// replaces (RECURRENCE-ID).
     pub recurrence_id_ms: Option<i64>,
+    /// That RECURRENCE-ID as it is written.
+    pub recurrence_id: Option<String>,
     pub starts_at_ms: i64,
     pub ends_at_ms: Option<i64>,
     pub all_day: bool,
@@ -993,6 +996,7 @@ pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
                     "RECURRENCE-ID" => {
                         let tzid = param(&params, "TZID");
                         ev.recurrence_id_ms = resolve_dt(value, tzid, &tztable).map(|(ms, _)| ms);
+                        ev.recurrence_id = Some(value.to_string());
                     }
                     "EXDATE" => {
                         // Collected by the recurrence expander from the raw

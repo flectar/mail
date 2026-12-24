@@ -14,10 +14,15 @@
 //! An event keeps the time zone it was made in, by its id or by the rules
 //! Exchange has of it (see [`crate::exchange::time_zone`]). A single event
 //! in a zone no id names is kept in UTC, which says when it is as well.
+//!
+//! An occurrence the user was invited to without its series is an item of
+//! its own ("orphan instance", [MS-OXOCAL]), and several of one series share
+//! their UID, so each is known by an id of its own (see
+//! [`crate::calendar::lone_occurrence`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{NaiveDateTime, NaiveTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -25,7 +30,7 @@ use serde_json::{Map, Value, json};
 
 use crate::caldav::sync::Synced;
 use crate::caldav::task::error_text;
-use crate::calendar::{iana_wall, parse_ics_on};
+use crate::calendar::{iana_wall, lone_occurrence, parse_ics_on};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::caldav::ConnectionConfig;
@@ -463,7 +468,12 @@ async fn save(
             else {
                 continue;
             };
-            let inserted = repo::calendar::upsert_remote(
+            let upsert = if event.lone {
+                repo::calendar::lone_occurrences::upsert
+            } else {
+                repo::calendar::upsert_remote
+            };
+            let inserted = upsert(
                 &tx,
                 account_id,
                 calendar_id,
@@ -495,6 +505,8 @@ struct Fetched {
     /// Its change key, unless it was read in part.
     etag: String,
     ics: String,
+    /// It is an occurrence without its series.
+    lone: bool,
     /// The server failed at some of it.
     partly: bool,
 }
@@ -556,9 +568,10 @@ impl Reading<'_> {
         {
             return Ok(Err(Missing::Gone));
         }
-        // A folder's changes name masters and events of their own; the
-        // occurrences of a series come with its master.
-        if matches!(item.kind, ItemType::Occurrence | ItemType::Exception) {
+        // A folder's changes name masters and events of their own, among
+        // them occurrences without their series, whose id has their day. The
+        // others come with their master.
+        if item.day.is_none() && matches!(item.kind, ItemType::Occurrence | ItemType::Exception) {
             return Ok(Err(Missing::ForGood));
         }
         if item.kind == ItemType::RecurringMaster && item.recurrence.is_none() {
@@ -573,6 +586,7 @@ impl Reading<'_> {
         };
         let partly = partly || failed;
         Ok(Ok(Fetched {
+            lone: lone_day(&item).is_some(),
             etag: item.key.filter(|_| !partly).unwrap_or_default(),
             ics,
             partly,
@@ -620,7 +634,8 @@ impl Reading<'_> {
 
     /// Reads the rules of the time zones that no id names, for the `items`
     /// of `hrefs` whose days follow from their zone: a series repeats on its
-    /// clock, and an all-day event starts at its midnight.
+    /// clock, the one of an occurrence without its series has it start on
+    /// its day there, and an all-day event starts at its midnight.
     async fn read_zone_rules(
         &mut self,
         hrefs: &[String],
@@ -631,7 +646,7 @@ impl Reading<'_> {
             .zip(items)
             .filter_map(|(href, item)| Some((href.clone(), item.as_mut().ok()?)))
             .filter(|(_, (item, _))| {
-                (item.all_day || item.kind == ItemType::RecurringMaster)
+                (item.all_day || item.kind == ItemType::RecurringMaster || item.day.is_some())
                     && item
                         .time_zone
                         .as_deref()
@@ -716,7 +731,10 @@ fn icalendar(
 ) -> Option<String> {
     let event = event(item, exceptions, me)?;
     match crate::jscalendar::to_icalendar(&event) {
-        Ok(ics) => Some(ics),
+        Ok(ics) => Some(match lone_id(item) {
+            Some(id) => lone_occurrence::own(&ics, &id),
+            None => ics,
+        }),
         Err(error) => {
             tracing::warn!(%error, "Exchange: an event couldn't be written as iCalendar");
             None
@@ -731,20 +749,24 @@ struct Clock {
     /// The IANA name of its zone.
     name: String,
     zone: TimeZone,
+    /// It is the event's, not UTC in its place.
+    known: bool,
 }
 
 impl Clock {
     fn of(item: &CalendarItem) -> Self {
-        let (name, zone) = item
+        let found = item
             .time_zone
             .as_deref()
             .and_then(time_zone::named)
-            .or_else(|| item.zone_rules.as_ref()?.zone(item.start_ms?))
-            .unwrap_or_else(|| ("Etc/UTC".into(), TimeZone::UTC));
+            .or_else(|| item.zone_rules.as_ref()?.zone(item.start_ms?));
+        let known = found.is_some();
+        let (name, zone) = found.unwrap_or_else(|| ("Etc/UTC".into(), TimeZone::UTC));
         Self {
             all_day: item.all_day,
             name,
             zone,
+            known,
         }
     }
 
@@ -768,6 +790,33 @@ impl Clock {
             return Some(format!("P{days}D"));
         }
         Some(exact(end.saturating_sub(start).max(0) / 1_000))
+    }
+
+    /// When the series of `item`, its occurrence on `day` alone, has it
+    /// start, as Exchange tells others ([MS-OXCICAL] 2.1.3.1.1.20.20): when
+    /// its invitation said, or else on that day at the time of the series,
+    /// or at its own when Exchange kept neither. For an all-day event it is
+    /// that day. The name of its time zone comes with it. In one this app
+    /// doesn't know, what the invitation said is in UTC, and the rest stands
+    /// without a zone.
+    fn original(
+        &self,
+        item: &CalendarItem,
+        day: NaiveDate,
+    ) -> Option<(NaiveDateTime, Option<&str>)> {
+        if self.all_day {
+            return Some((day.and_time(NaiveTime::MIN), None));
+        }
+        if let Some(said) = item.replaced_ms {
+            return Some((self.local(said)?, Some(&self.name)));
+        }
+        if !self.known {
+            return Some((day.and_time(item.series_time.unwrap_or_default()), None));
+        }
+        let time = item
+            .series_time
+            .or_else(|| Some(self.local(item.start_ms?)?.time()))?;
+        Some((day.and_time(time), Some(&self.name)))
     }
 
     /// The days that something with hours of its own is on: the midnight
@@ -814,7 +863,18 @@ fn uid(item: &CalendarItem) -> String {
         .unwrap_or_else(|| item.id.clone())
 }
 
-/// The JSCalendar Event of an item, a series with its overrides.
+/// The day in its series of an item that is an occurrence without it.
+fn lone_day(item: &CalendarItem) -> Option<NaiveDate> {
+    item.day.filter(|_| item.kind != ItemType::RecurringMaster)
+}
+
+/// The id of an item that is an occurrence without its series.
+fn lone_id(item: &CalendarItem) -> Option<String> {
+    Some(lone_occurrence::id(&uid(item), lone_day(item)?))
+}
+
+/// The JSCalendar Event of an item, a series with its overrides. An
+/// occurrence without its series is one with a recurrence id.
 fn event(
     item: &CalendarItem,
     exceptions: &HashMap<String, CalendarItem>,
@@ -828,6 +888,13 @@ fn event(
     let mut event = Map::new();
     event.insert("@type".into(), "Event".into());
     event.insert("uid".into(), uid.clone().into());
+    if let Some(day) = lone_day(item) {
+        let (original, zone) = clock.original(item, day)?;
+        event.insert("recurrenceId".into(), local_text(original).into());
+        if let Some(zone) = zone {
+            event.insert("recurrenceIdTimeZone".into(), zone.into());
+        }
+    }
     event.insert("start".into(), local_text(start).into());
     event.insert("duration".into(), duration.clone().into());
     if clock.all_day {
@@ -853,7 +920,7 @@ fn event(
             calendar_address(organizer).into(),
         );
     }
-    let details = details(item, &uid, me);
+    let details = details(item, &lone_id(item).unwrap_or_else(|| uid.clone()), me);
     event.extend(details.clone());
     if item.kind == ItemType::RecurringMaster
         && let Some(recurrence) = &item.recurrence

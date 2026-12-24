@@ -269,6 +269,9 @@ async fn events_are_read_with_their_people_and_pattern() {
         r#"<t:FieldURI FieldURI="calendar:ModifiedOccurrences"/>"#,
         r#"<t:FieldURI FieldURI="calendar:StartTimeZoneId"/>"#,
         r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Meeting" PropertyId="35" PropertyType="Binary"/>"#,
+        r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Meeting" PropertyId="3" PropertyType="Binary"/>"#,
+        r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Appointment" PropertyId="33320" PropertyType="SystemTime"/>"#,
+        r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Meeting" PropertyId="14" PropertyType="Integer"/>"#,
     ] {
         assert!(request.contains(asked), "{asked} in {request}");
     }
@@ -292,6 +295,9 @@ async fn events_are_read_with_their_people_and_pattern() {
             start_ms: Some(time("2026-12-07T09:00:00Z")),
             end_ms: Some(time("2026-12-07T09:30:00Z")),
             original_start_ms: None,
+            day: None,
+            replaced_ms: None,
+            series_time: None,
             all_day: false,
             time_zone: Some("W. Europe Standard Time".into()),
             zone_rules: None,
@@ -334,6 +340,73 @@ async fn events_are_read_with_their_people_and_pattern() {
             }],
             deleted: vec![time("2026-12-21T09:00:00Z")],
         }
+    );
+}
+
+#[tokio::test]
+async fn an_occurrence_without_its_series_says_which_it_is() {
+    let series = meeting_id(None);
+    let mut occurrence = series.clone();
+    occurrence[16..20].copy_from_slice(&[0x07, 0xEA, 11, 16]);
+    let property = |set: &str, id: &str, kind: &str, value: &str| {
+        format!(
+            concat!(
+                r#"<t:ExtendedProperty><t:ExtendedFieldURI DistinguishedPropertySetId="{}" "#,
+                r#"PropertyId="{}" PropertyType="{}"/><t:Value>{}</t:Value></t:ExtendedProperty>"#,
+            ),
+            set, id, kind, value
+        )
+    };
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::event(
+        "e-1",
+        "f-calendar",
+        &[
+            single("Weekly, this once"),
+            property("Meeting", "35", "Binary", &BASE64.encode(&series)),
+            property("Meeting", "3", "Binary", &BASE64.encode(&occurrence)),
+            // Answers may give the number in hexadecimal.
+            property(
+                "Appointment",
+                "0x8228",
+                "SystemTime",
+                "2026-11-16T09:00:00Z",
+            ),
+            // 10 hours, 30 minutes and 5 seconds.
+            property("Meeting", "14", "Integer", "42885"),
+        ]
+        .concat(),
+    ));
+    // An event that doesn't repeat has the same id twice.
+    mailbox.add_item(Mail::event(
+        "e-2",
+        "f-calendar",
+        &[
+            single("Plan"),
+            property("Meeting", "35", "Binary", &BASE64.encode(&series)),
+            property("Meeting", "3", "Binary", &BASE64.encode(&series)),
+            property("Meeting", "14", "Integer", "0"),
+        ]
+        .concat(),
+    ));
+    let (_server, client) = start(&mailbox).await;
+    let items: Vec<CalendarItem> = client
+        .calendar_items(&ids(&["e-1", "e-2"]), true)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.unwrap())
+        .collect();
+    assert_eq!(items[0].global_object_id.as_deref(), Some(&*series));
+    assert_eq!(items[0].day, NaiveDate::from_ymd_opt(2026, 11, 16));
+    assert_eq!(
+        items[0].replaced_ms,
+        crate::exchange::mail::date_ms("2026-11-16T09:00:00Z")
+    );
+    assert_eq!(items[0].series_time, NaiveTime::from_hms_opt(10, 30, 5));
+    assert_eq!(
+        (items[1].day, items[1].replaced_ms, items[1].series_time),
+        (None, None, None)
     );
 }
 

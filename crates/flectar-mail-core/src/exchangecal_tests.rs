@@ -9,7 +9,8 @@ use crate::exchange::test_mailbox::{Item as Mail, Mailbox, ROOT, meeting_id, zon
 use crate::exchange::test_server::{CERT, FakeExchange, Setup};
 use crate::exchange::{Credentials, Endpoint};
 use crate::net::proxy::Owner;
-use chrono::NaiveDate;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 
@@ -330,6 +331,95 @@ fn the_uid_is_the_one_invitations_carry() {
         ..without
     };
     assert_eq!(uid(&bare), "e-1");
+}
+
+/// When the series of `item`, its occurrence of 21 December 2026 alone, has
+/// it start, as its iCalendar says after the name of the property.
+fn original(item: &CalendarItem) -> String {
+    let ics = ics_of(item, vec![]);
+    let event = parsed(&ics).remove(0);
+    // To the user it is an event of its own that doesn't repeat.
+    assert_eq!(event.uid, format!("{}/20261221", uid(item)));
+    assert_eq!((event.recurrence_id_ms, &event.rrule), (None, &None));
+    lines(&ics)
+        .iter()
+        .find_map(|line| line.strip_prefix("X-FLECTAR-RECURRENCE-ID"))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn an_occurrence_without_its_series_keeps_when_the_series_has_it() {
+    // It was moved to the 23rd at 10:00.
+    let said = CalendarItem {
+        day: NaiveDate::from_ymd_opt(2026, 12, 21),
+        replaced_ms: Some(ms("2026-12-21T13:00:00Z")),
+        series_time: NaiveTime::from_hms_opt(8, 30, 0),
+        ..meeting()
+    };
+    let berlin = |time: &str| format!(";TZID=Europe/Berlin:20261221T{time}");
+    assert_eq!(original(&said), berlin("140000"), "as its invitation said");
+    let ics = ics_of(&said, vec![]);
+    assert_eq!(parsed(&ics)[0].starts_at_ms, ms("2026-12-23T09:00:00Z"));
+    let nowhere = CalendarItem {
+        time_zone: None,
+        ..said.clone()
+    };
+    assert_eq!(original(&nowhere), ":20261221T130000Z");
+    // On a clock this app doesn't know, that day is all that is sure.
+    let nowhere = CalendarItem {
+        replaced_ms: None,
+        ..nowhere
+    };
+    assert_eq!(original(&nowhere), ":20261221T083000");
+    let nowhere = CalendarItem {
+        series_time: None,
+        ..nowhere
+    };
+    assert_eq!(original(&nowhere), ":20261221T000000");
+    let timed = CalendarItem {
+        replaced_ms: None,
+        ..said
+    };
+    assert_eq!(original(&timed), berlin("083000"), "at the series' time");
+    let bare = CalendarItem {
+        series_time: None,
+        ..timed
+    };
+    assert_eq!(original(&bare), berlin("100000"), "at its own time");
+    // Exchange may call it an exception.
+    let exception = CalendarItem {
+        kind: ItemType::Exception,
+        ..bare
+    };
+    assert_eq!(original(&exception), berlin("100000"));
+}
+
+#[test]
+fn an_all_day_occurrence_without_its_series_keeps_its_day() {
+    // The series may have hours of its own.
+    for (said, time) in [
+        (None, None),
+        (Some("2026-12-20T23:00:00Z"), None),
+        (
+            Some("2026-12-21T13:00:00Z"),
+            NaiveTime::from_hms_opt(14, 0, 0),
+        ),
+    ] {
+        // It was moved to the 23rd, a day in Berlin for a user elsewhere.
+        let item = CalendarItem {
+            all_day: true,
+            start_ms: Some(ms("2026-12-22T23:00:00Z")),
+            end_ms: Some(ms("2026-12-23T23:00:00Z")),
+            day: NaiveDate::from_ymd_opt(2026, 12, 21),
+            replaced_ms: said.map(ms),
+            series_time: time,
+            ..meeting()
+        };
+        assert_eq!(original(&item), ";VALUE=DATE:20261221", "{said:?}");
+        let ics = ics_of(&item, vec![]);
+        assert!(has_line(&ics, "DTSTART;VALUE=DATE:20261223"), "{ics}");
+    }
 }
 
 /// The series of meetings every other Monday and Wednesday at 10:00 in
@@ -1071,6 +1161,153 @@ async fn the_calendars_sync_their_events_then_what_changes() {
     assert!(synced.changed);
     assert_eq!(calendars(&db, connection.id).await.len(), 1);
     assert_eq!(stored(&db, "e-3").await, None);
+}
+
+/// The occurrence on `day` in November 2026 of Ana's weekly meeting, which
+/// is an item of its own, starting at `start`. That day is all that Exchange
+/// kept of when the series has it.
+fn once(day: u8, start: &str) -> String {
+    let series = meeting_id(Some("weekly@example.com"));
+    let mut occurrence = series.clone();
+    occurrence[16..20].copy_from_slice(&[0x07, 0xEA, 11, day]);
+    let id = |number: u32, id: &[u8]| {
+        format!(
+            concat!(
+                r#"<t:ExtendedProperty><t:ExtendedFieldURI DistinguishedPropertySetId="Meeting" "#,
+                r#"PropertyId="{}" PropertyType="Binary"/><t:Value>{}</t:Value></t:ExtendedProperty>"#,
+            ),
+            number,
+            BASE64.encode(id)
+        )
+    };
+    [
+        id(35, &series),
+        id(3, &occurrence),
+        single("Weekly", start),
+        concat!(
+            "<t:IsMeeting>true</t:IsMeeting>",
+            "<t:Organizer><t:Mailbox><t:EmailAddress>ana@example.test</t:EmailAddress>",
+            "<t:RoutingType>SMTP</t:RoutingType></t:Mailbox></t:Organizer>",
+        )
+        .to_owned(),
+    ]
+    .concat()
+}
+
+/// Reads the invitation from mail `message_id` to that occurrence alone.
+async fn invite(db: &Db, message_id: i64, day: u8, start: &str) {
+    let calendar = format!(
+        concat!(
+            "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:weekly@example.com\r\n",
+            "RECURRENCE-ID:202611{day}T090000Z\r\nDTSTART:{start}\r\nDURATION:PT1H\r\n",
+            "SUMMARY:Weekly\r\nORGANIZER:mailto:ana@example.test\r\n",
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.test\r\n",
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        day = day,
+        start = start
+    );
+    db.write(move |conn| {
+        let mut own = OwnAddresses::default();
+        own.insert("me@example.test".into());
+        repo::calendar::apply_invitation(
+            conn,
+            1,
+            message_id,
+            &calendar,
+            &own,
+            repo::calendar::NewEvents::Add,
+            repo::calendar::Originator {
+                email: "ana@example.test",
+                trusted: true,
+            },
+        )
+    })
+    .await
+    .unwrap();
+}
+
+/// Each event kept: its item, its mail, the user's answer and whether it is
+/// off the calendar.
+async fn kept(db: &Db) -> Vec<(Option<String>, Option<i64>, Option<String>, bool)> {
+    db.read(|conn| {
+        Ok(conn
+            .prepare(
+                "SELECT caldav_href, message_id, rsvp_status, deleted FROM calendar_events
+                 ORDER BY id",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, i64>(3)? != 0,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn occurrences_without_their_series_each_show_with_their_mail() {
+    let mailbox = Mailbox::new();
+    // The first was moved to the afternoon.
+    mailbox.add_item(Mail::event(
+        "e-16",
+        "f-calendar",
+        &once(16, "2026-11-16T13:00:00Z"),
+    ));
+    mailbox.add_item(Mail::event(
+        "e-23",
+        "f-calendar",
+        &once(23, "2026-11-23T09:00:00Z").replace(">Single<", ">Exception<"),
+    ));
+    // One that its master answers for.
+    mailbox.add_item(Mail::event(
+        "e-x",
+        "f-calendar",
+        &single("Standup", "2026-11-17T09:00:00Z").replace(">Single<", ">Exception<"),
+    ));
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+
+    // The mail to the first came before the calendar had it.
+    invite(&db, 70, 16, "20261116T130000Z").await;
+    db.write(|conn| {
+        conn.execute("UPDATE calendar_events SET rsvp_status = 'ACCEPTED'", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    sync(&db, &client, &connection).await;
+    let first = (
+        Some("e-16".to_owned()),
+        Some(70),
+        Some("ACCEPTED".into()),
+        false,
+    );
+    assert_eq!(
+        kept(&db).await,
+        [first.clone(), (Some("e-23".into()), None, None, false)]
+    );
+
+    // The mail to the other comes when the calendar has it.
+    invite(&db, 71, 23, "20261123T090000Z").await;
+    let second = (Some("e-23".to_owned()), Some(71), None, false);
+    assert_eq!(kept(&db).await, [first.clone(), second]);
+
+    // One taken off the calendar stays off it, also when its mail is read
+    // again, and the other follows its item.
+    mailbox.delete_item("e-23");
+    mailbox.change_item("e-16", |item| {
+        item.properties = Some(once(16, "2026-11-16T14:00:00Z"));
+    });
+    sync(&db, &client, &connection).await;
+    invite(&db, 71, 23, "20261123T090000Z").await;
+    assert_eq!(kept(&db).await, [first, (None, Some(71), None, true)]);
+    assert!(raw(&db, "e-16").await.contains("T150000"), "in Berlin");
 }
 
 #[tokio::test]

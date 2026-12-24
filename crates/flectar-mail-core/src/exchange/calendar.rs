@@ -27,7 +27,7 @@ use crate::error::{CoreError, Result};
 use crate::models::Address;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use std::collections::{HashMap, HashSet};
 
 /// The most changes one SyncFolderItems request returns, the largest
@@ -92,10 +92,52 @@ const PROPERTIES: [&str; 27] = [
 /// The property of an item's description, by far its largest.
 const DESCRIPTION: &str = "item:Body";
 
+/// A property EWS has no name for ([MS-OXPROPS]): its property set, its
+/// number in it and its type.
+struct Extended(&'static str, u32, &'static str);
+
 /// PidLidCleanGlobalObjectId, the id of a meeting that its every copy and
 /// occurrence shares ([MS-OXOCAL] 2.2.1.28), in PSETID_Meeting
 /// ([MS-OXPROPS] 2.57).
-const CLEAN_GLOBAL_OBJECT_ID: &str = r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Meeting" PropertyId="35" PropertyType="Binary"/>"#;
+const CLEAN_GLOBAL_OBJECT_ID: Extended = Extended("Meeting", 0x23, "Binary");
+/// PidLidGlobalObjectId, the same id with the date of the occurrence that an
+/// item is ([MS-OXOCAL] 2.2.1.27, [MS-OXPROPS] 2.142).
+const GLOBAL_OBJECT_ID: Extended = Extended("Meeting", 0x03, "Binary");
+/// PidLidExceptionReplaceTime, when the series has that occurrence start,
+/// which an invitation's RECURRENCE-ID becomes ([MS-OXPROPS] 2.117).
+const REPLACED_TIME: Extended = Extended("Appointment", 0x8228, "SystemTime");
+/// PidLidStartRecurrenceTime, when in the day the series starts
+/// ([MS-OXPROPS] 2.304).
+const SERIES_TIME: Extended = Extended("Meeting", 0x0E, "Integer");
+
+const EXTENDED_PROPERTIES: [Extended; 4] = [
+    CLEAN_GLOBAL_OBJECT_ID,
+    GLOBAL_OBJECT_ID,
+    REPLACED_TIME,
+    SERIES_TIME,
+];
+
+impl Extended {
+    /// The path a request names it by.
+    fn path(&self) -> String {
+        let Self(set, id, kind) = self;
+        format!(
+            r#"<t:ExtendedFieldURI DistinguishedPropertySetId="{set}" PropertyId="{id}" PropertyType="{kind}"/>"#
+        )
+    }
+
+    /// Its value in what a request answers for `item`.
+    fn of<'a>(&self, item: &'a Element) -> Option<&'a str> {
+        item.children_named("ExtendedProperty")
+            .find_map(|property| {
+                let uri = property.child("ExtendedFieldURI")?;
+                let named = uri.attribute("DistinguishedPropertySetId") == Some(self.0)
+                    && uri.attribute("PropertyId").and_then(property_id) == Some(self.1);
+                named.then(|| property.child("Value").map(Element::text))?
+            })
+            .filter(|value| !value.is_empty())
+    }
+}
 
 /// A calendar of the mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,6 +387,12 @@ pub(crate) struct CalendarItem {
     pub(crate) end_ms: Option<i64>,
     /// When the series' pattern has an occurrence or exception start.
     pub(crate) original_start_ms: Option<i64>,
+    /// The day in its series of an occurrence.
+    pub(crate) day: Option<NaiveDate>,
+    /// When the series has the occurrence on that day start, and when in
+    /// the day it starts, as far as Exchange kept either.
+    pub(crate) replaced_ms: Option<i64>,
+    pub(crate) series_time: Option<NaiveTime>,
     /// An all-day event runs from midnight to midnight in the time zone it
     /// was made in ("Time zones and EWS in Exchange").
     pub(crate) all_day: bool,
@@ -534,7 +582,7 @@ impl Client {
             .iter()
             .filter(|property| described || **property != DESCRIPTION)
             .map(|property| format!(r#"<t:FieldURI FieldURI="{property}"/>"#))
-            .chain(std::iter::once(CLEAN_GLOBAL_OBJECT_ID.to_owned()))
+            .chain(EXTENDED_PROPERTIES.iter().map(Extended::path))
             .collect();
         self.each_item(ids, &properties, calendar_item).await
     }
@@ -732,7 +780,8 @@ fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
             Some("RecurringMaster") => ItemType::RecurringMaster,
             _ => ItemType::Single,
         },
-        global_object_id: meeting_property(item, 0x23)
+        global_object_id: CLEAN_GLOBAL_OBJECT_ID
+            .of(item)
             .and_then(|value| BASE64.decode(value.trim()).ok())
             .filter(|bytes| !bytes.is_empty()),
         uid: text("UID"),
@@ -760,6 +809,14 @@ fn calendar_item(message: &Element) -> Outcome<CalendarItem> {
         start_ms: time("Start"),
         end_ms: time("End"),
         original_start_ms: time("OriginalStart"),
+        day: GLOBAL_OBJECT_ID
+            .of(item)
+            .and_then(|value| BASE64.decode(value.trim()).ok())
+            .and_then(|bytes| occurrence_day(&bytes)),
+        replaced_ms: REPLACED_TIME.of(item).and_then(mail::date_ms),
+        series_time: SERIES_TIME
+            .of(item)
+            .and_then(|value| time_of_day(value.trim().parse().ok()?)),
         all_day: flag("IsAllDayEvent"),
         time_zone: text("StartTimeZoneId"),
         zone_rules: None,
@@ -822,16 +879,23 @@ fn response(text: &str) -> Option<Response> {
     })
 }
 
-/// The value of the property of PSETID_Meeting numbered `id`.
-fn meeting_property(item: &Element, id: u32) -> Option<&str> {
-    item.children_named("ExtendedProperty")
-        .find_map(|property| {
-            let uri = property.child("ExtendedFieldURI")?;
-            let named = uri.attribute("DistinguishedPropertySetId") == Some("Meeting")
-                && uri.attribute("PropertyId").and_then(property_id) == Some(id);
-            named.then(|| property.child("Value").map(Element::text))?
-        })
-        .filter(|value| !value.is_empty())
+/// The day of the occurrence a global object id is of: its 17th to 20th
+/// bytes, the year's higher byte first ([MS-OXOCAL] 2.2.1.27). None for the
+/// id of a series or of an event that doesn't repeat, which has zeros there.
+fn occurrence_day(id: &[u8]) -> Option<NaiveDate> {
+    let [high, low, month, day] = *id.get(16..20)?.first_chunk()?;
+    let year = i32::from(u16::from_be_bytes([high, low]));
+    NaiveDate::from_ymd_opt(year, month.into(), day.into())
+}
+
+/// A time of day as PidLidStartRecurrenceTime has it: the seconds in its
+/// lowest six bits, the minutes in the next six, then the hours ([MS-XWDCAL]
+/// 2.2.7.67). None for zero, which may be midnight or no time at all.
+fn time_of_day(value: u32) -> Option<NaiveTime> {
+    if value == 0 {
+        return None;
+    }
+    NaiveTime::from_hms_opt((value >> 12) & 0x1F, (value >> 6) & 0x3F, value & 0x3F)
 }
 
 /// A property id as answers give it, in decimal or hexadecimal.
