@@ -127,6 +127,9 @@ idna = "1.1"
 unicode-normalization = "0.1"
 unicode-script = "0.5"
 unicode-security = "0.1.3"
+# Where sentences end in each script (UAX #29), to cut long texts for
+# translation. The app has it for its editor.
+unicode-segmentation = "1.13"
 
 # Used only by build.rs, which cargo-machete does not scan.
 [package.metadata.cargo-machete]

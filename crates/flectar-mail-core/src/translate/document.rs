@@ -602,7 +602,7 @@ pub(super) fn unescape(text: &str) -> String {
 /// One of the numbered tags at the start of `text`: `<gN>`, `</gN>` or
 /// `<xN/>`, with the length it takes. Services sometimes add spaces inside
 /// a tag, which is allowed.
-fn tag_at(text: &str) -> Option<(char, bool, usize, usize)> {
+pub(super) fn tag_at(text: &str) -> Option<(char, bool, usize, usize)> {
     let bytes = text.as_bytes();
     let mut i = 1;
     let closing = bytes.get(i) == Some(&b'/');
