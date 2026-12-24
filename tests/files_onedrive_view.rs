@@ -98,22 +98,28 @@ impl Stage {
         self.labels().iter().any(|label| label.contains(text))
     }
 
-    /// The last visible item with this label, which is the one on top.
-    fn item(&self, label: &str) -> Option<ItemRc> {
-        let mut found = None;
+    /// The visible buttons whose label `fits`. A text inside one has a label
+    /// of its own, so labels alone count twice.
+    fn buttons(&self, fits: impl Fn(&str) -> bool) -> Vec<ItemRc> {
+        let mut found = Vec::new();
         let root = ItemRc::new_root(WindowInner::from_pub(self.app.window()).component());
         root.visit_descendants(|item| {
             if item.is_visible()
                 && item
                     .accessible_string_property(AccessibleStringProperty::Label)
-                    .is_some_and(|text| text == label)
+                    .is_some_and(|text| fits(&text))
                 && item.accessible_role() == i_slint_core::items::AccessibleRole::Button
             {
-                found = Some(item.clone());
+                found.push(item.clone());
             }
             ControlFlow::<()>::Continue(())
         });
         found
+    }
+
+    /// The last visible button with this label, which is the one on top.
+    fn item(&self, label: &str) -> Option<ItemRc> {
+        self.buttons(|text| text == label).pop()
     }
 
     fn press(&self, label: &str) {
@@ -203,8 +209,7 @@ fn onedrive_is_connected_opened_and_changed() {
     stage.draw();
 
     // A mailbox shared with the account has no OneDrive of its own.
-    let labels = stage.labels();
-    let count = |label: &str| labels.iter().filter(|text| *text == label).count();
+    let count = |label: &str| stage.buttons(|text| text == label).len();
     assert_eq!((count("OneDrive"), count("Server storage")), (1, 1));
 
     // Nothing is connected until the user says so.
@@ -265,11 +270,9 @@ fn onedrive_is_connected_opened_and_changed() {
     // keeps the view busy, and the second one still opens the folder.
     let place = |label: &str| {
         let item = stage
-            .labels()
-            .iter()
-            .find(|text| text.starts_with(label))
-            .and_then(|text| stage.item(text))
-            .unwrap();
+            .buttons(|text| text.starts_with(label))
+            .pop()
+            .unwrap_or_else(|| panic!("no “{label}” in {:?}", stage.labels()));
         let area = item.geometry();
         let middle = item.map_to_window(area.origin) + area.size.to_vector() / 2.0;
         LogicalPosition::new(middle.x, middle.y)
