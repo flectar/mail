@@ -70,6 +70,43 @@ pub(super) async fn execute(
     on_imap.turn.end().await
 }
 
+/// Moves the message `uid` of the open `folder` to `target` for `action`,
+/// which goes by itself.
+pub(super) async fn move_alone(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &PendingAction,
+    (folder, uid): (Folder, u32),
+    target: &Folder,
+) -> Result<()> {
+    let mut on_imap = OnImap {
+        turn: batch::Turn::begin(ctx, config),
+        session,
+        server: None,
+        away: false,
+    };
+    let server = on_imap.server().await?;
+    if !server.moves && on_imap.next_copy(&target.path).await?.is_some() {
+        let mail = vec![Changed {
+            id: uid,
+            actions: vec![action.clone()],
+        }];
+        let moved = on_imap.copy_and_delete(&folder, mail, target.id, &target.path);
+        return match moved.await? {
+            (_, Some(error)) => Err(error),
+            _ => Ok(()),
+        };
+    }
+    imap::uid_move(on_imap.session, server, uid, &target.path).await?;
+    // The message's new UID isn't known. The next sync of the folder finds it
+    // by Message-ID, as actions that run before then do.
+    let (moved, to) = (action.clone(), target.id);
+    ctx.db
+        .write(move |conn| repo::actions::note_moved(conn, &moved, to, None))
+        .await
+}
+
 /// The flag or keyword that `action` changes, and whether it sets it.
 fn flag_of(action: &PendingAction) -> Option<(String, bool)> {
     let keyword = || action.payload["keyword"].as_str().map(str::to_owned);
@@ -383,10 +420,7 @@ impl OnImap<'_> {
             Change::Flag { name, on } => {
                 imap::store_flag_of_many(self.session, &uids, name, *on).await
             }
-            Change::Delete => match self.mark_deleted(&uids).await {
-                Ok(()) => imap::uid_expunge_many(self.session, &uids).await,
-                error => error,
-            },
+            Change::Delete => return self.delete(mail, &uids).await,
             Change::Move { to, path } => {
                 return if self.server().await?.moves {
                     match imap::uid_move_many(self.session, &uids, path).await {
@@ -409,8 +443,40 @@ impl OnImap<'_> {
         imap::store_flag_of_many(self.session, uids, "\\Deleted", true).await
     }
 
+    /// Deletes `mail`, which has `uids` in the open folder, for good.
+    async fn delete(
+        &mut self,
+        mail: Vec<Changed>,
+        uids: &[u32],
+    ) -> Result<(Vec<Changed>, Option<CoreError>)> {
+        let deleted = match self.mark_deleted(uids).await {
+            Ok(()) => imap::uid_expunge_many(self.session, uids).await,
+            error => error,
+        };
+        if let Err(error) = deleted {
+            return Ok((mail, Some(error)));
+        }
+        // Some servers say OK to what they didn't do. One with MOVE is taken at
+        // its word, as it is when it moves mail.
+        let kept = match self.server().await?.moves {
+            true => HashMap::new(),
+            false => match imap::uid_fetch_kept(self.session, uids).await {
+                Ok(kept) => kept,
+                Err(error) => return Ok((mail, Some(error))),
+            },
+        };
+        let (left, gone) = mail
+            .into_iter()
+            .partition::<Vec<_>, _>(|mail| kept.contains_key(&mail.id));
+        self.turn.done(actions_of(gone)).await?;
+        let error = (!left.is_empty()).then(|| CoreError::ImapRefused(imap::KEPT.into()));
+        Ok((left, error))
+    }
+
     /// Moves `mail` from `folder` to the folder `to` on a server without MOVE:
-    /// copies it, and deletes what has a copy then.
+    /// copies it, and deletes what has a copy then. What the server keeps all
+    /// the same hasn't moved. Its copy stays, as another app can have deleted
+    /// the original by now.
     async fn copy_and_delete(
         &mut self,
         folder: &Folder,
@@ -418,7 +484,7 @@ impl OnImap<'_> {
         to: i64,
         path: &str,
     ) -> Result<(Vec<Changed>, Option<CoreError>)> {
-        let copied = match self.copy(folder, &mut mail, path).await {
+        let mut copied = match self.copy(folder, &mut mail, path).await {
             Ok(copied) => copied,
             Err(error) => return Ok((mail, Some(error))),
         };
@@ -437,6 +503,26 @@ impl OnImap<'_> {
                     }
                     Err(error) => return Ok((mail, Some(error))),
                     Ok(()) => {}
+                }
+            }
+            let kept = match imap::uid_fetch_kept(self.session, &uids).await {
+                Ok(kept) => kept,
+                Err(error) => return Ok((mail, Some(error))),
+            };
+            let stays = |uid: &u32| kept.get(uid) == Some(&false);
+            if uids.iter().any(stays) {
+                copied.uids.retain(|uid, _| !stays(uid));
+                let error = CoreError::ImapRefused(imap::KEPT.into());
+                if copied.refused.is_none() {
+                    copied.refused = Some(error);
+                } else {
+                    // The others go out again in parts, and these would be
+                    // copied again with them.
+                    let (stay, others) = mail
+                        .into_iter()
+                        .partition::<Vec<_>, _>(|mail| stays(&mail.id));
+                    mail = others;
+                    self.turn.failed(actions_of(stay), error).await?;
                 }
             }
         }
@@ -481,7 +567,7 @@ impl OnImap<'_> {
             ids.push(action.id);
         }
         note_each(self.turn.ctx, &ids, move |conn, id| {
-            repo::actions::note_copies_start(conn, id, start)
+            repo::actions::note_copies_start(conn, id, Some(start))
         })
         .await?;
         let answer = imap::uid_copy_many(self.session, &uids, path).await?;
@@ -491,6 +577,10 @@ impl OnImap<'_> {
             for action in actions.filter(|action| ids.contains(&action.id)) {
                 action.payload[COPIES_START] = serde_json::Value::Null;
             }
+            note_each(self.turn.ctx, &ids, |conn, id| {
+                repo::actions::note_copies_start(conn, id, None)
+            })
+            .await?;
             copied.refused = answer.refused;
             return Ok(copied);
         }
@@ -531,6 +621,12 @@ impl OnImap<'_> {
     /// Mail without a Message-ID looks like any other such mail that came
     /// there. So it counts only if the server said that it `made` the copies,
     /// or the one original could be deleted for the wrong one.
+    ///
+    /// Other mail can have the same Message-ID too, such as what a mailing
+    /// list sends on. So if it isn't known that the copies were made, one must
+    /// also have the size of its original, unless that is gone already. In
+    /// doubt the message is copied again, and there are two at worst. Two that
+    /// share the Message-ID and the size can't be told apart here.
     async fn find_copies(
         &mut self,
         folder: &Folder,
@@ -541,6 +637,25 @@ impl OnImap<'_> {
         copied: &mut imap::Moved,
     ) -> Result<()> {
         let (uid_validity, next) = start;
+        let rest = mail
+            .iter()
+            .filter(|mail| !copied.uids.contains_key(&mail.id))
+            // Mail that came before the copies of a message is none of them.
+            .filter_map(|mail| Some((mail, copies_start(mail)?)))
+            .filter(|(_, (validity, _))| *validity == uid_validity)
+            .filter_map(|(mail, (_, next))| {
+                Some((mail.id, next, mail.actions.first()?.message_id?))
+            })
+            .collect::<Vec<_>>();
+        if rest.is_empty() {
+            return Ok(());
+        }
+        let originals = if made {
+            HashMap::new()
+        } else {
+            let uids = rest.iter().map(|(uid, ..)| *uid).collect::<Vec<_>>();
+            imap::uid_fetch_sizes(self.session, &uids).await?
+        };
         self.away = true;
         let found = match imap::select(self.session, path).await {
             Ok(there) if there.uid_validity == Some(uid_validity) && there.exists > 0 => {
@@ -551,39 +666,42 @@ impl OnImap<'_> {
         };
         self.go_back(folder).await?;
         // Two messages can have one Message-ID, or none, and each has a copy.
-        let mut copies = HashMap::<_, VecDeque<u32>>::new();
+        let mut copies = HashMap::<_, VecDeque<(u32, Option<u32>)>>::new();
         let known = copied.uids.values().copied().collect::<HashSet<_>>();
-        for (uid, message_id) in found? {
-            if !known.contains(&uid) {
-                copies.entry(message_id).or_default().push_back(uid);
+        for copy in found? {
+            if !known.contains(&copy.uid) {
+                let copies = copies.entry(copy.message_id).or_default();
+                copies.push_back((copy.uid, copy.size));
             }
         }
-        let rest = mail
-            .iter()
-            .filter(|mail| !copied.uids.contains_key(&mail.id) && copies_start(mail).is_some());
-        let rest = rest
-            .filter_map(|mail| Some((mail.id, mail.actions.first()?.message_id?)))
-            .collect::<Vec<_>>();
         let rest = self
             .turn
             .ctx
             .db
             .read(move |conn| {
                 let mut named = Vec::with_capacity(rest.len());
-                for (uid, id) in rest {
+                for (uid, next, id) in rest {
                     let row = repo::messages::get_row(conn, id)?;
                     let message_id = row.and_then(|row| row.message_id);
                     let bare = message_id.map(|id| id.trim_matches(['<', '>']).to_owned());
-                    named.push((uid, bare.filter(|id| !id.is_empty())));
+                    named.push((uid, next, bare.filter(|id| !id.is_empty())));
                 }
                 Ok(named)
             })
             .await?;
-        for (uid, message_id) in rest {
-            if made || message_id.is_some() {
-                let copy = copies.get_mut(&message_id).and_then(VecDeque::pop_front);
-                copied.uids.extend(copy.map(|copy| (uid, copy)));
+        for (uid, next, message_id) in rest {
+            if !made && message_id.is_none() {
+                continue;
             }
+            let Some(copies) = copies.get_mut(&message_id) else {
+                continue;
+            };
+            let original = originals.get(&uid);
+            let copy = copies.iter().position(|(copy, size)| {
+                *copy >= next && original.is_none_or(|original| size.is_some() && original == size)
+            });
+            let copy = copy.and_then(|copy| copies.remove(copy));
+            copied.uids.extend(copy.map(|(copy, _)| (uid, copy)));
         }
         copied.uid_validity = Some(uid_validity);
         Ok(())
@@ -664,10 +782,11 @@ fn copies_start(mail: &Changed) -> Option<(i64, u32)> {
 }
 
 /// Whether the server may have turned down a command over some of the
-/// messages it names, rather than all of them alike.
+/// messages it names, rather than all of them alike. What it kept is known
+/// message by message, and moving that again would copy it again.
 fn is_over_some(error: &CoreError) -> bool {
     matches!(error, CoreError::ImapRefused(reply)
-        if !imap::refused_for_now(reply) && !imap::refused_mailbox(reply))
+        if !imap::refused_for_now(reply) && !imap::refused_mailbox(reply) && reply != imap::KEPT)
 }
 
 #[cfg(test)]

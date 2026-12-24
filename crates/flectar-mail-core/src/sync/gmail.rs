@@ -2569,17 +2569,12 @@ async fn store_resources(
                 let is_starred = label_set.contains("STARRED");
                 let is_draft = label_set.contains("DRAFT");
 
-                // Mail the account received tells whether Gmail stamped it,
-                // and so whether the sender's verification can be trusted.
-                if existing.is_none() && !is_outgoing {
-                    repo::messages::note_authentication_results(
-                        &tx,
-                        account_id,
-                        resource.headers.authentication_results,
-                    )?;
-                }
-                let sender_verification =
-                    repo::messages::vouched(&tx, account_id, resource.headers.sender_verification)?;
+                let sender_verification = repo::messages::vouched(
+                    &tx,
+                    account_id,
+                    resource.headers.authentication_stamp.as_ref(),
+                    resource.headers.sender_verification,
+                )?;
                 let inserted = existing.is_none();
                 let local_message_id = if let Some(existing) = existing {
                     if let Some(old_thread) = existing.thread_id.filter(|id| *id != thread_id) {

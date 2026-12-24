@@ -2513,3 +2513,113 @@ fn an_offscreen_message_holds_no_tiles_until_it_is_in_view_again() {
     assert!(!r.tiles.is_empty());
     assert_eq!(r.displayed_height(), height);
 }
+
+/// Rows below `from` that show the red content of `body_with_red`.
+fn red_rows_below(html: &str, from: usize) -> usize {
+    let mut prepared = prepare_email_html(html).unwrap();
+    let pixels = render_prepared_cpu(&mut prepared, 520, 900, 1.0)
+        .unwrap()
+        .picture();
+    let width = pixels.width() as usize;
+    pixels
+        .as_slice()
+        .chunks(width)
+        .skip(from)
+        .filter(|row| row.iter().any(|p| p.r > 200 && p.g < 50 && p.b < 50))
+        .count()
+}
+
+/// A document whose html and body are one viewport tall and whose body sets
+/// `overflow`, with red content three viewports tall in it.
+fn body_with_red(root_style: &str, body_style: &str) -> String {
+    format!(
+        r#"<html style="{root_style}"><head><style>html, body {{ height: 100% !important; margin: 0 }}</style></head><body style="{body_style}"><div style="height:2700px;background:#ff0000">x</div></body></html>"#
+    )
+}
+
+#[test]
+fn issue_1490_body_overflow_goes_to_the_viewport() {
+    // As in the newsletter: the body's `overflow` applies to the viewport,
+    // so the body clips nothing and the whole message is painted.
+    let painted = red_rows_below(&body_with_red("", "overflow-x:hidden"), 1000);
+    assert!(
+        painted >= 1600,
+        "only {painted} red rows below the first screen"
+    );
+    let painted = red_rows_below(&body_with_red("", "overflow:hidden"), 1000);
+    assert!(
+        painted >= 1600,
+        "only {painted} red rows below the first screen"
+    );
+}
+
+#[test]
+fn issue_1490_body_keeps_its_overflow_when_contained() {
+    // A body with paint containment clips to its one viewport of height.
+    assert_eq!(
+        red_rows_below(&body_with_red("", "overflow:hidden;contain:paint"), 1000),
+        0
+    );
+    // Any other containment on either of the two does the same.
+    for (root, body) in [
+        ("", "overflow:hidden;contain:layout"),
+        ("", "overflow:hidden;contain:style"),
+        ("contain:layout", "overflow:hidden"),
+    ] {
+        assert_eq!(
+            red_rows_below(&body_with_red(root, body), 1000),
+            0,
+            "{root} {body}"
+        );
+    }
+}
+
+#[test]
+fn issue_1490_a_body_that_clips_nothing_reads_like_one_without_overflow() {
+    // Boxes outside the body on every side, some of them absolute and fixed,
+    // and a box that cuts its own content off.
+    let shown = |direction: &str, overflow: &str, scale: f32| {
+        let mut r = renderer(&format!(
+            r#"<html dir="{direction}"><head><style>html, body {{ height: 100%; margin: 0 }}</style></head>
+            <body style="background:#eef;{overflow}">
+            <div style="position:absolute;top:-20px;left:-30px;width:60px;height:60px;background:#080"></div>
+            <div style="position:fixed;top:40px;left:200px;width:60px;height:60px;background:#00f"></div>
+            <div style="height:300px;overflow:hidden"><div style="height:2000px;background:#f00">x</div></div>
+            <div style="height:1200px">x</div>
+            <a href="https://example.com/below">Below the first screen</a>
+            <div style="position:absolute;top:1700px;left:100px;width:900px;height:50px;background:#808">x</div>
+            <div style="position:absolute;top:1900px;left:10px;width:50px;height:50px;z-index:-1;background:#088">x</div>
+            </body></html>"#
+        ));
+        r.set_auto_fit(true);
+        r.set_visible_region(0.0, 2100.0);
+        r.render_cpu_if_needed(520, 700, scale).unwrap();
+        r
+    };
+    for direction in ["ltr", "rtl"] {
+        for scale in [1.0, 2.0] {
+            let plain = shown(direction, "", scale);
+            for overflow in ["hidden", "clip", "auto", "scroll"] {
+                let r = shown(direction, &format!("overflow:{overflow}"), scale);
+                assert!(
+                    view(&r) == view(&plain),
+                    "{direction} {overflow} at {scale} reads differently"
+                );
+                let link = &r.email.as_ref().unwrap().links[0];
+                assert_eq!(link.url, "https://example.com/below");
+                let (x, y) = (link.x + link.width / 2.0, link.y + link.height / 2.0);
+                let hit = r.link_at(x * 520.0, y * 520.0);
+                assert_eq!(hit.as_deref(), Some("https://example.com/below"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_root_with_overflow_does_not_leave_the_body_cut_off() {
+    // The body would scroll by itself, which nothing in the reader does.
+    for overflow in ["overflow-x:hidden", "overflow:auto", "overflow:hidden"] {
+        let painted = red_rows_below(&body_with_red(overflow, overflow), 1000);
+        assert!(painted >= 1600, "{overflow}: only {painted} red rows");
+    }
+}

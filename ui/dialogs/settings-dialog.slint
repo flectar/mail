@@ -3348,7 +3348,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-right: 8px;
                                         spacing: 8px;
                                         Text {
-                                            text: address;
+                                            text: BlockSender.shown-address(address);
                                             color: root.body-text;
                                             font-size: TypeScale.secondary;
                                             vertical-alignment: center;
@@ -3359,7 +3359,7 @@ export component SettingsDialog inherits Rectangle {
                                             width: max(96px, self.content-width);
                                             horizontal-stretch: 0;
                                             text: @tr("Unblock");
-                                            accessible-label: @tr("Unblock {}", address);
+                                            accessible-label: @tr("Unblock {}", BlockSender.shown-address(address));
                                             clicked => { BlockSender.unblock(address); }
                                         }
                                     }

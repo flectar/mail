@@ -1158,6 +1158,10 @@ impl WindowInner {
                 MouseEvent::Pressed { button, .. } if blocked_by_menu => {
                     self.buttons_blocked_by_menu.set(blocked_buttons | bit(button));
                 }
+                // An `Exit` may have ended the press before this one, without a release
+                MouseEvent::Pressed { button, .. } => {
+                    self.buttons_blocked_by_menu.set(blocked_buttons & !bit(button));
+                }
                 MouseEvent::Released { button, .. } if blocked_buttons & bit(button) != 0 => {
                     self.buttons_blocked_by_menu.set(blocked_buttons & !bit(button));
                     item_tree = None;
@@ -1371,6 +1375,11 @@ impl WindowInner {
         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
     }
 
+    /// Returns true while a finger is down.
+    pub(crate) fn has_active_touches(&self) -> bool {
+        self.touch_state.borrow().has_active_touches()
+    }
+
     /// The mouse pointer left the window. A finger on it goes on with what it does.
     pub(crate) fn process_mouse_left(&self) {
         if !self.touch_state.borrow().has_active_touches() {
@@ -1398,18 +1407,82 @@ impl WindowInner {
         event_time: Option<crate::animations::Instant>,
         history: TouchHistory,
     ) -> Option<MouseDispatchResult> {
-        let events =
-            self.touch_state.borrow_mut().process(id, position, phase, event_time, history);
+        let press = match phase {
+            TouchPhase::Moved => self.touch_state.borrow().press_of_remaining_finger(id),
+            _ => None,
+        };
+        let dragging = match &press {
+            Some(press) => self.takes_drag(press, position),
+            None => self.is_dragging(),
+        };
+        let events = {
+            let mut touch_state = self.touch_state.borrow_mut();
+            touch_state.dragging = dragging;
+            touch_state.process(id, position, phase, event_time, history)
+        };
         let mut aggregate: Option<MouseDispatchResult> = None;
-        for event in events.into_iter() {
+        let mut dispatch = |event| {
             if let Some(r) = self.process_mouse_input(event) {
                 let agg = aggregate
                     .get_or_insert(MouseDispatchResult { drag_action: None, accepted: false });
                 agg.accepted |= r.accepted;
                 agg.drag_action = r.drag_action;
             }
+        };
+        for event in events.into_iter() {
+            dispatch(event);
+        }
+        // Something else can have come under the finger, in a list that is still moving.
+        if press.is_some() && dragging && !self.is_dragging() {
+            let exit = self.touch_state.borrow_mut().take_back_press(event_time);
+            dispatch(exit);
         }
         aggregate
+    }
+
+    /// See [`crate::input::MouseInputState::is_dragging`].
+    fn is_dragging(&self) -> bool {
+        let mouse_input_state = self.mouse_input_state.take();
+        let dragging = mouse_input_state.is_dragging();
+        self.mouse_input_state.set(mouse_input_state);
+        dragging
+    }
+
+    /// Whether something would take a drag to the point `to` that begins with `press`.
+    fn takes_drag(&self, press: &MouseEvent, to: LogicalPoint) -> bool {
+        self.ensure_tree_instantiated();
+        let mut item_tree = self.try_component();
+        let mut offset = LogicalPoint::default();
+        for popup in self.active_popups.borrow().iter().rev() {
+            if matches!(popup.window_kind, WindowKind::ToolTip) {
+                continue;
+            }
+            item_tree = None;
+            if let PopupWindowLocation::ChildWindow(coordinates) = &popup.location {
+                let geometry = ItemTreeRc::borrow_pin(&popup.component).as_ref().item_geometry(0);
+                if press
+                    .position()
+                    .is_some_and(|from| geometry.contains(from - coordinates.to_vector()))
+                {
+                    item_tree = Some(popup.component.clone());
+                    offset = *coordinates;
+                    break;
+                }
+            }
+            if !matches!(popup.window_kind, WindowKind::Menu) {
+                break;
+            }
+        }
+        item_tree.is_some_and(|item_tree| {
+            let mut press = press.clone();
+            press.translate(-offset.to_vector());
+            crate::input::takes_drag(
+                ItemRc::new_root(item_tree),
+                &press,
+                to - offset.to_vector(),
+                &self.window_adapter(),
+            )
+        })
     }
 
     /// Called by the input code's internal timer to send an event that was delayed
@@ -2238,6 +2311,10 @@ impl WindowInner {
 
     /// De-registers the window with the windowing system.
     pub fn hide(&self) -> Result<(), PlatformError> {
+        // No event ends the touches that are down
+        if self.touch_state.take().has_active_touches() {
+            self.process_mouse_input(MouseEvent::Exit);
+        }
         let result = self.window_adapter().set_visible(false);
         self.strong_component_ref.take();
         result

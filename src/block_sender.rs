@@ -4,6 +4,7 @@
 //! blocked addresses.
 
 use super::*;
+use flectar_mail_core::link_safety::shown_email;
 use std::future::Future;
 
 struct Controller {
@@ -45,6 +46,7 @@ pub(super) fn install(
 /// Block the sender of the message a reader shows, from its menu and dialog.
 pub(super) fn attach(reader: &ReaderRef) {
     let ui = reader.global::<BlockSender>();
+    ui.on_shown_address(|address| shown_email(&address).into());
     let host = reader.host();
     ui.on_start(move || with_controller(|controller| controller.start(&host)));
     let host = reader.host();
@@ -179,7 +181,8 @@ impl Controller {
                 Ok(address) => {
                     with_controller(|controller| controller.changed(&address, false));
                     if tell {
-                        crate::undo::tell(&app, UiMessage::detail("Unblocked {}.", address));
+                        let shown = shown_email(&address);
+                        crate::undo::tell(&app, UiMessage::detail("Unblocked {}.", shown));
                     }
                 }
                 Err(error) => {

@@ -57,7 +57,7 @@ component ScrollBar inherits Rectangle {
         || (face.follows-pointer && ScrollBars.pointer-moves));
     // The pointer has been on it since it last came into view.
     private property <bool> used;
-    // A finger is on the content under it.
+    // A finger has come down on the bar and goes to the content under it.
     private property <bool> touched;
 
     private property <length> along: root.horizontal ? root.width : root.height;
@@ -112,10 +112,19 @@ component ScrollBar inherits Rectangle {
         running: false;
         triggered => {
             self.stop();
-            root.touched = false;
             if !touch.has-hover && !touch.pressed {
                 root.awake = false;
             }
+        }
+    }
+
+    // As with Slint's own bar (0009 in patches/slint-compiler).
+    untouched := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.touched = false;
         }
     }
 
@@ -166,6 +175,9 @@ component ScrollBar inherits Rectangle {
         private property <int> button: face.steps == 0px ? 0
             : self.at < face.end-inset ? -1 : self.at >= root.along - face.end-inset ? 1 : 0;
         private property <int> stepping;
+        // Whose hover it is. A finger's first moves reach the bar as well,
+        // while what is around the list still holds its press back.
+        private property <bool> by-finger;
 
         function drag() {
             if root.track > root.thumb {
@@ -175,6 +187,10 @@ component ScrollBar inherits Rectangle {
 
         enabled: root.enabled && (root.shown || (face.wakes && root.needed)) && !root.touched;
         changed has-hover => {
+            // Only a mouse brings the bar into view.
+            if self.by-finger {
+                return;
+            }
             if self.has-hover {
                 root.used = true;
             }
@@ -189,6 +205,7 @@ component ScrollBar inherits Rectangle {
             }
         }
         pointer-event(event) => {
+            self.by-finger = event.touch-finger-id != 0;
             if event.kind != PointerEventKind.down {
                 return;
             }
@@ -196,8 +213,8 @@ component ScrollBar inherits Rectangle {
                 // A finger scrolls the content, also from its edge. A disabled
                 // area leaves the press to what is under it.
                 root.touched = true;
-                rest.start();
-                rest.restart();
+                untouched.start();
+                untouched.restart();
                 return;
             }
             if event.button != PointerEventButton.left {
