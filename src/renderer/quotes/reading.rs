@@ -68,22 +68,27 @@ impl Limit<'_> {
     fn is_over(&self) -> bool {
         self.stopped.load(Ordering::Relaxed) || Instant::now() > self.until
     }
+
+    /// `alike`, unless it is false only for want of time.
+    fn answer(&self, alike: bool) -> Option<bool> {
+        (alike || !self.is_over()).then_some(alike)
+    }
 }
 
 /// Whether the reply shows the words it ends with as the earlier message
-/// does, in the sender's colors and in those of `appearance`. False as well
-/// once `stopped` is set.
+/// does, in the sender's colors and in those of `appearance`. None where that
+/// takes too long, or once `stopped` is set.
 pub(crate) fn shows_alike(
     candidate: &Candidate,
     appearance: EmailAppearance,
     stopped: &AtomicBool,
-) -> bool {
+) -> Option<bool> {
     let html = |written| match written {
         Written::Html(html) => String::from(html),
         Written::Text(text) => crate::plain_text_view::compared_document(text),
     };
     let (Some(reply), Some(earlier)) = (candidate.reply(), candidate.earlier()) else {
-        return false;
+        return Some(false);
     };
     let limit = Limit {
         stopped,
@@ -96,7 +101,7 @@ pub(crate) fn shows_alike(
         appearance,
         &limit,
     );
-    alike
+    limit.answer(alike)
 }
 
 fn alike(

@@ -12,6 +12,8 @@
 //! that message's text by then. That goes on until the conversation opens
 //! again after the message, or one that shows all of it, was on the screen.
 
+use crate::kept_messages::body_number;
+use crate::mail::readable_message_html;
 use crate::message_appearance::EmailAppearance;
 use crate::renderer::shows_alike;
 use flectar_mail_core::Core;
@@ -30,7 +32,8 @@ const KEPT_BYTES: usize = 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct RepeatedEnds {
     pub(crate) turn: tokio::sync::Mutex<()>,
-    /// By the message and the number of its body.
+    /// By the message and the number of its body. An end without messages says
+    /// that the comparison took too long in this look.
     found: Mutex<VecDeque<(i64, u64, RepeatedEnd)>>,
     /// The colors that the reader shows messages in.
     appearance: Mutex<EmailAppearance>,
@@ -193,6 +196,9 @@ impl RepeatedEnds {
         };
         let body = reply.number();
         if let Some(found) = self.found_for(message.id, Some(body)) {
+            if found.messages.is_empty() {
+                return Search::Found(RepeatedEnd::default());
+            }
             // The user can have marked a message as unread since, and a body
             // can have been stored anew.
             let found = self.if_read(core, found).await;
@@ -203,6 +209,12 @@ impl RepeatedEnds {
         if wait.is_zero() {
             return Search::Found(RepeatedEnd::default());
         }
+        let html = readable_message_html(
+            message.html_body.as_deref(),
+            message.text_body.as_deref(),
+            &message.snippet,
+        );
+        let shown = body_number(Some(&html), message.text_body.as_deref());
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
         Search::Runs(tokio::spawn(async move {
             let _turn = ends.turn.lock().await;
@@ -213,14 +225,16 @@ impl RepeatedEnds {
             // It ends with nothing where the engine can't take a message.
             let end = tokio::task::spawn_blocking(move || {
                 let mut end = RepeatedEnd::default();
+                let mut late = false;
                 // The sender's own colors are always compared as well.
                 let appearance = EmailAppearance {
                     original: false,
                     ..appearance
                 };
                 for candidate in candidates {
-                    if shows_alike(&candidate, appearance, &stopped) {
-                        end.look = appearance.number();
+                    let alike = shows_alike(&candidate, appearance, &stopped);
+                    late |= alike.is_none();
+                    if alike == Some(true) {
                         end.messages.push(candidate.message);
                         let version = match candidate.plain {
                             true => &mut end.text,
@@ -228,6 +242,10 @@ impl RepeatedEnds {
                         };
                         *version = Some(candidate.end);
                     }
+                }
+                if late || !end.messages.is_empty() {
+                    end.look = appearance.number();
+                    end.shown = shown;
                 }
                 end
             })
@@ -242,7 +260,8 @@ impl RepeatedEnds {
     /// conversation opened. The store is asked before the notes, so a message
     /// that is noted before it is marked as read is never missed.
     async fn if_read(&self, core: &Core, end: RepeatedEnd) -> RepeatedEnd {
-        let read = core.are_read(end.messages.clone()).await
+        let read = !end.messages.is_empty()
+            && core.are_read(end.messages.clone()).await
             && !end.messages.iter().any(|quoted| self.was_unread(quoted.id));
         if read { end } else { RepeatedEnd::default() }
     }
@@ -276,6 +295,7 @@ impl RepeatedEnds {
     /// What a search found for message `id` before.
     pub(crate) fn found(&self, id: i64) -> Option<RepeatedEnd> {
         self.found_for(id, None)
+            .filter(|end| !end.messages.is_empty())
     }
 
     /// The same, for this body alone where one is given.
@@ -288,6 +308,18 @@ impl RepeatedEnds {
                 *kept == id && end.look == look && body.is_none_or(|body| body == *of)
             })
             .map(|(.., end)| end.clone())
+    }
+
+    /// As if the comparison for message `id` had taken too long.
+    #[cfg(test)]
+    pub(crate) fn took_too_long(&self, id: i64) {
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        for (.., end) in found.iter_mut().filter(|(kept, ..)| *kept == id) {
+            *end = RepeatedEnd {
+                look: end.look,
+                ..RepeatedEnd::default()
+            };
+        }
     }
 
     fn keep(&self, id: i64, body: u64, end: &RepeatedEnd) {

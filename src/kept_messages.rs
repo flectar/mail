@@ -9,7 +9,7 @@ use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::PaintBackend;
 use flectar_mail_core::repeated_text::RepeatedEnd;
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
 const BODY_PADDING: f32 = 12.0;
@@ -183,15 +183,26 @@ fn shown_html(message: &MailMessage) -> String {
         .unwrap_or_else(|| preview_document(&message.preview))
 }
 
+/// Tells the body that a message holds from another one.
+pub(super) fn body_number(html: Option<&str>, text: Option<&str>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (html, text).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Of the ends of the message that repeat an earlier one, that of the version
 /// that [`shown_html`] shows. A translation has other words.
-/// It was compared in one look, and in another the message shows whole.
+/// It was compared in one look and for one body, and in another look or with
+/// another body the message shows whole.
 pub(super) fn shown_end(
     message: &MailMessage,
     end: &RepeatedEnd,
     look: EmailAppearance,
 ) -> Option<Arc<str>> {
-    if end.look != look.number() || crate::translation::shown_html(i64::from(message.id)).is_some()
+    if end.look != look.number()
+        || end.messages.is_empty()
+        || end.shown != body_number(message.html.as_deref(), message.text.as_deref())
+        || crate::translation::shown_html(i64::from(message.id)).is_some()
     {
         None
     } else if crate::plain_text_view::shows_plain(message) {

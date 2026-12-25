@@ -143,6 +143,8 @@ pub struct RepeatedEnd {
     pub messages: Vec<Quoted>,
     /// The look that the app compared both in, in its own terms.
     pub look: u64,
+    /// The body that ends so, as the app shows it, in its own terms.
+    pub shown: u64,
 }
 
 /// A message that another repeats.

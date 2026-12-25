@@ -805,6 +805,16 @@ fn the_colors_of_the_reader_count() {
         assert!(ended(true, Instant::now() + LONGEST * 600));
         assert!(ended(false, Instant::now()));
     }
+    // Then nobody knows whether it is alike.
+    let answer = |alike, stopped, until| {
+        let stopped = &AtomicBool::new(stopped);
+        Limit { stopped, until }.answer(alike)
+    };
+    let later = Instant::now() + LONGEST * 600;
+    assert_eq!(answer(false, false, later), Some(false));
+    assert_eq!(answer(false, true, later), None);
+    assert_eq!(answer(false, false, Instant::now()), None);
+    assert_eq!(answer(true, false, Instant::now()), Some(true));
     // It shows on the sender's page and not on the reader's.
     let page = "background:#181818;color:#fff";
     let shown = format!("<div style=\"{page}\">{earlier}</div>");

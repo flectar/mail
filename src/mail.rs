@@ -5824,7 +5824,11 @@ fn detail_to_conversation_message(
     Some(projected)
 }
 
-fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
+pub(crate) fn readable_message_html(
+    html: Option<&str>,
+    text: Option<&str>,
+    snippet: &str,
+) -> String {
     own_html(html, text)
         .map(str::to_owned)
         .or_else(|| {

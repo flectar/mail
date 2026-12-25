@@ -5,6 +5,7 @@ use super::*;
 use crate::email_document::ScannedHtml;
 use crate::mail::Acted;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+use flectar_mail_core::repeated_text::RepeatedEnd;
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -1021,6 +1022,7 @@ fn what_was_found_holds_for_the_bodies_that_were_compared() {
         } else {
             (row.thread_id.unwrap(), ben)
         };
+        let before = opened(&inbox, &row);
         let html = changed(html.unwrap());
         inbox
             .runtime
@@ -1032,8 +1034,42 @@ fn what_was_found_holds_for_the_bodies_that_were_compared() {
                 Ok(())
             }))
             .unwrap();
+        // What is known of the reply's old body doesn't fold a new one, neither
+        // kept from before nor found for it since.
+        if of_reply {
+            let mut loaded = [opened(&inbox, &row)];
+            let folds = |message: &MailMessage, end: &RepeatedEnd| {
+                kept_messages::shown_end(message, end, Default::default()).is_some()
+            };
+            let end = inbox.core.repeated_ends.found(id).unwrap();
+            assert!(folds(&before, &end) && folds(&before, &before.repeated_end));
+            assert!(!folds(&loaded[0], &end));
+            let mut kept = kept_messages::KeptMessages::default();
+            kept.open.open(row.id, true);
+            kept_messages::keep_bodies(&kept, &[before], &mut loaded);
+            assert_eq!(loaded[0].repeated_end, end);
+            assert!(!folds(&loaded[0], &loaded[0].repeated_end));
+        }
         assert!(!repeats(&inbox, &row), "of the reply: {of_reply}");
     }
+}
+
+/// It would take as long the next time.
+#[test]
+fn a_comparison_that_took_too_long_is_not_made_again() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    show(&inbox, &row);
+    assert!(repeats(&inbox, &row));
+    let (id, ends) = (i64::from(row.id), &inbox.core.repeated_ends);
+    ends.took_too_long(id);
+    assert!(ends.found(id).is_none());
+    assert!(!repeats(&inbox, &row));
+    // In other colors it is another one.
+    let mut colors = crate::message_appearance::EmailAppearance::default();
+    colors.dark = !colors.dark;
+    ends.show(row.thread_id.unwrap(), None, &[], colors);
+    assert!(repeats(&inbox, &row));
 }
 
 /// What was found in other colors doesn't fold.
