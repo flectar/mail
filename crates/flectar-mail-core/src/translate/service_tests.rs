@@ -626,37 +626,79 @@ async fn deepl_is_asked_only_for_the_rest_after_an_error() {
 fn model_answers_are_found_inside_or_outside_the_array() {
     let inside = r#"{"texts":[{"id":1,"text":"Hallo"},{"id":2,"text":"Zwei"}]}"#;
     assert_eq!(
-        answer_entries(inside),
+        answer_entries(inside, 2),
         [(1, "Hallo".to_owned()), (2, "Zwei".to_owned())]
     );
     // The array closes after one item and the next item is at the top. Such
     // an answer is valid JSON, so the usual parse finds only the first.
     let outside = r#"{"texts":[{"id":1,"text":"Hallo"}],"id":2,"text":"Zwei \u00e9"}"#;
     assert_eq!(
-        answer_entries(outside),
+        answer_entries(outside, 2),
         [(1, "Hallo".to_owned()), (2, "Zwei é".to_owned())]
     );
     // An extra brace after every entry makes the answer invalid JSON.
     let braces = r#"{"texts":[{"id":1,"text":"Hallo"}},{"id":2,"text":"Zwei \"zwei\""}]}"#;
     assert_eq!(
-        answer_entries(braces),
+        answer_entries(braces, 2),
         [(1, "Hallo".to_owned()), (2, "Zwei \"zwei\"".to_owned())]
     );
     // An escaped quote or backslash before the closing quote, and braces or
     // an id/text pair told inside the translation, stay part of that text.
     let tricky = r#"{"texts":[{"id":1,"text":"Use {\"id\": 2, \"text\": \"Ha\"} \\ ok"}]}"#;
     assert_eq!(
-        answer_entries(tricky),
+        answer_entries(tricky, 2),
         [(1, "Use {\"id\": 2, \"text\": \"Ha\"} \\ ok".to_owned())]
     );
-    // A duplicate and stray JSON outside the answer are left out; entries in
-    // a different order keep their ids.
-    let mixed = r#"{"texts":[{"id":2,"text":"Zwei"}]} {"id":1,"text":"Hallo"} {"id":2,"text":"A duplicate"} {"id":"x","text":"No"} {"text":"x","id":4}"#;
+    // An entry written twice counts once, and stray JSON outside the answer
+    // is left out; entries in a different order keep their ids.
+    let mixed = r#"{"texts":[{"id":2,"text":"Zwei"}]} {"id":1,"text":"Hallo"} {"id":2,"text":"Zwei"} {"id":"x","text":"No"} {"text":"x","id":1}"#;
     assert_eq!(
-        answer_entries(mixed),
+        answer_entries(mixed, 2),
         [(2, "Zwei".to_owned()), (1, "Hallo".to_owned())]
     );
-    assert!(answer_entries("I cannot translate this.").is_empty());
+    assert!(answer_entries("I cannot translate this.", 2).is_empty());
+}
+
+/// A text cut short without a word is worse than one that is asked for
+/// again.
+#[test]
+fn a_model_text_counts_only_when_it_is_whole() {
+    let two = (2, "Zwei".to_owned());
+    let second = r#"{"id":2,"text":"Zwei"}]}"#;
+    for (first, why) in [
+        (
+            r#"{"id":1,"text":"Klick auf "Bezahlen" bis Freitag."}"#,
+            "quotes that aren't escaped",
+        ),
+        (r#"{"id":1,"text":"Taste "}" drücken"}"#, "a quoted brace"),
+        (r#"{"id":1,"text":"Ein 27" Monitor"}"#, "an inch mark"),
+        (r#"{"id":1,"text":"Falsch \d"}"#, "an unknown escape"),
+    ] {
+        let answer = format!("{{\"texts\":[{first},{second}");
+        assert_eq!(answer_entries(&answer, 2), [two.clone()], "{why}");
+    }
+    let cut_off = r#"{"texts":[{"id":2,"text":"Zwei"},{"id":1,"text":"Hal"#;
+    assert_eq!(answer_entries(cut_off, 2), [two.clone()]);
+    // Line breaks as they are, and an entry that ends without its brace.
+    let raw = "{\"texts\":[{\"id\":1,\"text\":\"Eins\n\tzwei\", \"id\":2,\"text\":\"Zwei\"}]}";
+    assert_eq!(
+        answer_entries(raw, 2),
+        [(1, "Eins\n\tzwei".to_owned()), two]
+    );
+}
+
+/// Texts that may stand in the wrong place are not used.
+#[test]
+fn model_answers_with_impossible_numbers_are_not_used() {
+    let from_zero = r#"{"texts":[{"id":0,"text":"Hallo"},{"id":1,"text":"Zwei"}]}"#;
+    assert!(answer_entries(from_zero, 2).is_empty());
+    let too_high = r#"{"texts":[{"id":2,"text":"Hallo"}},{"id":3,"text":"Zwei"}]}"#;
+    assert!(answer_entries(too_high, 2).is_empty());
+    // The question, and then the answer.
+    let repeated = r#"{"texts":[{"id":1,"text":"Hallo"}]} {"texts":[{"id":1,"text":"Hello"},{"id":2,"text":"Two"}]}"#;
+    assert_eq!(answer_entries(repeated, 2), [(2, "Two".to_owned())]);
+    let twice = r#"{"texts":[{"id":1,"text":"Hallo"},{"id":1,"text":"Hello"}]}"#;
+    assert!(answer_entries(twice, 2).is_empty());
 }
 
 #[test]

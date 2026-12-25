@@ -643,58 +643,66 @@ fn answer_object(content: &str) -> Option<Value> {
 /// broken model put them: inside `texts` as asked, or outside the array
 /// because it closed the array too early or wrote an extra `}` after every
 /// entry. IndexTranslate-2B on index-translate.bilibili.com does the latter.
-fn answer_entries(content: &str) -> Vec<(usize, String)> {
+/// An id outside 1 to `count` means that the model counted in its own way,
+/// so none of its ids can be trusted. An id with two different texts, such
+/// as the question and its answer, has neither.
+fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
     let content = crate::ai::strip_reasoning(content);
-    let mut entries: Vec<(usize, String)> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<(usize, String)> = Vec::new();
     if let Some(answer) = answer_object(&content) {
-        // The proper place first: the `texts` array of the answer object.
-        for item in answer["texts"].as_array().into_iter().flatten() {
-            let Some(id) = item_id(item) else { continue };
-            let Some(text) = item["text"].as_str() else {
-                continue;
-            };
-            if seen.insert(id) {
-                entries.push((id, text.to_owned()));
+        // The `texts` array of the answer object, and an object written
+        // beside it, where a model that closed the array too early puts its
+        // next item.
+        let items = answer["texts"].as_array().into_iter().flatten();
+        for item in items.chain([&answer]) {
+            if let (Some(id), Some(text)) = (item_id(item), item["text"].as_str()) {
+                found.push((id, text.to_owned()));
             }
-        }
-        // Then an object written beside `texts`, where a model that closed
-        // the array too early puts its next item.
-        if let (Some(id), Some(text)) =
-            (answer.get("id").and_then(item_id), answer["text"].as_str())
-            && seen.insert(id)
-        {
-            entries.push((id, text.to_owned()));
         }
     }
     // Whatever is left outside any valid object: each "id": N, "text": "..."
-    // pair in the content, decoded as JSON so escaping comes out right. The
-    // scanner steps over every JSON string, so a pair written in a translated
-    // text stays part of that text and is never taken for an entry.
-    let mut at = 0;
-    while let Some(byte) = content.as_bytes().get(at) {
-        if *byte == b'"'
-            && let Some((literal, next)) = json_literal(&content, at)
-        {
-            if literal == "id"
-                && let Some((id, after_id)) = json_digits_after(&content[next..], ':')
-                && let Some((key, after_key)) = json_string_after(&content[next + after_id..], ',')
-                && key == "text"
-                && let Some((text, after_text)) =
-                    json_string_after(&content[next + after_id + after_key..], ':')
-                && let Ok(id) = id.parse::<usize>()
-                && seen.insert(id)
-            {
-                entries.push((id, text));
-                at = next + after_id + after_key + after_text;
-                continue;
-            }
-            at = next;
+    // pair in the content. An entry that can't be read leaves the ones after
+    // it alone. In a text the quotes around "id" are escaped, so a pair
+    // written in a translation is never taken for an entry.
+    for (at, id) in content.match_indices("\"id\"") {
+        if !content[..at].trim_end().ends_with(['{', ',']) {
             continue;
         }
-        at += 1;
+        let rest = &content[at + id.len()..];
+        if let Some((id, after_id)) = json_digits_after(rest, ':')
+            && let Some((key, after_key)) = json_string_after(&rest[after_id..], ',')
+            && key == "text"
+            && let Some((text, after_text)) = json_string_after(&rest[after_id + after_key..], ':')
+            && ends_entry(&rest[after_id + after_key + after_text..])
+            && let Ok(id) = id.parse()
+        {
+            found.push((id, text));
+        }
+    }
+    if found.iter().any(|(id, _)| !(1..=count).contains(id)) {
+        return Vec::new();
+    }
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    for (id, text) in &found {
+        let same = |(other, _): &&(usize, String)| other == id;
+        if !entries.iter().any(|entry| same(&entry))
+            && found.iter().filter(same).all(|(_, other)| other == text)
+        {
+            entries.push((*id, text.clone()));
+        }
     }
     entries
+}
+
+/// Whether an entry ends before `rest`. A quote that a model forgot to
+/// escape ends the text too early, and words of it follow.
+fn ends_entry(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    if let Some(after) = rest.strip_prefix('}') {
+        return !after.trim_start().starts_with('"');
+    }
+    rest.strip_prefix(',')
+        .is_some_and(|after| after.trim_start().starts_with("\"id\""))
 }
 
 /// The id of an answer item: a number, or a number written as a string.
@@ -703,27 +711,31 @@ fn item_id(item: &Value) -> Option<usize> {
         .as_u64()
         .or_else(|| item["id"].as_str().and_then(|id| id.parse().ok()))
         .and_then(|id| usize::try_from(id).ok())
-        .filter(|id| *id >= 1)
 }
 
 /// The JSON string literal at `start` (a quote), decoded and the byte
-/// after its closing quote.
+/// after its closing quote. Line breaks and tabs in it may be as they are,
+/// which JSON doesn't allow and small models write.
 fn json_literal(text: &str, start: usize) -> Option<(String, usize)> {
-    if text.as_bytes().get(start) != Some(&b'"') {
-        return None;
-    }
-    let mut at = start + 1;
+    let inside = text.get(start..)?.strip_prefix('"')?;
+    let mut literal = String::from('"');
     let mut escaped = false;
-    while at < text.len() {
-        let byte = text.as_bytes()[at];
-        at += 1;
+    for (at, c) in inside.char_indices() {
+        if c.is_ascii_control() {
+            if escaped {
+                return None;
+            }
+            literal.push_str(&format!("\\u{:04x}", u32::from(c)));
+            continue;
+        }
+        literal.push(c);
         if escaped {
             escaped = false;
-        } else if byte == b'\\' {
+        } else if c == '\\' {
             escaped = true;
-        } else if byte == b'"' {
-            let decoded = serde_json::from_str(text.get(start..at)?).ok()?;
-            return Some((decoded, at));
+        } else if c == '"' {
+            let decoded = serde_json::from_str(&literal).ok()?;
+            return Some((decoded, start + 1 + at + 1));
         }
     }
     None
@@ -843,17 +855,10 @@ async fn model_translate(
         let content = value["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default();
-        let entries = answer_entries(content);
+        let entries = answer_entries(content, group.len());
         let mut found = vec![None; group.len()];
         for (id, text) in entries {
-            let Some(slot) = id
-                .checked_sub(1)
-                .and_then(|index| found.get_mut(index))
-                .filter(|slot| slot.is_none())
-            else {
-                continue;
-            };
-            *slot = Some(text);
+            found[id - 1] = Some(text);
         }
         // Did the model put its entries outside the texts array, or fail to
         // write a JSON object at all? A model in JSON mode that does so may
