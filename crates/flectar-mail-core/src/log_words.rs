@@ -95,7 +95,8 @@ const PHRASES: &[&str] = &[
     "builder error",
     "proxy",
     "response limit",
-    // TLS, in rustls' words.
+    // TLS, in the words of rustls and tokio-rustls.
+    "tls handshake eof",
     "invalid peer certificate",
     "certificate expired",
     "certificate not valid yet",
@@ -122,6 +123,10 @@ const PHRASES: &[&str] = &[
     "offers only older encryption (DHE key exchange)",
     "with parameters Flectar Mail can't check",
     "now uses parameters Flectar Mail can't check",
+    // Sign-in, in the core's own words.
+    "JMAP rejected the password",
+    "only over an encrypted connection",
+    "sign-in without encryption",
     // Sign-in, in the words of mail servers.
     "invalid credentials",
     "invalid login",
@@ -336,6 +341,13 @@ const PHRASES: &[&str] = &[
     "trailing characters",
 ];
 
+/// Advice at the end of the core's own errors. It names what to check, which
+/// isn't what went wrong.
+const ADVICE: &[&str] = &[
+    "Check SSL/TLS versus STARTTLS for this port",
+    "Choose STARTTLS or SSL/TLS",
+];
+
 /// The response codes of IMAP (RFC 9051 section 7.1, RFC 5530) and POP3
 /// (RFC 2449, RFC 3206), which stand in brackets.
 const RESPONSE_CODES: &[&str] = &[
@@ -419,6 +431,9 @@ pub fn known(text: &str) -> String {
             continue;
         }
         reached = end;
+        if ADVICE.contains(&word.as_str()) {
+            continue;
+        }
         said_more = true;
         if words.len() < MOST_WORDS {
             push(&mut words, word);
@@ -460,6 +475,7 @@ fn phrases(text: &str) -> Vec<Found> {
     };
     let mut found: Vec<Found> = PHRASES
         .iter()
+        .chain(ADVICE)
         .filter_map(|phrase| {
             lower
                 .match_indices(&phrase.to_ascii_lowercase())
@@ -703,6 +719,39 @@ mod tests {
         for (error, said) in cases {
             assert_eq!(known(&error.to_string()), said, "{error}");
         }
+    }
+
+    /// Advice names what to check, such as STARTTLS, and not what went wrong.
+    #[test]
+    fn advice_is_no_reason() {
+        let handshake = |error| {
+            let host = "mail.lopez.example";
+            crate::net::tls::handshake_error("IMAP", host, 993, &error).to_string()
+        };
+        let closed = io::Error::new(io::ErrorKind::UnexpectedEof, "tls handshake eof");
+        for (error, said) in [
+            (handshake(closed), "tls, tls handshake eof"),
+            (handshake(io::Error::other("ana")), "tls, other"),
+            (
+                "auth failed: mail.lopez.example accepts passwords only over an encrypted \
+                 connection. Choose STARTTLS or SSL/TLS."
+                    .to_owned(),
+                "auth, only over an encrypted connection",
+            ),
+            (
+                "imap error: IMAP STARTTLS was rejected: NO".to_owned(),
+                "imap, STARTTLS",
+            ),
+        ] {
+            assert_eq!(known(&error), said, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_password_that_jmap_refuses_is_known() {
+        let refused = jmap_client::Error::Server("401 Unauthorized".into());
+        let refused = crate::jmap::client::map_error(refused).to_string();
+        assert_eq!(known(&refused), "auth, JMAP rejected the password");
     }
 
     #[test]
