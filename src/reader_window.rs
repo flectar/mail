@@ -601,9 +601,6 @@ fn render(windows: &Windows, reader: &WindowReader) {
         let allow_remote = state.allow_remote_images(&shown, reader.images_for.get().is_some());
         (shown, sent_here, allow_remote)
     };
-    reader
-        .window
-        .set_trash_view(crate::mail_view_model::is_trash_scope(reader.scope));
     let reminder = host.reminder();
     reminder.set_open_remind_time(
         shown
@@ -627,7 +624,11 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         .iter()
         .find(|row| row.id == reader.row.borrow().id && reader.shows(row));
     if let Some(current) = current {
-        *reader.row.borrow_mut() = current.clone();
+        let mut row = reader.row.borrow_mut();
+        // The window stays with what it was opened from.
+        let from_trash = row.from_trash;
+        row.clone_from(current);
+        row.from_trash = from_trash;
     }
 }
 
@@ -641,13 +642,13 @@ pub(super) fn list_changed() {
         return;
     };
     for reader in all() {
-        let (labels, rights) = {
+        let (labels, rights, in_trash) = {
             let row = reader.row.borrow();
-            (row.labels.clone(), row.rights)
+            (row.labels.clone(), row.rights, row.in_trash)
         };
         refresh_row(&windows, &reader);
         let row = reader.row.borrow().clone();
-        if row.rights != rights {
+        if row.rights != rights || row.in_trash != in_trash {
             crate::mail_limits::show_selected(&reader.reader(&app), Some(&row));
         }
         // The rights say which labels the picker lists.
@@ -903,11 +904,11 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
 
 /// The window's own events: it returns the memory input leaves behind
 /// once it goes still, keeps no pixels while minimized, hands its help to
-/// the keyboard on a key press, and quits the app for Control+Q, as the
-/// main window does.
+/// the keyboard on a key press, takes back what the main window's notice
+/// tells of for Undo's key, and quits the app for Control+Q, as the main
+/// window does.
 fn watch(window: &ReaderWindow, id: u64) {
     let help = window.as_weak();
-    #[cfg(linux_desktop)]
     let modifiers = Cell::new(winit::keyboard::ModifiersState::empty());
     window.window().on_winit_window_event(move |native, event| {
         use winit::event::WindowEvent;
@@ -920,14 +921,25 @@ fn watch(window: &ReaderWindow, id: u64) {
         {
             window.global::<ActionTooltip>().set_keyboard(true);
         }
-        #[cfg(linux_desktop)]
         match event {
             WindowEvent::ModifiersChanged(state) => modifiers.set(state.state()),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(app) = registry().and_then(|windows| windows.app.upgrade())
-                    && crate::window_chrome::quit_key(&app, event, modifiers.get())
-                {
-                    return EventResult::PreventDefault;
+                if let Some(app) = registry().and_then(|windows| windows.app.upgrade()) {
+                    #[cfg(linux_desktop)]
+                    if crate::window_chrome::quit_key(&app, event, modifiers.get()) {
+                        return EventResult::PreventDefault;
+                    }
+                    if let Some(window) = help.upgrade()
+                        && !window.get_dialog_open()
+                        && crate::window_chrome::undo_key(
+                            &app,
+                            window.window(),
+                            event,
+                            modifiers.get(),
+                        )
+                    {
+                        return EventResult::PreventDefault;
+                    }
                 }
             }
             _ => {}

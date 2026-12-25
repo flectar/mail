@@ -19,7 +19,7 @@ use crate::sync::engine::SyncCtx;
 /// What Exchange answers for an item it doesn't have under the id given.
 pub(crate) const ITEM_NOT_FOUND: &str = "ErrorItemNotFound";
 /// What it answers for a folder it doesn't have.
-const FOLDER_NOT_FOUND: &str = "ErrorFolderNotFound";
+pub(crate) const FOLDER_NOT_FOUND: &str = "ErrorFolderNotFound";
 /// What it answers when a read receipt that was to be taken back was never
 /// asked for, or already went.
 const RECEIPT_NOT_PENDING: &str = "ErrorReadReceiptNotPending";

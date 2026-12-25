@@ -246,6 +246,8 @@ impl Operation {
             "archive" => Some("archive"),
             "trash" => Some("trash"),
             "spam" => Some("spam"),
+            // Back to the Inbox, from Spam or from Archive.
+            "not_spam" | "unarchive" => Some("move"),
             "mark_read" => Some("read"),
             "mark_unread" => Some("unread"),
             "star" => Some("star"),
@@ -1561,6 +1563,32 @@ mod tests {
             })
         );
 
+        // Back to the Inbox is a move too, from Spam, Archive or a folder.
+        let to_inbox = collect_results(
+            1,
+            [
+                MailDropDestination::Action("not_spam"),
+                MailDropDestination::Action("unarchive"),
+                MailDropDestination::Folder { id: 9, from: None },
+            ]
+            .into_iter()
+            .zip(1..)
+            .map(|(destination, id)| (0, MailTarget::Thread(id), Operation::Drop(destination)))
+            .collect(),
+            queued,
+        )
+        .await;
+        assert_eq!(to_inbox.action_ids, vec![1, 2, 3]);
+        assert_eq!(
+            to_inbox.undoable,
+            Some(UndoableBatch {
+                kind: "move",
+                conversations: true,
+                count: 3,
+                partly: false,
+            })
+        );
+
         // Mixed, or past Undo's reach: no notice.
         let mixed = collect_results(
             1,
@@ -1964,7 +1992,15 @@ mod tests {
             (message, note.key, notice.get_action())
         };
         let moved = "Rule applied to {} messages.";
-        crate::undo::ruled(&app, 2, vec![20, 21]);
+        let ruled = |changed, action_ids| {
+            let run = flectar_mail_core::rules::RuleRun {
+                action_ids,
+                changed,
+                ..Default::default()
+            };
+            crate::undo::ruled(&app, run);
+        };
+        ruled(2, vec![20, 21]);
         fail(21, "no\u{202e}\r\n21");
         assert_eq!(state(), (moved.into(), failure.into(), "undo".into()));
         assert_eq!(notice.get_note_message().argument, "no  21");
@@ -1973,14 +2009,14 @@ mod tests {
         notice.invoke_dismiss();
         // Also when the refusal came first.
         fail(31, "no 31");
-        crate::undo::ruled(&app, 2, vec![30, 31]);
+        ruled(2, vec![30, 31]);
         assert_eq!(state(), (moved.into(), failure.into(), "undo".into()));
         notice.invoke_dismiss();
         assert!(!notice.get_shown());
 
         // A notice of something else, and its Undo, stays. The failure shows
         // once it is gone.
-        crate::undo::ruled(&app, 1, vec![40]);
+        ruled(1, vec![40]);
         fail(50, "no 50");
         assert_eq!(state(), (moved.into(), "".into(), "undo".into()));
         notice.invoke_dismiss();

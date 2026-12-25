@@ -34,7 +34,6 @@ slint::slint! {
         in-out property <bool> show-avatars: true;
         in-out property <bool> spans-accounts: true;
         in-out property <int> selection-count: 0;
-        in-out property <bool> trash-view: false;
         in-out property <string> scope: "Unified Inbox";
         out property <length> offset: -pane.scroll-y;
         callback selected(int);
@@ -53,7 +52,6 @@ slint::slint! {
             show-avatars: root.show-avatars;
             spans-accounts: root.spans-accounts;
             selection-count: root.selection-count;
-            trash_view: root.trash-view;
             surface: #18191a;
             heading: white;
             body-text: white;
@@ -1086,18 +1084,21 @@ fn hover_actions_take_the_place_of_the_time() {
     );
     assert_eq!(list.opened.get(), -1, "an action doesn't open the message");
 
-    // A starred message that was read offers the opposite actions, and
-    // the trash deletes for good.
+    // A starred message that was read offers the opposite actions, and one
+    // in Trash, which a search in the Inbox finds, is deleted for good.
     list.row_actions.borrow_mut().clear();
     show_row(
         &list.ui,
         EmailRow {
             starred: true,
             unread: false,
+            limits: MailLimits {
+                deletes_for_good: true,
+                ..Default::default()
+            },
             ..email
         },
     );
-    list.ui.set_trash_view(true);
     settle(&list.window, Duration::ZERO);
     let row = with_id(window, "mail-row-7").expect("the row");
     let (_, row_y, _, row_height) = bounds(&row);

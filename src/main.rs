@@ -262,9 +262,9 @@ use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
-    DraftAttachmentIn, JmapContacts, Label, ListOrder, LoginMethod, MailConnectionSettings,
-    MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings, Snippet,
-    UpdateEventArgs,
+    DraftAttachmentIn, InTrash, JmapContacts, Label, ListOrder, LoginMethod,
+    MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings,
+    Snippet, UpdateEventArgs,
 };
 #[cfg(test)]
 use mail::fixture_messages;
@@ -1552,6 +1552,10 @@ fn perform_mail_list_action(
                     return Some(Err("message is no longer available".to_owned()));
                 };
                 if needs_roles && Some(message.account_id) == local_mail {
+                    return None;
+                }
+                // Nor does Trash take what is there already.
+                if action == "trash" && message.in_trash == InTrash::All {
                     return None;
                 }
                 Some(

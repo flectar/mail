@@ -13,7 +13,7 @@ use flectar_mail_core::{
         BlockResult, CalendarChange, CalendarConnection, CalendarEvent, CancelledSend,
         CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor,
         ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo,
-        ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks, JmapCalendars,
         JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
         MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts, MessageCursor,
         MessageDetail, MessageSearchCursor, MessageSummary, MissingFile, PerformActionArgs,
@@ -162,6 +162,10 @@ pub struct MailMessage {
     pub account_uses_labels: bool,
     /// What the user may do with the row's mail.
     pub rights: RowRights,
+    /// How much of the row's mail is in Trash.
+    pub in_trash: InTrash,
+    /// The row is from a list of the mail in Trash.
+    pub from_trash: bool,
     /// The conversation's first file and how many files it holds, for the
     /// list; `attachments` holds the open message's files.
     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
@@ -229,9 +233,22 @@ impl MailMessage {
             verification_code: None,
             account_uses_labels: false,
             rights: RowRights::ALL,
+            in_trash: InTrash::None,
+            from_trash: false,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
+        }
+    }
+
+    /// Whether Delete is for good, as nothing is left to move to Trash. Of a
+    /// conversation only some of which is there, a list of the mail in Trash
+    /// shows that part, and Delete is for it.
+    pub fn deletes_for_good(&self) -> bool {
+        match self.in_trash {
+            InTrash::None => false,
+            InTrash::Part => self.from_trash,
+            InTrash::All => true,
         }
     }
 
@@ -1409,9 +1426,13 @@ impl CoreMailSource {
                 (rows, next_cursor)
             }
         };
+        let from_trash = shows_only_trash(query, resolved.view);
         let rows = rows
             .into_iter()
-            .map(|message| shown_times(message, resolved.view, sends))
+            .map(|message| MailMessage {
+                from_trash,
+                ..shown_times(message, resolved.view, sends)
+            })
             .collect();
         Ok((rows, next_cursor))
     }
@@ -1497,7 +1518,11 @@ impl CoreMailSource {
                 .map_err(|error| error.to_string())?
                 .and_then(|message| message_summary_to_message(message, list.accounts, title)),
         };
-        Ok(row.map(|message| shown_times(message, list.resolved.view, list.sends)))
+        let from_trash = shows_only_trash(list.query, list.resolved.view);
+        Ok(row.map(|message| MailMessage {
+            from_trash,
+            ..shown_times(message, list.resolved.view, list.sends)
+        }))
     }
 
     /// One page of the mailbox or search as conversations.
@@ -1745,6 +1770,7 @@ impl CoreMailSource {
                 message.reply_reminder_at = summary.reply_reminder_at;
                 message.reply_reminder_due = summary.reply_reminder_due;
                 message.rights = summary.rights;
+                message.in_trash = summary.in_trash;
             }
             return Ok(Some(MailConversation {
                 messages: vec![message],
@@ -1790,6 +1816,7 @@ impl CoreMailSource {
             message.reply_reminder_at = thread.thread.reply_reminder_at;
             message.reply_reminder_due = thread.thread.reply_reminder_due;
             message.rights = thread.thread.rights;
+            message.in_trash = thread.thread.in_trash;
         }
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
@@ -3612,8 +3639,11 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Run `rule` on the Inbox mail it matches now: the actions, for Undo.
-    pub async fn run_mail_rule(&self, rule: MailRule) -> Result<Vec<i64>, String> {
+    /// Run `rule` on the Inbox mail it matches now.
+    pub async fn run_mail_rule(
+        &self,
+        rule: MailRule,
+    ) -> Result<flectar_mail_core::rules::RuleRun, String> {
         self.core
             .run_mail_rule(rule)
             .await
@@ -4574,6 +4604,11 @@ pub(super) fn scoped_search_query(query: &str, view: View) -> String {
     format!("in:{role} ({trimmed})")
 }
 
+/// Whether the list of `query` in `view` finds mail by what of it is in Trash.
+fn shows_only_trash(query: &str, view: View) -> bool {
+    view == View::Trash && !names_folder_positively(&flectar_mail_core::search::parse(query.trim()))
+}
+
 pub(super) fn scoped_search_query_for_scope(query: &str, scope: Scope) -> String {
     let view = resolve_scope(scope, &[], &[]).view;
     scoped_search_query(query, view)
@@ -5444,6 +5479,8 @@ fn summary_to_message(
         account_uses_labels: thread_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         rights: thread.rights,
+        in_trash: thread.in_trash,
+        from_trash: false,
         first_attachment: thread.first_attachment,
         attachment_total: thread.attachment_total,
         detached: false,
@@ -5582,6 +5619,8 @@ fn message_summary_to_message(
         account_uses_labels: message_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
         rights: message.rights,
+        in_trash: message.in_trash,
+        from_trash: false,
         first_attachment: message.first_attachment,
         attachment_total: message.attachment_total,
         detached: false,
@@ -5746,6 +5785,8 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,
         rights: row.rights,
+        in_trash: row.in_trash,
+        from_trash: row.from_trash,
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
         detached: false,
@@ -6458,6 +6499,7 @@ mod tests {
             first_attachment: None,
             attachment_total: 0,
             rights: Default::default(),
+            in_trash: Default::default(),
         }
     }
 
@@ -6607,6 +6649,7 @@ mod tests {
             }),
             attachment_total: 2,
             rights: Default::default(),
+            in_trash: Default::default(),
         };
         let row = summary_to_message(thread.clone(), &[test_account()], "Inbox").unwrap();
 
@@ -7877,6 +7920,29 @@ mod account_removal_snapshot_tests {
             Some(&after)
         ));
         assert!(after.accounts.is_empty());
+    }
+
+    #[test]
+    fn delete_follows_where_the_mail_is() {
+        let row = |in_trash, from_trash| MailMessage {
+            in_trash,
+            from_trash,
+            ..MailMessage::default()
+        };
+        // Mail in Trash found from another list is deleted for good, and
+        // mail elsewhere goes to Trash.
+        for from_trash in [false, true] {
+            assert!(row(InTrash::All, from_trash).deletes_for_good());
+            assert!(!row(InTrash::None, from_trash).deletes_for_good());
+        }
+        // Trash shows the part of a conversation that is there.
+        assert!(row(InTrash::Part, true).deletes_for_good());
+        assert!(!row(InTrash::Part, false).deletes_for_good());
+
+        assert!(shows_only_trash("", View::Trash));
+        assert!(shows_only_trash("invoice", View::Trash));
+        assert!(!shows_only_trash("in:anywhere invoice", View::Trash));
+        assert!(!shows_only_trash("invoice", View::Inbox));
     }
 
     #[test]

@@ -3484,7 +3484,11 @@ async fn record_failure(
     let message = error.to_string();
     tracing::warn!(account_id, actions = again.len(), kind = %first.kind, error = %message, "JMAP action retry scheduled");
     let again = again.iter().map(|action| action.id).collect::<Vec<_>>();
+    let unsure = crate::queue::may_have_run(&error);
     note_each(ctx, &again, move |conn, id| {
+        if unsure {
+            repo::actions::note_may_have_run(conn, id)?;
+        }
         repo::actions::bump_attempt(conn, id, retry_at, &message)
     })
     .await

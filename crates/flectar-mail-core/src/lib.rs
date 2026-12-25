@@ -1690,6 +1690,28 @@ mod recover_inflight_tests {
         let send = db.read(move |conn| repo::actions::get(conn, send)).await;
         assert_eq!(send.unwrap().unwrap().state, "pending");
     }
+
+    /// The calendar store has no table of messages.
+    #[tokio::test]
+    async fn a_calendar_change_stopped_halfway_waits_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let answer = db
+            .write(|conn| {
+                let payload = serde_json::json!({ "eventId": 7 });
+                let kind = caldav::task::ANSWER_KIND;
+                let answer = repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, answer)?);
+                Ok(answer)
+            })
+            .await
+            .unwrap();
+        recover_inflight(&db).await;
+        let answer = db.read(move |conn| repo::actions::get(conn, answer)).await;
+        let answer = answer.unwrap().unwrap();
+        assert_eq!(answer.state, "pending");
+        assert_eq!(answer.payload, serde_json::json!({ "eventId": 7 }));
+    }
 }
 
 impl Core {
@@ -7428,15 +7450,15 @@ impl Core {
     }
 
     /// Run `rule` on the Inbox mail it matches now, as the user would act on
-    /// each message: the actions it queued, for Undo.
-    pub async fn run_mail_rule(&self, rule: MailRule) -> Result<Vec<i64>> {
-        let (action_ids, thread_ids, accounts) = self
+    /// each message.
+    pub async fn run_mail_rule(&self, rule: MailRule) -> Result<rules::RuleRun> {
+        let (run, thread_ids, accounts) = self
             .db
             .write(move |conn| {
                 rules::check(conn, &rule)?;
                 let found = rules::inbox_matches(conn, &rule)?;
                 let tx = conn.transaction()?;
-                let action_ids = rules::run_on(&tx, &rule, &found.message_ids)?;
+                let run = rules::run_on(&tx, &rule, &found.message_ids)?;
                 let mut thread_ids = Vec::new();
                 let mut accounts = Vec::new();
                 for &message_id in &found.message_ids {
@@ -7451,7 +7473,7 @@ impl Core {
                     }
                 }
                 tx.commit()?;
-                Ok((action_ids, thread_ids, accounts))
+                Ok((run, thread_ids, accounts))
             })
             .await?;
         if !thread_ids.is_empty() {
@@ -7460,7 +7482,7 @@ impl Core {
         for account_id in accounts {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
-        Ok(action_ids)
+        Ok(run)
     }
 
     /// A new rule for mail like `message_id`, not saved yet: for the list
@@ -21221,14 +21243,15 @@ mod move_action_validation_tests {
 
 /// Inverse of an action: cancel if pending, revert the local mutation, and
 /// enqueue a compensating remote action when the original already ran. False,
-/// with nothing changed, when the folders don't let the mail go back.
+/// with nothing changed, when the folders don't let the mail go back or it is
+/// gone.
 fn revert_action(
     conn: &mut rusqlite::Connection,
     action: &repo::actions::PendingAction,
 ) -> Result<bool> {
     let tx = conn.transaction()?;
     match revert_action_in(&tx, action) {
-        Err(CoreError::NotAllowed(_)) => return Ok(false),
+        Err(CoreError::NotAllowed(_) | CoreError::NotFound(_)) => return Ok(false),
         reverted => reverted?,
     }
     if let Some(thread_id) = action.thread_id {
@@ -21304,6 +21327,10 @@ fn revert_action_in(
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
     let was_pending = repo::actions::try_cancel(tx, action.id)?;
+    // One that waits can have reached the server all the same: see
+    // `repo::actions::note_may_have_run`.
+    let noted = |mark: &str| action.payload[mark].as_bool() == Some(true);
+    let only_here = was_pending && !noted("serverMarked");
     let thread_id = action.thread_id;
     // The inverse of an action on one message changes only that message too.
     let message_only = action.payload["messageOnly"].as_bool() == Some(true);
@@ -21318,7 +21345,7 @@ fn revert_action_in(
         "mark_read" | "mark_unread" => {
             if let Some(mid) = action.message_id {
                 repo::messages::set_read(tx, mid, action.kind == "mark_unread")?;
-                if !was_pending {
+                if !only_here {
                     let inverse = if action.kind == "mark_read" {
                         "mark_unread"
                     } else {
@@ -21339,7 +21366,7 @@ fn revert_action_in(
         "star" | "unstar" => {
             if let Some(mid) = action.message_id {
                 repo::messages::set_starred(tx, mid, action.kind == "unstar")?;
-                if !was_pending {
+                if !only_here {
                     let inverse = if action.kind == "star" {
                         "unstar"
                     } else {
@@ -21373,10 +21400,7 @@ fn revert_action_in(
                     let before = repo::messages::filed_before(tx, mid, &action.payload)?;
                     // Its home then, unless it was taken out of there since.
                     let src = before.first().copied().unwrap_or(src);
-                    // One that waits can be there all the same: see
-                    // `repo::actions::note_server_moved`.
-                    let server_moved = action.payload["serverMoved"].as_bool() == Some(true);
-                    if was_pending && !server_moved {
+                    if was_pending && !noted("serverMoved") {
                         // Remote never changed; restore the original mapping.
                         repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
                         // Back in Trash, it would go with an Empty Trash that
@@ -21406,7 +21430,13 @@ fn revert_action_in(
                             "srcFolderId": cur_folder,
                             "srcUid": current_uid,
                             "targetFolderId": src,
+                            "undoes": true,
                         }));
+                        // Nobody knows yet whether the server moved it.
+                        if action.state != "done" {
+                            payload["lookFirst"] = true.into();
+                            payload["twins"] = action.payload["twins"].clone();
+                        }
                         if protocol == MailProtocol::Jmap {
                             payload["srcFolderIds"] = filed.into();
                             payload["targetFolderIds"] = before.clone().into();
@@ -21426,6 +21456,9 @@ fn revert_action_in(
                         repo::gmail::set_message_folders(tx, mid, &before)?;
                     }
                 }
+            } else {
+                // Gone from the server, so nothing brings it back from here.
+                return Err(CoreError::NotFound("the message to move back".into()));
             }
         }
         "add_label" | "remove_label" => {
@@ -21439,16 +21472,20 @@ fn revert_action_in(
                 } else {
                     repo::labels::add_to_message(tx, mid, label_id)?;
                 }
-                if !was_pending {
-                    // Remote already got the keyword; enqueue the inverse push.
+                if !only_here {
+                    // Remote may have the keyword; enqueue the inverse push.
                     let inverse = if was_add { "remove_label" } else { "add_label" };
+                    let mut payload = action.payload.clone();
+                    if let Some(payload) = payload.as_object_mut() {
+                        payload.remove("serverMarked");
+                    }
                     repo::actions::enqueue(
                         tx,
                         action.account_id,
                         inverse,
                         Some(mid),
                         thread_id,
-                        &action.payload,
+                        &payload,
                         None,
                     )?;
                 }
