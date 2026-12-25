@@ -963,6 +963,7 @@ fn watch(window: &ReaderWindow, id: u64) {
             && event.state.is_pressed()
             && let Some(window) = help.upgrade()
         {
+            crate::label_keys::note_key(event, modifiers.get());
             window.global::<ActionTooltip>().set_keyboard(true);
         }
         match event {

@@ -24,7 +24,7 @@ slint::slint! {
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
     export { LabelKey, Shortcut, Shortcuts } from "../ui/shortcuts.slint";
-    export { LabelKeys } from "../ui/label-keys.slint";
+    export { DigitKey, LabelKeys } from "../ui/label-keys.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
@@ -1428,6 +1428,28 @@ fn number_keys_label_what_has_focus() {
     assert_eq!(searched.borrow().as_str(), "2");
     assert!(take().is_empty());
 
+    // A French keyboard types & on the key of 1.
+    keys.on_digit_key(|text| DigitKey {
+        found: text == "&",
+        number: 1,
+    });
+    let numbers = || take().iter().map(|(number, _)| *number).collect::<Vec<_>>();
+    key(ui.window(), "&");
+    assert_eq!(searched.borrow().as_str(), "2&");
+    ui.invoke_focus_list();
+    key(ui.window(), "&");
+    key(ui.window(), "(");
+    assert_eq!(numbers(), [1]);
+    key(ui.window(), Key::Return);
+    key(ui.window(), "&");
+    assert_eq!(take(), [(1, 0)]);
+    ui.global::<Shortcuts>().set_single_keys(false);
+    key(ui.window(), "&");
+    ui.invoke_focus_list();
+    key(ui.window(), "&");
+    assert!(take().is_empty());
+    ui.global::<Shortcuts>().set_single_keys(true);
+
     // Settings can give a label another key, and take a key away.
     let changed = LabelKey {
         number: 2,
@@ -1441,8 +1463,7 @@ fn number_keys_label_what_has_focus() {
     ui.invoke_focus_list();
     key(ui.window(), "2");
     key(ui.window(), "w");
-    let numbers: Vec<i32> = take().iter().map(|(number, _)| *number).collect();
-    assert_eq!(numbers, [2]);
+    assert_eq!(numbers(), [2]);
 }
 
 #[test]

@@ -883,6 +883,12 @@ export component MailListPane inherits FocusScope {
         enabled: root.mail-key(key.shortcut);
         activated => { root.label-messages(key.number); }
     }
+    key-pressed(event) => {
+        let digit = LabelKeys.digit-pressed(event);
+        if !digit.found { return reject; }
+        root.label-messages(digit.number);
+        accept
+    }
     for shortcut in Shortcuts.message-source : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);

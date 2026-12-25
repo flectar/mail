@@ -1,10 +1,20 @@
 //! Keys 1 to 9, which put the labels of the message's account on it and take
 //! them off, and 0, which takes them all off.
 
+#[cfg(desktop)]
+use std::cell::Cell;
 use std::{cell::RefCell, rc::Rc};
 
 use flectar_mail_core::models::{Label, RowRights};
 use slint::ComponentHandle;
+#[cfg(desktop)]
+use slint::winit_030::winit::{
+    event::KeyEvent,
+    keyboard::{KeyCode, ModifiersState, PhysicalKey},
+};
+
+#[cfg(desktop)]
+use crate::DigitKey;
 
 use crate::{
     AppWindow, InboxState, LabelKeys, UiMessage,
@@ -13,6 +23,45 @@ use crate::{
     reader_host::{self, ReaderRef},
     whole_list,
 };
+
+#[cfg(desktop)]
+thread_local! {
+    /// The digit printed on the key pressed last, if it was pressed alone.
+    static DIGIT: Cell<Option<char>> = const { Cell::new(None) };
+}
+
+/// Takes note of a key's event before the window gets it, which hears only
+/// of the character the key types.
+#[cfg(desktop)]
+pub(crate) fn note_key(event: &KeyEvent, modifiers: ModifiersState) {
+    let alone = event.state.is_pressed() && modifiers.is_empty();
+    DIGIT.set(alone.then(|| printed_digit(event.physical_key)).flatten());
+}
+
+/// The digit of a key in the row above the letters.
+#[cfg(desktop)]
+fn printed_digit(key: PhysicalKey) -> Option<char> {
+    use KeyCode::*;
+    let digits = [
+        Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+    ];
+    ('0'..='9')
+        .zip(digits)
+        .find_map(|(digit, code)| (key == PhysicalKey::Code(code)).then_some(digit))
+}
+
+#[cfg(desktop)]
+fn find_digit_keys(keys: &LabelKeys<'_>) {
+    keys.on_digit_key(|text| {
+        let number = DIGIT
+            .get()
+            .and_then(|digit| crate::shortcuts::label_on_digit(digit, &text));
+        DigitKey {
+            found: number.is_some(),
+            number: number.unwrap_or_default(),
+        }
+    });
+}
 
 /// The keys on the mail list.
 pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
@@ -44,6 +93,8 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
 
 /// The keys on the conversation a reader shows.
 pub(crate) fn attach(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
+    #[cfg(desktop)]
+    find_digit_keys(&reader.global::<LabelKeys>());
     let (host, inbox) = (reader.host(), Rc::clone(state));
     reader.global::<LabelKeys>().on_press_shown(move |key| {
         let (Some(reader), Some(row)) = (host.upgrade(), reader_host::row(&inbox, host.key()))
@@ -235,6 +286,17 @@ mod tests {
             .into_iter()
             .map(|((id, _), label)| (id, label, add))
             .collect()
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn only_the_row_above_the_letters_has_a_printed_digit() {
+        let digit = |code| printed_digit(PhysicalKey::Code(code));
+        assert_eq!(digit(KeyCode::Digit0), Some('0'));
+        assert_eq!(digit(KeyCode::Digit9), Some('9'));
+        // The number pad types its digits, or moves without Num Lock.
+        assert_eq!(digit(KeyCode::Numpad1), None);
+        assert_eq!(digit(KeyCode::KeyA), None);
     }
 
     #[test]

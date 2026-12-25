@@ -533,6 +533,33 @@ fn label_number(action: &str) -> Option<i32> {
     action.strip_prefix("label-")?.parse().ok()
 }
 
+/// The label action that has `digit` as its key, by its number, for a press
+/// of the key with that digit printed on it that typed `text` instead.
+/// `None` where an action has `text`, or where the digit is another's.
+#[cfg(any(desktop, test))]
+pub(crate) fn label_on_digit(digit: char, text: &str) -> Option<i32> {
+    let mut typed = text.chars();
+    let character = typed.next()?;
+    if typed.next().is_some() || !printable(character) || character.is_ascii_digit() {
+        return None;
+    }
+    STATE.with_borrow(|state| {
+        let keys = &state.as_ref()?.keys;
+        let on = |text: String| {
+            let press = Press {
+                text,
+                ..Press::default()
+            };
+            keys.iter()
+                .position(|keys| keys.iter().any(|key| Chord::of(key).matches(&press)))
+        };
+        if on(text.to_owned()).is_some() {
+            return None;
+        }
+        label_number(ACTIONS[on(digit.to_string())?])
+    })
+}
+
 /// The keys of every action for labels, in one list for the views to bind.
 fn label_keys(keys: &[Vec<Keys>]) -> Vec<LabelKey> {
     let numbered = ACTIONS
@@ -1327,6 +1354,32 @@ mod tests {
                 (0, keys(&["Digit0"]), true),
             ]
         );
+    }
+
+    /// French keyboards type & é " on the keys of 1, 2 and 3 without Shift.
+    #[test]
+    fn a_digits_key_works_where_it_types_another_character() {
+        let defaults = defaults(&[
+            ("archive", &[&["A"]]),
+            ("label-1", &[&["Digit1"]]),
+            ("label-2", &[&["Digit2"]]),
+            ("label-3", &[&["Digit3"]]),
+            ("labels-none", &[&["Digit0"]]),
+        ]);
+        STATE.set(Some(state(defaults.clone(), Saved::new())));
+        assert_eq!(label_on_digit('1', "&"), Some(1));
+        assert_eq!(label_on_digit('0', "à"), Some(0));
+        // No label has it, and a digit typed is a key of its own.
+        assert_eq!(label_on_digit('7', "è"), None);
+        assert_eq!(label_on_digit('1', "2"), None);
+        assert_eq!(label_on_digit('1', ""), None);
+
+        let changed = saved(&[("archive", &[&["é"], &["Digit3"]]), ("label-1", &[&["W"]])]);
+        STATE.set(Some(state(defaults, changed)));
+        for (digit, text) in [('1', "&"), ('2', "é"), ('3', "\"")] {
+            assert_eq!(label_on_digit(digit, text), None, "{digit}");
+        }
+        STATE.set(None);
     }
 
     #[test]

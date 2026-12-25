@@ -80,7 +80,9 @@ the label at that place in **Manage labels**, not counting the categories, and
 the list there shows its key. **0** takes all its labels off, but leaves the
 categories. With messages checked, they all get the label when any of them lacks
 it, and otherwise all lose it. After **Select all** that goes for the whole
-list, and the app asks first.
+list, and the app asks first. The number pad works too, and on a computer so
+does the row above the letters where it types digits only with **Shift**, as on
+French keyboards.
 
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four

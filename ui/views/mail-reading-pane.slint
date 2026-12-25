@@ -1343,6 +1343,13 @@ export component MailReadingPane inherits FocusScope {
         enabled: root.mark-keys && root.message-key(key.shortcut);
         activated => { LabelKeys.press-shown(key.number); }
     }
+    key-pressed(event) => {
+        if !root.mark-keys { return reject; }
+        let digit = LabelKeys.digit-pressed(event);
+        if !digit.found { return reject; }
+        LabelKeys.press-shown(digit.number);
+        accept
+    }
 
     // `changed` misses the size a new pane starts with, so it's told as well.
     private property <bool> viewport-pending: true;
