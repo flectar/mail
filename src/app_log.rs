@@ -635,6 +635,7 @@ fn make_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use flectar_mail_core::error::CoreError;
 
     /// The terminal and the file after `events`.
     pub(crate) fn logged(
@@ -762,6 +763,36 @@ pub(crate) mod tests {
         assert!(
             rest.starts_with("INFO  flectar_mail::app_log::tests:"),
             "{rest}"
+        );
+    }
+
+    /// The form's message is gone with the form, so nothing else would tell.
+    #[test]
+    fn an_account_that_could_not_be_set_up_leaves_a_line() {
+        let failed = |error| {
+            logged(None, false, || {
+                drop(crate::exchange_setup::setup_failed(error))
+            })
+            .1
+        };
+        let refused = failed(CoreError::Auth(
+            "mail.lopez.example rejected the username ana or its password \
+             ([AUTHENTICATIONFAILED] Invalid credentials for ana@example.com)"
+                .into(),
+        ));
+        assert!(
+            refused.ends_with(
+                "an account could not be set up \
+                 error=\"auth, AUTHENTICATIONFAILED, invalid credentials\"\n"
+            ),
+            "{refused}"
+        );
+        let closed = failed(CoreError::Imap(
+            "Server closed before the IMAP greeting.".into(),
+        ));
+        assert!(
+            closed.ends_with("error=\"imap, closed before the IMAP greeting\"\n"),
+            "{closed}"
         );
     }
 

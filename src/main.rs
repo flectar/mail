@@ -8517,7 +8517,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                     older_encryption::show(&app, server);
                                 });
                             }
-                            break Err(UiMessage::detail("Account setup failed: {}", error));
+                            break Err(exchange_setup::setup_failed(error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(
@@ -8535,7 +8535,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let _ = window.upgrade_in_event_loop(move |app| {
                             certificate_trust::show(&app, mismatch, servers);
                         });
-                        break Err(UiMessage::detail("Account setup failed: {}", error));
+                        break Err(exchange_setup::setup_failed(error));
                     },
                     Err(message) => Err(message),
                 };
@@ -8644,7 +8644,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .start_oauth_with_calendar(provider, connect_calendar, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
-                .await;
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "signing in with the browser failed"));
             let update = match result {
                 Ok(added) => {
                     let accounts = core.load_account_snapshot().await.ok();
@@ -8736,7 +8737,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .reauth_account(i64::from(account_id), move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
-                .await;
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(account_id, %error, "an account could not be signed in again")
+                });
             let update = match result {
                 Ok(account) => {
                     let accounts = core.load_account_snapshot().await.ok();
