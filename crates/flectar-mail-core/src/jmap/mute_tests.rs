@@ -4,7 +4,7 @@
 use super::filing_tests::{ARCHIVE, INBOX, filed, run_due};
 use super::*;
 
-async fn thread_of(ctx: &SyncCtx, id: &str) -> i64 {
+pub(super) async fn thread_of(ctx: &SyncCtx, id: &str) -> i64 {
     let id = id.to_owned();
     ctx.db
         .read(move |conn| Ok(repo::messages::by_jmap_id(conn, 1, &id)?.unwrap()))
@@ -15,7 +15,7 @@ async fn thread_of(ctx: &SyncCtx, id: &str) -> i64 {
 }
 
 /// The names of the messages whose conversations are ignored.
-async fn ignored(ctx: &SyncCtx) -> Vec<String> {
+pub(super) async fn ignored(ctx: &SyncCtx) -> Vec<String> {
     ctx.db
         .read(|conn| {
             Ok(conn

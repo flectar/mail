@@ -6157,3 +6157,101 @@ async fn ignored_mail_that_stays_unread_is_not_announced_after_its_body_came() {
     store(reply).await.unwrap();
     assert!(!announced(61).await.unwrap());
 }
+
+/// `$muted` both ways over IMAP with a real server. Opt-in: it needs a
+/// disposable account on loopback that has a folder "Lists" and takes
+/// passwords without TLS, at FLECTAR_IMAP_TEST_PORT with
+/// FLECTAR_CONTACTS_TEST_USER and FLECTAR_CONTACTS_TEST_PASSWORD.
+#[tokio::test]
+#[ignore = "needs a disposable IMAP account on loopback"]
+async fn real_imap_server_keeps_ignored_conversations_muted() {
+    let var = |name: &str| std::env::var(name).unwrap();
+    let port = var("FLECTAR_IMAP_TEST_PORT").parse().unwrap();
+    let password = var("FLECTAR_CONTACTS_TEST_PASSWORD");
+    let (dir, ctx, mut config, _) = deleted_mail_context(port).await;
+    config.username = var("FLECTAR_CONTACTS_TEST_USER");
+    config.settings.connection.incoming_security = ConnectionSecurity::None;
+    let store = ctx.credentials.clone();
+    credentials::store_async(store, config.id, Slot::Password, password)
+        .await
+        .unwrap();
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            let id = repo::folders::upsert(conn, account_id, "Lists", Some("/"), None)?;
+            repo::folders::set_backfill(conn, id, Some(1), true)
+        })
+        .await
+        .unwrap();
+    let mut other = connect(&ctx, &config).await.unwrap();
+    let mut account = ShelvedAccount {
+        _dir: dir,
+        ctx,
+        config,
+        shelves: Default::default(),
+        baseline: None,
+        session: None,
+        cycle: 1,
+        unsynced: Default::default(),
+    };
+    // Files mail with another program.
+    async fn put(other: &mut Session, folder: &str, name: &str, answers: &str, seen: bool) {
+        let raw = format!(
+            "Message-ID: <{name}@example.test>\r\nReferences: {answers}\r\n\
+             From: sam@example.test\r\nSubject: {name}\r\n\r\nHello\r\n"
+        );
+        imap::append(other, folder, raw.as_bytes(), seen)
+            .await
+            .unwrap();
+    }
+    async fn marks(other: &mut Session, folder: &str, uid: i64) -> [bool; 2] {
+        imap::select(other, folder).await.unwrap();
+        let flags = imap::fetch_flags(other, &uid.to_string()).await.unwrap();
+        let (_, flags) = flags.first().expect("the message");
+        let muted = |keyword: &String| keyword.eq_ignore_ascii_case("$muted");
+        [flags.keywords.iter().any(muted), flags.seen]
+    }
+
+    put(&mut other, "INBOX", "plans", "", true).await;
+    account.check().await.unwrap();
+    let plans = account.row("plans").await;
+    let thread_id = plans.thread_id.unwrap();
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            crate::ignored_mail::ignore_thread(&tx, thread_id, &mut Default::default())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    account.check().await.unwrap();
+    let uid = plans.uid.unwrap();
+    assert_eq!(marks(&mut other, "INBOX", uid).await, [true, true]);
+
+    // An answer in another folder, under a new subject.
+    put(&mut other, "Lists", "one", "<plans@example.test>", false).await;
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    let one = account.row("one").await;
+    assert!(one.is_read && !notified_messages(&account.ctx).await.contains(&one.id));
+    let one = one.uid.unwrap();
+    assert_eq!(marks(&mut other, "Lists", one).await, [true, true]);
+
+    // Another program takes it off everywhere, and the next one is heard.
+    for (folder, uid) in [("INBOX", uid), ("Lists", one)] {
+        imap::select(&mut other, folder).await.unwrap();
+        let uid = uid.try_into().unwrap();
+        imap::store_flag(&mut other, uid, "$muted", false)
+            .await
+            .unwrap();
+    }
+    // Every folder's flags are read again now and then.
+    account.cycle = 5;
+    account.check().await.unwrap();
+    put(&mut other, "Lists", "two", "<one@example.test>", false).await;
+    account.check().await.unwrap();
+    assert!(!account.row("two").await.is_read);
+}
