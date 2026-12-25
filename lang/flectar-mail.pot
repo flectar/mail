@@ -2587,10 +2587,49 @@ msgid "Local calendar"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Import events"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Export a calendar"
+msgstr ""
+
+#: ui/app.slint
+msgid "Calendar files"
+msgstr ""
+
+#: ui/app.slint
+msgid "No new events to import."
+msgstr ""
+
+#: ui/app.slint
+msgid "Imported {} events."
+msgstr ""
+
+#: ui/app.slint
+msgid "This calendar has no events."
+msgstr ""
+
+#: ui/app.slint
+msgid "Calendar exported."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not import events: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not export the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/calendar.slint
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Calendar"
@@ -4951,6 +4990,7 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint
 #: ui/dialogs/folder-dialog.slint
@@ -6589,6 +6629,10 @@ msgid "Agenda"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "More calendar actions"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Local time · {}"
 msgstr ""
 
@@ -6598,6 +6642,14 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "No events for this date"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Import events…"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Export a calendar…"
 msgstr ""
 
 #. One event of a repeating series goes alone, or with all the others.
@@ -10301,6 +10353,39 @@ msgstr ""
 msgid "Events changed on their own keep those changes."
 msgstr ""
 
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Importing…"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Import"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Exporting…"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Export"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"Events the calendar already has stay as they are. Guests aren't imported, so "
+"nobody gets an email."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"All events of the calendar are saved to an ICS file, with their guests and "
+"notes."
+msgstr ""
+
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
 msgstr ""
@@ -10444,16 +10529,6 @@ msgstr ""
 
 #: ui/dialogs/contact-import-dialog.slint
 msgid "New contacts are saved on this device."
-msgstr ""
-
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Importing…"
-msgstr ""
-
-#: ui/dialogs/contact-import-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Import"
 msgstr ""
 
 #: ui/dialogs/delete-question.slint
@@ -13577,10 +13652,6 @@ msgstr[1] ""
 msgid ""
 "Passwords and OAuth tokens stay in the system keyring. A restored device "
 "asks you to sign in securely."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Export"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

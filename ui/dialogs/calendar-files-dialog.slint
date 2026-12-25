@@ -1,0 +1,149 @@
+import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { Button } from "../components/button.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { SettingsSelect } from "../components/settings-components.slint";
+import { TypeScale } from "../typography.slint";
+import { CalendarFiles } from "../calendar-files.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
+
+// Asks which calendar the events of a file go to, or which one is saved to a
+// file (src/calendar_files.rs).
+export component CalendarFilesDialog inherits Rectangle {
+    private property <bool> narrow: panel.width < 360px;
+    private property <bool> working: CalendarFiles.stage == "working";
+    // Kept while it works, when the stage no longer tells.
+    private property <bool> importing;
+    private property <int> choice: 0;
+    private property <string> title: root.importing ? @tr("Import events") : @tr("Export a calendar");
+    private property <string> confirm-label: root.importing
+        ? (root.working ? @tr("Importing…") : @tr("Import"))
+        : (root.working ? @tr("Exporting…") : @tr("Export"));
+
+    background: AppTheme.scrim;
+    z: 1000;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    function cancel() {
+        if !root.working {
+            CalendarFiles.close();
+        }
+    }
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { root.cancel(); }
+
+    init => {
+        root.importing = CalendarFiles.stage == "import";
+        dialog-focus.focus();
+    }
+
+    // Consume pointer input over the scrim.
+    InputShield { }
+
+    panel := DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(460px, parent.width - 32px);
+        height: max(196px, dialog-content.preferred-height);
+        foot: root.narrow ? 0px : DialogMetrics.form-foot;
+
+        dialog-focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                reject
+            }
+
+            dialog-content := VerticalBox {
+                padding-top: 22px;
+                padding-right: 22px;
+                padding-bottom: 20px;
+                padding-left: 22px;
+                spacing: 12px;
+
+                HorizontalBox {
+                    height: max(42px, dialog-title.preferred-height + 16px);
+                    padding: 0px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 42px;
+                        height: 42px;
+                        border-radius: self.height / 2;
+                        background: AppTheme.accent-soft;
+                        Image {
+                            x: 11px;
+                            y: 11px;
+                            width: 20px;
+                            height: 20px;
+                            source: Icons.calendar;
+                            colorize: AppTheme.accent;
+                            image-fit: contain;
+                            accessible-role: none;
+                        }
+                    }
+                    dialog-title := FormTitle {
+                        text: root.title;
+                        color: AppTheme.title;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Text {
+                    height: self.preferred-height;
+                    text: root.importing
+                        ? @tr("Events the calendar already has stay as they are. Guests aren't imported, so nobody gets an email.")
+                        : @tr("All events of the calendar are saved to an ICS file, with their guests and notes.");
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                SettingsSelect {
+                    accessible-label: @tr("Calendar");
+                    enabled: !root.working;
+                    choices: CalendarFiles.calendars;
+                    selected-index <=> root.choice;
+                }
+                Rectangle { vertical-stretch: 1; }
+
+                // Wide panels put the buttons in a row, the main one last;
+                // narrow ones stack them, the main one first. Each keeps its
+                // order for Tab and screen readers too.
+                if !root.narrow : FormAnswers {
+                    above: 24px;
+                    below: 20px;
+                    fills: true;
+                    even: true;
+                    cancel-label: @tr("Cancel");
+                    can-cancel: !root.working;
+                    confirm-label: root.confirm-label;
+                    can-confirm: !root.working;
+                    cancelled => { CalendarFiles.close(); }
+                    confirmed => { CalendarFiles.confirm(root.choice); }
+                }
+                if root.narrow : VerticalLayout {
+                    spacing: 8px;
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        primary: true;
+                        enabled: !root.working;
+                        text: root.confirm-label;
+                        clicked => { CalendarFiles.confirm(root.choice); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.working;
+                        text: @tr("Cancel");
+                        clicked => { CalendarFiles.close(); }
+                    }
+                }
+            }
+        }
+    }
+}

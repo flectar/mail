@@ -6,9 +6,9 @@
 
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
-    CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
-    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
-    SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    CalendarEventRow, CalendarFiles, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi,
+    LinkWarning, MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi,
+    RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -71,7 +71,7 @@ fn settled(draw: impl Fn()) -> impl Fn() {
     move || (0..3).for_each(|_| draw())
 }
 
-/// Four of the dialogs close through their controllers in Rust, which empty
+/// Five of the dialogs close through their controllers in Rust, which empty
 /// the stage. These stand in for them.
 fn close_from_rust(app: &AppWindow) {
     let weak = app.as_weak();
@@ -90,6 +90,11 @@ fn close_from_rust(app: &AppWindow) {
         app.global::<ContactImport>().set_stage("".into());
     });
     let weak = app.as_weak();
+    app.global::<CalendarFiles>().on_close(move || {
+        let app = weak.unwrap();
+        app.global::<CalendarFiles>().set_stage("".into());
+    });
+    let weak = app.as_weak();
     app.global::<SavedSearchUi>().on_close(move || {
         let app = weak.unwrap();
         app.global::<SavedSearchUi>().set_stage("".into());
@@ -99,7 +104,7 @@ fn close_from_rust(app: &AppWindow) {
 /// A question or a picker: its name, what opens it and whether it is open.
 type Dialog = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
 
-const DIALOGS: [Dialog; 11] = [
+const DIALOGS: [Dialog; 12] = [
     (
         "unsubscribe question",
         |app| app.global::<Unsubscribe>().set_stage("confirm".into()),
@@ -119,6 +124,11 @@ const DIALOGS: [Dialog; 11] = [
         "contact import",
         |app| app.global::<ContactImport>().set_stage("review".into()),
         |app| !app.global::<ContactImport>().get_stage().is_empty(),
+    ),
+    (
+        "calendar export",
+        |app| app.global::<CalendarFiles>().set_stage("export".into()),
+        |app| !app.global::<CalendarFiles>().get_stage().is_empty(),
     ),
     (
         "saved search form",

@@ -9,6 +9,7 @@ mod auto_replies;
 pub mod autolabel;
 pub mod caldav;
 pub mod calendar;
+pub mod calendar_files;
 mod calendar_mail;
 pub mod carddav;
 mod cleanup;

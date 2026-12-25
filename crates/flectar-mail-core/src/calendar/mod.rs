@@ -9,6 +9,7 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, 
 use std::{borrow::Cow, collections::HashMap};
 
 pub mod alarms;
+pub(crate) mod collection;
 pub(crate) mod edit;
 pub mod editor;
 pub(crate) mod lone_occurrence;
