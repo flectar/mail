@@ -36,11 +36,12 @@ const BELONGS: &str = "ignored_mail c
      JOIN messages m ON m.account_id = c.account_id AND m.message_id = i.message_id";
 
 /// SQL for the choices that rest, as a message of the conversation is
-/// followed.
+/// followed in the choice's own account.
 const RESTING: &str = "(SELECT i.choice_id FROM mute_keywords k
-     JOIN messages followed ON followed.id = k.message_id
-     JOIN messages m ON m.thread_id = followed.thread_id
-     JOIN ignored_message_ids i ON i.message_id = m.message_id
+     CROSS JOIN messages followed ON followed.id = k.message_id
+     CROSS JOIN messages m ON m.thread_id = followed.thread_id
+     CROSS JOIN ignored_message_ids i ON i.message_id = m.message_id
+     CROSS JOIN ignored_mail own ON own.id = i.choice_id AND own.account_id = m.account_id
      WHERE k.followed)";
 
 /// SQL for what the server calls message `m` of account `a` in folder `f`.
@@ -1063,6 +1064,49 @@ mod tests {
 
     #[test]
     fn the_choices_go_with_their_account() {
+    #[tokio::test]
+    async fn followed_in_one_account_changes_nothing_in_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(crate::config::Paths::for_tests(folder.path()))
+            .await
+            .unwrap();
+        // The same list comes to both.
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                testutil::seed_message(conn, "ana@example.com", "Plans", false);
+                testutil::seed_message(conn, "ana@example.com", "Plans", false);
+                conn.execute_batch(
+                    "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                         incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                         mail_protocol, settings_json)
+                     SELECT 2, 'sam@example.org', provider, auth_kind, username,
+                         incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                         mail_protocol, settings_json FROM accounts;
+                     INSERT INTO folders (id, account_id, path, role)
+                     VALUES (2, 2, 'INBOX', 'inbox');
+                     UPDATE threads SET account_id = 2 WHERE id = 2;
+                     UPDATE messages SET account_id = 2, folder_id = 2, message_id = 'mid-1'
+                     WHERE id = 2;",
+                )?;
+                note_keywords(conn, 2, &[FOLLOWED.to_owned()], true)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.ignore_threads(vec![1]).await.unwrap();
+        let ignored = core.ignored_mail().await.unwrap();
+        assert_eq!(ignored.threads, HashSet::from([1]));
+        core.db
+            .write(|conn| {
+                let next = answer(conn, "mid-1", Some(1));
+                assert_eq!(arrives(conn, next), QUIET);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
         let mut conn = mailbox();
         ignore(&mut conn, 1);
         conn.execute("DELETE FROM accounts", []).unwrap();
