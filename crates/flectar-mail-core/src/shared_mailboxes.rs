@@ -2683,6 +2683,60 @@ mod tests {
         core.remove_account(owner).await.unwrap();
     }
 
+    /// A draft that was to be signed or encrypted never went to the mailbox's
+    /// server, and doesn't go to that of an account without protection either.
+    /// An earlier notice that a message may be out stays one that says so.
+    #[tokio::test]
+    async fn a_protected_draft_of_an_unshared_mailbox_stays_on_this_device() {
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        for id in [owner, mailbox] {
+            core.stop_actor(id).await;
+        }
+        let protect = core.db.write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, mailbox)?.unwrap().settings;
+            settings.security.require_encryption = true;
+            repo::accounts::set_settings(conn, mailbox, &settings)?;
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('unshared-drafts', ?1)",
+                [r#"[{"mailbox":"team@example.test","mayBeSent":true}]"#],
+            )?;
+            Ok(())
+        });
+        protect.await.unwrap();
+        let draft = crate::models::SaveDraftArgs {
+            account_id: mailbox,
+            subject: "Salaries".into(),
+            body_text: "For you alone".into(),
+            ..Default::default()
+        };
+        let draft = core.save_draft(draft).await.unwrap();
+
+        let shared = config_of(&core, mailbox).await;
+        core.keep_unsent(&shared, owner).await.unwrap();
+        let moved = core.get_draft(draft).await.unwrap();
+        assert_eq!(moved.account_id, owner);
+        assert_eq!(moved.body_text, "For you alone");
+        let saves: i64 = core
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*) FROM pending_actions
+                     WHERE message_id = ?1 AND state IN ('pending', 'inflight')",
+                    [draft],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(saves, 0);
+        let told = core.moved_drafts().await.unwrap();
+        assert!(told.len() == 1 && told[0].may_be_sent);
+        core.remove_account(owner).await.unwrap();
+    }
+
     /// A message being written goes on in the account that opened the mailbox.
     /// Nothing is told of when no draft moved.
     #[tokio::test]

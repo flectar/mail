@@ -102,10 +102,18 @@ fn stop_sends(conn: &Connection, draft_id: i64, group: &GroupView) -> Result<boo
     Ok(may_be_sent)
 }
 
-/// Make the draft one of account `owner`. It stays the same message here, so
-/// a composer that has it open goes on with it.
-fn move_draft(conn: &Connection, draft_id: i64, owner: &AccountConfig, folder: i64) -> Result<()> {
-    // What it answers goes with the mailbox, and its Message-ID stays.
+/// Make the draft of `mailbox` one of account `owner`. It stays the same
+/// message here, so a composer that has it open goes on with it.
+fn move_draft(
+    conn: &Connection,
+    draft_id: i64,
+    mailbox: &AccountConfig,
+    owner: &AccountConfig,
+    folder: i64,
+) -> Result<()> {
+    // What it answers goes with the mailbox, and its Message-ID stays. Those
+    // of the messages before that one went with it, so an app that lacks what
+    // it answers may show the reply on its own.
     let (_, answers) = repo::messages::draft_reply_headers(conn, draft_id)?;
     // The files are staged for the draft. Those that only the server's
     // version had can't be read any more, and the draft says so.
@@ -178,8 +186,10 @@ fn move_draft(conn: &Connection, draft_id: i64, owner: &AccountConfig, folder: i
     )?;
     repo::threads::recompute(conn, thread)?;
     repo::search::index_message(conn, draft_id)?;
-    // It goes up to the account's Drafts as one saved there does.
-    if !owner.settings.security.enabled()
+    // It goes up to the account's Drafts as one saved there does. One that
+    // was to be signed or encrypted never went up, and stays here still.
+    if !mailbox.settings.security.enabled()
+        && !owner.settings.security.enabled()
         && repo::draft_gaps::missing_files(conn, draft_id)?.is_empty()
     {
         let payload = serde_json::json!({ "draftId": draft_id });
@@ -211,9 +221,13 @@ fn move_unsent(
         for &draft in &drafts {
             repo::reply_reminders::forget_draft(conn, draft)?;
             may_be_sent |= stop_sends(conn, draft, group)?;
-            move_draft(conn, draft, owner, folder)?;
+            move_draft(conn, draft, mailbox, owner, folder)?;
         }
         let mut told = untold(conn)?;
+        // The notice of an earlier move may still be there to close.
+        may_be_sent |= told
+            .iter()
+            .any(|moved| moved.mailbox == mailbox.email && moved.may_be_sent);
         told.retain(|moved| moved.mailbox != mailbox.email);
         told.push(MovedDrafts {
             mailbox: mailbox.email.clone(),
