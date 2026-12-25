@@ -49,10 +49,15 @@ in. After a slow frame a finger that had long moved on still counted as resting.
 The long press then selected the word at the old cursor while a message
 scrolled.
 
+The round handles under the cursor and at the ends of a selection stayed on the
+screen once their line had scrolled away. The cursor's showed in an empty field
+too, came back with every swipe over the text, stayed until the next letter and
+did nothing when it was tapped.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus ten local patches
 and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -201,6 +206,19 @@ little where an app draws the text itself and keeps a transparent input at the
 cursor. A finger that rests beside a field someone types in selects nothing. One
 that moves 8 px ends the press, for from there on it scrolls.
 
+`0013-handles-as-in-android.patch` lets the handles come and go as in Android's
+own
+[`Editor`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/Editor.java).
+The cursor's comes with a tap on the text, and in an empty field with the menu
+of a long press. It goes with the next letter or four seconds after the last
+touch, and a tap on it that leaves the cursor in place opens the menu. A handle
+shows while the bottom of its line does, from which it hangs. Slint looked at
+the top. One that a finger holds stays until the finger lifts, since the drag
+would end with the handle's window. The menu of a selection stays away while a
+finger drags one of its handles. In a pop-up, dragging a handle now moves the
+cursor to the finger. A field that was held without the focus selects the word
+as the finger lifts, which is when it gets the focus.
+
 ## Verification and removal
 
 ```sh
@@ -232,7 +250,11 @@ passes the button of a mouse on once. Drop `0009-marked-word-selection.patch`
 when a Slint release keeps a selection made while the keyboard marks a word,
 which its main branch didn't in December 2026. Drop
 `0010-wait-for-the-keyboards-movement.patch` when one no longer passes on the
-end of a movement first. When no patch is left, because
+end of a movement first. Drop `0012-touches-before-timers.patch` together with
+the core's `0026-tell-when-a-text-is-pressed.patch` when one takes the touches
+first and a long press goes by the text that was pressed, and
+`0013-handles-as-in-android.patch` together with the core's
+`0027-visible-part-of-a-text-input.patch`. When no patch is left, because
 Flectar Mail also takes Back as a key itself, remove the vendored crate, this
 directory, the manifest patch, the root workspace exclusion, the `.gitignore`
 and `.gitattributes` entries, the verifier, its CI step, and its paragraph in

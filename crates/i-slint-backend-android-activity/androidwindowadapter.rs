@@ -62,6 +62,7 @@ pub struct AndroidWindowAdapter {
 
     /// Whether the cursor handle should be shown.
     /// They are shown when taping, but hidden whenever keys are pressed
+    /// The cursor's own waits for a tap on the text, see `show_cursor_handle`.
     pub(crate) show_cursor_handles: Cell<bool>,
     /// The color last given to the handles.
     #[cfg(feature = "native-activity")]
@@ -616,7 +617,6 @@ impl AndroidWindowAdapter {
                             InputStatus::Handled
                         }
                         MotionAction::Up => {
-                            self.long_press.take();
                             let held = self.held_touch.take();
                             if let Some(p) = motion_event.pointers().next() {
                                 // A touch held back comes as the tap it was, if a popup is
@@ -646,12 +646,37 @@ impl AndroidWindowAdapter {
                                     ));
                                 }
                             }
-                            if self.show_menu_on_release.get() {
+                            // A held text input without the focus has only got it now.
+                            if self
+                                .long_press
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|press| press.waits_for_text.get())
+                            {
+                                long_press_timeout();
+                            }
+                            let menu = self.show_menu_on_release.get();
+                            if menu {
                                 self.cancel_menu_on_release();
                                 self.java_helper
                                     .show_action_menu()
                                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             }
+                            // A quick tap has only got to the text now that the finger lifted.
+                            #[cfg(feature = "native-activity")]
+                            if menu
+                                || self
+                                    .long_press
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|press| press.reached_text.get())
+                            {
+                                self.flush_ime_update();
+                                self.java_helper
+                                    .show_cursor_handle()
+                                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                            }
+                            self.long_press.take();
                             InputStatus::Handled
                         }
                         MotionAction::Move if !from_pressed_mouse => {
