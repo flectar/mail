@@ -961,6 +961,70 @@ fn the_sign_of_an_item_counts_with_its_style() {
         within,
         "<ol><li>Bread</li><li>Milk</li><li>Eggs</li></ol>"
     ));
+    // Nor one that a style makes an item.
+    let styled = "<ol><li>Bread</li><ol style=\"display:list-item\">Milk</ol><li>Eggs</li></ol>";
+    assert!(is_quote_of(styled, styled));
+    assert!(!is_quote_of(
+        styled,
+        "<ol><li>Bread</li><li>Milk</li><li>Eggs</li></ol>"
+    ));
+}
+
+/// The block sets the lines, whatever an element in it goes back to.
+#[test]
+fn the_values_of_the_block_count_beside_those_of_the_text() {
+    let message = |block: &str, text: &str| {
+        format!(
+            "<p>Dear Ana,</p><p style=\"{block}\"><span style=\"{text}\">We pay 10 - 20 \
+             today.</span></p>"
+        )
+    };
+    let earlier = message("", "");
+    for (block, text) in [
+        ("text-indent:-90px", "text-indent:0"),
+        ("direction:rtl", "direction:ltr"),
+        ("letter-spacing:9px", "letter-spacing:normal"),
+    ] {
+        let other = message(block, text);
+        assert!(!is_quote_of(&other, &earlier), "{block}");
+        assert!(!is_quote_of(&earlier, &other), "{block}");
+        assert!(is_quote_of(&other, &other), "{block}");
+    }
+}
+
+#[test]
+fn a_cell_without_words_counts_with_its_color() {
+    let table = |style: &str| {
+        format!(
+            "<table><tr><td>Bread</td><td style=\"{style}\">&nbsp;</td></tr>\
+             <tr><td>Milk</td><td>2</td></tr></table>"
+        )
+    };
+    let green = table("background:green");
+    assert!(is_quote_of(&green, &green));
+    assert!(!is_quote_of(&table("background:red"), &green));
+    assert!(!is_quote_of(&table(""), &green));
+    // Around a word with a ground of its own, too.
+    let word = "<span style=\"background:white\">Open</span>";
+    let around = |style: &str| table(style).replace("&nbsp;", word);
+    let red = around("background:red");
+    assert!(is_quote_of(&red, &red));
+    assert!(!is_quote_of(&around("background:green"), &red));
+}
+
+/// One block stands out from a page whose others have a ground of their own.
+#[test]
+fn the_color_of_the_page_counts_beside_the_blocks() {
+    let page = |second: &str| {
+        format!(
+            "<style>body{{background:yellow}}</style><p style=\"background:white\">Bread</p>\
+             <p style=\"background:{second}\">Milk</p>"
+        )
+    };
+    let earlier = "<p>Bread</p><p>Milk</p>";
+    assert!(!is_quote_of(&page("none"), earlier));
+    assert!(!is_quote_of(&page("none"), &page("white")));
+    assert!(is_quote_of(&page("none"), &page("none")));
 }
 
 /// What one sees behind the text is what counts, whichever element sets it.
