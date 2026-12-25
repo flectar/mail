@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-eight patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-nine patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -325,6 +325,24 @@ backend's `0013-handles-as-in-android.patch` goes together with it.
 `0028-lists-give-at-their-top-on-ios.patch` lets a list on iOS keep the offset
 it is pulled to. The `Flickable` it lies in brings it back when the finger
 lifts.
+
+`0029-a-finger-that-stops-a-glide.patch` leaves a finger that comes down while
+the content of a `Flickable` glides to the `Flickable`, which stops. Otherwise
+that finger also taps what happens to be there, or Android's long press selects
+a word there. Android's own lists keep such a finger to themselves
+([`RecyclerView`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java),
+[`ScrollView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/ScrollView.java)),
+and iOS drops a tap that interrupts a scroll view's deceleration
+([WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm)).
+While the content goes back from beyond an edge a tap still counts, as on iOS.
+Where an edge cuts a glide short a finger may be on its way already, so for
+300 ms it doesn't tap there either. Android's lists take such a finger while
+their edge still stretches
+([`EdgeEffect`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/EdgeEffect.java)).
+A glide runs by the clock, also while the application is too busy to draw. The
+finger then stops the content where the last frame showed it. A `Flickable` or
+`SwipeGestureHandler` around the gliding one doesn't hold that finger back
+first, so the content stops at once.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.

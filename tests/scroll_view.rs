@@ -5,16 +5,19 @@
 //! the content while it is hidden. Both page towards a press beside the thumb
 //! or go to it, as the user has it in the system, and take room of their own
 //! where the system always shows them. The bar over a list is driven in the
-//! default look too.
+//! default look too, and so is a list that a finger stops.
 use i_slint_core::input::TouchPhase;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::{AutoBool, Flickable};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
 mod windows {
     slint::slint! {
@@ -79,6 +82,7 @@ mod apple {
         export component Listing inherits Window {
             out property <length> place: list.content-y;
             out property <int> made;
+            out property <int> clicks;
             width: 300px;
             height: 400px;
             init => { MotionSettings.enabled = false; }
@@ -88,9 +92,10 @@ mod apple {
             }
 
             list := ListView {
-                for index in 1000 : Rectangle {
+                for index in 1000 : TouchArea {
                     height: 40px;
                     init => { root.made += 1; }
+                    clicked => { root.clicks += 1; }
                 }
             }
         }
@@ -98,8 +103,9 @@ mod apple {
 }
 
 /// A list with its bar over it, as where it reaches under a page's own bars
-/// (`ListScrollbar`), in each look. A row counts the swipes across it, and what
-/// is around both holds presses back, as what pulls such a list down does.
+/// (`ListScrollbar`), in each look. A row counts the swipes across it and the
+/// clicks on it, and what is around both holds presses back, as what pulls such
+/// a list down does.
 macro_rules! overlaid {
     // A `literal` would reach Slint's macro as a group, which it can't read.
     ($look:ident, $folder:tt) => {
@@ -114,6 +120,7 @@ macro_rules! overlaid {
                 export component Overlaid inherits Window {
                     in-out property <length> place;
                     out property <int> swipes;
+                    out property <int> clicks;
                     width: 300px;
                     height: 400px;
                     init => { MotionSettings.enabled = false; }
@@ -132,6 +139,10 @@ macro_rules! overlaid {
                                 SwipeGestureHandler {
                                     handle-swipe-left: true;
                                     swiped => { root.swipes += 1; }
+
+                                    TouchArea {
+                                        clicked => { root.clicks += 1; }
+                                    }
                                 }
                             }
                         }
@@ -596,6 +607,170 @@ fn a_finger_leaves_a_hidden_bar_alone_on_android() {
         ui.get_place()
     );
     screen.finger(BAR, 10.0, TouchPhase::Ended);
+}
+
+/// Flicks the list and lets go. It glides on for more than half a second.
+fn flick(screen: &Screen) {
+    screen.finger(100.0, 300.0, TouchPhase::Started);
+    for y in [280.0, 250.0, 215.0, 180.0] {
+        screen.finger(100.0, y, TouchPhase::Moved);
+    }
+    screen.finger(100.0, 180.0, TouchPhase::Ended);
+    screen.advance(50);
+}
+
+fn tap(screen: &Screen) {
+    screen.finger(100.0, 200.0, TouchPhase::Started);
+    screen.finger(100.0, 200.0, TouchPhase::Ended);
+}
+
+/// A finger that comes down on a gliding list stops it, and does nothing to the
+/// row that happens to be there, as on phones.
+macro_rules! a_finger_stops_a_gliding_list {
+    ($($name:ident: $look:ident),*) => {$(
+        #[test]
+        fn $name() {
+            let screen = Screen::new();
+            let ui = $look::Overlaid::new().unwrap();
+            screen.show(&ui);
+            let stays = |what: &str| {
+                let place = ui.get_place();
+                screen.advance(100);
+                near(ui.get_place(), place, what);
+            };
+
+            flick(&screen);
+            let start = ui.get_place();
+            screen.advance(16);
+            let place = ui.get_place();
+            assert!(place < start - 5.0, "it glides on");
+            tap(&screen);
+            near(ui.get_place(), place, "a tap stops it at once");
+            stays("a tap stopped it");
+            assert_eq!(ui.get_clicks(), 0, "and clicked nothing");
+            tap(&screen);
+            assert_eq!(ui.get_clicks(), 1, "the next one clicks a row");
+
+            // One that stays on it, and then moves, takes the list along.
+            flick(&screen);
+            let place = ui.get_place();
+            screen.finger(100.0, 200.0, TouchPhase::Started);
+            screen.advance(700);
+            near(ui.get_place(), place, "a finger rests on it");
+            screen.finger(100.0, 204.0, TouchPhase::Moved);
+            near(ui.get_place(), place + 4.0, "from its first small move");
+            screen.finger(100.0, 204.0, TouchPhase::Ended);
+            assert_eq!(ui.get_clicks(), 1);
+
+            // A list that has come to rest has nothing to stop.
+            ui.set_place(0.0);
+            flick(&screen);
+            for _ in 0..200 {
+                screen.advance(16);
+            }
+            assert!(ui.get_place() > 1.0 - MAXIMUM, "before its end");
+            tap(&screen);
+            assert_eq!(ui.get_clicks(), 2, "it is at rest");
+
+            // Where its end cuts the glide short, a finger on its way to stop it still does that.
+            let cut_short = || {
+                ui.set_place(-MAXIMUM + 150.0);
+                flick(&screen);
+                near(ui.get_place(), -MAXIMUM, "it is at its end");
+            };
+            cut_short();
+            tap(&screen);
+            assert_eq!(ui.get_clicks(), 2, "the finger was on its way");
+            tap(&screen);
+            assert_eq!(ui.get_clicks(), 3, "the next one clicks a row");
+            cut_short();
+            let came = screen.clock.get() + Duration::from_millis(100);
+            screen.advance(1000);
+            screen.touch(100.0, 200.0, TouchPhase::Started, Some(came));
+            screen.touch(100.0, 200.0, TouchPhase::Ended, Some(came));
+            assert_eq!(ui.get_clicks(), 3, "the app got to it late");
+            cut_short();
+            screen.advance(300);
+            tap(&screen);
+            assert_eq!(ui.get_clicks(), 4, "it has been at its end for a while");
+
+            // While the app is busy no frame shows the list, which a finger stops where it was seen.
+            ui.set_place(0.0);
+            flick(&screen);
+            let place = ui.get_place();
+            screen.clock.set(screen.clock.get() + Duration::from_secs(5));
+            tap(&screen);
+            near(ui.get_place(), place, "a tap stopped it there");
+            assert_eq!(ui.get_clicks(), 4, "and clicked nothing");
+            tap(&screen);
+            assert_eq!(ui.get_clicks(), 5, "the next one clicks a row");
+            ui.set_place(0.0);
+            screen.finger(100.0, 300.0, TouchPhase::Started);
+            for y in [280.0, 250.0, 215.0, 180.0] {
+                screen.finger(100.0, y, TouchPhase::Moved);
+            }
+            let place = ui.get_place();
+            screen.touch(100.0, 180.0, TouchPhase::Ended, None);
+            screen.clock.set(screen.clock.get() + Duration::from_secs(5));
+            tap(&screen);
+            near(ui.get_place(), place, "it was let go there");
+            assert_eq!(ui.get_clicks(), 5, "and no frame showed the glide");
+
+            // A mouse has a wheel to scroll with, and its click is a click.
+            ui.set_place(0.0);
+            flick(&screen);
+            let place = ui.get_place();
+            screen.advance(16);
+            assert!(ui.get_place() < place - 5.0, "it glides on");
+            screen.press(100.0, 200.0);
+            screen.release(100.0, 200.0);
+            assert_eq!(ui.get_clicks(), 6);
+        }
+    )*};
+}
+
+a_finger_stops_a_gliding_list!(
+    a_finger_stops_a_gliding_list: overlaid_flectar,
+    a_finger_stops_a_gliding_list_on_an_iphone: overlaid_apple,
+    a_finger_stops_a_gliding_list_on_windows: overlaid_windows,
+    a_finger_stops_a_gliding_list_on_android: overlaid_material
+);
+
+/// An iPhone's page goes past its top and springs back. A tap counts by then, as
+/// in its own apps.
+#[test]
+fn a_tap_counts_while_a_page_springs_back() {
+    let (screen, ui) = on_a_mac();
+    ItemRc::new_root(WindowInner::from_pub(ui.window()).component()).visit_descendants(|item| {
+        if let Some(page) = item.downcast::<Flickable>() {
+            page.as_pin_ref().set_physics(AutoBool::On, AutoBool::On);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+
+    screen.finger(100.0, 100.0, TouchPhase::Started);
+    for y in [120.0, 160.0, 220.0, 280.0] {
+        screen.finger(100.0, y, TouchPhase::Moved);
+    }
+    screen.advance(100);
+    screen.finger(100.0, 280.0, TouchPhase::Ended);
+    let place = ui.get_place();
+    assert!(place > 20.0, "it was pulled down, by {place}");
+    screen.advance(50);
+    assert!(ui.get_place() < place - 1.0, "and goes back");
+    tap(&screen);
+    assert_eq!(ui.get_taps(), 1);
+    for _ in 0..200 {
+        screen.advance(16);
+    }
+    near(ui.get_place(), 0.0, "it is back at its top");
+
+    flick(&screen);
+    let place = ui.get_place();
+    screen.advance(16);
+    assert!(ui.get_place() < place - 5.0, "it glides on");
+    tap(&screen);
+    assert_eq!(ui.get_taps(), 1, "a tap stopped it");
 }
 
 #[test]
