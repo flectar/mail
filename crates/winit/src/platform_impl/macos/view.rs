@@ -292,6 +292,9 @@ declare_class!(
         #[method(selectedRange)]
         fn selected_range(&self) -> NSRange {
             trace_scope!("selectedRange");
+            if self.ivars().in_key_down.get() {
+                self.input_context_called();
+            }
             self.cursor_queried();
             if !self.ivars().ime_allowed.get() {
                 // Documented to return `{NSNotFound, 0}` if there is no selection.
@@ -457,9 +460,23 @@ declare_class!(
         #[method(insertText:replacementRange:)]
         fn insert_text(&self, string: &NSObject, replacement_range: NSRange) {
             trace_scope!("insertText:replacementRange:");
+            // A freshly started input method might ask for the cursor position immediately,
+            // within the same key press. If we haven't processed the key press yet,
+            // we might return a stale position, causing the input method to break composition.
+            if self.ivars().in_key_down.get() {
+                self.cursor_queried();
+            }
             self.input_context_called();
             let replaces = replacement_range.location != NSNotFound as NSUInteger;
             let delete_surrounding = self.delete_surrounding(replacement_range);
+
+            if !self.ivars().in_key_down.get() && !replaces {
+                if let Some(window) = self.ivars()._ns_window.load() {
+                    if let Some(delegate) = window.delegate() {
+                        delegate.view_cursor_queried(&self);
+                    }
+                }
+            }
 
             // SAFETY: This method is guaranteed to get either a `NSString` or a `NSAttributedString`.
             let string = if string.is_kind_of::<NSAttributedString>() {
@@ -1021,6 +1038,11 @@ impl WinitView {
 
     /// The input context asks for the cursor to place the accent menu of a held key.
     fn cursor_queried(&self) {
+        if self.ivars().in_key_down.get() && !self.ivars().input_context_called.get() {
+            if let Some(window) = self.ivars()._ns_window.load() {
+                self.ivars().app_delegate.handle_input_context_called(window.id());
+            }
+        }
         if self.ivars().accent_menu.get() == AccentMenu::KeyHeld {
             self.ivars().accent_menu.set(AccentMenu::Open);
         }
