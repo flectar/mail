@@ -820,6 +820,7 @@ export component EmailComposer inherits Rectangle {
                     contact-selected(index) => {
                         root.complete-recipient(index);
                     }
+                    finished => { subject-row.focus-subject(); }
                 }
 
                 if !root.signature-mode : Rectangle {
@@ -834,6 +835,7 @@ export component EmailComposer inherits Rectangle {
                     background-color: root.background-color;
                     muted-color: root.muted-color;
                     title-color: root.title-color;
+                    finished => { root.focus-body(); }
                 }
             }
         }

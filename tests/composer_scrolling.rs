@@ -720,6 +720,32 @@ fn send_is_whole_beside_a_notice_and_files() {
     }
 }
 
+/// Return goes on from a field to the next one that shows, and from Subject to the text.
+/// In a field with an address typed it takes that one first.
+#[test]
+fn return_goes_on_to_the_text() {
+    let phone = Harness::phone(390, 844);
+    let composer = phone.ui.global::<ComposerUi>();
+    phone.write();
+    phone.type_in("ana@example.com\n");
+    phone.assert_cursor_in("To");
+    phone.type_in("\n");
+    phone.assert_cursor_in("Subject");
+    phone.type_in("\n");
+    phone.assert_cursor_in(TEXT);
+
+    composer.set_open(false);
+    phone.frame();
+    composer.set_cc("bob@example.com".into());
+    composer.set_bcc("eva@example.com".into());
+    phone.write();
+    phone.tap("To");
+    for field in ["Cc", "Bcc", "Subject", TEXT] {
+        phone.type_in("\n");
+        phone.assert_cursor_in(field);
+    }
+}
+
 /// The line being written shows whole, however low the page is.
 #[test]
 fn a_low_page_shows_the_line_being_written() {
