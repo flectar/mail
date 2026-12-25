@@ -314,7 +314,8 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
     if !on_at_first {
         let id = calendar.clone();
         let subscribed = true;
-        core.change_jmap_calendars(shared, CalendarChange::Subscribe { id, subscribed })
+        let turn_on = CalendarChange::Subscribe { id, subscribed };
+        core.change_jmap_calendars(shared, None, turn_on)
             .await
             .unwrap();
         let id = book.clone();

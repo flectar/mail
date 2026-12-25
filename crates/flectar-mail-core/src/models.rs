@@ -2129,6 +2129,21 @@ pub struct JmapCalendars {
     pub has_default: bool,
     /// By their `sortOrder`, then by name.
     pub calendars: Vec<JmapCalendar>,
+    /// Those that others share with the user, whose mailboxes aren't open
+    /// here, by their owners' names.
+    pub others: Vec<SharedCalendars>,
+}
+
+/// The calendars that someone shares with the user of a JMAP account.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedCalendars {
+    /// The account on the server that holds them. A calendar's id is one of
+    /// that account's, and those of two accounts may be the same.
+    pub remote_account_id: String,
+    pub owner: CalendarOwner,
+    /// As [`JmapCalendars::calendars`].
+    pub calendars: Vec<JmapCalendar>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2152,7 +2167,7 @@ pub struct JmapCalendar {
     /// The user may delete it.
     pub may_delete: bool,
     /// Others have access to it, such as whoever a shared mailbox belongs
-    /// to.
+    /// to, or whoever shares it with the user.
     pub shared: bool,
 }
 
@@ -5764,7 +5779,9 @@ pub struct CalendarEvent {
     pub invited: bool,
     /// An invitation the user may answer: in a shared mailbox, for its owner,
     /// one that its server lets them answer and tells the organizer of, or
-    /// that they can answer by mail. Set by [`crate::Core::list_events`].
+    /// that they can answer by mail. In a calendar of an `owner`, for them,
+    /// one that its server does both for. Set by
+    /// [`crate::Core::list_events`].
     #[serde(default)]
     pub answerable: bool,
     /// An event that someone else cancelled, which the user may take out of
@@ -5776,6 +5793,12 @@ pub struct CalendarEvent {
     /// [`crate::Core::list_events`].
     #[serde(default)]
     pub private: bool,
+    /// Whose calendar it is in, by name, when someone shares that with the
+    /// user on a JMAP server (see [`Calendar::owner`]): what it says of an
+    /// invitation, an answer or an organizer is of them. Set by
+    /// [`crate::Core::list_events`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// For one occurrence of a repeating event, as the calendar lists it: the
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]

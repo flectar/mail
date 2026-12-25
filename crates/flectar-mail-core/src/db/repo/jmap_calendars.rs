@@ -26,7 +26,6 @@ use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
 use crate::models::{
     Calendar, CalendarChange, CalendarConnectionKind, CalendarEvent, CalendarOwner, JmapCalendar,
-    JmapCalendars,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -226,22 +225,70 @@ pub fn keep_others(conn: &Connection, account_id: i64, sharers: &[Sharer]) -> Re
         {
             continue;
         }
-        conn.execute(
-            "INSERT INTO calendar_connections
-               (account_id, kind, base_url, remote_account_id, enabled, owner_name, owner_address)
-             VALUES (?1, 'jmap', ?2, ?3, ?4, ?5, ?6)",
-            params![
-                account_id,
-                own.base_url,
-                sharer.remote_account_id,
-                own.enabled,
-                sharer.owner.name,
-                sharer.owner.address,
-            ],
-        )?;
+        add_other(conn, &own, sharer)?;
         changed = true;
     }
     Ok(changed)
+}
+
+/// Has the calendars of `sharer` sync beside those of `own`, the account's
+/// own connection, on the same server and while those do.
+fn add_other(conn: &Connection, own: &JmapConnection, sharer: &Sharer) -> Result<()> {
+    conn.execute(
+        "INSERT INTO calendar_connections
+           (account_id, kind, base_url, remote_account_id, enabled, owner_name, owner_address)
+         VALUES (?1, 'jmap', ?2, ?3, ?4, ?5, ?6)",
+        params![
+            own.account_id,
+            own.base_url,
+            sharer.remote_account_id,
+            own.enabled,
+            sharer.owner.name,
+            sharer.owner.address,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Has the calendars of `sharer` sync, or no longer, after the user changed
+/// one of them here: they turned on the first or turned off the last.
+/// Returns whether that changed anything. It counts as a change of others'
+/// calendars either way (see [`others_changed`]).
+pub fn keep_other(
+    conn: &Connection,
+    account_id: i64,
+    sharer: &Sharer,
+    syncs: bool,
+) -> Result<bool> {
+    conn.execute(
+        "UPDATE jmap_calendar_offers SET others_changed = others_changed + 1
+         WHERE account_id = ?1",
+        [account_id],
+    )?;
+    match other(conn, account_id, &sharer.remote_account_id)? {
+        Some(connection) if !syncs => caldav::remove_connection(conn, connection.id)?,
+        None if syncs => {
+            let Some(own) = of_account(conn, account_id)? else {
+                return Ok(false);
+            };
+            add_other(conn, &own, sharer)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// How often the user changed calendars that others share with the account,
+/// here on this device.
+pub fn others_changed(conn: &Connection, account_id: i64) -> Result<i64> {
+    let count: Option<i64> = conn
+        .query_row(
+            "SELECT others_changed FROM jmap_calendar_offers WHERE account_id = ?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(count.unwrap_or_default())
 }
 
 pub fn get(conn: &Connection, connection_id: i64) -> Result<Option<JmapConnection>> {
@@ -990,17 +1037,18 @@ fn is_default(calendar: &Value) -> bool {
     calendar["isDefault"].as_bool() == Some(true)
 }
 
-/// The calendars `listed` of the account's server, as Calendar/get answers
-/// them, for the user to manage: each with the color it shows in here and
-/// whether new events go to it here, while it syncs here, as the calendar
-/// view shows them (see [`JmapCalendar`]).
+/// The calendars `listed` of a server, as Calendar/get answers them, for the
+/// user to manage: each with the color it shows in here and whether new
+/// events go to it here, while it syncs here, by `connection`, as the
+/// calendar view shows them (see [`JmapCalendar`]). `shared`: they are
+/// someone else's.
 pub fn managed(
     conn: &Connection,
-    account_id: i64,
-    may_create: bool,
+    connection: Option<&JmapConnection>,
     listed: &[Value],
-) -> Result<JmapCalendars> {
-    let here: HashMap<String, Calendar> = match of_account(conn, account_id)? {
+    shared: bool,
+) -> Result<Vec<JmapCalendar>> {
+    let here: HashMap<String, Calendar> = match connection {
         Some(connection) => caldav::connection_calendars(conn, connection.id)?
             .into_iter()
             .map(|calendar| (calendar.url.clone(), calendar))
@@ -1024,9 +1072,10 @@ pub fn managed(
                 is_subscribed: subscribed(calendar),
                 may_write: writable(calendar),
                 may_delete: calendar["myRights"]["mayDelete"].as_bool() == Some(true),
-                shared: calendar["shareWith"]
-                    .as_object()
-                    .is_some_and(|principals| !principals.is_empty()),
+                shared: shared
+                    || calendar["shareWith"]
+                        .as_object()
+                        .is_some_and(|principals| !principals.is_empty()),
             };
             Some((calendar["sortOrder"].as_u64().unwrap_or(0), managed))
         })
@@ -1035,29 +1084,21 @@ pub fn managed(
     calendars.sort_by_cached_key(|(order, calendar)| {
         (*order, calendar.name.to_lowercase(), calendar.id.clone())
     });
-    Ok(JmapCalendars {
-        may_create,
-        // A server without `isDefault` doesn't know `onSuccessSetIsDefault`
-        // either.
-        has_default: listed
-            .iter()
-            .any(|calendar| calendar["isDefault"].is_boolean()),
-        calendars: calendars
-            .into_iter()
-            .map(|(_, calendar)| calendar)
-            .collect(),
-    })
+    Ok(calendars
+        .into_iter()
+        .map(|(_, calendar)| calendar)
+        .collect())
 }
 
 /// Takes the color or the default the user chose for a calendar of the
-/// account's server on this device too, while the calendar syncs here,
-/// once the server took it: `listed` has the calendars as the server
+/// server of `connection` on this device too, while the calendar syncs
+/// here, once the server took it: `listed` has the calendars as the server
 /// answered after the change. A color that the server `refused` stays on
 /// this device alone. A server may keep its default, and says nothing then
 /// (draft section 4.3). Whether it was taken here.
 pub fn chosen_here(
     conn: &Connection,
-    account_id: i64,
+    connection: &JmapConnection,
     change: &CalendarChange,
     listed: &[Value],
     refused: bool,
@@ -1066,9 +1107,6 @@ pub fn chosen_here(
         CalendarChange::Recolor { id, color } => (id, Some(color)),
         CalendarChange::MakeDefault { id } => (id, None),
         _ => return Ok(false),
-    };
-    let Some(connection) = of_account(conn, account_id)? else {
-        return Ok(false);
     };
     let Some(local) = caldav::connection_calendars(conn, connection.id)?
         .into_iter()
@@ -1083,7 +1121,7 @@ pub fn chosen_here(
             if !server.is_some_and(is_default) || local.is_default || local.read_only {
                 return Ok(false);
             }
-            caldav::set_default_calendar(conn, account_id, local.id)?;
+            caldav::set_default_calendar(conn, connection.account_id, local.id)?;
         }
     }
     Ok(true)

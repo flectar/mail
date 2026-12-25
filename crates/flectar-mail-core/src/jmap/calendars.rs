@@ -37,7 +37,7 @@ use crate::jscalendar::alerts;
 use crate::jscalendar::changes::{self, Edit};
 use crate::models::{
     AccountConfig, CalendarChange, CalendarConnectionKind, CalendarOwner, JmapCalendars,
-    clean_account_name, now_ms,
+    SharedCalendars, clean_account_name, now_ms,
 };
 use crate::sync::engine::SyncCtx;
 use jmap_client::core::session::Capabilities;
@@ -546,6 +546,8 @@ struct Here {
     others: Vec<i64>,
     /// Those whose own calendars are here.
     present: Present,
+    /// How often the user changed them on this device.
+    changed: i64,
 }
 
 impl Here {
@@ -561,6 +563,7 @@ impl Here {
         Ok(Some(Self {
             others: others.iter().map(|theirs| theirs.id).collect(),
             present: Present::of(conn, account_id, base_url)?,
+            changed: repo::jmap_calendars::others_changed(conn, account_id)?,
         }))
     }
 }
@@ -1146,99 +1149,240 @@ fn absorb(synced: &mut Synced, later: Synced) {
     }
 }
 
-/// The calendars of the account `account_id` on its server, for the user
-/// to manage, with what this device shows of them (see
-/// [`repo::jmap_calendars::managed`]).
-pub(crate) async fn calendars_to_manage(
-    db: &Db,
-    place: &Place<'_>,
-    account_id: i64,
-) -> Result<JmapCalendars> {
-    let listed = listed(place).await?;
-    let managed = db
-        .read(move |conn| {
-            repo::jmap_calendars::managed(conn, account_id, listed.may_create, &listed.calendars)
-        })
-        .await?;
-    Ok(with_owner(place, managed))
+/// The calendars that the user of an account can manage on its server, as
+/// it lists them: the account's own, and those that others share with the
+/// user, whose mailboxes aren't open here.
+pub(crate) struct Listing {
+    own: Listed,
+    others: Vec<(Sharer, Vec<Value>)>,
 }
 
-/// Tells of the calendars of a shared mailbox that others have access to
-/// them, whomever they are shared with: whoever the mailbox belongs to. Its
-/// default calendar is a team's to choose, whose members may create calendars
-/// there too, and another person's alone.
-fn with_owner(place: &Place<'_>, mut managed: JmapCalendars) -> JmapCalendars {
-    for calendar in &mut managed.calendars {
-        calendar.shared |= place.shared;
+impl Listing {
+    /// Lists those of the account `account_id`, whose session is `c`.
+    pub async fn read(
+        db: &Db,
+        calendar_db: &Db,
+        account_id: i64,
+        c: &ConnectedClient,
+    ) -> Result<Self> {
+        Ok(Self {
+            own: listed(&Place::of(c)?).await?,
+            others: shared_by_others(db, calendar_db, account_id, c).await?,
+        })
     }
-    managed.has_default &= !place.shared || managed.may_create;
-    managed
+
+    /// Makes `change` to the calendars of the account, or to those of
+    /// `sharer`, the account on the server of someone who shares them with
+    /// the user, and lists them all as [`Self::read`] does, as they are
+    /// then. A color or a default chosen for a calendar that syncs here
+    /// applies here too, once the server took it (see
+    /// [`repo::jmap_calendars::chosen_here`]), and so does turning on the
+    /// first calendar of someone's or turning off the last: whether what is
+    /// here changed so. A color the server refuses stays on this device, when
+    /// the calendar syncs here.
+    pub async fn changed(
+        db: &Db,
+        calendar_db: &Db,
+        account_id: i64,
+        c: &ConnectedClient,
+        sharer: Option<&str>,
+        change: CalendarChange,
+    ) -> Result<(bool, Self)> {
+        let own = Place::of(c)?;
+        // Read first, so that nothing the server took ends in an error.
+        let mut others = shared_by_others(db, calendar_db, account_id, c).await?;
+        let (own, theirs, refusal) = match sharer {
+            None => {
+                let (own, refusal) = set_or_refused(&own, &change).await?;
+                (own, None, refusal)
+            }
+            Some(sharer) => {
+                let not_shared = || CoreError::NotFound("calendar".into());
+                let place = Place::theirs(c, sharer).ok_or_else(not_shared)?;
+                let theirs = others
+                    .iter_mut()
+                    .find(|(theirs, _)| theirs.remote_account_id == sharer)
+                    .ok_or_else(not_shared)?;
+                let own = listed(&own).await?;
+                let (listed, refusal) = set_or_refused(&place, &change).await?;
+                theirs.1 = listed.calendars;
+                (own, Some(theirs.clone()), refusal)
+            }
+        };
+        let (sharer, listed) = match theirs {
+            Some((sharer, listed)) => (Some(sharer), listed),
+            None => (None, own.calendars.clone()),
+        };
+        let changed = calendar_db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let connection = connection_to(&tx, account_id, sharer.as_ref())?;
+                let mut changed = match &connection {
+                    Some(connection) => repo::jmap_calendars::chosen_here(
+                        &tx,
+                        connection,
+                        &change,
+                        &listed,
+                        refusal.is_some(),
+                    )?,
+                    None => false,
+                };
+                if let Some(error) = refusal {
+                    if !changed {
+                        return Err(error);
+                    }
+                    tracing::warn!(account_id, %error, "a calendar's color stays on this device");
+                }
+                if let Some(sharer) = &sharer {
+                    let syncs = listed.iter().any(repo::jmap_calendars::subscribed);
+                    changed |= repo::jmap_calendars::keep_other(&tx, account_id, sharer, syncs)?;
+                }
+                tx.commit()?;
+                Ok(changed)
+            })
+            .await?;
+        Ok((changed, Self { own, others }))
+    }
+
+    /// The calendars for the user to manage, with what this device shows of
+    /// them (see [`repo::jmap_calendars::managed`]). Others have access to
+    /// those of a shared mailbox, whomever they are shared with: whoever it
+    /// belongs to. Its default calendar is a team's to choose, whose members
+    /// may create calendars there too, and another person's alone.
+    pub async fn managed(self, calendar_db: &Db, account_id: i64) -> Result<JmapCalendars> {
+        let Self { own, others } = self;
+        calendar_db
+            .read(move |conn| {
+                let calendars = |sharer: Option<&Sharer>, listed: &[Value], shared: bool| {
+                    let connection = connection_to(conn, account_id, sharer)?;
+                    repo::jmap_calendars::managed(conn, connection.as_ref(), listed, shared)
+                };
+                let mut shared = Vec::new();
+                for (sharer, listed) in others.iter().filter(|(_, listed)| !listed.is_empty()) {
+                    shared.push(SharedCalendars {
+                        remote_account_id: sharer.remote_account_id.clone(),
+                        owner: sharer.owner.clone(),
+                        calendars: calendars(Some(sharer), listed, true)?,
+                    });
+                }
+                shared.sort_by_cached_key(|theirs| {
+                    (
+                        theirs.owner.name.to_lowercase(),
+                        theirs.remote_account_id.clone(),
+                    )
+                });
+                // A server without `isDefault` doesn't know
+                // `onSuccessSetIsDefault` either.
+                let has_default = own
+                    .calendars
+                    .iter()
+                    .any(|calendar| calendar["isDefault"].is_boolean());
+                Ok(JmapCalendars {
+                    may_create: own.may_create,
+                    has_default: has_default && (!own.shared || own.may_create),
+                    calendars: calendars(None, &own.calendars, own.shared)?,
+                    others: shared,
+                })
+            })
+            .await
+    }
 }
 
-/// Makes `change` to the calendars of the account `account_id` on its
-/// server, and lists them as [`calendars_to_manage`] does. A color or a default
-/// chosen for a calendar that syncs here applies here too, once the server
-/// took it (see [`repo::jmap_calendars::chosen_here`]): whether the
-/// calendars here changed so. A color the server refuses stays on this
-/// device, when the calendar syncs here.
-pub(crate) async fn change_calendars(
-    db: &Db,
-    place: &Place<'_>,
+/// The connection that syncs the calendars of the account `account_id`, or
+/// those that `sharer` shares with it, while they sync here.
+fn connection_to(
+    conn: &Connection,
     account_id: i64,
-    change: CalendarChange,
-) -> Result<(bool, JmapCalendars)> {
-    let (listed, refusal) = match set_calendars(place, &change).await {
-        Err(error @ CoreError::JmapRefused(_))
-            if matches!(change, CalendarChange::Recolor { .. }) =>
-        {
-            (listed(place).await?, Some(error))
-        }
-        answered => (answered?, None),
-    };
-    let (changed, managed) = db
-        .write(move |conn| {
-            let tx = conn.transaction()?;
-            let changed = repo::jmap_calendars::chosen_here(
-                &tx,
-                account_id,
-                &change,
-                &listed.calendars,
-                refusal.is_some(),
-            )?;
-            if let Some(error) = refusal {
-                if !changed {
-                    return Err(error);
+    sharer: Option<&Sharer>,
+) -> Result<Option<JmapConnection>> {
+    match sharer {
+        Some(sharer) => repo::jmap_calendars::other(conn, account_id, &sharer.remote_account_id),
+        None => repo::jmap_calendars::of_account(conn, account_id),
+    }
+}
+
+/// The calendars that others share with the user of the account
+/// `account_id`, whose session is `c`, but for those of anyone whose mailbox
+/// or account is here. Those of anyone whose account can't say now are as
+/// they last synced.
+async fn shared_by_others(
+    db: &Db,
+    calendar_db: &Db,
+    account_id: i64,
+    c: &ConnectedClient,
+) -> Result<Vec<(Sharer, Vec<Value>)>> {
+    // What is shared with the user is the business of the account that opens
+    // a shared mailbox.
+    if c.shared {
+        return Ok(Vec::new());
+    }
+    let base_url = c.base_url.clone();
+    let mut left_out = calendar_db
+        .read(move |conn| Present::of(conn, account_id, &base_url))
+        .await?
+        .accounts_in(c);
+    left_out.extend(opened_mailboxes(db, account_id).await?.into_keys());
+    let ListedByOthers { calendars, silent } = listed_by_others(c, &left_out, Value::Null).await;
+    let (known, last) = calendar_db
+        .read(move |conn| {
+            let known = repo::jmap_calendars::others(conn, account_id)?;
+            let mut last = Vec::new();
+            for theirs in &known {
+                if let Some(sharer) = theirs
+                    .sharer()
+                    .filter(|sharer| silent.contains(&sharer.remote_account_id))
+                {
+                    let calendars = repo::jmap_calendars::calendars(conn, theirs.id)?;
+                    last.push((sharer, calendars.into_values().collect()));
                 }
-                tracing::warn!(account_id, %error, "a calendar's color stays on this device");
             }
-            let managed = repo::jmap_calendars::managed(
-                &tx,
-                account_id,
-                listed.may_create,
-                &listed.calendars,
-            )?;
-            tx.commit()?;
-            Ok((changed, managed))
+            Ok((known, last))
         })
         .await?;
-    Ok((changed, with_owner(place, managed)))
+    let (accounts, calendars): (Vec<_>, Vec<_>) = calendars.into_iter().unzip();
+    let (sharers, _) = sharers(c, accounts, &known).await;
+    Ok(sharers.into_iter().zip(calendars).chain(last).collect())
 }
 
-/// The calendars of the account on its server, as Calendar/get lists them.
+/// The calendars of an account on a server, as Calendar/get lists them.
 struct Listed {
     /// Whether the user may create calendars there.
     may_create: bool,
+    /// Whether it is someone else's account.
+    shared: bool,
     calendars: Vec<Value>,
 }
 
-/// Lists the account's calendars on its server.
+impl Listed {
+    fn of(place: &Place<'_>, answer: Answer) -> Result<Self> {
+        Ok(Self {
+            may_create: may_create_calendars(place),
+            shared: place.shared,
+            calendars: objects(answer, CALENDARS.get)?,
+        })
+    }
+}
+
+/// Lists the calendars of the account of `place` on its server.
 async fn listed(place: &Place<'_>) -> Result<Listed> {
     let get = json!({"accountId": place.remote, "ids": null});
-    let answer = place.call(CALENDARS.get, get).await?;
-    Ok(Listed {
-        may_create: may_create_calendars(place),
-        calendars: objects(answer, CALENDARS.get)?,
-    })
+    Listed::of(place, place.call(CALENDARS.get, get).await?)
+}
+
+/// Makes `change` as [`set_calendars`] does. A color can do without the
+/// server: with why it refused one, when it did.
+async fn set_or_refused(
+    place: &Place<'_>,
+    change: &CalendarChange,
+) -> Result<(Listed, Option<CoreError>)> {
+    match set_calendars(place, change).await {
+        Err(error @ CoreError::JmapRefused(_))
+            if matches!(change, CalendarChange::Recolor { .. }) =>
+        {
+            Ok((listed(place).await?, Some(error)))
+        }
+        answered => Ok((answered?, None)),
+    }
 }
 
 /// Makes `change` to the account's calendars on its server, and lists them
@@ -1323,10 +1467,7 @@ async fn set_calendars(place: &Place<'_>, change: &CalendarChange) -> Result<Lis
             CoreError::JmapRefused(reason(error))
         });
     }
-    Ok(Listed {
-        may_create: may_create_calendars(place),
-        calendars: objects(answer(), CALENDARS.get)?,
-    })
+    Listed::of(place, answer())
 }
 
 /// Whether the user may create calendars in the account of `place` (draft

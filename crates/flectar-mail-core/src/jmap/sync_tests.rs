@@ -12704,9 +12704,10 @@ fn own_calendar(id: &str, name: &str, order: u64) -> Value {
 
 /// The calendars of the mock's server as the account's settings list them.
 async fn managed_calendars(ctx: &SyncCtx, mock: &Mock) -> crate::models::JmapCalendars {
-    super::super::calendars::calendars_to_manage(&ctx.calendar_db, &mock.place(), 1)
-        .await
-        .unwrap()
+    let listing =
+        super::super::calendars::Listing::read(&ctx.db, &ctx.calendar_db, 1, &mock.connected);
+    let listing = listing.await.unwrap();
+    listing.managed(&ctx.calendar_db, 1).await.unwrap()
 }
 
 /// Makes `change` to the calendars of the mock's server as the account's
@@ -12716,7 +12717,22 @@ async fn change_calendars(
     mock: &Mock,
     change: crate::models::CalendarChange,
 ) -> crate::error::Result<(bool, crate::models::JmapCalendars)> {
-    super::super::calendars::change_calendars(&ctx.calendar_db, &mock.place(), 1, change).await
+    change_calendars_of(ctx, mock, None, change).await
+}
+
+/// Makes `change` to the calendars of the account `sharer` on the mock's
+/// server, which its owner shares with the user, or to the account's own.
+async fn change_calendars_of(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    sharer: Option<&str>,
+    change: crate::models::CalendarChange,
+) -> crate::error::Result<(bool, crate::models::JmapCalendars)> {
+    let (db, calendar_db) = (&ctx.db, &ctx.calendar_db);
+    let c = &mock.connected;
+    let changed = super::super::calendars::Listing::changed(db, calendar_db, 1, c, sharer, change);
+    let (changed, listing) = changed.await?;
+    Ok((changed, listing.managed(calendar_db, 1).await?))
 }
 
 fn calendar_names(calendars: &crate::models::JmapCalendars) -> Vec<&str> {

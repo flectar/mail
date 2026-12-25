@@ -862,7 +862,8 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
         .prepare(
             "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL, is_local = 1, message_id = NULL, account_id = 0
+             server_raw = NULL, server_schedules = 0, is_local = 1, message_id = NULL,
+             account_id = 0
          WHERE calendar_id = ?1 AND deleted = 0
            AND ((dirty = 1 AND (message_id IS NULL OR is_local = 1 OR edited_fields <> 0))
                 OR id IN (SELECT json_extract(payload, '$.eventId') FROM pending_actions
@@ -875,7 +876,7 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL
+             server_raw = NULL, server_schedules = 0
          WHERE calendar_id = ?1 AND message_id IS NOT NULL",
         params![calendar_id],
     )?;

@@ -86,6 +86,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         answerable: false,
         removable: false,
         private: false,
+        owner: None,
         recurrence_id: None,
     })
 }
@@ -2383,7 +2384,7 @@ pub fn forget_event(conn: &Connection, event_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL,
+             server_raw = NULL, server_schedules = 0,
              is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END,
              account_id = CASE WHEN message_id IS NULL THEN 0 ELSE account_id END
          WHERE id = ?1 AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",

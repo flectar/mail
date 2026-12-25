@@ -4,7 +4,7 @@
 //! FLECTAR_CONTACTS_TEST_PASSWORD (see `real_server`), and never runs in CI.
 
 use super::*;
-use crate::jmap::calendars::{self, Place};
+use crate::jmap::calendars::{self, Listing, Place};
 
 /// What a call of the calendars of `c` answers, which must not fail.
 async fn on_calendars(c: &ConnectedClient, method: &str, arguments: Value) -> Value {
@@ -1586,8 +1586,14 @@ mod management {
         let place = Place::of(&c).unwrap();
         let sync =
             |connection| calendars::sync(&ctx.calendar_db, &ctx.bus, &place, connection, &[], &me);
-        let change = |change: CalendarChange| {
-            calendars::change_calendars(&ctx.calendar_db, &place, 1, change)
+        let managed = async || {
+            let listing = Listing::read(&ctx.db, &ctx.calendar_db, 1, &c).await?;
+            listing.managed(&ctx.calendar_db, 1).await
+        };
+        let change = async |change: CalendarChange| {
+            let changed = Listing::changed(&ctx.db, &ctx.calendar_db, 1, &c, None, change);
+            let (changed, listing) = changed.await?;
+            Result::Ok((changed, listing.managed(&ctx.calendar_db, 1).await?))
         };
 
         // The account's calendars sync here over JMAP.
@@ -1595,9 +1601,7 @@ mod management {
         calendars::offer(&ctx, 1, &c, &mut None).await;
         let connection = jmap_connection(&ctx).await.expect("calendars offered").id;
         sync(connection).await.unwrap();
-        let listed = calendars::calendars_to_manage(&ctx.calendar_db, &place, 1)
-            .await
-            .unwrap();
+        let listed = managed().await.unwrap();
         eprintln!("listed: {listed:?}");
         assert!(listed.has_default, "{listed:?}");
         let home = listed
@@ -1648,9 +1652,7 @@ mod management {
             titles(&shown).contains(&("Only there", "Flectar live")),
             "{shown:?}"
         );
-        let listed = calendars::calendars_to_manage(&ctx.calendar_db, &place, 1)
-            .await
-            .unwrap();
+        let listed = managed().await.unwrap();
         assert!(
             calendar_named(&listed, "Flectar live")
                 .calendar_id

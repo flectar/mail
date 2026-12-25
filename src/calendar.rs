@@ -2132,6 +2132,7 @@ mod tests {
             answerable: false,
             removable: false,
             private: false,
+            owner: None,
             recurrence_id: None,
         };
         let shown = core_calendar_event(event.clone());

@@ -2755,6 +2755,7 @@ mod tests {
             answerable: false,
             removable: false,
             private: account_id == 2,
+            owner: None,
             recurrence_id: None,
         };
         for (account_id, account, answer, private) in [

@@ -4364,7 +4364,7 @@ impl CoreMailSource {
         change: CalendarChange,
     ) -> Result<JmapCalendars, String> {
         self.core
-            .change_jmap_calendars(account_id, change)
+            .change_jmap_calendars(account_id, None, change)
             .await
             .map_err(|error| error.to_string())
     }

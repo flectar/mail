@@ -266,6 +266,7 @@ mod tests {
             may_create: true,
             has_default: true,
             calendars: vec![calendar(Some("#8b5cf6"), Some(7))],
+            others: Vec::new(),
         };
         let rows = rows(&calendars);
         assert_eq!(rows.len(), 1);
