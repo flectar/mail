@@ -8,12 +8,12 @@
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow,
-    CalendarConnectionRow, CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget,
-    CalendarEditorTimes, CalendarEventRow, CalendarSourceRow, CalendarsUi, CompanyDirectory,
-    ComposerUi, ContactImport, EmailTemplateRow, FilesUi, FormFocus, InstalledFonts,
-    MailAttachments, MailRules, MailboxRow, MenuCommands, MotionSettings, MovePickerUi,
-    MoveTargetRow, ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, TemplateForm,
-    UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
+    CalendarAgendaNavigation, CalendarAgendaRow, CalendarConnectionRow, CalendarEditorCalendars,
+    CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
+    CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactImport, EmailTemplateRow,
+    FilesUi, FormFocus, InstalledFonts, MailAttachments, MailRules, MailboxRow, MenuCommands,
+    MotionSettings, MovePickerUi, MoveTargetRow, ProfileEditor, SavedSearchUi, SidebarRow,
+    SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -26,7 +26,7 @@ use slint::platform::{
     Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -1218,6 +1218,96 @@ fn keep_editing_returns_to_a_field_out_of_view() {
     app.key(Key::Escape);
     assert!(app.app.get_calendar_editor_open());
     assert_eq!(app.focused_label(), "Event title");
+    app.app.hide().unwrap();
+}
+
+/// The agenda has the keyboard again after an event's details, and the details
+/// after the question before deleting.
+#[test]
+fn the_agenda_takes_the_keyboard_back() {
+    let app = App::new();
+    let planning = CalendarEventRow {
+        id: 7,
+        title: "Planning".into(),
+        source: "local".into(),
+        editable: true,
+        deletable: true,
+        ..Default::default()
+    };
+    // As the app finds the row the keyboard is on.
+    app.app
+        .global::<CalendarAgendaNavigation>()
+        .on_index(|rows, key| {
+            rows.iter()
+                .position(|row| row.kind == "event" && row.key == key)
+                .map_or(-1, |index| index as i32)
+        });
+    app.app.set_calendar_view_mode("agenda".into());
+    app.app.set_calendar_agenda_event_count(1);
+    app.app.set_calendar_agenda_rows(model(vec![
+        CalendarAgendaRow {
+            key: "day".into(),
+            kind: "day".into(),
+            next_event: 1,
+            ..Default::default()
+        },
+        CalendarAgendaRow {
+            key: "planning".into(),
+            kind: "event".into(),
+            offset: 1.0,
+            previous_event: 1,
+            next_event: 1,
+            event: planning,
+            ..Default::default()
+        },
+    ]));
+    let deleted = Rc::new(Cell::new(0));
+    let count = deleted.clone();
+    app.app
+        .on_calendar_delete_event(move |_, _| count.set(count.get() + 1));
+    let weak = app.app.as_weak();
+    app.app
+        .on_calendar_edit_event(move |_, _| weak.unwrap().set_calendar_editor_open(true));
+    app.app.set_active_view("calendar".into());
+    app.settle();
+    // The list opens its event with the keyboard.
+    let open_with_keys = || {
+        app.key(Key::DownArrow);
+        app.key(Key::Return);
+        assert_eq!(app.focused_form().as_deref(), Some("Event details"));
+    };
+
+    app.press_row("View details for Planning").unwrap();
+    app.key(Key::Escape);
+    assert!(!app.shows_form("Event details"));
+    open_with_keys();
+
+    app.tab_to("Delete");
+    let opener = app.focused();
+    app.key(Key::Return);
+    assert!(app.shows_form("Delete this event?"));
+    app.key(Key::Escape);
+    assert!(!app.shows_form("Delete this event?"));
+    assert!(app.shows_form("Event details"));
+    assert_eq!(deleted.get(), 0, "the event stays");
+    assert!(app.focused() == opener, "the question gives it back");
+    app.key(Key::Escape);
+    assert!(!app.shows_form("Event details"));
+    open_with_keys();
+
+    // The editor that opens from the details keeps the keyboard, and the list
+    // has it after that.
+    app.press("Edit").unwrap();
+    assert!(app.app.get_calendar_editor_open());
+    assert_eq!(app.focused_label(), "Event title");
+    app.key(Key::Escape);
+    assert!(!app.app.get_calendar_editor_open());
+    open_with_keys();
+
+    app.press("Delete").unwrap();
+    app.press("Delete event").unwrap();
+    assert_eq!(deleted.get(), 1);
+    open_with_keys();
     app.app.hide().unwrap();
 }
 

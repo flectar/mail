@@ -1350,9 +1350,10 @@ export component FunctionalCalendarView inherits Rectangle {
         init => { root.agenda-content-y = self.scroll-offset; }
         changed scroll-offset => { root.agenda-content-y = self.scroll-offset; }
         scrolled => { bars-scroll.user-scrolled(); }
-        private property <bool> editor-open: root.editor-open;
-        changed editor-open => {
-            if !self.editor-open { self.focus-list(); }
+        // The editor can open from an event's details, which close for it.
+        private property <bool> form-open: root.editor-open || root.detail-open;
+        changed form-open => {
+            if !self.form-open { self.focus-list(); }
         }
         rows: root.agenda-rows;
         event-count: root.agenda-event-count;
