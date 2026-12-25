@@ -18,6 +18,7 @@ use winit::event_loop::ActiveEventLoop;
 use super::WinitCompatibleRenderer;
 
 mod opaque_blend;
+mod opaque_copy;
 
 pub struct WinitSoftwareRenderer {
     renderer: SoftwareRenderer,
@@ -93,6 +94,10 @@ impl TargetPixel for SoftBufferPixel {
 
     fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self(0xff000000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
+    }
+
+    fn copy_rgb(slice: &mut [Self], rgb: &[[u8; 3]]) {
+        opaque_copy::copy_rgb(bytemuck::cast_slice_mut(slice), rgb);
     }
 
     fn background() -> Self {
