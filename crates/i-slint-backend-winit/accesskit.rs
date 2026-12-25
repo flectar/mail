@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::Weak;
+use std::time::Instant;
 
 use accesskit::{
     Action, ActionRequest, Live, Node, NodeId, Orientation, Role, Toggled, TreeId, TreeInfo,
@@ -20,11 +21,13 @@ use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemTreeRc, ItemTreeRef, ItemTreeWeak};
 use i_slint_core::items::{ItemRc, WindowItem};
 use i_slint_core::lengths::{LogicalPoint, ScaleFactor};
+use i_slint_core::timers::{Timer, TimerMode};
 use i_slint_core::window::{PopupWindowLocation, WindowInner};
 use i_slint_core::{properties::PropertyTracker, window::WindowAdapter};
 
 use super::WinitWindowAdapter;
 use crate::SlintEvent;
+use crate::accesskit_pace::{SETTLE, waits};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
 /// The AccessKit adapter tries to keep the given window adapter's item tree in sync with accesskit's node tree.
@@ -51,6 +54,9 @@ pub struct AccessKitAdapter {
     global_property_tracker: Pin<Box<AccessibilityPropertyTracker>>,
     pending_update: bool,
     initial_tree_sent: bool,
+    /// When the first and the last of the changes came that wait for the window to stand still.
+    waiting_changes: Option<(Instant, Instant)>,
+    settle_timer: Timer,
 }
 
 impl AccessKitAdapter {
@@ -88,6 +94,8 @@ impl AccessKitAdapter {
             )),
             pending_update: false,
             initial_tree_sent: false,
+            waiting_changes: None,
+            settle_timer: Timer::default(),
         }
     }
 
@@ -134,8 +142,10 @@ impl AccessKitAdapter {
         }
         // Don't send a tree update now with an empty tree/node list when we know that the structure
         // if the tree has changed. It might be that the focus node is not known yet to AccessKit.
-        // The pending update will take care of setting the focus node.
+        // The pending update will take care of setting the focus node, and a screen reader reads
+        // that node out, so it no longer waits for the window to stand still.
         if self.pending_update {
+            self.invoke_later(|self_cell, _| self_cell.borrow_mut().update());
             return;
         }
         self.inner.update_if_active(|| TreeUpdate {
@@ -206,19 +216,67 @@ impl AccessKitAdapter {
     }
 
     pub fn reload_tree(&mut self) {
-        if self.pending_update {
-            return;
-        }
         self.pending_update = true;
+        self.update_when_settled();
+    }
 
-        self.invoke_later(|self_cell, win| {
-            let mut self_ = self_cell.borrow_mut();
-            let self_ = &mut *self_;
-            self_.pending_update = false;
-            self_.inner.update_if_active(|| {
-                self_.nodes.build_new_tree(&win, self_.global_property_tracker.as_ref())
-            })
+    /// Updates the tree once the window stands still (see `accesskit_pace`).
+    fn update_when_settled(&mut self) {
+        let now = Instant::now();
+        if let Some((_, last_change)) = &mut self.waiting_changes {
+            *last_change = now;
+        } else {
+            self.waiting_changes = Some((now, now));
+            self.wait_to_settle();
+        }
+    }
+
+    fn wait_to_settle(&self) {
+        let win = self.window_adapter_weak.clone();
+        self.settle_timer.start(TimerMode::SingleShot, SETTLE, move || {
+            WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
+                win.clone(),
+                |self_cell| self_cell.borrow_mut().update_if_settled(),
+            );
         });
+    }
+
+    fn update_if_settled(&mut self) {
+        let Some((first_change, last_change)) = self.waiting_changes else { return };
+        if waits(first_change.elapsed(), last_change.elapsed(), self.is_animating()) {
+            self.wait_to_settle();
+        } else {
+            self.update();
+        }
+    }
+
+    fn update(&mut self) {
+        self.waiting_changes = None;
+        if std::mem::take(&mut self.pending_update) {
+            self.inner.update_if_active(|| {
+                self.nodes.build_new_tree(
+                    &self.window_adapter_weak,
+                    self.global_property_tracker.as_ref(),
+                )
+            });
+        } else {
+            self.rebuild_tree_of_dirty_nodes();
+        }
+    }
+
+    fn is_animating(&self) -> bool {
+        self.window_adapter_weak
+            .upgrade()
+            .is_some_and(|window_adapter| window_adapter.window().has_active_animations())
+    }
+
+    /// Text and the cursor in it change without an animation and reach a screen reader at once.
+    fn handle_property_change(&mut self) {
+        if self.is_animating() {
+            self.update_when_settled();
+        } else {
+            self.rebuild_tree_of_dirty_nodes();
+        }
     }
 
     pub fn unregister_item_tree(&mut self, component: ItemTreeRef) {
@@ -963,7 +1021,7 @@ impl i_slint_core::properties::PropertyDirtyHandler for AccessibilityPropertyDir
             WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
                 win,
                 |self_cell| {
-                    self_cell.borrow_mut().rebuild_tree_of_dirty_nodes();
+                    self_cell.borrow_mut().handle_property_change();
                 },
             );
         })

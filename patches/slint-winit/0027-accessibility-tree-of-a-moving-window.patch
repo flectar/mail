@@ -1,0 +1,183 @@
+diff --git a/crates/i-slint-backend-winit/accesskit.rs b/crates/i-slint-backend-winit/accesskit.rs
+index 7c886b33d..5df95c590 100644
+--- a/crates/i-slint-backend-winit/accesskit.rs
++++ b/crates/i-slint-backend-winit/accesskit.rs
+@@ -5,6 +5,7 @@ use std::collections::HashMap;
+ use std::pin::Pin;
+ use std::ptr::NonNull;
+ use std::rc::Weak;
++use std::time::Instant;
+ 
+ use accesskit::{
+     Action, ActionRequest, Live, Node, NodeId, Orientation, Role, Toggled, TreeId, TreeInfo,
+@@ -20,11 +21,13 @@ use i_slint_core::input::FocusReason;
+ use i_slint_core::item_tree::{ItemTreeRc, ItemTreeRef, ItemTreeWeak};
+ use i_slint_core::items::{ItemRc, WindowItem};
+ use i_slint_core::lengths::{LogicalPoint, ScaleFactor};
++use i_slint_core::timers::{Timer, TimerMode};
+ use i_slint_core::window::{PopupWindowLocation, WindowInner};
+ use i_slint_core::{properties::PropertyTracker, window::WindowAdapter};
+ 
+ use super::WinitWindowAdapter;
+ use crate::SlintEvent;
++use crate::accesskit_pace::{SETTLE, waits};
+ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+ 
+ /// The AccessKit adapter tries to keep the given window adapter's item tree in sync with accesskit's node tree.
+@@ -51,6 +54,9 @@ pub struct AccessKitAdapter {
+     global_property_tracker: Pin<Box<AccessibilityPropertyTracker>>,
+     pending_update: bool,
+     initial_tree_sent: bool,
++    /// When the first and the last of the changes came that wait for the window to stand still.
++    waiting_changes: Option<(Instant, Instant)>,
++    settle_timer: Timer,
+ }
+ 
+ impl AccessKitAdapter {
+@@ -88,6 +94,8 @@ impl AccessKitAdapter {
+             )),
+             pending_update: false,
+             initial_tree_sent: false,
++            waiting_changes: None,
++            settle_timer: Timer::default(),
+         }
+     }
+ 
+@@ -134,8 +142,10 @@ impl AccessKitAdapter {
+         }
+         // Don't send a tree update now with an empty tree/node list when we know that the structure
+         // if the tree has changed. It might be that the focus node is not known yet to AccessKit.
+-        // The pending update will take care of setting the focus node.
++        // The pending update will take care of setting the focus node, and a screen reader reads
++        // that node out, so it no longer waits for the window to stand still.
+         if self.pending_update {
++            self.invoke_later(|self_cell, _| self_cell.borrow_mut().update());
+             return;
+         }
+         self.inner.update_if_active(|| TreeUpdate {
+@@ -206,21 +216,69 @@ impl AccessKitAdapter {
+     }
+ 
+     pub fn reload_tree(&mut self) {
+-        if self.pending_update {
+-            return;
+-        }
+         self.pending_update = true;
++        self.update_when_settled();
++    }
+ 
+-        self.invoke_later(|self_cell, win| {
+-            let mut self_ = self_cell.borrow_mut();
+-            let self_ = &mut *self_;
+-            self_.pending_update = false;
+-            self_.inner.update_if_active(|| {
+-                self_.nodes.build_new_tree(&win, self_.global_property_tracker.as_ref())
+-            })
++    /// Updates the tree once the window stands still (see `accesskit_pace`).
++    fn update_when_settled(&mut self) {
++        let now = Instant::now();
++        if let Some((_, last_change)) = &mut self.waiting_changes {
++            *last_change = now;
++        } else {
++            self.waiting_changes = Some((now, now));
++            self.wait_to_settle();
++        }
++    }
++
++    fn wait_to_settle(&self) {
++        let win = self.window_adapter_weak.clone();
++        self.settle_timer.start(TimerMode::SingleShot, SETTLE, move || {
++            WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
++                win.clone(),
++                |self_cell| self_cell.borrow_mut().update_if_settled(),
++            );
+         });
+     }
+ 
++    fn update_if_settled(&mut self) {
++        let Some((first_change, last_change)) = self.waiting_changes else { return };
++        if waits(first_change.elapsed(), last_change.elapsed(), self.is_animating()) {
++            self.wait_to_settle();
++        } else {
++            self.update();
++        }
++    }
++
++    fn update(&mut self) {
++        self.waiting_changes = None;
++        if std::mem::take(&mut self.pending_update) {
++            self.inner.update_if_active(|| {
++                self.nodes.build_new_tree(
++                    &self.window_adapter_weak,
++                    self.global_property_tracker.as_ref(),
++                )
++            });
++        } else {
++            self.rebuild_tree_of_dirty_nodes();
++        }
++    }
++
++    fn is_animating(&self) -> bool {
++        self.window_adapter_weak
++            .upgrade()
++            .is_some_and(|window_adapter| window_adapter.window().has_active_animations())
++    }
++
++    /// Text and the cursor in it change without an animation and reach a screen reader at once.
++    fn handle_property_change(&mut self) {
++        if self.is_animating() {
++            self.update_when_settled();
++        } else {
++            self.rebuild_tree_of_dirty_nodes();
++        }
++    }
++
+     pub fn unregister_item_tree(&mut self, component: ItemTreeRef) {
+         self.nodes.forget_component(ItemTreeRef::as_ptr(component));
+         self.reload_tree();
+@@ -963,7 +1021,7 @@ impl i_slint_core::properties::PropertyDirtyHandler for AccessibilityPropertyDir
+             WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
+                 win,
+                 |self_cell| {
+-                    self_cell.borrow_mut().rebuild_tree_of_dirty_nodes();
++                    self_cell.borrow_mut().handle_property_change();
+                 },
+             );
+         })
+diff --git a/crates/i-slint-backend-winit/accesskit_pace.rs b/crates/i-slint-backend-winit/accesskit_pace.rs
+new file mode 100644
+index 000000000..ee03b8fa4
+--- /dev/null
++++ b/crates/i-slint-backend-winit/accesskit_pace.rs
+@@ -0,0 +1,18 @@
++// Copyright © SixtyFPS GmbH <info@slint.dev>
++// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
++
++//! When a moving window's changes reach AccessKit.
++
++use std::time::Duration;
++
++/// How long the window has to stand still before its accessibility tree is built again.
++pub const SETTLE: Duration = Duration::from_millis(100);
++
++/// A window that never stands still, such as one with a spinner, has it built this often.
++const LONGEST_WAIT: Duration = Duration::from_secs(1);
++
++/// Whether the tree still waits. Building it takes several times as long as drawing a frame, so
++/// it isn't built in every frame of a scroll.
++pub fn waits(since_first_change: Duration, since_last_change: Duration, animating: bool) -> bool {
++    since_first_change < LONGEST_WAIT && (animating || since_last_change < SETTLE)
++}
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index afb94b35b..2866cb9dd 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -136,6 +136,8 @@ mod renderer {
+ 
+ #[cfg(enable_accesskit)]
+ mod accesskit;
++#[cfg(enable_accesskit)]
++mod accesskit_pace;
+ #[cfg(muda)]
+ mod muda;
+ #[cfg(xdg_desktop_settings)]
