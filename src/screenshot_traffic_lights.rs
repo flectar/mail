@@ -3,7 +3,7 @@
 //! AppKit draws the native window controls, so neither the offscreen
 //! renderer nor slint-viewer can. Screenshots paint them in the standard
 //! macOS colours where AppKit has the native buttons. Shared by
-//! the frameless screenshot test and `examples/paint-screenshot-traffic-lights.rs`,
+//! the Apple-style look's screenshot test and `examples/paint-screenshot-traffic-lights.rs`,
 //! so this file depends on nothing but `image`.
 
 use image::RgbImage;
