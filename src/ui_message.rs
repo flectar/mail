@@ -42,6 +42,13 @@ impl UiMessage {
         }
     }
 
+    /// [`detail`](Self::detail) for a failure, which the log tells as well.
+    pub(crate) fn failed(key: &'static str, error: impl ToString) -> Self {
+        let message = Self::detail(key, error);
+        log_failure(key, &message.argument);
+        message
+    }
+
     pub(crate) fn arguments(
         key: &'static str,
         argument: impl ToString,
@@ -82,6 +89,13 @@ impl UiMessage {
             third_argument: self.third_argument.as_str().into(),
         }
     }
+}
+
+/// Log what the window tells of a failure: `text` as it is in the source, so
+/// without what goes into it, and the kind of error.
+pub(crate) fn log_failure(text: &'static str, error: &str) {
+    let text = text.trim_end_matches(": {}").replace("{}", "...");
+    tracing::warn!(text = text.as_str(), error, "told in the window");
 }
 
 pub(crate) fn translated(app: &AppWindow, message: &UiMessage) -> SharedString {

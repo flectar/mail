@@ -328,6 +328,13 @@ const PHRASES: &[&str] = &[
     "invalid account data",
     "invalid account email address",
     "an account field is too long",
+    // Keys of OpenPGP.
+    "Install GnuPG",
+    "GnuPG could not complete the operation",
+    "GnuPG timed out",
+    "Key files must be smaller",
+    "File exceeds the size limit",
+    "Public key not found",
     // Showing a message.
     "exceeds rendering limits",
     "could not be laid out",

@@ -7,8 +7,9 @@
 //! People send the log to others, so it holds nothing of theirs: no password,
 //! address, subject, file name or server's answer. A value is written only if
 //! it is a number or yes or no, if its field is one of [`OWN_WORDS`], or as
-//! what `log_words` knows of an error. Events of libraries are left out at any
-//! level, since those can write whole messages and headers.
+//! what `log_words` knows of an error. A failure told in the window comes with
+//! the text's own words, without what goes into them. Events of libraries are
+//! left out at any level, since those can write whole messages and headers.
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use flectar_mail_core::log_words;
@@ -332,6 +333,7 @@ impl<S: Subscriber> Layer<S> for LogLayer {
         let (terminal, file) = self.outputs(metadata);
         let mut said = Said {
             by_the_log: metadata.target() == module_path!(),
+            by_the_window: metadata.target() == "flectar_mail::ui_message",
             message: String::new(),
             fields: String::new(),
             full: self.in_full.then(String::new),
@@ -354,6 +356,8 @@ impl<S: Subscriber> Layer<S> for LogLayer {
 struct Said {
     /// Whether the event is one of this file's.
     by_the_log: bool,
+    /// Whether `ui_message` tells of a failure, in a text of the app's own.
+    by_the_window: bool,
     message: String,
     fields: String,
     /// All of it, for a terminal that may show that.
@@ -414,6 +418,8 @@ impl Visit for Said {
         // The start's line names the app's version and the system it is for.
         if self.by_the_log && matches!(field.name(), "version" | "system" | "architecture") {
             self.number(field, &value);
+        } else if self.by_the_window && field.name() == "text" {
+            self.number(field, &format_args!("{value:?}"));
         } else {
             self.text(field, &value, value);
         }
@@ -900,6 +906,93 @@ pub(crate) mod tests {
             closed.ends_with("error=\"imap, closed before the IMAP greeting\"\n"),
             "{closed}"
         );
+    }
+
+    /// Where the app's own code logs what the window tells of a failure, with
+    /// the text it gives there.
+    fn failures_told(dir: &Path, told: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                failures_told(&path, told);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs")
+                || path.ends_with("app_log.rs")
+                || path.ends_with("ui_message.rs")
+            {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            for (_, rest) in source
+                .match_indices(concat!("UiMessage::", "failed("))
+                .map(|(at, call)| source.split_at(at + call.len()))
+            {
+                let text = rest.trim_start().strip_prefix('"');
+                let text = text.and_then(|text| text.split_once('"'));
+                let (text, _) = text.unwrap_or_else(|| panic!("no text in {}", path.display()));
+                told.push(text.to_owned());
+            }
+        }
+    }
+
+    /// Failures of something a person started, which only the window told.
+    #[test]
+    fn a_failure_told_in_the_window_leaves_a_line_with_nothing_of_the_users() {
+        // The check of the texts takes `UiMessage` itself for one with a fixed text.
+        use crate::ui_message::{UiMessage as Told, log_failure};
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut told = Vec::new();
+        failures_told(&sources, &mut told);
+        told.sort();
+        told.dedup();
+        for text in [
+            "Certificate import failed: {}",
+            "Could not change the default email app: {}",
+            "Could not delete all local data: {}",
+            "Could not export allowed senders: {}",
+            "Could not export backup: {}",
+            "Could not export contacts: {}",
+            "Could not export database snapshot: {}",
+            "Could not export mail: {}",
+            "Could not import allowed senders: {}",
+            "Could not import contacts: {}",
+            "Could not read the contacts file: {}",
+            "Could not save HTML source: {}",
+            "Could not save the message: {}",
+        ] {
+            assert!(told.iter().any(|known| known == text), "{text}");
+        }
+
+        let error = "writing /home/ana/Biopsies/Offer.pdf for ana.lopez@example.com: \
+                     Permission denied (os error 13)";
+        let known = log_words::known("Permission denied (os error 13)");
+        let line = |text: &'static str, tell: &dyn Fn()| {
+            let (terminal, file) = logged(None, false, tell);
+            let words = text.trim_end_matches(": {}").replace("{}", "...");
+            let said = format!("told in the window text={words:?} error=\"{known}\"\n");
+            for log in [terminal, file] {
+                assert!(log.ends_with(&said), "{log}");
+                for part in ["ana", "Biopsies", "Offer", "lopez", "home"] {
+                    assert!(!log.contains(part), "{part} in {log}");
+                }
+            }
+        };
+        for text in told {
+            let text: &'static str = text.leak();
+            line(text, &|| {
+                assert_eq!(Told::failed(text, error), Told::detail(text, error));
+            });
+        }
+        // A value in the middle stays out as well.
+        let text = "Could not save {} here";
+        line(text, &|| drop(Told::failed(text, error)));
+        for text in [
+            "Could not import an OpenPGP key",
+            "Could not export an OpenPGP key",
+        ] {
+            line(text, &|| log_failure(text, error));
+        }
     }
 
     #[test]
