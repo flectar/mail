@@ -201,7 +201,7 @@ export component MoveDialog inherits Rectangle {
         keys := FocusScope {
             focus-on-tab-navigation: false;
             // Arrows and Return steer the list while the search field keeps
-            // every other key.
+            // every other key. On a button Return presses the button.
             capture-key-pressed(event) => {
                 if event.text == Key.DownArrow {
                     root.move-highlight(1);
@@ -219,7 +219,7 @@ export component MoveDialog inherits Rectangle {
                     root.move-highlight(-max(1, floor(root.list-height / root.row-height) - 1));
                     return accept;
                 }
-                if event.text == Key.Return {
+                if event.text == Key.Return && (search-field.has-focus || keys.has-focus) {
                     root.choose-highlighted();
                     return accept;
                 }
