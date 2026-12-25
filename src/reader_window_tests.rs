@@ -930,6 +930,96 @@ const UNKNOWN_ENCRYPTION: &str = "Subject: Quarterly plan\r\n\
     --b\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 2\r\n\
     --b\r\nContent-Type: application/octet-stream\r\n\r\nnothing\r\n--b--\r\n";
 
+/// While a conversation loads, its source and OpenPGP views are of its newest
+/// message. They go once it opens on an older one, whichever comes first, and
+/// stay when it opens on that one.
+#[test]
+fn views_asked_for_while_a_conversation_loads_go_when_it_opens_on_another_message() {
+    let (inbox, events) = inbox_with_events();
+    // The message the conversation opens on from Drafts has the number of the
+    // conversation's row.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Drafts','drafts');
+         UPDATE messages SET folder_id=3, is_draft=1, is_outgoing=1 WHERE id=1;",
+    );
+    add_answer(&inbox);
+    let answer = "Subject: Re: Quarterly plan\r\n\r\nThe answer\r\n";
+    keep_original(&inbox, 1, "Subject: Quarterly plan\r\n\r\nThe draft\r\n");
+    keep_original(&inbox, 5, answer);
+    let handle = inbox.runtime.handle();
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        handle,
+        documents::default_provider(),
+    );
+    account_mail_preferences::register(&inbox.app, &inbox.state, handle);
+    let main = ReaderRef::main(&inbox.app);
+    let source = main.global::<MessageSource>();
+    let openpgp = main.preferences();
+    let ask = |reader: &ReaderRef| {
+        reader.global::<MessageSource>().invoke_show();
+        reader.preferences().invoke_read_message();
+    };
+    let answered = || !source.get_loading() && !openpgp.get_busy();
+    until(&inbox, &events, answered);
+    let choose = |row: &MailMessage| {
+        {
+            let mut state = inbox.state.borrow_mut();
+            state.selected_id = Some(row.id);
+            state.rendered_id = None;
+            state.preview_closed = false;
+        }
+        render_current(&inbox.app, &inbox.state, handle).unwrap();
+        assert_eq!(
+            reader_host::shown_conversation_message(&inbox.state, ReaderKey::Main),
+            None
+        );
+    };
+
+    let row = list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    assert_eq!(row.id, 1);
+    choose(&row);
+    ask(&main);
+    until(&inbox, &events, answered);
+    assert_eq!(source.get_text(), answer);
+    assert!(source.get_shown() && openpgp.get_reader_open());
+    open_in_main(&inbox, &row);
+    assert_eq!(opened(&inbox, &main).0, 1);
+    assert!(!source.get_shown() && !openpgp.get_reader_open());
+
+    choose(&row);
+    ask(&main);
+    open_in_main(&inbox, &row);
+    until(&inbox, &events, answered);
+    assert!(!source.get_shown() && !openpgp.get_reader_open());
+
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    ask(&window);
+    until(&inbox, &events, || {
+        reader_host::shown_conversation_message(&inbox.state, window.key()) == Some(1)
+            && !window.global::<MessageSource>().get_loading()
+            && !window
+                .preferences()
+                .get_reader_status()
+                .starts_with("Opening")
+    });
+    assert!(!window.global::<MessageSource>().get_shown());
+    assert!(!window.preferences().get_reader_open());
+    reader_window::close_all();
+
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    choose(&row);
+    main.global::<MessageSource>().invoke_show();
+    until(&inbox, &events, answered);
+    open_in_main(&inbox, &row);
+    assert_eq!(opened(&inbox, &main).0, 5);
+    assert!(source.get_shown());
+    assert_eq!(source.get_text(), answer);
+}
+
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
 /// its buttons act on the draft it shows. `show` opens a message there.
 fn each_draft_has_its_own_send(

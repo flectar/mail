@@ -184,6 +184,7 @@ pub(crate) fn shown_target(state: &RefCell<InboxState>, key: ReaderKey) -> Optio
 /// loaded was of the newest message, and goes when another one opened.
 pub(crate) fn shown_again(state: &RefCell<InboxState>, reader: &ReaderRef) {
     if let Some(id) = shown_conversation_message(state, reader.key()) {
+        crate::message_source::opened(reader, id);
         crate::account_mail_preferences::opened(reader, id);
     }
 }
