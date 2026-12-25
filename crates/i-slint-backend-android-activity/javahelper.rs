@@ -138,6 +138,10 @@ bind_java_type! {
             name = "hide_action_menu",
             sig = (),
         },
+        fn show_cursor_handle {
+            name = "show_cursor_handle",
+            sig = (),
+        },
         fn defer_action_menu {
             name = "defer_action_menu",
             sig = (deferred: jboolean),
@@ -585,17 +589,17 @@ impl JavaHelper {
             // the max edge counts as visible.
             let clip_rect = data.clip_rect.map(|r| r.inflate(1., 1.));
 
+            // A handle hangs from the bottom of its line. Like Android's own, it shows as long
+            // as that place does.
+            let cursor_size = i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size);
             let cur_visible = clip_rect.map_or(true, |r| {
-                r.contains(i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin))
+                let origin = i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin);
+                r.contains(origin + euclid::vec2(0., cursor_size.height))
             });
             let anchor_visible = clip_rect.map_or(true, |r| {
-                // anchor_point is `origin + cursor_size` for handle placement; check the anchor
-                // cursor's origin instead.
-                let anchor_origin =
-                    i_slint_core::lengths::logical_point_from_api(data.anchor_point)
-                        - i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size)
-                            .to_vector();
-                r.contains(anchor_origin)
+                // anchor_point is `origin + cursor_size`.
+                let end = i_slint_core::lengths::logical_point_from_api(data.anchor_point);
+                r.contains(end - euclid::vec2(cursor_size.width, 0.))
             });
 
             // Add 2*cur_size.width to the y position to be a bit under the cursor
@@ -714,6 +718,11 @@ impl JavaHelper {
 
     pub fn hide_action_menu(&self) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.hide_action_menu(env))
+    }
+
+    /// Shows the cursor's handle for a while, once a finger has tapped the text.
+    pub fn show_cursor_handle(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.show_cursor_handle(env))
     }
 
     /// Keeps the text selection menu from showing for a new selection while `deferred` is set.
@@ -851,11 +860,12 @@ fn callback_move_cursor_handle<'local>(
                         .pixel_size
                         .unwrap_or_default()
                         .get();
-                    let pos =
-                        euclid::point2(
-                            pos_x as f32 / scale_factor,
-                            pos_y as f32 / scale_factor - size / 2.,
-                        ) - focus_item.map_to_window(focus_item.geometry().origin).to_vector();
+                    let pos = euclid::point2(
+                        pos_x as f32 / scale_factor,
+                        pos_y as f32 / scale_factor - size / 2.,
+                    ) - focus_item
+                        .map_to_native_window(focus_item.geometry().origin)
+                        .to_vector();
                     let (text_pos, affinity) = text_input.as_pin_ref().byte_offset_for_position(
                         pos,
                         &adaptor,

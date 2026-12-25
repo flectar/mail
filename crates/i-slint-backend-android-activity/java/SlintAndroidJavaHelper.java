@@ -60,8 +60,14 @@ class InputHandle extends ImageView {
     private final int mOffsetX;
     private int mCursorX;
     private int mCursorY;
+    private float mDownX;
+    private float mDownY;
+    private int mDownOffset;
     private float mPressedX;
     private float mPressedY;
+    private boolean mHeld;
+    private boolean mOutOfView;
+    private boolean mHadMenu;
 
     public InputHandle(SlintInputView rootView, int id) {
         super(rootView.getContext());
@@ -102,21 +108,76 @@ class InputHandle extends ImageView {
     public boolean onTouchEvent(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                mPressedX = ev.getRawX() - mCursorX;
-                mPressedY = ev.getRawY() - mCursorY;
+                mDownX = ev.getRawX();
+                mDownY = ev.getRawY();
+                mDownOffset = mRootView.getCursorOffset();
+                mPressedX = mDownX - mCursorX;
+                mPressedY = mDownY - mCursorY;
+                mHeld = true;
+                mHadMenu = mRootView.hasActionMenu();
+                if (mId == CURSOR) {
+                    mRootView.holdCursorHandle();
+                }
                 break;
             case MotionEvent.ACTION_MOVE:
                 mRootView.finishActionMenu();
                 SlintAndroidJavaHelper.moveCursorHandle(mId, Math.round(ev.getRawX() - mPressedX),
                         Math.round(ev.getRawY() - mPressedY));
                 break;
+            case MotionEvent.ACTION_UP:
+                if (mId == CURSOR && isTap(ev)) {
+                    if (mHadMenu) {
+                        mRootView.finishActionMenu();
+                    } else {
+                        mRootView.showActionMenu();
+                    }
+                }
+                release();
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                release();
+                break;
         }
         return true;
+    }
+
+    // A drag to the next letter can be as short as a tap.
+    private boolean isTap(MotionEvent ev) {
+        int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        return mRootView.getCursorOffset() == mDownOffset
+                && Math.hypot(ev.getRawX() - mDownX, ev.getRawY() - mDownY) <= slop;
+    }
+
+    private void release() {
+        boolean held = mHeld;
+        mHeld = false;
+        if (mId == CURSOR) {
+            mRootView.showCursorHandle();
+        } else if (held) {
+            mRootView.showActionMenu();
+        }
+        if (mOutOfView) {
+            hide();
+        }
+    }
+
+    // The place in the text went out of view. As with Android's own handles, one that a
+    // finger holds stays until it lifts, since the drag would end with its window.
+    public void leaveView() {
+        mOutOfView = true;
+        if (!mHeld) {
+            hide();
+        }
+    }
+
+    static boolean isHeld(InputHandle handle) {
+        return handle != null && handle.mHeld;
     }
 
     public void setPosition(int x, int y) {
         mCursorX = x;
         mCursorY = y;
+        mOutOfView = false;
         x -= mOffsetX;
 
         if (mPopupWindow.isShowing()) {
@@ -127,6 +188,7 @@ class InputHandle extends ImageView {
     }
 
     public void hide() {
+        mHeld = false;
         mPopupWindow.dismiss();
     }
 
@@ -150,6 +212,15 @@ class SlintInputView extends View {
     private InputHandle mLeftHandle;
     private InputHandle mRightHandle;
     private Integer mHandleColor;
+    // As in Android's own text fields, the cursor's handle comes with a tap on the text, and goes
+    // with the next change of the text or this long after a finger has last touched either.
+    private static final int CURSOR_HANDLE_STAYS_MS = 4000;
+    private boolean mCursorHandleWanted = false;
+    private final Runnable mHideCursorHandle = this::hideCursorHandle;
+    // Where the last update has put the only handle there is, the cursor's.
+    private int mCursorHandleX;
+    private int mCursorHandleY;
+    private boolean mCursorHandlePlaced = false;
     private final Rect mSelectionRect = new Rect();
     private ActionMode mCurrentActionMode;
     private boolean mActionMenuDeferred = false;
@@ -616,7 +687,9 @@ class SlintInputView extends View {
 
     private InputHandle updateHandle(InputHandle handle, int id, int x, int y) {
         if (x == -1) {
-            hideHandle(handle);
+            if (handle != null) {
+                handle.leaveView();
+            }
             return handle;
         }
         if (handle == null) {
@@ -639,18 +712,48 @@ class SlintInputView extends View {
         setCursorPos(0, 0, 0, 0, 0, 0);
     }
 
+    void showCursorHandle() {
+        holdCursorHandle();
+        mCursorHandleWanted = true;
+        postDelayed(mHideCursorHandle, CURSOR_HANDLE_STAYS_MS);
+        updateCursorHandle();
+    }
+
+    // Under a finger the handle stays.
+    void holdCursorHandle() {
+        removeCallbacks(mHideCursorHandle);
+    }
+
+    private void hideCursorHandle() {
+        holdCursorHandle();
+        mCursorHandleWanted = false;
+        hideHandle(mCursorHandle);
+    }
+
+    private void updateCursorHandle() {
+        // In an empty text it only comes with the menu of a long press.
+        if (mCursorHandlePlaced && mCursorHandleWanted && (mEditable.length() > 0 || hasActionMenu())) {
+            mCursorHandle = updateHandle(mCursorHandle, InputHandle.CURSOR, mCursorHandleX, mCursorHandleY);
+        } else {
+            hideHandle(mCursorHandle);
+        }
+    }
+
     // numHandles: 0=hidden, 1=cursor handle, 2=selection handles
     public void setCursorPos(int leftX, int leftY, int rightX, int rightY, int cursorHeight, int numHandles) {
         int handleHeight = 0;
+        mCursorHandleX = leftX;
+        mCursorHandleY = leftY;
+        mCursorHandlePlaced = numHandles == 1;
         if (numHandles == 1) {
+            updateCursorHandle();
             hideHandle(mLeftHandle);
             hideHandle(mRightHandle);
-            mCursorHandle = updateHandle(mCursorHandle, InputHandle.CURSOR, leftX, leftY);
-            if (leftX != -1) {
+            if (leftX != -1 && mCursorHandle != null) {
                 handleHeight = mCursorHandle.getHeight();
             }
         } else if (numHandles == 2) {
-            hideHandle(mCursorHandle);
+            hideCursorHandle();
             mLeftHandle = updateHandle(mLeftHandle, InputHandle.SELECTION_START, leftX, leftY);
             if (leftX != -1) {
                 handleHeight = mLeftHandle.getHeight();
@@ -659,14 +762,15 @@ class SlintInputView extends View {
             if (rightX != -1) {
                 handleHeight = mRightHandle.getHeight();
             }
-            if (!mActionMenuDeferred) {
+            // While a finger drags one of them, the menu would come and go with each letter.
+            if (!mActionMenuDeferred && !InputHandle.isHeld(mLeftHandle) && !InputHandle.isHeld(mRightHandle)) {
                 showActionMenu();
             }
         } else {
             if (mCursorHandle != null) {
                 handleHeight = mCursorHandle.getHeight();
             }
-            hideHandle(mCursorHandle);
+            hideCursorHandle();
             hideHandle(mLeftHandle);
             hideHandle(mRightHandle);
             finishActionMenu();
@@ -785,6 +889,14 @@ class SlintInputView extends View {
             mCurrentActionMode.finish();
             mCurrentActionMode = null;
         }
+    }
+
+    boolean hasActionMenu() {
+        return mCurrentActionMode != null;
+    }
+
+    int getCursorOffset() {
+        return mEditable.getSelectionEnd();
     }
 }
 
@@ -1132,6 +1244,10 @@ public class SlintAndroidJavaHelper {
 
     public void hide_action_menu() {
         mActivity.runOnUiThread(mInputView::finishActionMenu);
+    }
+
+    public void show_cursor_handle() {
+        mActivity.runOnUiThread(mInputView::showCursorHandle);
     }
 
     public void clear_text_input_client() {

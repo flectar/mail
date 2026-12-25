@@ -2298,13 +2298,6 @@ impl TextInput {
                 + origin_vector
                 + cursor_relative.size,
         );
-        let maybe_parent =
-            self_rc.parent_item(crate::item_tree::ParentItemTraversalMode::StopAtPopups);
-        let clip_rect = maybe_parent.map(|parent| {
-            let geom = parent.geometry();
-            LogicalRect::new(parent.map_to_native_window(geom.origin), geom.size)
-        });
-
         InputMethodProperties {
             text,
             cursor_position,
@@ -2317,7 +2310,7 @@ impl TextInput {
             input_type: self.input_type(),
             input_method_hints: self.input_method_hints(),
             single_line: self.single_line(),
-            clip_rect,
+            clip_rect: Some(self_rc.clip_rect_in_native_window()),
             read_only: self.read_only(),
         }
     }
