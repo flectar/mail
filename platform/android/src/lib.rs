@@ -154,7 +154,9 @@ fn run_app(app: slint::android::AndroidApp) {
     }
     platform.qr_scanner = Some(std::sync::Arc::new(qr_scanner::AndroidQrScanner::new(&app)));
     slint::android::init(app).expect("failed to initialize Slint's Android backend");
-    flectar_mail::run(platform).expect("Flectar Mail terminated with an error");
+    flectar_mail::run(platform)
+        .inspect_err(|error| tracing::error!(%error, "the app ended with an error"))
+        .expect("Flectar Mail terminated with an error");
     // Work that outlives the activity, such as a check for new mail, asks
     // for tokens through the Application from now on, and can't ask for
     // permission.

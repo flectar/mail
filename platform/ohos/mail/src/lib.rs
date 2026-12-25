@@ -552,7 +552,9 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // Whether the network is metered, for Pause downloads in Settings.
     metered::install();
     slint_ohos_backend::ohos_info!("mail: entering flectar_mail::run");
-    let result = flectar_mail::run(platform).map_err(|err| err.to_string());
+    let result = flectar_mail::run(platform)
+        .inspect_err(|error| tracing::error!(%error, "the app ended with an error"))
+        .map_err(|err| err.to_string());
     flectar_mail::window_ended();
     drop(store_lock);
     drop(window_lock);
