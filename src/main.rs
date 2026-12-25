@@ -1953,11 +1953,15 @@ impl InboxState {
     #[must_use]
     fn set_connected_accounts(&mut self, accounts: Vec<Account>) -> bool {
         let before = std::mem::replace(&mut self.connected_accounts, accounts);
+        // An empty list can also mean that the accounts couldn't be read, and
+        // removing the last one forgets it by itself.
+        let read = !self.connected_accounts.is_empty();
         for gone in before {
-            if !self
-                .connected_accounts
-                .iter()
-                .any(|kept| kept.id == gone.id)
+            if read
+                && !self
+                    .connected_accounts
+                    .iter()
+                    .any(|kept| kept.id == gone.id)
             {
                 sidebar_state::forget_account(self, gone.id);
             }
@@ -3000,11 +3004,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .on_drag_finished(move |dropped| {
             let closed = {
                 let state = &mut *state_for_drag_end.borrow_mut();
-                state.drag_opened_rows.finish(
+                let closed = state.drag_opened_rows.finish(
                     dropped,
                     &mut state.collapsed_sidebar_sections,
                     &mut state.collapsed_folder_ids,
-                )
+                );
+                // Rows opened for a drop stay open, so they are saved too.
+                sidebar_state::changed(state);
+                closed
             };
             if closed {
                 let animate = app_for_drag_end

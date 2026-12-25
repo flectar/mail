@@ -163,6 +163,10 @@ pub(crate) fn forget_account(state: &mut InboxState, account_id: i64) {
     ] {
         state.collapsed_sidebar_sections.remove(&key);
     }
+    let labels = format!("gmail-label:{account_id}:");
+    state
+        .collapsed_sidebar_sections
+        .retain(|key| !key.starts_with(&labels));
     for row in &state.mailboxes {
         if row.account_id == account_id {
             state.collapsed_folder_ids.remove(&row.folder_id);
@@ -517,14 +521,45 @@ mod tests {
         assert!(state.borrow().collapsed_folder_ids.contains(&10));
 
         // So does the next account once account 1 is gone.
+        for label in ["gmail-label:1:5", "gmail-label:12:5"] {
+            state
+                .borrow_mut()
+                .collapsed_sidebar_sections
+                .insert(label.into());
+        }
         for accounts in [vec![account(2)], vec![account(1), account(2)]] {
             let _ = state.borrow_mut().set_connected_accounts(accounts);
             refresh_sidebar(&state);
         }
         let state = state.borrow();
         assert!(!state.collapsed_sidebar_sections.contains("account:1"));
+        assert!(!state.collapsed_sidebar_sections.contains("gmail-label:1:5"));
         assert!(
             state
+                .collapsed_sidebar_sections
+                .contains("gmail-label:12:5")
+        );
+        assert!(
+            state
+                .collapsed_sidebar_sections
+                .contains("account-labels:1")
+        );
+    }
+
+    /// Accounts that couldn't be read come in as an empty list.
+    #[test]
+    fn accounts_that_could_not_be_read_keep_what_was_open() {
+        let (app, runtime, dir) = app();
+        let state = start(&app, &runtime, dir.path(), &[1, 2]);
+        fold(&state);
+        for accounts in [vec![], vec![account(1), account(2)]] {
+            let _ = state.borrow_mut().set_connected_accounts(accounts);
+            refresh_sidebar(&state);
+        }
+        let state = state.borrow();
+        assert!(state.collapsed_sidebar_sections.contains("account:1"));
+        assert!(
+            !state
                 .collapsed_sidebar_sections
                 .contains("account-labels:1")
         );
