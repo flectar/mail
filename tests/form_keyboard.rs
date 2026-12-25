@@ -9,10 +9,10 @@
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AppWindow, CalendarConnectionRow,
     CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes,
-    CompanyDirectory, ComposerUi, ContactImport, FilesUi, FormFocus, InstalledFonts,
-    MailAttachments, MailRules, MailboxRow, MenuCommands, MotionSettings, MovePickerUi,
-    ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges,
-    UnsavedForm, Unsubscribe, WhenUi,
+    CompanyDirectory, ComposerUi, ContactImport, EmailTemplateRow, FilesUi, FormFocus,
+    InstalledFonts, MailAttachments, MailRules, MailboxRow, MenuCommands, MotionSettings,
+    MovePickerUi, ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, TemplateForm,
+    UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -912,6 +912,76 @@ fn escape_first_ends_what_is_open_in_a_form() {
         !app.app.get_calendar_editor_open(),
         "the next one closes the form"
     );
+    app.app.hide().unwrap();
+}
+
+/// Escape closes the email templates whichever of their buttons was used
+/// (#1609).
+#[test]
+fn escape_closes_the_templates_after_their_buttons() {
+    let app = App::new();
+    let composer = app.app.global::<ComposerUi>();
+    composer.on_save_template(|_, _, _, _, _| true);
+    let weak = app.app.as_weak();
+    composer.on_delete_template(move |_| {
+        let app = weak.unwrap();
+        app.global::<ComposerUi>().set_templates(model(Vec::new()));
+        true
+    });
+    app.compose();
+    for buttons in [
+        &["Edit template"][..],
+        &["Edit template", "Cancel"],
+        &["Edit template", "Save template"],
+        &["New template", "Cancel"],
+        &["Delete template", "Cancel"],
+        &["Delete template", "Delete"],
+    ] {
+        composer.set_templates(model(vec![EmailTemplateRow {
+            id: 1,
+            name: "Reply".into(),
+            subject: "Hello".into(),
+            ..Default::default()
+        }]));
+        app.press("Insert").unwrap();
+        app.press("Email template…").unwrap();
+        for button in buttons {
+            app.click(&app.button(button).unwrap());
+        }
+        // From a template that is still being edited, back to the list first.
+        if app.app.global::<TemplateForm>().get_editing() {
+            app.key(Key::Escape);
+            assert!(app.shows_form("Email templates"), "{buttons:?}");
+        }
+        app.key(Key::Escape);
+        assert!(!app.shows_form("Email templates"), "{buttons:?}");
+        assert!(composer.get_open(), "{buttons:?} leave the message open");
+    }
+    app.app.hide().unwrap();
+}
+
+/// Escape closes a dialog in Files before the preview behind it (#1627).
+#[test]
+fn escape_closes_a_files_dialog_before_the_preview() {
+    let app = App::new();
+    app.app.set_active_view("files".into());
+    let files = app.app.global::<FilesUi>();
+    for (dialog, name) in [
+        ("folder", "New folder"),
+        ("rename", "Rename"),
+        ("manage", "Manage file"),
+    ] {
+        files.set_preview_open(true);
+        app.settle();
+        files.set_dialog(dialog.into());
+        app.settle();
+        assert_eq!(app.focused_form().as_deref(), Some(name));
+        app.key(Key::Escape);
+        assert_eq!(files.get_dialog(), "", "Escape closes {name}");
+        assert!(files.get_preview_open(), "and not the preview behind it");
+        app.key(Key::Escape);
+        assert!(!files.get_preview_open(), "the next one closes the preview");
+    }
     app.app.hide().unwrap();
 }
 

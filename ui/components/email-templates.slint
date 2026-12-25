@@ -463,7 +463,11 @@ export component EmailTemplates inherits Rectangle {
         title-color: root.title-color;
         body-color: root.body-color;
         muted-color: root.muted-color;
-        confirmed => { root.delete-template(root.delete-id); }
+        confirmed => {
+            root.delete-template(root.delete-id);
+            // Its button is gone, and the list keeps the keys.
+            panel.hold-focus();
+        }
     }
 
     if TemplateForm.asking : DiscardQuestion {
