@@ -559,7 +559,7 @@ component ThreadMessageHeader inherits Rectangle {
     accessible-role: button;
     accessible-enabled: root.thread-interactive || root.selected;
     accessible-label: @tr("Message from {}", root.outgoing ? @tr("You") : root.sender)
-        + ", " + (root.body-pending ? @tr("Loading message…") : root.preview);
+        + (root.body-pending ? ", " + @tr("Loading message…") : root.preview == "" ? "" : ", " + root.preview);
     accessible-description: root.selected ? @tr("Show who it was sent to") : "";
     accessible-action-default => { root.activate(); }
 

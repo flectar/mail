@@ -637,13 +637,14 @@ fn retain_profile_labels(profile: Option<&[i64]>, labels: &mut Vec<Label>) {
     });
 }
 
-/// Keep empty snippets explicit in both the mailbox row and the temporary
-/// body shown while a message has no readable MIME content.
-pub fn display_preview(preview: &str) -> String {
+/// The preview line of a message in the list and in a conversation. It stays
+/// empty while nothing is known of the text, as with only headers downloaded,
+/// and for a message without any.
+pub fn display_preview(preview: &str) -> &str {
     if preview.trim().is_empty() {
-        "(No content)".to_owned()
+        ""
     } else {
-        preview.to_owned()
+        preview
     }
 }
 
@@ -652,7 +653,7 @@ pub fn display_preview(preview: &str) -> String {
 pub fn preview_document(preview: &str) -> String {
     format!(
         "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{}</p></body></html>",
-        crate::email_document::escape(&display_preview(preview))
+        crate::email_document::escape(display_preview(preview))
     )
 }
 
@@ -5998,9 +5999,9 @@ fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) 
                 .map(text_to_html)
         })
         // A newly opened message can have an allocated, but still empty,
-        // body row while its MIME sections are in flight. Never turn that
-        // transient state into a completely white reading pane.
-        .unwrap_or_else(|| text_to_html(&display_preview(snippet)))
+        // body row while its MIME sections are in flight. Its preview shows
+        // meanwhile.
+        .unwrap_or_else(|| text_to_html(display_preview(snippet)))
 }
 
 /// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync

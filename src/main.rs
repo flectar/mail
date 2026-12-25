@@ -10425,9 +10425,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_mail_preview_has_an_explicit_placeholder() {
-        assert_eq!(display_preview(""), "(No content)");
-        assert_eq!(display_preview(" \n\t"), "(No content)");
+    fn mail_without_a_preview_leaves_the_line_empty() {
+        assert_eq!(display_preview(""), "");
+        assert_eq!(display_preview(" \n\t"), "");
+        assert!(preview_document(" \n").contains("<p></p>"));
         assert_eq!(display_preview("Message body"), "Message body");
         // A preview is text, even when it looks like markup.
         let shown = preview_document("<svg><image href=\"/x.png\"/></svg> a & b");
