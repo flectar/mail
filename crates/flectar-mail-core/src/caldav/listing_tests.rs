@@ -1165,6 +1165,30 @@ async fn a_list_is_read_at_once_when_the_connection_is_back() {
     server.add_in("/kim/", "plans");
     device.check(&server).await;
     assert_eq!(device.names().await, ["work", "family", "plans"]);
+
+    // Nor are the others when it is time to look at all home sets.
+    device.run("UPDATE calendars SET enabled = 0").await;
+    let away = [
+        PRINCIPAL,
+        HOME,
+        "/kim/",
+        "/home/work/",
+        "/home/family/",
+        "/kim/plans/",
+    ];
+    for path in away {
+        server.answer_instead(path, 0, "");
+    }
+    device.further = true;
+    server.seen();
+    for _ in 0..5 {
+        device.check_later(&server, 1).await;
+    }
+    assert!(!server.seen().contains(&"PROPFIND /kim/".to_owned()));
+    server.answer_again();
+    server.add("new");
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["work", "family", "plans", "new"]);
 }
 
 /// A failed list is asked for again where each costs. Once it came, the

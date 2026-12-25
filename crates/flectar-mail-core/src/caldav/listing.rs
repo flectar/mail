@@ -318,9 +318,10 @@ impl<'a> Calendars<'a> {
             return Ok(());
         };
         // Until the server says whose it is, the one kept may be somebody
-        // else's and the user's own among the others.
+        // else's and the user's own among the others. A server that wasn't
+        // reached has nothing to say of them.
         let homes = self.homes();
-        if self.check.further && !self.check.background && homes.len() > 1 {
+        if self.answered && self.check.further && !self.check.background && homes.len() > 1 {
             self.read(Homes::All).await?;
             let refused = matches!(error, CoreError::NeedsReauth);
             if self.homes().first() != homes.first() {
