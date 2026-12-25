@@ -7439,7 +7439,22 @@ mod search_pagination_adapter_tests {
         let row = &page.messages[0];
         let mut kept = crate::kept_messages::KeptMessages::default();
         kept.open.open(27, true);
-        let first = source.load_conversation(row, Some(27)).await.unwrap();
+        let mut first = source.load_conversation(row, Some(27)).await.unwrap();
+        let line = flectar_mail_core::reply_to_line::ReplyToLine {
+            addresses: vec![Address {
+                name: None,
+                email: "desk@example.test".into(),
+            }],
+            warning: false,
+        };
+        let list = Some("users@lists.example".to_owned());
+        let open = first
+            .messages
+            .iter_mut()
+            .find(|message| message.id == 27)
+            .unwrap();
+        open.reply_to_line = Some(line.clone());
+        open.reply_list = list.clone();
         kept.open.open(28, true);
         let mut second = source.load_conversation(row, Some(28)).await.unwrap();
         crate::kept_messages::keep_bodies(&kept, &first.messages, &mut second.messages);
@@ -7451,6 +7466,9 @@ mod search_pagination_adapter_tests {
                 .collect::<Vec<_>>(),
             [(27, true, true), (28, true, true)]
         );
+        let kept = second.messages.iter().find(|message| message.id == 27);
+        assert_eq!(kept.unwrap().reply_to_line, Some(line));
+        assert_eq!(kept.unwrap().reply_list, list);
     }
 
     #[tokio::test]
