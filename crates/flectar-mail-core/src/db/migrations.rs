@@ -803,6 +803,7 @@ mod tests {
             "messages",
             "messages_fts",
             "messages_to_index_again",
+            "mute_keywords",
             "notification_outbox",
             "oldest_first_lists",
             "open_message_parts",
