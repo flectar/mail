@@ -378,6 +378,20 @@ pub fn due_calendar(
     Ok(rows)
 }
 
+/// The events that the calendar actions not done yet are about.
+pub fn queued_calendar_events(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT payload ->> '$.eventId' FROM pending_actions
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+           AND kind LIKE 'cal!_%' ESCAPE '!'",
+    )?;
+    let events = stmt
+        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
+        .filter_map(rusqlite::Result::transpose)
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(events)
+}
+
 /// Due actions of the kind `kind` in every account, oldest first.
 pub fn due_kind(conn: &Connection, kind: &str, now: i64, limit: i64) -> Result<Vec<PendingAction>> {
     let mut stmt = conn.prepare(
