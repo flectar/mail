@@ -627,11 +627,16 @@ export component EmailComposer inherits Rectangle {
     private property <bool> framed: !root.compact && !root.windowed;
     // A phone held sideways with its keyboard open: only what is needed to write shows.
     private property <bool> short: root.compact && root.compact-height < 240px;
-    // What the rows and the text share then. If that isn't enough for a row and a line, the
-    // text has it all to itself while the cursor is in there, and the rows come first else.
-    private property <length> writing-room: max(0px, root.compact-height - 1px - notice-row.height - footer.height);
-    private property <bool> crowded: root.short && root.writing-room < 78px;
+    private property <length> toolbar-height: root.short ? 1px : 44px;
+    // What a phone's page leaves the rows and the text, with Send right above the keyboard.
+    // On one too low for a row and a line, the text has the room to itself while the cursor
+    // is in there. While it is in a row, that row comes first, and the bar with Send goes
+    // where it would leave less than 24 px of the text to tap (WCAG 2.5.8).
+    private property <length> writing-room: max(0px, root.compact-height - root.toolbar-height - notes.preferred-height - footer.bar-height);
+    private property <bool> crowded: root.compact && root.writing-room < 42px + 36px;
     private property <bool> text-alone: root.crowded && body-input.has-focus;
+    private property <bool> bar-away: root.crowded && root.writing-room < 42px + 24px
+        && TextInputInterface.text-input-focused && !body-input.has-focus;
     // As the rows or the room for them change, the one with the cursor stays in view,
     // and the last one beside the text while the cursor is in there.
     function scroll-rows(y: length) {
@@ -837,10 +842,11 @@ export component EmailComposer inherits Rectangle {
         }
 
         if root.short : Rectangle {
-            height: 1px;
+            height: root.toolbar-height;
             background: root.subtle-border-color;
         }
         if !root.short : ComposerToolbar {
+            height: root.toolbar-height;
             compact: root.compact;
             templates-shown: !root.signature-mode;
             plain-text: root.plain-text;
@@ -902,11 +908,20 @@ export component EmailComposer inherits Rectangle {
             vertical-stretch: 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
             // held sideways, so that the bar with Send stays above it.
-            min-height: root.crowded ? max(0px, root.writing-room - rows.min-height)
-                : root.compact ? max(36px, min(96px, root.compact-height - 96px))
+            min-height: root.bar-away ? 24px
+                : root.crowded ? max(0px, root.writing-room - rows.min-height)
+                : root.compact ? min(96px, root.writing-room - 42px)
                 : 110px;
             background: root.background-color;
             clip: true;
+
+            // The rows go as the text gets the cursor, and the text moves up. Only a
+            // finished tap does that, as one still going on would drag a selection.
+            if root.crowded && !body-input.has-focus : TouchArea {
+                z: 1;
+                mouse-cursor: text;
+                clicked => { body-input.focus(); }
+            }
 
             body-scroll := ScrollView {
                 x: 0px;
@@ -927,7 +942,7 @@ export component EmailComposer inherits Rectangle {
                 if root.body == "" && root.editor-preedit-text == "" : Text {
                     accessible-role: none;
                     x: 18px;
-                    y: 16px;
+                    y: max(0px, min(16px, body-scroll.visible-height - self.height));
                     width: body-scroll.visible-width - 36px;
                     text: body-scroll.body-hint;
                     horizontal-alignment: root.active-align == "center" ? center
@@ -1523,43 +1538,47 @@ export component EmailComposer inherits Rectangle {
             }
         }
 
-        if !root.signature-mode && !root.short : ComposerAttachments {
-            compact: root.compact;
-            attachments: root.attachments;
-            links: root.links;
-            accent-color: root.accent-color;
-            background-color: root.background-color;
-            body-color: root.body-color;
-            control-hover-color: root.control-hover-color;
-            muted-color: root.muted-color;
-            raised-color: root.raised-color;
-            subtle-border-color: root.subtle-border-color;
-            remove-attachment(index) => { root.remove-attachment(index); }
-            remove-link(index) => { root.remove-link(index); }
-        }
+        notes := VerticalLayout {
+            if !root.signature-mode && !root.short : ComposerAttachments {
+                compact: root.compact;
+                attachments: root.attachments;
+                links: root.links;
+                accent-color: root.accent-color;
+                background-color: root.background-color;
+                body-color: root.body-color;
+                control-hover-color: root.control-hover-color;
+                muted-color: root.muted-color;
+                raised-color: root.raised-color;
+                subtle-border-color: root.subtle-border-color;
+                remove-attachment(index) => { root.remove-attachment(index); }
+                remove-link(index) => { root.remove-link(index); }
+            }
 
-        if !root.signature-mode && !root.short : ComposerPhotos {
-            compact: root.compact;
-            count: root.photo-count;
-            size: root.photo-size;
-            full-size: root.photo-full-size;
-            shrink <=> root.shrink-photos;
-            working: root.shrinking-photos;
-            body-color: root.body-color;
-            muted-color: root.muted-color;
-            raised-color: root.raised-color;
-            subtle-border-color: root.subtle-border-color;
-            toggled(on) => { root.shrink-photos-toggled(on); }
-        }
+            if !root.signature-mode && !root.short : ComposerPhotos {
+                compact: root.compact;
+                count: root.photo-count;
+                size: root.photo-size;
+                full-size: root.photo-full-size;
+                shrink <=> root.shrink-photos;
+                working: root.shrinking-photos;
+                body-color: root.body-color;
+                muted-color: root.muted-color;
+                raised-color: root.raised-color;
+                subtle-border-color: root.subtle-border-color;
+                toggled(on) => { root.shrink-photos-toggled(on); }
+            }
 
-        notice-row := ComposerNotice {
-            notice: root.notice;
-            notice-is-error: root.notice-is-error;
-            accent-background: root.accent-background;
-            accent-color: root.accent-color;
+            ComposerNotice {
+                notice: root.notice;
+                notice-is-error: root.notice-is-error;
+                accent-background: root.accent-background;
+                accent-color: root.accent-color;
+            }
         }
 
         footer := ComposerFooter {
+            visible: !root.bar-away;
+            height: self.visible ? self.bar-height : 0px;
             compact: root.compact;
             short: root.short;
             attachment-picker-supported: root.attachment-picker-supported;
