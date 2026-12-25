@@ -1858,13 +1858,14 @@ async fn send_action(
     let raw_path_string = raw_path.to_string_lossy().into_owned();
     let stable_id = msg_id_bare.clone();
     let snapshot_path = raw_path_string.clone();
+    let action_id = action.id;
     ctx.db
         .write(move |conn| {
             conn.execute(
                 "UPDATE messages SET message_id = ?2, raw_path = ?3 WHERE id = ?1",
                 rusqlite::params![draft_id, stable_id, snapshot_path],
             )?;
-            Ok(())
+            repo::sent_drafts::note_handed(conn, action_id, &stable_id)
         })
         .await?;
     tracing::debug!(

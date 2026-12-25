@@ -1,0 +1,323 @@
+//! What a send handed to the mail server, kept as `sent` in its payload: the
+//! `draft` as it was, the Message-ID (`id`) it goes out under, whether it was
+//! `handed` over under that one, and whether an earlier send of it may be out
+//! already (`before`).
+//!
+//! A Message-ID belongs to one version of a message (RFC 5322 section 3.6.4).
+//! After a send that may be out, a copy with its Message-ID shows that this
+//! version went out, so a draft that was changed since gets another one.
+
+use crate::error::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+
+/// SQL over `pending_actions` as `pa`: the send, or an earlier one of the same
+/// version, may have gone out.
+const MAY_BE_OUT: &str = "(json_extract(pa.payload, '$.uncertain') IS 1
+    OR json_extract(pa.payload, '$.unanswered') IS 1
+    OR json_extract(pa.payload, '$.sent.before') IS 1)";
+
+fn bare(message_id: &str) -> &str {
+    message_id.trim().trim_matches(['<', '>'])
+}
+
+/// Stands for what the recipients get of a draft: its sender, recipients,
+/// subject, text and files. None without the draft.
+fn version(conn: &Connection, draft_id: i64) -> Result<Option<String>> {
+    type Text = Option<String>;
+    let written: Option<[Text; 7]> = conn
+        .query_row(
+            "SELECT m.from_addr, m.to_json, m.cc_json, m.bcc_json, m.subject,
+                    b.text_body, b.html_body
+             FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
+             WHERE m.id = ?1 AND m.is_draft = 1",
+            params![draft_id],
+            |row| {
+                Ok([
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ])
+            },
+        )
+        .optional()?;
+    let Some(written) = written else {
+        return Ok(None);
+    };
+    let files = conn
+        .prepare_cached(
+            "SELECT filename, file_path FROM draft_attachments WHERE draft_id = ?1 ORDER BY id",
+        )?
+        .query_map(params![draft_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    let digest = Sha256::digest(serde_json::to_vec(&(written, files))?);
+    Ok(Some(
+        digest[..16].iter().map(|b| format!("{b:02x}")).collect(),
+    ))
+}
+
+fn message_id(conn: &Connection, draft_id: i64) -> Result<Option<String>> {
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT message_id FROM messages WHERE id = ?1 AND is_draft = 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(id
+        .map(|id| bare(&id).to_owned())
+        .filter(|id| !id.is_empty()))
+}
+
+/// What the send noted, if it did.
+fn noted(conn: &Connection, action_id: i64) -> Result<Option<serde_json::Value>> {
+    let sent: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(payload, '$.sent') FROM pending_actions WHERE id = ?1",
+            params![action_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(sent.map(|sent| serde_json::from_str(&sent)).transpose()?)
+}
+
+fn note(conn: &Connection, action_id: i64, sent: &serde_json::Value) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.sent', json(?2)) WHERE id = ?1",
+        params![action_id, sent.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Note the draft as the send that starts now takes it.
+pub fn note_started(conn: &Connection, action_id: i64) -> Result<()> {
+    let draft: Option<i64> = conn.query_row(
+        "SELECT message_id FROM pending_actions WHERE id = ?1",
+        params![action_id],
+        |row| row.get(0),
+    )?;
+    let Some(draft) = draft else { return Ok(()) };
+    let Some(version) = version(conn, draft)? else {
+        return Ok(());
+    };
+    let id = message_id(conn, draft)?;
+    let mut sent = match noted(conn, action_id)? {
+        // Another try of the same message.
+        Some(sent) if sent["id"].is_null() || sent["id"].as_str() == id.as_deref() => sent,
+        _ => serde_json::json!({}),
+    };
+    sent["draft"] = version.into();
+    if let Some(id) = id {
+        sent["id"] = id.into();
+    }
+    note(conn, action_id, &sent)
+}
+
+/// Note that the send is about to hand its message over under `message_id`.
+pub fn note_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result<()> {
+    let mut sent = noted(conn, action_id)?.unwrap_or_else(|| serde_json::json!({}));
+    sent["id"] = bare(message_id).into();
+    sent["handed"] = true.into();
+    note(conn, action_id, &sent)
+}
+
+/// Whether a try of the send handed its message over under `message_id`, or a
+/// send of the same version before it did.
+pub fn was_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result<bool> {
+    Ok(noted(conn, action_id)?.is_some_and(|sent| {
+        sent["id"].as_str() == Some(bare(message_id))
+            && (sent["handed"] == true || sent["before"] == true)
+    }))
+}
+
+/// What a send that starts over keeps of the one before.
+pub(super) fn kept(conn: &Connection, action_id: i64) -> Result<Option<serde_json::Value>> {
+    let Some(mut sent) = noted(conn, action_id)? else {
+        return Ok(None);
+    };
+    let may_be_out: bool = conn.query_row(
+        &format!("SELECT {MAY_BE_OUT} FROM pending_actions pa WHERE pa.id = ?1"),
+        params![action_id],
+        |row| row.get(0),
+    )?;
+    if may_be_out {
+        sent["before"] = true.into();
+    }
+    Ok(Some(sent))
+}
+
+/// Note the draft as it is now for the sends that may have taken it out and
+/// noted nothing: those of another device, or of the app before it did.
+pub fn note_missing(conn: &Connection, draft_id: i64) -> Result<()> {
+    let sends = conn
+        .prepare_cached(&format!(
+            "SELECT pa.id FROM pending_actions pa
+             WHERE pa.message_id = ?1 AND pa.kind = 'send' AND {MAY_BE_OUT}
+               AND json_extract(pa.payload, '$.sent.draft') IS NULL"
+        ))?
+        .query_map(params![draft_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    for send in sends {
+        note_started(conn, send)?;
+    }
+    Ok(())
+}
+
+/// Take the Message-ID from a draft that was changed since it may have gone
+/// out under it, here or in another app. It then goes out as a message of its
+/// own, and the copy of the version before isn't taken for it.
+pub fn renew_if_changed(conn: &Connection, draft_id: i64) -> Result<()> {
+    let (Some(id), Some(version)) = (message_id(conn, draft_id)?, version(conn, draft_id)?) else {
+        return Ok(());
+    };
+    // A draft changed in another app can be a new row here, which its sends
+    // know by the Message-ID alone.
+    let changed: bool = conn
+        .prepare_cached(&format!(
+            "SELECT EXISTS (
+               SELECT 1 FROM pending_actions pa
+               WHERE pa.account_id = (SELECT account_id FROM messages WHERE id = ?1)
+                 AND pa.kind = 'send' AND {MAY_BE_OUT}
+                 AND json_extract(pa.payload, '$.sent.draft') != ?3
+                 AND CASE WHEN json_extract(pa.payload, '$.sent.id') IS NULL
+                          THEN pa.message_id = ?1
+                          ELSE json_extract(pa.payload, '$.sent.id') = ?2 END)"
+        ))?
+        .query_row(params![draft_id, id, version], |row| row.get(0))?;
+    if !changed {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.sent.id', ?2)
+         WHERE message_id = ?1 AND kind = 'send'
+           AND json_extract(payload, '$.sent.draft') IS NOT NULL
+           AND json_extract(payload, '$.sent.id') IS NULL",
+        params![draft_id, id],
+    )?;
+    conn.execute(
+        "UPDATE messages SET message_id = NULL WHERE id = ?1",
+        params![draft_id],
+    )?;
+    super::draft_versions::forget_import(conn, draft_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::repo::actions;
+    use crate::db::testutil;
+
+    /// A draft that is sent as `plans@test.dev`, and its send, under way.
+    fn sending() -> (Connection, i64, i64) {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "Plans", false);
+        conn.execute(
+            "UPDATE messages SET is_draft = 1, message_id = 'plans@test.dev' WHERE id = ?1",
+            [draft],
+        )
+        .unwrap();
+        let payload = serde_json::json!({ "draftId": draft });
+        let send = actions::enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+        assert!(actions::try_claim(&conn, send).unwrap());
+        (conn, draft, send)
+    }
+
+    fn change(conn: &Connection, draft: i64, sql: &str) {
+        note_missing(conn, draft).unwrap();
+        conn.execute(sql, [draft]).unwrap();
+        renew_if_changed(conn, draft).unwrap();
+    }
+
+    const SUBJECT: &str = "UPDATE messages SET subject = 'New plans' WHERE id = ?1";
+
+    #[test]
+    fn only_a_changed_draft_that_may_be_out_gets_another_message_id() {
+        let changes = [
+            SUBJECT,
+            "UPDATE messages SET bcc_json = '[{\"email\":\"a@test.dev\"}]' WHERE id = ?1",
+            "UPDATE messages SET from_addr = 'other@test.dev' WHERE id = ?1",
+            "INSERT INTO draft_attachments (draft_id, file_path, filename) VALUES (?1, '/a', 'a')",
+            "INSERT OR REPLACE INTO message_bodies (message_id, text_body) VALUES (?1, 'More')",
+        ];
+        for sql in changes {
+            // The server didn't take it.
+            let (conn, draft, send) = sending();
+            actions::set_state(&conn, send, "failed", Some("refused")).unwrap();
+            change(&conn, draft, sql);
+            assert!(message_id(&conn, draft).unwrap().is_some(), "{sql}");
+
+            let (conn, draft, send) = sending();
+            actions::fail_uncertain(&conn, send, "no reply").unwrap();
+            let saved = "UPDATE messages SET date = date + 1 WHERE id = ?1";
+            change(&conn, draft, saved);
+            assert!(message_id(&conn, draft).unwrap().is_some(), "{sql}");
+            change(&conn, draft, sql);
+            assert_eq!(message_id(&conn, draft).unwrap(), None, "{sql}");
+
+            // The next Message-ID stays through further changes.
+            let named = "UPDATE messages SET message_id = 'new@test.dev' WHERE id = ?1";
+            conn.execute(named, [draft]).unwrap();
+            change(
+                &conn,
+                draft,
+                "UPDATE messages SET subject = '3' WHERE id = ?1",
+            );
+            assert!(message_id(&conn, draft).unwrap().is_some(), "{sql}");
+        }
+    }
+
+    /// Sent again unchanged and taken back, the first send may still be out.
+    #[test]
+    fn a_send_that_starts_over_remembers_that_the_one_before_may_be_out() {
+        let (conn, draft, send) = sending();
+        actions::fail_uncertain(&conn, send, "no reply").unwrap();
+        let payload = serde_json::json!({ "draftId": draft });
+        actions::queue_send_again(&conn, send, 0, &payload).unwrap();
+        assert!(actions::try_claim(&conn, send).unwrap());
+        assert!(was_handed(&conn, send, "<plans@test.dev>").unwrap());
+        actions::set_state(&conn, send, "pending", None).unwrap();
+        assert!(actions::try_cancel(&conn, send).unwrap());
+        change(&conn, draft, SUBJECT);
+        assert_eq!(message_id(&conn, draft).unwrap(), None);
+    }
+
+    /// Sync stores a draft that another app changed as a new one, under the
+    /// Message-ID it had.
+    #[test]
+    fn a_draft_changed_in_another_app_gets_another_message_id_too() {
+        let (conn, draft, send) = sending();
+        actions::fail_uncertain(&conn, send, "no reply").unwrap();
+        super::super::messages::delete(&conn, draft).unwrap();
+        let (_, changed) = testutil::seed_message(&conn, "me@test.dev", "New plans", false);
+        conn.execute(
+            "UPDATE messages SET is_draft = 1, message_id = 'plans@test.dev' WHERE id = ?1",
+            [changed],
+        )
+        .unwrap();
+        renew_if_changed(&conn, changed).unwrap();
+        assert_eq!(message_id(&conn, changed).unwrap(), None);
+    }
+
+    /// A send of another device, or of the app before it noted drafts.
+    #[test]
+    fn a_send_that_noted_nothing_counts_from_the_draft_as_it_is() {
+        let (conn, draft, send) = sending();
+        actions::fail_uncertain(&conn, send, "no reply").unwrap();
+        conn.execute(
+            "UPDATE pending_actions SET payload = json_remove(payload, '$.sent')",
+            [],
+        )
+        .unwrap();
+        change(&conn, draft, "UPDATE messages SET date = 1 WHERE id = ?1");
+        assert!(message_id(&conn, draft).unwrap().is_some());
+        change(&conn, draft, SUBJECT);
+        assert_eq!(message_id(&conn, draft).unwrap(), None);
+    }
+}

@@ -1015,18 +1015,26 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
         "UPDATE pending_actions SET state = 'inflight' WHERE id = ?1 AND state = 'pending'",
         params![id],
     )?;
+    if send && n > 0 {
+        super::sent_drafts::note_started(conn, id)?;
+    }
     Ok((n > 0).then_some(ended))
 }
 
 /// Have a send that waits or failed go out at `not_before`, as `payload` says
 /// now. A version of its draft that an earlier try may have left on a JMAP
-/// server stays noted (see [`super::draft_versions`]).
+/// server stays noted (see [`super::draft_versions`]), and so does what an
+/// earlier try sent (see [`super::sent_drafts`]).
 pub fn queue_send_again(
     conn: &Connection,
     id: i64,
     not_before: i64,
     payload: &serde_json::Value,
 ) -> Result<()> {
+    let mut payload = payload.clone();
+    if let Some(sent) = super::sent_drafts::kept(conn, id)? {
+        payload["sent"] = sent;
+    }
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
                 last_error = NULL, finished_at = NULL,

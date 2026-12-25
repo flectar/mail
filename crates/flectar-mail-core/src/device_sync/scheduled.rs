@@ -499,6 +499,14 @@ pub(super) fn put(
                  WHERE id = ?1 AND state = 'pending'",
                 params![action, shared.error, now, MAYBE_SENT],
             )?;
+            let draft: Option<i64> = conn.query_row(
+                "SELECT message_id FROM pending_actions WHERE id = ?1",
+                params![action],
+                |row| row.get(0),
+            )?;
+            if let Some(draft) = draft {
+                repo::sent_drafts::note_missing(conn, draft)?;
+            }
         }
         _ => {
             // Scheduled again after it failed or was cancelled. One this
@@ -517,9 +525,9 @@ pub(super) fn put(
                         conn.execute(
                             "UPDATE pending_actions SET state = 'pending', not_before = ?2,
                                     attempts = 0, last_error = NULL, finished_at = NULL,
-                                    payload = json_remove(payload, '$.uncertain',
-                                                          '$.uncertainTold',
-                                                          '$.unanswered')
+                                    payload = json_remove(
+                                        json_set(payload, '$.sent.before', json('true')),
+                                        '$.uncertain', '$.uncertainTold', '$.unanswered')
                              WHERE id = ?1",
                             params![action, HELD],
                         )?;
@@ -2186,6 +2194,53 @@ mod tests {
         synced_sends::reschedule(&conn, &sync_id, AT + 10, 5).unwrap();
         let send = synced_sends::get(&conn, &sync_id).unwrap().unwrap();
         assert_eq!(send.sending.as_deref(), Some(ORIGIN));
+    }
+
+    /// The first version of a draft may have gone out, and its copy is in
+    /// Sent. Scheduled again, a draft that was changed goes out, and one that
+    /// wasn't is out already.
+    #[test]
+    fn a_draft_changed_after_it_may_have_gone_out_is_scheduled_as_a_new_message() {
+        for changed in [false, true] {
+            let conn = setup("E1");
+            conn.execute("UPDATE accounts SET mail_protocol = 'imap'", [])
+                .unwrap();
+            let (first, action) = scheduled_here(&conn);
+            repo::sent_drafts::note_started(&conn, action).unwrap();
+            repo::actions::fail_uncertain(&conn, action, "its reply was lost").unwrap();
+            drive(&conn, ORIGIN, AT + 1, Reach::Usable).unwrap();
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, account_id, folder_id, message_id, subject,
+                                       from_addr, date, uid)
+                 VALUES (10, 5, 1, 1, 'plans@example.com', 'Plans', 'me@test.dev', 1, 7)",
+                [],
+            )
+            .unwrap();
+            if changed {
+                conn.execute("UPDATE messages SET subject = 'New' WHERE id = 9", [])
+                    .unwrap();
+            }
+            repo::sent_drafts::renew_if_changed(&conn, 9).unwrap();
+            let draft = repo::messages::get_row(&conn, 9).unwrap().unwrap();
+            let policy = crate::mail_security::MailSecurity::default();
+            let later = AT + 24 * 60 * 60_000;
+            let again =
+                crate::schedule_shared_send(&conn, &draft, &policy, later, ORIGIN, false).unwrap();
+            assert_eq!(again, action);
+            drive(&conn, ORIGIN, AT + 2, Reach::Usable).unwrap();
+            let sends = synced_sends::all(&conn).unwrap();
+            let before = sends.iter().find(|send| send.sync_id == first).unwrap();
+            if changed {
+                assert_eq!(before.state, CANCELLED);
+                let new = sends.iter().find(|send| send.sync_id != first).unwrap();
+                assert_eq!((new.state.as_str(), new.send_at), (SCHEDULED, later));
+                assert_ne!(new.message_id, "plans@example.com");
+                assert_eq!(action_state(&conn, action), "pending");
+            } else {
+                assert_eq!((before.state.as_str(), sends.len()), (SENT, 1));
+                assert_eq!(action_state(&conn, action), "cancelled");
+            }
+        }
     }
 
     #[test]

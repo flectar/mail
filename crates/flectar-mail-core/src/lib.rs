@@ -10013,6 +10013,7 @@ impl Core {
                 let mut left_thread = None;
                 let draft_id = match in_place {
                     Some(id) => {
+                        repo::sent_drafts::note_missing(tx, id)?;
                         let updated = tx.execute(
                             "UPDATE messages SET subject = ?2, to_json = ?3, cc_json = ?4,
                                     bcc_json = ?5, date = ?6, from_name = ?7, from_addr = ?8,
@@ -10189,6 +10190,7 @@ impl Core {
                     "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, (!staged.is_empty()) as i64],
                 )?;
+                repo::sent_drafts::renew_if_changed(tx, draft_id)?;
                 if let Some(all_folder) = gmail_all_folder {
                     // A draft edited in Trash goes back to Drafts.
                     repo::messages::set_uid_and_folder(tx, draft_id, drafts_folder, None)?;
@@ -10935,6 +10937,7 @@ impl Core {
                 };
                 if let Some(me) = &share_as {
                     let tx = conn.transaction()?;
+                    repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                     let action =
                         schedule_shared_send(&tx, &row, &policy, dispatch_at, me, uploads_drafts)?;
                     remind(&tx)?;
@@ -10942,6 +10945,7 @@ impl Core {
                     return Ok((action, row.account_id, row.thread_id, false));
                 }
                 let tx = conn.transaction()?;
+                repo::sent_drafts::renew_if_changed(&tx, draft_id)?;
                 remind(&tx)?;
                 let conn = &tx;
                 conn.execute(
@@ -18257,7 +18261,15 @@ fn schedule_shared_send(
             Some(repo::actions::HELD),
         )?,
     };
-    let sync_id = match repo::synced_sends::by_action(conn, action_id)? {
+    let mut shared = repo::synced_sends::by_action(conn, action_id)?;
+    // The draft was changed after it may have gone out, and is a message of
+    // its own now. The one before is nothing to send any more.
+    if let Some(send) = shared.take_if(|send| send.message_id != message_id) {
+        let cancelled = repo::synced_sends::CANCELLED;
+        repo::synced_sends::set_state(conn, &send.sync_id, cancelled, None, now)?;
+        repo::synced_sends::set_action(conn, &send.sync_id, None)?;
+    }
+    let sync_id = match shared {
         Some(send) => {
             repo::synced_sends::reschedule(conn, &send.sync_id, send_at, now)?;
             // An IMAP or POP3 message is shared again as it is now.
