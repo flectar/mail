@@ -356,6 +356,12 @@ fn text_from_right_to_left_is_compared_as_any_other() {
     assert!(!is_quote_of(two, one));
     assert!(!is_quote_of(one, two));
     assert!(is_quote_of("<div>שלום</div><div>12 - 3</div>", two));
+    // So they do without a letter from there.
+    let numbers = |lines: &str| format!("<div dir=\"rtl\">{lines}</div>");
+    let (one, two) = (numbers("<p>12 - 3</p>"), numbers("<p>12<br>- 3</p>"));
+    assert!(is_quote_of(&one, &one));
+    assert!(!is_quote_of(&two, &one));
+    assert!(!is_quote_of(&one, &two));
     // Each line of these has a side of its own.
     for lines in [
         "שלום<br>12 - 3",
@@ -466,6 +472,25 @@ fn an_empty_element_with_a_style_of_its_own_is_new() {
     }
 }
 
+/// An element that no message shows counts where a style makes it show.
+#[test]
+fn an_element_that_is_not_read_counts_where_it_shows() {
+    let earlier = "<p>Dear Ana,</p><p>We pay 100 today.</p>";
+    let reads = |quoted: &str| {
+        let reply = format!("<p>Yes</p><blockquote>{quoted}</blockquote>");
+        alike(&reply, earlier, &words(earlier), light())
+    };
+    for tag in ["title", "style"] {
+        let element = |style: &str| format!("<{tag}{style}>p{{}}</{tag}>");
+        let shown = element(" style=\"display:block\"");
+        for at in ["today.", "today.</p>", "Dear Ana,", "Dear Ana,</p>"] {
+            let with = |element: &str| earlier.replace(at, &format!("{at}{element}"));
+            assert!(!reads(&with(&shown)), "{tag} after {at}");
+            assert!(reads(&with(&element(""))), "{tag} after {at}");
+        }
+    }
+}
+
 /// Programs write a great deal of style into what they quote.
 #[test]
 fn the_styles_that_programs_write_are_no_change() {
@@ -500,11 +525,6 @@ fn the_styles_that_programs_write_are_no_change() {
             .replace("<p>", "<div dir=\"ltr\" style=\"line-height:1.5;\">")
             .replace("</p>", "</div>"),
         format!(
-            "<div style=\"font-family:Verdana;color:#000000;font-size:12.0px;\"><div \
-             style=\"margin:10px 5px 5px 10px; padding: 10px 0 10px 10px; border-left:2px solid \
-             #C3D9E5; word-wrap: break-word;\">{earlier}</div></div>"
-        ),
-        format!(
             "<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tbody><tr>\
              <td valign=\"top\">{earlier}</td></tr></tbody></table>"
         ),
@@ -512,6 +532,13 @@ fn the_styles_that_programs_write_are_no_change() {
     ] {
         assert!(is_quote_of(&quoted, earlier), "{quoted}");
     }
+    // One that marks a quote with a line of its own.
+    let ruled = format!(
+        "<div style=\"font-family:Verdana;color:#000000;font-size:12.0px;\"><div \
+         style=\"margin:10px 5px 5px 10px; padding: 10px 0 10px 10px; border-left:2px solid \
+         #C3D9E5; word-wrap: break-word;\">{earlier}</div></div>"
+    );
+    assert!(repeats(&format!("<p>Yes</p>{ruled}"), earlier));
 }
 
 #[test]
@@ -1081,6 +1108,10 @@ fn a_box_that_cuts_off_keeps_the_message_whole() {
     }
     let hidden = message("overflow:hidden");
     assert!(is_quote_of(&hidden, &hidden));
+    // Text can leave one that cuts off nothing, too.
+    for style in ["height:9px", "max-height:2em", "height:200px"] {
+        assert!(!is_quote_of(&message(style), &message(style)), "{style}");
+    }
     // A cell grows with its text.
     let table =
         |style: &str| format!("<table><tr><td style=\"{style}\">Bread</td><td>2</td></tr></table>");
@@ -1117,6 +1148,55 @@ fn links_that_lead_elsewhere_are_new() {
     ));
 }
 
+/// Programs turn an address in the text into a link to it.
+#[test]
+fn an_address_that_links_to_itself_is_no_change() {
+    let message = |text: &str| format!("<p>Dear Ana,</p><p>See {text} today.</p>");
+    let link = |address: &str, text: &str| message(&format!("<a href=\"{address}\">{text}</a>"));
+    for (address, text) in [
+        ("https://example.com/a", "https://example.com/a"),
+        ("https://example.com/", "https://example.com"),
+        ("https://www.example.com/a", "www.example.com/a"),
+        ("mailto:ben@example.org", "ben@example.org"),
+        (
+            "https://example.com/?a=1&amp;b=2",
+            "https://example.com/?a=1&amp;b=2",
+        ),
+    ] {
+        let (linked, bare) = (link(address, text), message(text));
+        assert!(is_quote_of(&linked, &bare), "{text}");
+        assert!(is_quote_of(&bare, &linked), "{text}");
+        let marked = link(address, &format!("<s>{text}</s>"));
+        assert!(!is_quote_of(&marked, &bare), "{text}");
+    }
+    for (address, text) in [
+        ("https://example.com/b", "https://example.com/a"),
+        ("https://example.org/a", "https://example.com/a"),
+        ("http://example.com/a", "https://example.com/a"),
+        ("https://example.com/a?b=1", "https://example.com/a"),
+        ("https://example.com/a", "example.com/a"),
+        ("https://example.com/a", "https://example.com/"),
+        ("https://example.com/a", "the list"),
+        ("https://example.com/a", "at https://example.com/a"),
+        ("mailto:ana@example.org", "ben@example.org"),
+        (
+            "mailto:ben@example.org?cc=ana@example.org",
+            "ben@example.org",
+        ),
+    ] {
+        let (linked, bare) = (link(address, text), message(text));
+        assert!(!is_quote_of(&linked, &bare), "{address} {text}");
+        assert!(!is_quote_of(&bare, &linked), "{address} {text}");
+        assert!(is_quote_of(&linked, &linked), "{address} {text}");
+    }
+    // The words that it hides are not those of the address.
+    let hides = link(
+        "https://example.com/a",
+        "https://example.com/a<span style=\"display:none\">b</span>",
+    );
+    assert!(!is_quote_of(&hides, &message("https://example.com/a")));
+}
+
 /// They say who wrote what.
 #[test]
 fn quotes_within_the_quote_count() {
@@ -1143,6 +1223,49 @@ fn quotes_within_the_quote_count() {
     ] {
         assert!(!repeats(&reply(other), &text), "{other}");
     }
+}
+
+/// One tells the levels by the room and the lines beside the text.
+#[test]
+fn quotes_within_the_quote_count_as_they_are_seen() {
+    let message = |tag: &str, style: &str| {
+        format!("<p>Bread</p><{tag} style=\"{style}\"><p>Milk</p></{tag}><p>Eggs</p>")
+    };
+    let line = "margin:0;border-left:1px solid";
+    for style in ["", "margin:0 0 0 .8ex", "margin:0;padding-left:5px", line] {
+        let quote = message("blockquote", style);
+        assert!(is_quote_of(&quote, &quote), "{style}");
+    }
+    for style in [
+        "margin:0",
+        "margin:0 0 0 1px",
+        "margin:0 40px 0 0",
+        "margin:0;border-right:1px solid",
+        "margin:0;border-left:1px solid white",
+        "margin:0;border-left:0 solid",
+    ] {
+        let quote = message("blockquote", style);
+        assert!(!is_quote_of(&quote, &quote), "{style}");
+    }
+    // At the other side where the lines begin there.
+    let turned = |style| format!("<div dir=\"rtl\">{}</div>", message("blockquote", style));
+    let right = turned("margin:0;border-right:1px solid");
+    assert!(is_quote_of(&right, &right));
+    assert!(!is_quote_of(&turned(line), &turned(line)));
+    // A line beside any other block looks like a quote.
+    let (ruled, plain) = (message("div", line), message("div", ""));
+    assert!(is_quote_of(&ruled, &ruled));
+    assert!(!is_quote_of(&ruled, &plain));
+    assert!(!is_quote_of(&plain, &ruled));
+    let unseen = message("div", "border-left:1px solid transparent");
+    assert!(is_quote_of(&unseen, &plain));
+    // Around the whole quote it is the program's mark, and only once.
+    let whole = |quoted: &str| format!("<p>Yes</p><div style=\"{line}\">{quoted}</div>");
+    assert!(repeats(&whole(&plain), &plain));
+    assert!(!is_quote_of(
+        &whole(&plain).replace("<p>Yes</p>", ""),
+        &plain
+    ));
 }
 
 #[test]
@@ -1219,6 +1342,23 @@ fn all_of_the_room_is_added_up() {
     };
     assert!(is_quote_of(&blocks(2), &blocks(2)));
     assert!(!is_quote_of(&blocks(9), &blocks(9)));
+    let cells = |count: usize| {
+        let row = "<tr><td style=\"height:250px\"></td></tr>".repeat(count);
+        format!("<p>We pay 100</p><table>{row}<tr><td>or 200 today.</td></tr></table>")
+    };
+    assert!(is_quote_of(&cells(1), &cells(1)));
+    assert!(!is_quote_of(&cells(3), &cells(3)));
+    // An empty line is as high as the text in it would be.
+    for empty in ["<br>", "<div>&nbsp;</div>", "<div>&#8195;</div>"] {
+        let lines = |style: &str| {
+            let empty = empty.repeat(6);
+            format!("<p>We pay 100</p><div style=\"{style}\">{empty}</div><p>or 200 today.</p>")
+        };
+        assert!(is_quote_of(&lines(""), &lines("")), "{empty}");
+        for high in ["font-size:99px", "font-size:40px;line-height:4"] {
+            assert!(!is_quote_of(&lines(high), &lines(high)), "{empty} {high}");
+        }
+    }
 }
 
 /// A font that isn't there shows the same letters as the next one.

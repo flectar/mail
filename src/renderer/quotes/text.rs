@@ -173,7 +173,9 @@ impl MessageText {
             return true;
         }
         if is_hidden(tag(node)) {
+            self.add(id);
             visit.left_out(place, node);
+            self.end(place);
             return true;
         }
         let attribute = |name: &str| node.data.attr(LocalName::from(name));
