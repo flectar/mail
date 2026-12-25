@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 mod detect;
 pub(crate) mod document;
-pub(crate) use detect::own_text;
+pub(crate) use detect::{own_text, shows_own_picture};
 mod languages;
 mod parts;
 mod service;

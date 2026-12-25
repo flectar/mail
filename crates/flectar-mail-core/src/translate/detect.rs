@@ -313,6 +313,28 @@ pub(crate) fn own_text(text: Option<&str>, html: Option<&str>) -> String {
     kept.join("\n")
 }
 
+/// Whether an HTML body shows a picture of the sender's own, outside the
+/// quotes and signatures that [`own_text`] leaves out.
+pub(crate) fn shows_own_picture(html: &str) -> bool {
+    /// `Some` once it's known: at a picture, or where a quote begins.
+    fn look(element: &Element) -> Option<bool> {
+        if starts_quote(element) {
+            return Some(false);
+        }
+        if is_quote(element) {
+            return None;
+        }
+        if element.name == "img" {
+            return Some(true);
+        }
+        element.children.iter().find_map(|child| match child {
+            Node::Element(inner) => look(inner),
+            Node::Text(_) => None,
+        })
+    }
+    parse(html).as_ref().and_then(look).unwrap_or(false)
+}
+
 /// What whatlang reads: nothing under [`SHORTEST`], and the start, middle
 /// and end of anything longer than [`SAMPLE`].
 fn sample(text: &str) -> Option<String> {

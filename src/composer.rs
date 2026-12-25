@@ -27,6 +27,7 @@ mod photos;
 mod placeholders;
 mod plain_text;
 mod suggestions;
+mod template_from_message;
 pub(crate) use kept::tell_what_came_back;
 #[cfg(mobile)]
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
@@ -34,6 +35,8 @@ pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
 use photos::MessagePhotos;
 use plain_text::PlainEdit;
+#[cfg(desktop)]
+pub(crate) use template_from_message::attach as attach_template_from_message;
 
 thread_local! {
     static COMPOSERS: RefCell<Option<Rc<Composers>>> = const { RefCell::new(None) };
@@ -349,6 +352,7 @@ pub(super) fn install(
         }
     });
 
+    template_from_message::install(app);
     let weak = Rc::downgrade(&composers);
     app.on_open_compose(move |to| {
         if let Some(composers) = weak.upgrade()
@@ -1995,6 +1999,53 @@ impl Composers {
                 apply_email_templates(&host.ui(), &templates);
             }
         }
+    }
+
+    /// Keep the template a user wrote, a new one when `id` is negative, and
+    /// show it in every composer. The error says why it can't be kept.
+    fn save_template(
+        &self,
+        id: i32,
+        name: &str,
+        shortcut: &str,
+        subject: &str,
+        body: &str,
+    ) -> Result<(), UiMessage> {
+        let name = name.trim();
+        let subject = subject.trim();
+        if name.is_empty() {
+            return Err(UiMessage::plain("Enter a template name."));
+        }
+        if subject.is_empty() && body.trim().is_empty() {
+            return Err(UiMessage::plain(
+                "Add a subject or message to the template.",
+            ));
+        }
+        let core = self.core().ok_or_else(|| {
+            UiMessage::plain("Connect an account before managing email templates.")
+        })?;
+        let shortcut = shortcut.trim().trim_start_matches('/').trim();
+        let saved = self
+            .runtime
+            .block_on(core.save_email_template(
+                (id >= 0).then_some(i64::from(id)),
+                name.to_owned(),
+                (!shortcut.is_empty()).then(|| shortcut.to_owned()),
+                (!subject.is_empty()).then(|| subject.to_owned()),
+                body.to_owned(),
+            ))
+            .map_err(|error| UiMessage::detail("Could not save email template: {}", error))?;
+        {
+            let mut templates = self.templates.borrow_mut();
+            if let Some(existing) = templates.iter_mut().find(|item| item.id == saved.id) {
+                *existing = saved;
+            } else {
+                templates.push(saved);
+            }
+        }
+        self.sort_templates();
+        self.apply_templates();
+        Ok(())
     }
 
     fn sort_templates(&self) {
@@ -4864,54 +4915,13 @@ impl ComposeSession {
             return false;
         };
         let ui = host.ui();
-        let name = name.trim();
-        let subject = subject.trim();
-        if name.is_empty() {
-            ui.set_notice(UiMessage::plain("Enter a template name."), true);
-            return false;
-        }
-        if subject.is_empty() && body.trim().is_empty() {
-            ui.set_notice(
-                UiMessage::plain("Add a subject or message to the template."),
-                true,
-            );
-            return false;
-        }
-        let Some(core) = composers.core() else {
-            ui.set_notice(
-                UiMessage::plain("Connect an account before managing email templates."),
-                true,
-            );
-            return false;
-        };
-        let shortcut = shortcut.trim().trim_start_matches('/').trim();
-        let result = composers.runtime.block_on(core.save_email_template(
-            (id >= 0).then_some(i64::from(id)),
-            name.to_owned(),
-            (!shortcut.is_empty()).then(|| shortcut.to_owned()),
-            (!subject.is_empty()).then(|| subject.to_owned()),
-            body.to_owned(),
-        ));
-        match result {
-            Ok(saved) => {
-                {
-                    let mut templates = composers.templates.borrow_mut();
-                    if let Some(existing) = templates.iter_mut().find(|item| item.id == saved.id) {
-                        *existing = saved;
-                    } else {
-                        templates.push(saved);
-                    }
-                }
-                composers.sort_templates();
-                composers.apply_templates();
+        match composers.save_template(id, name, shortcut, subject, body) {
+            Ok(()) => {
                 ui.set_notice(UiMessage::plain("Email template saved."), false);
                 true
             }
-            Err(error) => {
-                ui.set_notice(
-                    UiMessage::detail("Could not save email template: {}", error),
-                    true,
-                );
+            Err(reason) => {
+                ui.set_notice(reason, true);
                 false
             }
         }
@@ -6962,7 +6972,11 @@ mod tests {
         // A new message opens in the main window, which offers to pop it out.
         app.invoke_open_compose("first@example.com".into());
         assert!(main.get_open());
-        assert_eq!(main.get_openings(), 1, "a message that opens is counted once");
+        assert_eq!(
+            main.get_openings(),
+            1,
+            "a message that opens is counted once"
+        );
         assert!(main.get_can_pop_out());
         assert_eq!(open_windows(), 0);
         main.set_subject("Plans".into());
@@ -7911,6 +7925,47 @@ mod tests {
             app.window(),
             "Discard changes to this template?",
             || template.get_editing(),
+        );
+    }
+
+    /// Where a template is made from a message (#1668) there is no composer:
+    /// its editor lies over the main window, tells what the template leaves
+    /// behind, and asks before its changes go.
+    #[test]
+    fn the_app_asks_about_a_template_made_from_a_message_before_it_ends() {
+        let Setup {
+            app,
+            _runtime,
+            _dir,
+            ..
+        } = setup();
+        on_screen(&app);
+        app.global::<MessageTemplate>().set_files(true);
+        let template = app.global::<TemplateForm>();
+        let open = || {
+            template.invoke_start(
+                -1,
+                "Prices".into(),
+                "".into(),
+                "Prices".into(),
+                "The door is 100.".into(),
+            );
+            template.set_from_message(true);
+            settle(app.window());
+        };
+        open();
+        let left_out = "The message's files don't come along: a template keeps only text.";
+        assert!(labelled(app.window(), left_out).is_some());
+        press(app.window(), "Cancel");
+        assert!(!template.get_from_message() && !template.get_editing());
+
+        open();
+        template.set_body("The door is {{price}}.".into());
+        ends_once_changes_may_go(
+            &app,
+            app.window(),
+            "Discard changes to this template?",
+            || template.get_from_message(),
         );
     }
 

@@ -41,6 +41,7 @@ import { SenderContact } from "../sender-contact.slint";
 import { IgnoreMail } from "../ignored-mail.slint";
 import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
+import { MessageTemplate } from "../message-template.slint";
 import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
@@ -1267,6 +1268,7 @@ export component MailReadingPane inherits FocusScope {
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
         { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
+        { id: "template", title: @tr("Save as template…"), icon: Icons.book, group: 4, hidden: root.menu-draft, disabled: EmailReader.body-pending },
         { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft || MailLimitsUi.selected.no_moving },
         { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
@@ -2081,6 +2083,8 @@ export component MailReadingPane inherits FocusScope {
                                     MailRules.create-from-message();
                                 } else if action == "event" {
                                     MessageEvent.create();
+                                } else if action == "template" {
+                                    MessageTemplate.create();
                                 } else if action == "print" {
                                     root.print_message();
                                 } else if action == "browser" {

@@ -4,9 +4,13 @@ import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
 // templates, or the composer they are in.
 export enum TemplateExit { editor, templates, composer }
 
-// The email template being written in this window's composer.
+// The email template being written in this window's composer, or made from a
+// message.
 export global TemplateForm {
     in-out property <bool> editing;
+    // It is made from a message, in an editor over the main window. The
+    // composer there leaves it alone.
+    in-out property <bool> from-message;
     // -1 for a new one.
     in-out property <int> id: -1;
     in-out property <string> name;

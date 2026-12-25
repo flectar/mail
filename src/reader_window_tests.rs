@@ -1980,3 +1980,82 @@ fn reply_to_list_answers_older_mail_from_its_kept_original() {
     assert_eq!(open(4, "ana@example.org", own).reply_list, None);
     assert_eq!(open(5, own, list).reply_list, None);
 }
+
+/// "Save as template…" (#1668) opens the main window's template editor on the
+/// message a conversation's window shows. Nothing is kept before it's saved
+/// there, and a template with changes isn't replaced by another message's.
+#[test]
+fn a_windows_message_opens_in_the_template_editor() {
+    let (inbox, events) = inbox_with_events();
+    let app = &inbox.app;
+    let runtime = inbox.runtime.handle();
+    undo::install(app, &inbox.state, runtime, ExternalUrlOpener::default());
+    composer::install(
+        app,
+        &inbox.state,
+        runtime,
+        documents::default_provider(),
+        inbox._dir.path().into(),
+        true,
+    );
+    write(
+        &inbox,
+        "INSERT INTO message_bodies (message_id,text_body,html_body)
+         VALUES (1,NULL,'<p>Here is the plan.</p><img src=\"cid:plan\"><blockquote>Hi</blockquote>'),
+                (2,'-----BEGIN PGP MESSAGE-----',NULL);
+         INSERT INTO attachments (message_id,filename,mime_type,size)
+         VALUES (1,'plan.pdf','application/pdf',3);",
+    );
+    let mut rows = inbox.state.borrow().messages.clone();
+    rows.sort_by_key(|row| row.thread_id);
+    for row in &rows {
+        app.global::<ReaderWindows>().invoke_open(row.id);
+    }
+    let make = |id| window(id).global::<MessageTemplate>().invoke_create();
+    let made = app.global::<MessageTemplate>();
+    let form = app.global::<TemplateForm>();
+    let told = |key: &str| app.global::<Notice>().get_message().key == key;
+    let kept = || {
+        let templates = inbox.runtime.block_on(inbox.core.list_email_templates());
+        templates.unwrap().len()
+    };
+
+    make(1);
+    until(&inbox, &events, || form.get_from_message());
+    assert_eq!(form.get_name(), "Quarterly plan");
+    assert_eq!(form.get_subject(), "Quarterly plan");
+    assert_eq!(form.get_body(), "Here is the plan.");
+    assert!(made.get_pictures() && made.get_files());
+    assert_eq!(kept(), 0);
+
+    form.set_name("Plan".into());
+    make(1);
+    until(&inbox, &events, || {
+        told("Save or close the template you're editing first.")
+    });
+    assert_eq!(form.get_name(), "Plan");
+
+    let save = |name: &str| {
+        made.invoke_save(
+            name.into(),
+            "/plan".into(),
+            form.get_subject(),
+            form.get_body(),
+        )
+    };
+    assert!(!save(" "));
+    assert_eq!(made.get_error().key, "Enter a template name.");
+    assert!(save("Plan") && told("Email template saved."));
+    assert_eq!(kept(), 1);
+    form.set_editing(false);
+    form.set_from_message(false);
+
+    make(2);
+    until(&inbox, &events, || {
+        told(
+            "An encrypted message can't be saved as a template, as templates are stored unencrypted.",
+        )
+    });
+    assert!(!form.get_from_message());
+    reader_window::close_all();
+}
