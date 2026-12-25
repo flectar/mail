@@ -33,8 +33,8 @@ pub(crate) fn watch(
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = (woke, runtime);
-        windows::watch(metered_alone(reported));
+        let _ = runtime;
+        windows::watch(reported, woke);
         true
     }
     #[cfg(target_vendor = "apple")]
