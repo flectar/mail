@@ -7,11 +7,12 @@
 //! the button that needs its field filled (#1522).
 
 use flectar_mail::{
-    AccountImport, AccountMailPreferences, AccountRow, AppWindow, CalendarConnectionRow,
-    CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes,
-    CompanyDirectory, ComposerUi, ContactImport, EmailTemplateRow, FilesUi, FormFocus,
-    InstalledFonts, MailAttachments, MailRules, MailboxRow, MenuCommands, MotionSettings,
-    MovePickerUi, ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, TemplateForm,
+    AccountImport, AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow,
+    CalendarConnectionRow, CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget,
+    CalendarEditorTimes, CalendarEventRow, CalendarSourceRow, CalendarsUi, CompanyDirectory,
+    ComposerUi, ContactImport, EmailTemplateRow, FilesUi, FormFocus, InstalledFonts,
+    MailAttachments, MailRules, MailboxRow, MenuCommands, MotionSettings, MovePickerUi,
+    MoveTargetRow, ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, TemplateForm,
     UnsavedChanges, UnsavedForm, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
@@ -181,11 +182,17 @@ impl App {
         None
     }
 
-    /// What screen readers call the control with the focus.
+    /// What screen readers call the control with the focus. The part of a
+    /// button that has the focus says nothing itself.
     fn focused_label(&self) -> String {
-        self.focused()
-            .and_then(|item| label(&item))
-            .unwrap_or_default()
+        let mut item = self.focused();
+        while let Some(current) = item {
+            if current.accessible_role() != AccessibleRole::None {
+                return label(&current).unwrap_or_default();
+            }
+            item = current.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        String::new()
     }
 
     /// Whether the focus would bring up a phone's keyboard.
@@ -243,7 +250,10 @@ impl App {
     fn click(&self, item: &ItemRc) {
         let area = item.geometry();
         let place = item.map_to_window(area.center());
-        let position = slint::LogicalPosition::new(place.x, place.y);
+        self.click_at(slint::LogicalPosition::new(place.x, place.y));
+    }
+
+    fn click_at(&self, position: slint::LogicalPosition) {
         let button = slint::platform::PointerEventButton::Left;
         for event in [
             WindowEvent::PointerMoved { position },
@@ -253,6 +263,29 @@ impl App {
             self.app.window().dispatch_event(event);
         }
         self.settle();
+    }
+
+    /// Clicks on what a form dims, beside its card.
+    fn click_beside(&self, name: &str) {
+        let form = self
+            .find(|item| {
+                item.accessible_role() == AccessibleRole::Groupbox
+                    && label(item).as_deref() == Some(name)
+            })
+            .unwrap();
+        let card = form.map_to_window(form.geometry().origin);
+        self.click_at(slint::LogicalPosition::new(card.x - 12.0, card.y + 40.0));
+    }
+
+    /// Goes on with Tab to a control.
+    fn tab_to(&self, name: &str) {
+        for _ in 0..200 {
+            if self.focused_label() == name {
+                return;
+            }
+            self.step(Key::Tab);
+        }
+        panic!("Tab doesn't come to {name:?}");
     }
 
     /// Presses the shown control with this label, as a screen reader does.
@@ -412,7 +445,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 39] = [
+const FORMS: [Form; 53] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -497,7 +530,52 @@ const FORMS: [Form; 39] = [
         },
         false,
     ),
+    (
+        "Create label",
+        |app| {
+            app.app.set_has_selected(true);
+            app.settle();
+            app.press("Manage labels")?;
+            app.press("Create label…")
+        },
+        false,
+    ),
     // In the calendar.
+    (
+        "Event details",
+        |app| {
+            app.app.set_active_view("calendar".into());
+            app.app.set_calendar_reveal_event(CalendarEventRow {
+                id: 7,
+                title: "Planning".into(),
+                source: "local".into(),
+                deletable: true,
+                ..Default::default()
+            });
+            app.settle();
+            let request = app.app.get_calendar_reveal_request();
+            app.app.set_calendar_reveal_request(request + 1);
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Calendar details",
+        |app| {
+            app.app.set_active_view("calendar".into());
+            app.app.set_calendar_sources(model(vec![CalendarSourceRow {
+                id: 1,
+                account_id: 1,
+                group_start: true,
+                name: "Work".into(),
+                enabled: true,
+                ..Default::default()
+            }]));
+            app.settle();
+            app.press("View details for Work")
+        },
+        false,
+    ),
     (
         "New calendar event",
         |app| {
@@ -542,6 +620,60 @@ const FORMS: [Form; 39] = [
         |app| {
             app.app.set_active_view("files".into());
             app.app.global::<FilesUi>().set_dialog("manage".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Move to folder",
+        |app| {
+            app.app.set_active_view("files".into());
+            app.app.global::<FilesUi>().set_dialog("move".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Copy to folder",
+        |app| {
+            app.app.set_active_view("files".into());
+            app.app.global::<FilesUi>().set_dialog("copy".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "File properties",
+        |app| {
+            app.app.set_active_view("files".into());
+            app.app.global::<FilesUi>().set_dialog("metadata".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Lock file or folder",
+        |app| {
+            app.app.set_active_view("files".into());
+            app.app.global::<FilesUi>().set_dialog("lock".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Filter and sort files",
+        |app| {
+            app.app.set_active_view("files".into());
+            app.app.global::<FilesUi>().set_dialog("filter".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Share file or folder",
+        |app| {
+            app.app.set_active_view("files".into());
+            app.app.global::<FilesUi>().set_dialog("share".into());
             Ok(())
         },
         false,
@@ -691,6 +823,56 @@ const FORMS: [Form; 39] = [
         |app| {
             app.account(2);
             app.press("Calendars")
+        },
+        false,
+    ),
+    (
+        "New address book",
+        |app| {
+            app.account(2);
+            app.press("Address books")?;
+            app.app.global::<AddressBooksUi>().set_step("create".into());
+            Ok(())
+        },
+        true,
+    ),
+    (
+        "Rename address book",
+        |app| {
+            app.account(2);
+            app.press("Address books")?;
+            app.app.global::<AddressBooksUi>().set_step("rename".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "New calendar",
+        |app| {
+            app.account(2);
+            app.press("Calendars")?;
+            app.app.global::<CalendarsUi>().set_step("create".into());
+            Ok(())
+        },
+        true,
+    ),
+    (
+        "Rename calendar",
+        |app| {
+            app.account(2);
+            app.press("Calendars")?;
+            app.app.global::<CalendarsUi>().set_step("rename".into());
+            Ok(())
+        },
+        false,
+    ),
+    (
+        "Calendar color",
+        |app| {
+            app.account(2);
+            app.press("Calendars")?;
+            app.app.global::<CalendarsUi>().set_step("color".into());
+            Ok(())
         },
         false,
     ),
@@ -912,6 +1094,240 @@ fn escape_first_ends_what_is_open_in_a_form() {
         !app.app.get_calendar_editor_open(),
         "the next one closes the form"
     );
+
+    // What is asked over the list of address books or calendars.
+    app.reset();
+    for (list, step) in [
+        ("Address books", "Rename address book"),
+        ("Calendars", "Calendar color"),
+        ("Address books", "Delete address book"),
+        ("Calendars", "Delete calendar"),
+    ] {
+        app.account(2);
+        app.press(list).unwrap();
+        let named = match step {
+            "Rename address book" => "rename",
+            "Calendar color" => "color",
+            _ => "delete",
+        };
+        if list == "Calendars" {
+            app.app.global::<CalendarsUi>().set_step(named.into());
+        } else {
+            app.app.global::<AddressBooksUi>().set_step(named.into());
+        }
+        app.settle();
+        let list = format!("{list} of sam@example.net");
+        assert_ne!(app.focused_form().as_deref(), Some(&*list), "{step}");
+        app.key(Key::Escape);
+        assert_eq!(app.focused_form().as_deref(), Some(&*list), "after {step}");
+        app.key(Key::Escape);
+        assert!(!app.shows_form(&list), "the next one closes the list");
+        app.reset();
+    }
+    app.app.hide().unwrap();
+}
+
+/// A template being edited has the keyboard as the list of them does.
+#[test]
+fn a_template_being_edited_holds_the_keyboard() {
+    let app = App::new();
+    app.compose();
+    app.press("Insert").unwrap();
+    app.press("Email template…").unwrap();
+    app.app.global::<TemplateForm>().set_editing(true);
+    app.settle();
+    assert_eq!(app.focused_label(), "Template name");
+    let forward = round(&app, Key::Tab).unwrap();
+    let back = round(&app, Key::Backtab).unwrap();
+    assert_eq!(forward.len(), back.len());
+    app.app.hide().unwrap();
+}
+
+/// A form that is left in the middle of a word asks about it, whichever way it
+/// is left.
+#[test]
+fn an_unfinished_word_is_asked_about() {
+    let app = App::new();
+    let weak = app.app.as_weak();
+    let form = app.app.global::<CalendarEditorForm>();
+    form.on_unchanged(move || weak.unwrap().get_calendar_event_title().is_empty());
+    let leave: [&dyn Fn(); 2] = [&|| app.click_beside("New calendar event"), &|| {
+        assert!(app.app.invoke_navigate_back());
+        app.settle();
+    }];
+    for leave in leave {
+        app.app.set_calendar_event_title("".into());
+        event(&app);
+        assert_eq!(app.focused_label(), "Event title");
+        app.compose_word("会議");
+        leave();
+        assert!(form.get_confirm_discard(), "the question comes");
+        assert_eq!(app.app.get_calendar_event_title(), "会議");
+        app.key(Key::Escape);
+        assert!(app.app.get_calendar_editor_open());
+        assert_eq!(app.focused_label(), "Event title");
+        app.reset();
+    }
+
+    // The profile editor, whose question the app's window asks.
+    let leave: [&dyn Fn(); 2] = [&|| app.click_beside("Create profile"), &|| {
+        assert!(app.app.invoke_navigate_back());
+        app.settle();
+    }];
+    let changes = app.app.global::<UnsavedChanges>();
+    for leave in leave {
+        app.settings("Accounts");
+        app.press("Add profile").unwrap();
+        app.tab_to("Profile name");
+        app.compose_word("仕事");
+        leave();
+        assert!(changes.get_asking(), "the question comes");
+        assert_eq!(app.app.global::<ProfileEditor>().get_name(), "仕事");
+        changes.set_asking(false);
+        app.app.global::<ProfileEditor>().set_open(false);
+        app.reset();
+    }
+    app.app.hide().unwrap();
+}
+
+/// "Keep editing" goes back to the field also when it was scrolled out of view.
+#[test]
+fn keep_editing_returns_to_a_field_out_of_view() {
+    let app = App::new();
+    app.app
+        .window()
+        .set_size(slint::PhysicalSize::new(1320, 420));
+    app.app
+        .global::<CalendarEditorForm>()
+        .on_unchanged(|| false);
+    event(&app);
+    let title = app.focused().unwrap();
+    assert_eq!(app.focused_label(), "Event title");
+    app.app
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(660.0, 210.0),
+            delta_x: 0.0,
+            delta_y: -1000.0,
+        });
+    app.settle();
+    assert!(!title.is_visible(), "the title is scrolled away");
+    app.key(Key::Escape);
+    assert!(app.focused().as_ref() != Some(&title));
+    app.key(Key::Escape);
+    assert!(app.app.get_calendar_editor_open());
+    assert_eq!(app.focused_label(), "Event title");
+    app.app.hide().unwrap();
+}
+
+/// A question or a form over a page of Settings gives the focus back to the
+/// control that opened it.
+#[test]
+fn settings_gives_the_focus_back() {
+    let app = App::new();
+    let preferences = app.app.global::<AccountMailPreferences>();
+    preferences.set_signature_names(model(vec!["Private".into(), "Work".into()]));
+    preferences.set_editing_index(1);
+    preferences.set_editing_id("work".into());
+    preferences.set_account_id(1);
+
+    // A question.
+    app.account(1);
+    app.press("Signatures").unwrap();
+    app.tab_to("Delete");
+    let opener = app.focused();
+    app.key(Key::Return);
+    assert!(app.shows_form("Delete signature?"));
+    app.key(Key::Escape);
+    assert!(!app.shows_form("Delete signature?"));
+    assert!(app.focused() == opener, "the question gives it back");
+    app.reset();
+
+    // Forms that are hidden once they close, and forms that are gone.
+    for (account, button, form) in [
+        (-1, "Add profile", "Create profile"),
+        (1, "Add a shared mailbox", "Add a shared mailbox"),
+        (2, "Address books", "Address books of sam@example.net"),
+    ] {
+        app.account(account);
+        app.tab_to(button);
+        let opener = app.focused();
+        app.key(Key::Return);
+        assert!(app.shows_form(form), "{form}");
+        app.key(Key::Escape);
+        assert!(!app.shows_form(form), "{form}");
+        assert!(app.focused() == opener, "{form} gives it back");
+        app.reset();
+    }
+
+    // The button that opened one is gone.
+    app.account(2);
+    app.tab_to("Address books");
+    app.key(Key::Return);
+    app.app.set_settings_open_account(-1);
+    app.settle();
+    app.key(Key::Escape);
+    app.key(Key::Escape);
+    assert_ne!(app.app.get_active_view(), "settings", "Escape still works");
+    app.reset();
+
+    // It goes as the form closes.
+    app.account(2);
+    app.tab_to("Address books");
+    app.key(Key::Return);
+    app.send(Key::Escape);
+    app.app.set_settings_open_account(-1);
+    app.settle();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    app.settle();
+    app.key(Key::Escape);
+    assert_ne!(app.app.get_active_view(), "settings", "Escape still works");
+    app.app.hide().unwrap();
+}
+
+/// Return on a picker's own button presses it, and leaves the marked row.
+#[test]
+fn return_presses_a_pickers_close_button() {
+    let app = App::new();
+    let picker = app.app.global::<MovePickerUi>();
+    let chosen = Rc::new(Cell::new(0));
+    let count = chosen.clone();
+    picker.on_choose(move |_| count.set(count.get() + 1));
+    picker.set_rows(model(vec![MoveTargetRow {
+        key: 1,
+        label: "Projects".into(),
+        ..Default::default()
+    }]));
+    picker.set_open(true);
+    app.settle();
+    app.tab_to("Close");
+    app.key(Key::Return);
+    assert!(!picker.get_open());
+    assert_eq!(chosen.get(), 0);
+    app.app.hide().unwrap();
+}
+
+/// A word that goes with its field doesn't count for the next one.
+#[test]
+fn a_word_goes_with_its_field() {
+    let app = App::new();
+    app.settings("Sync");
+    let sync = app.app.global::<SyncUi>();
+    sync.set_join_method("code".into());
+    sync.set_dialog("join".into());
+    app.settle();
+    app.tab_to("Code");
+    app.compose_word("한");
+    let gray = || {
+        app.button("Connect")
+            .unwrap()
+            .accessible_string_property(AccessibleStringProperty::Enabled)
+            .is_some_and(|enabled| enabled == "false")
+    };
+    assert!(!gray());
+    sync.set_join_method("recovery".into());
+    app.settle();
+    assert!(gray());
     app.app.hide().unwrap();
 }
 

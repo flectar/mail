@@ -326,7 +326,17 @@ name. Call `start` when a step replaces the controls, and `hold-focus` when the
 control that had the focus goes away. A question over a form gives the focus
 back to the control that had it when it is called off. This follows the
 [WAI-ARIA dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
-Each window connects `FormFocus` (`src/form_focus.rs`) for it.
+Each window connects `FormFocus` (`src/form_focus.rs`) for it. A form of Settings
+gives the focus back to the control that opened it.
+
+Add a new form to `FORMS` in `tests/form_keyboard.rs`, which opens each and goes
+round it with Tab. `scripts/check-looks.py` asks for a `FormSurface` where it sees
+a `DialogSurface`, and for the form's title in that test. It can't see a form
+drawn on a plain `Rectangle` or another card, or whether the test has one whose
+title comes from what uses it, such as a picker's, so look for those yourself.
+Before a form that asks about its changes compares them, it calls
+`FormFocus.finish-word`, since a word that an input method hasn't finished isn't
+in its field yet.
 
 It starts with a `FormTitle` and ends with `FormAnswers`, which puts
 Cancel and the button that confirms where the look has them. A title beside the
@@ -749,9 +759,10 @@ table with `scripts/check-system-symbols.swift`.
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the seven files that hand it on, when one
 takes a scroll view from Slint's own widgets, when a text takes the red of a
-fill, when a dialog lets the wheel through to what it dims, when a form isn't a
-`FormSurface`, when a face handles input, when another look lacks a file, a face, a value, an input or an icon that
-the default one has, and when a `slint!` test draws the app's UI without naming
+fill, when a dialog lets the wheel through to what it dims, when a form on a
+`DialogSurface` isn't a `FormSurface`, when `tests/form_keyboard.rs` doesn't open
+a form by its title, when a face handles input, when another look lacks a file, a
+face, a value, an input or an icon that the default one has, and when a `slint!` test draws the app's UI without naming
 the look. Its `--fix` writes each look's list of icons and turns each icon named
 by file into its role.
 
