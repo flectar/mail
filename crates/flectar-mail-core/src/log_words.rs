@@ -1107,6 +1107,8 @@ mod tests {
             (r#"eprintln!("failed: {error}")"#, true),
             (r#"eprintln!("failed: {error:?}")"#, true),
             (r#"eprintln!("{}: {}", "failed", error)"#, true),
+            (r#"eprintln!("failed: {}", error.to_string())"#, true),
+            (r#"eprintln!("failed: {}", e.kind())"#, true),
             (r#"eprintln!("drawn in {:.2} ms", error_free_time)"#, false),
         ] {
             let found = calls(source, &["eprintln"]);
@@ -1192,7 +1194,8 @@ mod tests {
         arguments.iter().any(|argument| {
             NAMES.contains(&argument.as_str())
                 || NAMES.iter().any(|name| {
-                    argument.contains(&format!("{{{name}}}"))
+                    argument.starts_with(&format!("{name}."))
+                        || argument.contains(&format!("{{{name}}}"))
                         || argument.contains(&format!("{{{name}:"))
                 })
         })
