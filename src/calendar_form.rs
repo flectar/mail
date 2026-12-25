@@ -945,7 +945,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 state.apply(&app);
                 crate::input_method::shows_in_field(
                     app.window(),
-                    LazyComposeEditor::drawn_text(&state.surface),
+                    LazyComposeEditor::drawn_text(&state.surface, || false),
                 );
             }
         });
@@ -1034,7 +1034,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 drop(state);
                 #[cfg(mobile)]
                 match kind.as_str() {
-                    "down" => crate::input_method::text_pressed(app.window()),
+                    "down" | "touch" => crate::input_method::text_pressed(app.window()),
                     "up" => crate::input_method::show_keyboard_again(app.window()),
                     _ => {}
                 }

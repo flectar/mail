@@ -347,12 +347,14 @@ export component EmailTemplates inherits Rectangle {
                 LineEdit {
                     height: LayoutMetrics.medium-control-height;
                     text <=> TemplateForm.name;
+                    text-kind: title;
                     input-label: @tr("Template name");
                     placeholder-text: @tr("Template name");
                 }
                 LineEdit {
                     height: LayoutMetrics.medium-control-height;
                     text <=> TemplateForm.shortcut;
+                    text-kind: verbatim;
                     input-label: @tr("Shortcut (optional)");
                     placeholder-text: @tr("Shortcut (optional)");
                 }

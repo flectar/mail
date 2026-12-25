@@ -1144,6 +1144,8 @@ pub struct TextInput {
     preferred_x_pos: Cell<Coord>,
     /// 0 = not pressed, 1 = single press, 2 = double clicked+press , ...
     pressed: Cell<u8>,
+    #[cfg(target_os = "ios")]
+    finger: Cell<Option<Finger>>,
     undo_items: Cell<SharedVector<UndoItem>>,
     redo_items: Cell<SharedVector<UndoItem>>,
     /// Mirror of `text` as of the last internal edit. Used by the change handler installed
@@ -1156,16 +1158,39 @@ pub struct TextInput {
     drawn_text: RefCell<Option<Rc<dyn DrawnText>>>,
 }
 
+/// A finger on a [`TextInput`] in iOS until it is held, see [`TextInput::finger_is_held`].
+#[cfg(target_os = "ios")]
+#[derive(Clone, Copy)]
+enum Finger {
+    /// It came down there, and may still tap the text.
+    Rests(LogicalPoint),
+    /// It went on before it was held, which means nothing to the text.
+    MovedOn,
+}
+
 /// A text that the application draws itself. An unseen [`TextInput`] over it takes what is typed,
 /// and the application moves that so that its cursor is at the one drawn.
 ///
-/// All places are relative to the drawn cursor's.
+/// All places are relative to the drawn cursor's. Byte offsets count the text being composed, which
+/// shows at the cursor.
 pub trait DrawnText {
     /// The cursor and the other end of the selection, which without one is the cursor again.
     fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)>;
 
+    /// The cursor at another byte offset of the text.
+    fn cursor_rect_for_byte_offset(
+        &self,
+        byte_offset: usize,
+        affinity: TextCursorAffinity,
+    ) -> Option<LogicalRect>;
+
     /// The byte offset of the place in the text that is closest to `position`.
     fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize>;
+
+    /// Whether the application keeps the formatting of what is pasted, and pictures.
+    fn pastes_formatting(&self) -> bool {
+        false
+    }
 }
 
 impl Item for TextInput {
@@ -1265,9 +1290,13 @@ impl Item for TextInput {
 
         *cursor = super::MouseCursorInner::BuiltIn(super::BuiltInMouseCursor::Text);
 
-        if matches!(event, MouseEvent::Pressed { .. })
-            && self.commit_preedit(window_adapter, self_rc)
-        {
+        // On iOS the first finger may still scroll, see `Finger`.
+        #[cfg(target_os = "ios")]
+        let is_press = matches!(event, MouseEvent::Pressed { click_count, .. }
+            if !event.is_from_touch() || click_count % 3 != 0);
+        #[cfg(not(target_os = "ios"))]
+        let is_press = matches!(event, MouseEvent::Pressed { .. });
+        if is_press && self.commit_preedit(window_adapter, self_rc) {
             self.enable_input_method(window_adapter, self_rc);
         }
 
@@ -1278,6 +1307,23 @@ impl Item for TextInput {
                 let (clicked_offset, clicked_affinity) =
                     self.byte_offset_for_position(*position, window_adapter, self_rc);
                 let clicked_offset = clicked_offset as i32;
+
+                // In iOS's native text fields, a finger on the selection leaves that alone. Else it
+                // moves the cursor as it lifts again, or once it is held.
+                #[cfg(target_os = "ios")]
+                if event.is_from_touch() {
+                    if click_count % 3 == 0 {
+                        let clicked = (clicked_offset as usize, clicked_affinity);
+                        if !self.is_on_selection(*position, clicked, window_adapter, self_rc) {
+                            self.finger.set(Some(Finger::Rests(*position)));
+                        }
+                        self.tell_press(window_adapter);
+                        return InputEventResult::GrabMouse;
+                    }
+                    // The second tap selects the word there, wherever the first one left the cursor.
+                    self.as_ref().cursor_position_byte_offset.set(clicked_offset);
+                }
+
                 self.as_ref().pressed.set((click_count % 3) + 1);
 
                 if !window_adapter.window().0.context().modifiers().get().shift() {
@@ -1310,6 +1356,14 @@ impl Item for TextInput {
             }
             MouseEvent::Released { button: PointerEventButton::Left, .. } => {
                 self.as_ref().pressed.set(0);
+                #[cfg(target_os = "ios")]
+                match self.finger.take() {
+                    Some(Finger::Rests(position)) => {
+                        self.move_cursor_to(position, window_adapter, self_rc);
+                    }
+                    Some(Finger::MovedOn) => return InputEventResult::EventAccepted,
+                    None => {}
+                }
                 self.copy_clipboard(window_adapter, Clipboard::SelectionClipboard);
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 {
@@ -1336,15 +1390,28 @@ impl Item for TextInput {
                 );
                 self.paste_clipboard(window_adapter, self_rc, Clipboard::SelectionClipboard);
             }
-            MouseEvent::Exit => self.as_ref().pressed.set(0),
+            MouseEvent::Exit => {
+                self.as_ref().pressed.set(0);
+                #[cfg(target_os = "ios")]
+                self.finger.set(None);
+            }
             MouseEvent::Moved { position, .. } => {
+                #[cfg(target_os = "ios")]
+                if let Some(finger) = self.finger.get() {
+                    if let Finger::Rests(start) = finger
+                        && (*position - start).length() > super::flickable::DISTANCE_THRESHOLD.get()
+                    {
+                        self.finger.set(Some(Finger::MovedOn));
+                    }
+                    return InputEventResult::GrabMouse;
+                }
                 let pressed = self.as_ref().pressed.get();
                 if pressed > 0 {
                     let (clicked_offset, clicked_affinity) =
                         self.byte_offset_for_position(*position, window_adapter, self_rc);
-                    // Like Android's native text fields, dragging a finger after a single tap moves
-                    // the cursor instead of selecting.
-                    #[cfg(target_os = "android")]
+                    // Like Android's and iOS's native text fields, dragging a finger after a single
+                    // tap moves the cursor instead of selecting.
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
                     if pressed == 1 && event.is_from_touch() {
                         self.as_ref().anchor_position_byte_offset.set(clicked_offset as i32);
                     }
@@ -1998,15 +2065,9 @@ impl TextInput {
                 reset_preferred_x_pos = false;
                 visual_move(self.preferred_x_pos.get(), -font_height)
             }
-            TextCursorDirection::PreviousCharacter => logical_move({
-                let mut i = last_cursor_pos;
-                loop {
-                    i = i.saturating_sub(1);
-                    if text.is_char_boundary(i) {
-                        break i;
-                    }
-                }
-            }),
+            TextCursorDirection::PreviousCharacter => {
+                logical_move(start_of_character_before(&text, last_cursor_pos))
+            }
             // Currently moving by word behaves like macos: next end of word(forward) or previous beginning of word(backward)
             TextCursorDirection::ForwardByWord => {
                 logical_move(next_word_boundary(&text, last_cursor_pos + 1))
@@ -2318,6 +2379,7 @@ impl TextInput {
             single_line: self.single_line(),
             clip_rect: Some(self_rc.clip_rect_in_native_window()),
             read_only: self.read_only(),
+            pastes_formatting: self.pastes_formatting(),
         }
     }
 
@@ -2651,6 +2713,11 @@ impl TextInput {
         self.drawn_text.replace(Some(text));
     }
 
+    /// Whether what is pasted keeps its formatting, see [`DrawnText::pastes_formatting`].
+    pub fn pastes_formatting(self: Pin<&Self>) -> bool {
+        self.drawn_text.borrow().clone().is_some_and(|text| text.pastes_formatting())
+    }
+
     /// The rectangles of the cursor and of the other end of the selection, where they show.
     fn shown_cursor_and_anchor(
         self: Pin<&Self>,
@@ -2684,6 +2751,25 @@ impl TextInput {
         (end(cursor_position, anchor_position), end(anchor_position, cursor_position))
     }
 
+    /// Where the cursor would show at another byte offset, which counts the text being composed.
+    pub fn shown_cursor_rect(
+        self: Pin<&Self>,
+        byte_offset: usize,
+        affinity: TextCursorAffinity,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> LogicalRect {
+        let drawn_text = self.drawn_text.borrow().clone();
+        match drawn_text.and_then(|text| text.cursor_rect_for_byte_offset(byte_offset, affinity)) {
+            Some(drawn) => {
+                drawn.translate(self.cursor_rect(window_adapter, self_rc).origin.to_vector())
+            }
+            None => {
+                self.cursor_rect_for_byte_offset(byte_offset, affinity, window_adapter, self_rc)
+            }
+        }
+    }
+
     /// Like [`Self::byte_offset_for_position`], for a place in what shows.
     pub fn byte_offset_for_shown_position(
         self: Pin<&Self>,
@@ -2698,7 +2784,8 @@ impl TextInput {
         });
         match byte_offset {
             Some(byte_offset) => {
-                (self.text().ceil_char_boundary(byte_offset), TextCursorAffinity::NextCharacter)
+                let (text, _) = self.text_with_preedit();
+                (text.ceil_char_boundary(byte_offset), TextCursorAffinity::NextCharacter)
             }
             None => self.byte_offset_for_position(pos, window_adapter, self_rc),
         }
@@ -2788,6 +2875,64 @@ impl TextInput {
         {
             w.text_pressed();
         }
+    }
+
+    /// The finger that rests on the text has been held. As in iOS's native text fields, the cursor
+    /// goes there and then along with it, letter by letter.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn finger_is_held(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) {
+        let Some(Finger::Rests(position)) = self.finger.get() else { return };
+        self.finger.set(None);
+        self.pressed.set(1);
+        self.move_cursor_to(position, window_adapter, self_rc);
+        self.ensure_focus_and_ime(window_adapter, self_rc);
+        self.tell_press(window_adapter);
+    }
+
+    #[cfg(target_os = "ios")]
+    fn move_cursor_to(
+        self: Pin<&Self>,
+        position: LogicalPoint,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) {
+        self.commit_preedit(window_adapter, self_rc);
+        let (offset, affinity) = self.byte_offset_for_position(position, window_adapter, self_rc);
+        if !window_adapter.window().0.context().modifiers().get().shift() {
+            self.anchor_position_byte_offset.set(offset as i32);
+        }
+        self.set_cursor_position_with_affinity(
+            offset as i32,
+            affinity,
+            true,
+            TextChangeNotify::TriggerCallbacks,
+            window_adapter,
+            self_rc,
+        );
+    }
+
+    /// Whether a finger is on the selection, rather than beside the text or below it.
+    /// `closest` is the place in the text that is closest to the finger.
+    #[cfg(target_os = "ios")]
+    fn is_on_selection(
+        self: Pin<&Self>,
+        finger: LogicalPoint,
+        (closest, affinity): (usize, TextCursorAffinity),
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> bool {
+        let text = self.text();
+        let (anchor, cursor) = (self.anchor_position(&text), self.cursor_position(&text));
+        if anchor == cursor || !(anchor.min(cursor)..=anchor.max(cursor)).contains(&closest) {
+            return false;
+        }
+        let caret = self.cursor_rect_for_byte_offset(closest, affinity, window_adapter, self_rc);
+        // A letter is hardly wider than its line is high.
+        caret.inflate(caret.height(), 0 as Coord).contains(finger)
     }
 
     fn add_undo_item(self: Pin<&Self>, item: UndoItem) {
@@ -2984,6 +3129,26 @@ fn prev_paragraph_boundary(text: &str, last_cursor_pos: usize) -> usize {
         .find(|(_, c)| **c == b'\n')
         .map(|(new_pos, _)| new_pos + 1)
         .unwrap_or(0)
+}
+
+/// The start of what Backspace takes back, which is the character typed last, such as an accent
+/// without the letter that it is on. The parts of an emoji mean nothing alone, so a flag, a keycap
+/// or a family goes whole. So does a line end of two characters.
+fn start_of_character_before(text: &str, cursor: usize) -> usize {
+    let mut grapheme_cursor = unicode_segmentation::GraphemeCursor::new(cursor, text.len(), true);
+    let start = grapheme_cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0);
+    let grapheme = &text[start..cursor];
+    if !grapheme.contains(char::is_alphabetic) {
+        return start;
+    }
+    // A variation selector shows nothing itself, so it goes with its letter.
+    let shown = grapheme.trim_end_matches(|character| {
+        matches!(
+            character,
+            '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+        )
+    });
+    start + shown.char_indices().next_back().map_or(0, |(at, _)| at)
 }
 
 fn prev_word_boundary(text: &str, last_cursor_pos: usize) -> usize {

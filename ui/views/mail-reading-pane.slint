@@ -1968,6 +1968,7 @@ export component MailReadingPane inherits FocusScope {
                                                 height: LayoutMetrics.medium-control-height;
                                                 text <=> root.label-search-query;
                                                 placeholder-text: @tr("Search labels");
+                                                text-kind: search;
                                                 show-leading-icon: true;
                                                 leading-icon: Icons.search;
                                                 leading-icon-color: root.muted-text;
@@ -2424,7 +2425,7 @@ export component MailReadingPane inherits FocusScope {
                                                 HorizontalBox {
                                                     visible: EmailReader.find-open;
                                                     height: EmailReader.find-open ? (root.compact ? 44px : 32px) : 0px; padding: 0px; padding-left: root.card-notice-padding; spacing: 4px;
-                                                    find-input := LineEdit { enabled: EmailReader.find-open; text <=> EmailReader.query; placeholder-text: @tr("Find in message"); edited => { EmailReader.find(EmailReader.query, 0); } accepted => { EmailReader.find(EmailReader.query, 1); } }
+                                                    find-input := LineEdit { enabled: EmailReader.find-open; text <=> EmailReader.query; input-type: InputType.search; placeholder-text: @tr("Find in message"); edited => { EmailReader.find(EmailReader.query, 0); } accepted => { EmailReader.find(EmailReader.query, 1); } }
                                                     Text { text: EmailReader.find-status; color: root.secondary-text; vertical-alignment: center; }
                                                     ReaderControl { compact: root.compact; icon: Icons.chevron-up; tooltip-text: @tr("Previous match"); clicked => { EmailReader.find(EmailReader.query, -1); } }
                                                     ReaderControl { compact: root.compact; icon: Icons.chevron-down; tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
@@ -3732,6 +3733,7 @@ export component MailReadingPane inherits FocusScope {
                                 }
                                 if root.label-editor-role == MailboxRole.none : LineEdit {
                                     text <=> root.new-label-name;
+                                    text-kind: title;
                                     placeholder-text: @tr("Label name");
                                     enabled: !root.label-editor-is-auto;
                                     accepted => { root.save-label(); }

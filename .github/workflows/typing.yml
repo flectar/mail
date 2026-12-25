@@ -1,0 +1,77 @@
+name: Typing on an iPhone
+
+# Temporary, on a throwaway branch: the text input for iPhones beside Apple's own text fields. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-edits]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: probe-ios-edits
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  # With the number of an earlier run, its library is taken and nothing is built.
+  BUILT_BY: ""
+jobs:
+  build:
+    name: Build for ${{ matrix.target }}
+    strategy:
+      matrix:
+        target: [x86_64-apple-ios]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # A mistake in the tests shows here, before a Mac is asked for.
+      - run: swiftc -swift-version 5 -typecheck .probe/typing/check/stubs.swift .probe/typing/{Typing,Menus,Keyboards}.swift
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        if: env.BUILT_BY == ''
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - if: env.BUILT_BY == ''
+        run: bash .probe/typing/build.sh ${{ matrix.target }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: env.BUILT_BY != ''
+        with:
+          name: lib-${{ matrix.target }}
+          path: lib
+          run-id: ${{ env.BUILT_BY }}
+          github-token: ${{ github.token }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lib-${{ matrix.target }}
+          path: lib
+          retention-days: 3
+  typing:
+    name: ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26-intel, target: x86_64-apple-ios, parts: "commit-ours inside-ours edits inside-theirs" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: lib-${{ matrix.target }}
+          path: lib
+      - run: bash .probe/typing/typing.sh
+        env:
+          PARTS: ${{ matrix.parts }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: typing-${{ matrix.os }}
+          path: out
+          retention-days: 5

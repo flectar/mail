@@ -1334,15 +1334,17 @@ colors and highlights. Its usual font, size and color give way to the message's,
 as do backgrounds that only belonged to the page. Copying and pasting within a
 message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
-style of the text around it. On phones, text pastes as plain text.
+style of the text around it. On an iPhone or an Android phone the system's own
+menu at the text copies and pastes the same way, and has an entry to paste the
+text alone. On HarmonyOS, text pastes as plain text.
 
 **Image…** under **Insert** puts pictures in the text at the cursor, and
-pasting a screenshot or a picture copied from another app does the same on the
-desktop. Files dropped on a message go in too, pictures in the text and other
-files as attachments. Dropped on the window with no message open, they start a
-new one. The Flatpak gets dropped files through the desktop's file portal,
-which GNOME Files and Dolphin use under Wayland. Files from other apps, or
-under X11, go in with **Attach files** instead. PNG, JPEG, GIF
+pasting a screenshot or a picture copied from another app does the same, except
+on HarmonyOS. On a desktop, files dropped on a message go in too, pictures in
+the text and other files as attachments. Dropped on the window with no message
+open, they start a new one. The Flatpak gets dropped files through the desktop's
+file portal, which GNOME Files and Dolphin use under Wayland. Files from other
+apps, or under X11, go in with **Attach files** instead. PNG, JPEG, GIF
 and WebP images show at their own size, or smaller to fit the window, and a
 click selects one. They go out as parts of the message that mail apps show in
 place, and mail read as plain text names each one. A forward keeps the

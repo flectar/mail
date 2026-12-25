@@ -57,6 +57,7 @@ component NameField inherits VerticalBox {
         input-label: root.label;
         enabled: root.enabled;
         text <=> root.text;
+        text-kind: name;
         edited => { ContactNameForm.part-edited(); }
     }
 }
@@ -1033,6 +1034,7 @@ export component ContactsView inherits Rectangle {
                             input-label: self.placeholder-text;
                             enabled: root.name-editable;
                             text <=> root.edit-name;
+                            text-kind: name;
                             placeholder-text: @tr("Full name");
                             edited => { ContactNameForm.full-edited(); }
                         }
@@ -1045,11 +1047,11 @@ export component ContactsView inherits Rectangle {
                         for field[index] in root.email-values : VerticalBox {
                             padding: 0px;
                             spacing: 4px;
-                            LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.value; placeholder-text: @tr("Email address"); }
+                            LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.value; text-kind: verbatim; placeholder-text: @tr("Email address"); }
                             HorizontalBox {
                                 padding: 0px;
                                 spacing: 6px;
-                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; text-kind: title; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
                                 ToolbarIconButton {
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
@@ -1080,11 +1082,11 @@ export component ContactsView inherits Rectangle {
                         for field[index] in root.phone-values : VerticalBox {
                             padding: 0px;
                             spacing: 4px;
-                            LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.value; placeholder-text: @tr("Phone number"); }
+                            LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.value; text-kind: verbatim; placeholder-text: @tr("Phone number"); }
                             HorizontalBox {
                                 padding: 0px;
                                 spacing: 6px;
-                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; text-kind: title; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
                                 ToolbarIconButton {
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
@@ -1097,7 +1099,7 @@ export component ContactsView inherits Rectangle {
                         }
                         Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; text: @tr("Add phone"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("phone"); } }
                         FieldLabel { label: @tr("BIRTHDAY"); }
-                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-birthday; placeholder-text: @tr("YYYY-MM-DD"); }
+                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-birthday; text-kind: verbatim; placeholder-text: @tr("YYYY-MM-DD"); }
 
                         HorizontalBox {
                             padding: 0px;
@@ -1106,22 +1108,22 @@ export component ContactsView inherits Rectangle {
                                 padding: 0px;
                                 spacing: 7px;
                                 FieldLabel { label: @tr("COMPANY"); }
-                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-company; placeholder-text: @tr("Company"); }
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-company; text-kind: name; placeholder-text: @tr("Company"); }
                             }
                             VerticalBox {
                                 padding: 0px;
                                 spacing: 7px;
                                 FieldLabel { label: @tr("JOB TITLE"); }
-                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-job-title; placeholder-text: @tr("Role"); }
+                                LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-job-title; text-kind: name; placeholder-text: @tr("Role"); }
                             }
                         }
 
                         FieldLabel { label: @tr("WEBSITE"); }
-                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-website; placeholder-text: @tr("https://example.com"); }
+                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-website; text-kind: verbatim; placeholder-text: @tr("https://example.com"); }
                         FieldLabel { label: @tr("ADDRESS"); }
-                        TextEdit { enabled: !root.read-only && !root.conflict; height: 72px; text <=> root.edit-postal-address; placeholder-text: @tr("Postal address"); }
+                        TextEdit { enabled: !root.read-only && !root.conflict; height: 72px; text <=> root.edit-postal-address; text-kind: name; placeholder-text: @tr("Postal address"); }
                         FieldLabel { label: @tr("TAGS"); }
-                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-tags; placeholder-text: @tr("customer, design, london"); }
+                        LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-tags; text-kind: verbatim; placeholder-text: @tr("customer, design, london"); }
                         FieldLabel { label: @tr("NOTES"); }
                         TextEdit { enabled: !root.read-only && !root.conflict; height: 110px; text <=> root.edit-notes; placeholder-text: @tr("Notes about this contact"); }
 

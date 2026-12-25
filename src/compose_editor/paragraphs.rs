@@ -143,14 +143,17 @@ impl Paragraphs {
                 .min(self.preedit.len())
     }
 
-    pub(super) fn document_offset(&self, cursor: Cursor) -> i32 {
-        let visual = self
-            .ranges
+    /// Where a cursor is in the text that shows, with what is being composed.
+    pub(super) fn shown_offset(&self, cursor: Cursor) -> usize {
+        self.ranges
             .get(cursor.line)
             .map_or(self.text.len(), |range| {
                 range.start + cursor.index.min(range.len())
-            });
-        i32::try_from(self.document_byte(visual)).unwrap_or(i32::MAX)
+            })
+    }
+
+    pub(super) fn document_offset(&self, cursor: Cursor) -> i32 {
+        i32::try_from(self.document_byte(self.shown_offset(cursor))).unwrap_or(i32::MAX)
     }
 
     /// Hit testing can see several glyphs for one emoji, especially across

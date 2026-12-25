@@ -111,6 +111,8 @@ composition, nested batches, direct text commits and deletions, a word
 marked for corrections, a connection restart in the same field, a
 connection that Android asks for and drops, and switching to read-only
 text.
+`FormattedClipboardTest` copies formatted text and reads it back, and checks
+that a picture's address is only followed into another app.
 The host tests in `search_fields` and `composer_opening_focus` apply the
 Android edits to Slint fields and the message editor.
 
@@ -148,6 +150,15 @@ Keyboard where available, with suggestions enabled.
    event's description.
 10. Do the same with a word in Arabic or Hebrew. Both handles should hang
     outside the marked text, the one at its start on the right.
+11. Tap Search. The keyboard should have a key for searching, which searches and
+    puts the keyboard away. In To, and in a server's name under Settings, it
+    should neither begin with a capital nor correct what is typed.
+12. Copy some text with a link and bold letters from a web page. Hold a finger
+    in a message until the menu shows and choose Paste. The link and the bold
+    letters should be there. Paste as plain text should bring the letters alone,
+    and the subject only takes those. Copy a picture in the browser and paste it
+    into the message. Then copy a few formatted words from the message into
+    another app that keeps formatting.
 
 ## Sign-in acceptance check
 
