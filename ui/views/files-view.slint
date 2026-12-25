@@ -132,9 +132,9 @@ component FilesNavigation inherits Rectangle {
                 padding-bottom: 12px + (root.touch ? 0px : WindowChrome.end-inset);
                 spacing: 8px;
                 Button {
-                    height: LayoutMetrics.sidebar-action-height;
+                    height: max(LayoutMetrics.sidebar-action-height, self.label-height + 8px);
                     text: @tr("Connect storage"); primary: true; has-icon: true;
-                    label-overflow: elide;
+                    wrap-label: true;
                     icon: Icons.plus;
                     enabled: !FilesUi.busy; clicked => { root.setup(); }
                 }

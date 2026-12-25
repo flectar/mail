@@ -2828,9 +2828,9 @@ export component MailReadingPane inherits FocusScope {
                                                 plain-text-editor := TextEdit {
                                                     visible: root.text_mode;
                                                     x: 16px;
-                                                    y: 54px;
+                                                    y: rendered-button.y + rendered-button.height + 6px;
                                                     width: parent.width - 32px;
-                                                    height: parent.height - 70px;
+                                                    height: parent.height - self.y - 16px;
                                                     // A hidden editor still lays out all of its
                                                     // text, so it gets the message only when shown.
                                                     text: !root.text_mode ? ""
@@ -2841,11 +2841,15 @@ export component MailReadingPane inherits FocusScope {
                                                     font-size: TypeScale.body-large;
                                                 }
 
-                                                if root.text_mode : Button {
+                                                // Shown and hidden rather than built when needed, so
+                                                // the plain text can start below it.
+                                                rendered-button := Button {
+                                                    visible: root.text_mode;
                                                     x: 16px;
                                                     y: 16px;
                                                     width: parent.width - 32px;
-                                                    height: LayoutMetrics.medium-control-height;
+                                                    height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                    wrap-label: true;
                                                     text: @tr("Show rendered email");
                                                     clicked => { root.text_mode = false; }
                                                 }

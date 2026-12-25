@@ -54,7 +54,10 @@ export component Button inherits Rectangle {
     callback clicked;
 
     height: LayoutMetrics.medium-control-height;
-    min-width: 64px;
+    // A layout gives it room for its whole label, unless the label may wrap or
+    // be cut. Buttons that share a row evenly have the same `preferred-width`,
+    // so that they differ only where one needs more.
+    min-width: root.wrap-label || root.label-overflow == TextOverflow.elide ? 64px : max(64px, root.content-width);
     border-radius: LayoutMetrics.corner-radius;
     forward-focus: keyboard;
     accessible-role: button;

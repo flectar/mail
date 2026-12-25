@@ -240,11 +240,16 @@ component ActionCard inherits Rectangle {
     in property <color> heading;
     in property <color> secondary-text;
     in property <color> faint-text;
-    // Width of the buttons area beside the note, when not compact. A button
-    // whose label needs more makes it wider.
+    // Width of the buttons area beside the note. A button whose label needs
+    // more makes it wider.
     in property <length> actions-width: 190px;
+    private property <length> beside-width: max(root.actions-width, actions.min-width);
+    // The buttons go under the note on a phone, and where they leave it too
+    // little room.
+    private property <bool> stacked: root.compact
+        || root.width - root.beside-width - 90px < max(140px, note-text.min-width);
 
-    height: note-text.y + note-text.height + (root.compact ? actions.height + 42px : 22px);
+    height: note-text.y + note-text.height + (root.stacked ? actions.height + 42px : 22px);
     vertical-stretch: 0;
 
     card := SettingsCard {
@@ -268,8 +273,8 @@ component ActionCard inherits Rectangle {
     note-text := Text {
         x: 48px;
         y: card.content-y + 14px;
-        width: root.compact ? parent.width - 68px : parent.width - actions.width - 90px;
-        height: max(42px, self.preferred-height, root.compact ? 0px : actions.height);
+        width: root.stacked ? parent.width - 68px : parent.width - actions.width - 90px;
+        height: max(42px, self.preferred-height, root.stacked ? 0px : actions.height);
         text: root.note;
         color: root.secondary-text;
         font-size: TypeScale.caption;
@@ -280,9 +285,9 @@ component ActionCard inherits Rectangle {
     // next, so each one's `min-width` is the room its label needs. The rows
     // are measured from the `height` set on the buttons here.
     actions := FlexboxLayout {
-        x: root.compact ? 20px : parent.width - self.width - 20px;
-        y: root.compact ? note-text.y + note-text.height + 25px : note-text.y + (note-text.height - self.height) / 2;
-        width: root.compact ? parent.width - 40px : max(root.actions-width, self.min-width);
+        x: root.stacked ? 20px : parent.width - self.width - 20px;
+        y: root.stacked ? note-text.y + note-text.height + 25px : note-text.y + (note-text.height - self.height) / 2;
+        width: root.stacked ? parent.width - 40px : root.beside-width;
         height: self.preferred-height;
         spacing: 8px;
         alignment: stretch;
@@ -1412,6 +1417,7 @@ export component InviteDeviceDialog inherits SyncModal {
         spacing: 8px;
         if SyncUi.can-scan : Button {
             horizontal-stretch: 1;
+            preferred-width: 160px;
             height: LayoutMetrics.small-control-height;
             text: @tr("Scan QR code");
             clicked => {
@@ -1421,6 +1427,7 @@ export component InviteDeviceDialog inherits SyncModal {
         }
         if SyncUi.qr-pairing : Button {
             horizontal-stretch: 1;
+            preferred-width: 160px;
             height: LayoutMetrics.small-control-height;
             text: root.with-code ? @tr("Show QR code") : @tr("Use a code");
             clicked => {

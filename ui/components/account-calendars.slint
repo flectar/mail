@@ -282,12 +282,17 @@ export component AccountCalendars inherits VerticalLayout {
     private property <string> provider-label: root.account.provider-calendar-error != "" ? @tr("Retry calendar")
         : root.account.provider == "gmail" ? @tr("Connect Google Calendar") : @tr("Connect Outlook calendar");
 
+    // The buttons go under the texts on a phone, and where the row is too
+    // narrow for them.
+    private property <bool> stacked: root.compact || root.width < button-words.preferred-width + 140px;
+
     spacing: 8px;
 
     HorizontalLayout {
         spacing: 12px;
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 1px;
             Text {
                 height: max(20px, self.preferred-height);
@@ -296,6 +301,16 @@ export component AccountCalendars inherits VerticalLayout {
                 font-size: TypeScale.body;
                 font-weight: 600;
                 vertical-alignment: center;
+
+                button-words := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    visible: false;
+                    spacing: 12px + 2 * LayoutMetrics.button-padding;
+                    padding-right: 12px + 2 * LayoutMetrics.button-padding;
+                    if root.can-connect-provider : Text { text: root.provider-label; font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+                    Text { text: @tr("Add CalDAV calendar"); font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+                }
             }
             Text {
                 height: max(18px, self.preferred-height);
@@ -307,7 +322,7 @@ export component AccountCalendars inherits VerticalLayout {
         }
         // The buttons sit on the title's line, as a settings row's
         // control does.
-        if !root.compact && root.can-connect-provider : Rectangle {
+        if !root.stacked && root.can-connect-provider : Rectangle {
             width: connect.width;
             height: 20px;
             connect := Button {
@@ -319,7 +334,7 @@ export component AccountCalendars inherits VerticalLayout {
                 clicked => { root.connect-provider(); }
             }
         }
-        if !root.compact : Rectangle {
+        if !root.stacked : Rectangle {
             width: add.width;
             height: 20px;
             add := Button {
@@ -353,14 +368,16 @@ export component AccountCalendars inherits VerticalLayout {
         manage => { root.manage-calendars(); }
     }
 
-    if root.compact && root.can-connect-provider : Button {
-        height: LayoutMetrics.touch-target;
+    if root.stacked && root.can-connect-provider : Button {
+        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+        wrap-label: true;
         text: root.provider-label;
         enabled: root.provider-actions-enabled;
         clicked => { root.connect-provider(); }
     }
-    if root.compact : Button {
-        height: LayoutMetrics.touch-target;
+    if root.stacked : Button {
+        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
+        wrap-label: true;
         text: @tr("Add CalDAV calendar");
         clicked => { root.add-caldav(); }
     }

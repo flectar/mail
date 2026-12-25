@@ -3,6 +3,7 @@ import { ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.sli
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, PopoverSurface, SelectFace, SelectOptionFace, SystemMenu } from "../look.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
+import { TypeScale } from "../typography.slint";
 
 // Chooses one value from a list: a field showing the chosen value with a
 // chevron, whose list opens below it in the style of the app's menus, or over
@@ -26,9 +27,17 @@ export component Select inherits Rectangle {
     in property <bool> compact: false;
     in property <length> max-list-height: MenuMetrics.list-max-height;
     out property <bool> has-focus: trigger.has-focus;
+    // A value wider than the field wraps, and the field needs `more-height` for
+    // its other lines. Each row of the list then has room for two.
+    in property <bool> wrap-value: false;
+    out property <length> more-height: chosen.preferred-height - line.preferred-height;
+    // The width that shows the longest of the values whole.
+    out property <length> content-width: values.preferred-width + face.text-room;
     callback selected(current-value: string);
 
-    private property <length> item-height: PopupMenuSpace.touch || root.compact ? LayoutMetrics.touch-target : MenuMetrics.list-row-height;
+    private property <bool> values-wrap: root.wrap-value && root.content-width > root.width;
+    private property <length> item-height: (PopupMenuSpace.touch || root.compact ? LayoutMetrics.touch-target : MenuMetrics.list-row-height)
+        + (root.values-wrap ? 1.4 * TypeScale.body : 0px);
     private property <int> highlighted-index: -1;
     private property <length> scroll-y: 0px;
     private property <length> list-visible-height: 0px;
@@ -175,6 +184,34 @@ export component Select inherits Rectangle {
         around-height: root.height;
     }
 
+    // As wide as the longest value. With a place of its own it asks the select
+    // for no room.
+    values := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        for value in root.model : Text { text: value; font-size: TypeScale.body; accessible-role: none; }
+        Text { text: root.placeholder; font-size: TypeScale.body; accessible-role: none; }
+    }
+    chosen := Text {
+        x: 0px;
+        y: 0px;
+        width: max(0px, root.width - face.text-room);
+        visible: false;
+        text: root.current-value;
+        font-size: TypeScale.body;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    line := Text {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: "A";
+        font-size: TypeScale.body;
+        accessible-role: none;
+    }
+
     // The look's face draws the select and the root stays a plain box. A root
     // with a shadow, an opacity or an animated color makes Slint copy the
     // whole select, list and all, into each of its uses; this way it builds it
@@ -190,6 +227,7 @@ export component Select inherits Rectangle {
             border-radius: root.border-radius;
             text: root.current-value != "" ? root.current-value : root.placeholder;
             has-value: root.current-value != "";
+            wraps: root.wrap-value;
             enabled: root.enabled;
             hovered: touch.has-hover;
             pressed: touch.pressed;
@@ -276,6 +314,7 @@ export component Select inherits Rectangle {
                         for value[index] in root.model : SelectOptionFace {
                             height: root.item-height;
                             text: value;
+                            wraps: root.values-wrap;
                             current: index == root.current-index;
                             highlighted: index == root.highlighted-index;
                             pressed: option-touch.pressed;

@@ -503,7 +503,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 text: root.subtitle;
                 color: root.muted-text;
                 font-size: TypeScale.secondary;
-                overflow: elide;
+                wrap: word-wrap;
                 vertical-alignment: center;
             }
             provider-pill := Badge {

@@ -654,7 +654,7 @@ export component ComposerFromRow inherits Rectangle {
     }
 
     signature-popup := PopupWindow {
-        width: 230px;
+        width: max(230px, 19rem);
         x: min(root.width - self.width - 12px, signature-trigger.x);
         y: signature-trigger.y + signature-trigger.height + 4px;
         height: min(8, root.signature-names.length) * root.option-pitch + 2 * MenuMetrics.ends;

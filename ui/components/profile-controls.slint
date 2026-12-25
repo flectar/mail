@@ -69,7 +69,10 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
     in property <bool> checked;
     callback clicked;
 
-    height: max(44px, title-label.preferred-height + 22px);
+    // The detail goes under a title it has no room beside.
+    private property <bool> stacked: root.width < title-label.preferred-width + detail-label.preferred-width + 90px;
+
+    height: max(44px, title-label.preferred-height + 22px) + (root.stacked ? detail-label.preferred-height : 0px);
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: radio-button;
@@ -103,8 +106,9 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
     }
     title-label := Text {
         x: 38px;
-        width: max(0px, parent.width - self.x - detail-label.width - 52px);
-        height: parent.height;
+        y: root.stacked ? 11px : 0px;
+        width: max(0px, parent.width - self.x - (root.stacked ? 40px : detail-label.width + 52px));
+        height: root.stacked ? self.preferred-height : parent.height;
         text: root.title;
         color: AppTheme.heading;
         font-size: TypeScale.body;
@@ -114,13 +118,14 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
         accessible-role: none;
     }
     detail-label := Text {
-        x: parent.width - self.width - 40px;
-        width: min(self.preferred-width, parent.width / 2);
-        height: parent.height;
+        x: root.stacked ? title-label.x : parent.width - self.width - 40px;
+        y: root.stacked ? title-label.y + title-label.height : 0px;
+        width: root.stacked ? parent.width - 78px : min(self.preferred-width, parent.width / 2);
+        height: root.stacked ? self.preferred-height : parent.height;
         text: root.detail;
         color: AppTheme.muted;
         font-size: TypeScale.caption;
-        horizontal-alignment: right;
+        horizontal-alignment: root.stacked ? left : right;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;

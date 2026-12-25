@@ -399,6 +399,7 @@ export component OnboardingView inherits Rectangle {
                         row: 0;
                         col: 0;
                         horizontal-stretch: 1;
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("IMAP");
                         enabled: !root.account-setup-in-progress;
@@ -409,6 +410,7 @@ export component OnboardingView inherits Rectangle {
                         row: 0;
                         col: 1;
                         horizontal-stretch: 1;
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("POP3");
                         enabled: !root.account-setup-in-progress;
@@ -419,6 +421,7 @@ export component OnboardingView inherits Rectangle {
                         row: parent.two-rows ? 1 : 0;
                         col: parent.two-rows ? 0 : 2;
                         horizontal-stretch: 1;
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("JMAP");
                         enabled: !root.account-setup-in-progress;
@@ -429,8 +432,7 @@ export component OnboardingView inherits Rectangle {
                         row: parent.two-rows ? 1 : 0;
                         col: parent.two-rows ? 1 : 3;
                         horizontal-stretch: 1;
-                        // The longest label, kept whole in one row.
-                        min-width: parent.two-rows ? 64px : max(64px, self.content-width);
+                        preferred-width: 160px;
                         height: root.button-height;
                         text: @tr("Exchange");
                         enabled: !root.account-setup-in-progress;

@@ -77,7 +77,8 @@ export component SettingsCard inherits CardSurface {
     in property <color> heading;
     in property <color> secondary-text;
     // Where content placed below the header starts. Larger platform fonts
-    // make the header taller than its 58px design, so callers offset from it.
+    // and a description that wraps make the header taller than its 58px design,
+    // so callers offset from it.
     out property <length> content-y: description-text.y + description-text.height;
 
     fill: root.surface;
@@ -95,7 +96,7 @@ export component SettingsCard inherits CardSurface {
         font-weight: SettingsMetrics.card-title-weight;
         letter-spacing: SettingsMetrics.card-title-tracking;
         vertical-alignment: center;
-        overflow: elide;
+        wrap: word-wrap;
     }
     description-text := Text {
         x: 20px;
@@ -106,7 +107,7 @@ export component SettingsCard inherits CardSurface {
         color: root.secondary-text;
         font-size: TypeScale.caption;
         vertical-alignment: center;
-        overflow: elide;
+        wrap: word-wrap;
     }
 }
 
@@ -154,8 +155,7 @@ export component SettingsSwitchRow inherits Rectangle {
                 color: root.title-color;
                 font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
                 font-weight: SettingsMetrics.row-title-weight;
-                wrap: root.compact ? word-wrap : no-wrap;
-                overflow: root.compact ? clip : elide;
+                wrap: word-wrap;
             }
             description-text := Text {
                 height: max(root.compact ? root.compact-description-height : 17px, self.preferred-height);
@@ -216,16 +216,23 @@ export component SettingsSidebarViewRow inherits Rectangle {
     // device, while Settings shows it.
     changed view => { select.selected-index = root.index-of(root.view); }
 
-    height: LayoutMetrics.touch-target + 4px;
+    // A phone puts the select under a name it has no room beside.
+    private property <bool> stacked: root.compact
+        && root.width < 2 * StyleMetrics.layout-padding + 42px + name.preferred-width + select.content-width;
+
+    height: LayoutMetrics.touch-target + 4px + (root.stacked ? select.height + 8px : 0px);
     vertical-stretch: 0;
 
     // In line with the other cards' rows, whose titles sit in two boxes
     // and selects in one, or in one box on a phone.
-    HorizontalLayout {
+    GridLayout {
         padding-left: SettingsMetrics.flush-rows && !root.compact ? 0px : (root.compact ? 1 : 2) * StyleMetrics.layout-padding;
         padding-right: SettingsMetrics.flush-rows && !root.compact ? 0px : StyleMetrics.layout-padding;
-        spacing: 12px;
+        padding-bottom: root.stacked ? 8px : 0px;
+        spacing-horizontal: 12px;
         Image {
+            row: 0;
+            col: 0;
             width: 18px;
             source: root.view.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
                 : root.view.role == MailboxRole.snoozed ? Icons.alarm-clock-filled
@@ -248,7 +255,9 @@ export component SettingsSidebarViewRow inherits Rectangle {
             image-fit: contain;
             accessible-role: none;
         }
-        Text {
+        name := Text {
+            row: 0;
+            col: 1;
             horizontal-stretch: 1;
             min-width: 0px;
             text: MailboxWords.name(root.view.role);
@@ -259,10 +268,12 @@ export component SettingsSidebarViewRow inherits Rectangle {
             accessible-role: none;
         }
         VerticalLayout {
+            row: root.stacked ? 1 : 0;
+            col: root.stacked ? 1 : 2;
             alignment: center;
             select := SettingsSelect {
                 // Room for the name beside it on a phone.
-                min-width: root.compact ? 150px : 210px;
+                min-width: max(root.compact ? 150px : 210px, self.content-width);
                 max-width: self.min-width;
                 compact: root.compact;
                 accessible-label: MailboxWords.name(root.view.role);
@@ -294,16 +305,21 @@ export component SettingsSelectRow inherits Rectangle {
     in property <color> description-color;
     callback selected(int, string);
 
-    // Desktop: the texts overhang the box padding by design. Compact: two 8px
-    // insets, two 7px gaps and the 36px selector around the stacked texts.
+    // The select goes under its texts on a phone, and where its values leave
+    // them too little room.
+    private property <bool> stacked: root.compact || root.width < select.content-width + 200px;
+
+    // Beside them: the texts overhang the box padding by design. Under them:
+    // two 8px insets, two 7px gaps and the selector around the texts.
     // Both layouts stay instantiated so the row can measure its texts.
-    height: root.compact
-        ? 66px + compact-title.height + compact-description.height
+    min-width: 0px;
+    height: root.stacked
+        ? 30px + compact-title.height + compact-description.height + under.height
         : 23px + desktop-title.height + desktop-description.height;
     vertical-stretch: 0;
 
     HorizontalBox {
-        visible: !root.compact;
+        visible: !root.stacked;
         padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
         padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
         spacing: 20px;
@@ -320,7 +336,7 @@ export component SettingsSelectRow inherits Rectangle {
                 color: root.title-color;
                 font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
                 font-weight: SettingsMetrics.row-title-weight;
-                overflow: elide;
+                wrap: word-wrap;
             }
             desktop-description := Text {
                 height: max(17px, self.preferred-height);
@@ -330,8 +346,9 @@ export component SettingsSelectRow inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-        SettingsSelect {
-            width: 210px;
+        select := SettingsSelect {
+            // As wide as its values.
+            width: clamp(self.content-width, 210px, 480px);
             accessible-label: root.title;
             choices: root.choices;
             selected-index <=> root.selected-index;
@@ -340,8 +357,10 @@ export component SettingsSelectRow inherits Rectangle {
     }
 
     VerticalBox {
-        visible: root.compact;
+        visible: root.stacked;
         padding: 8px;
+        padding-left: root.compact ? 8px : SettingsMetrics.flush-rows ? 0px : 2 * StyleMetrics.layout-padding;
+        padding-right: root.compact ? 8px : SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
         spacing: 7px;
         compact-title := Text {
             height: max(20px, self.preferred-height);
@@ -352,14 +371,16 @@ export component SettingsSelectRow inherits Rectangle {
             wrap: word-wrap;
         }
         compact-description := Text {
-            height: max(root.compact-description-height, self.preferred-height);
+            height: max(root.compact ? root.compact-description-height : 17px, self.preferred-height);
             text: root.description;
             color: root.description-color;
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }
-        SettingsSelect {
+        under := SettingsSelect {
+            height: LayoutMetrics.medium-control-height + self.more-height;
             horizontal-stretch: 1;
+            wrap-value: true;
             accessible-label: root.title;
             choices: root.choices;
             selected-index <=> root.selected-index;
@@ -453,7 +474,7 @@ export component SettingsPickerRow inherits Rectangle {
             min-width: 0px;
             padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
             spacing: 2px;
-            desktop-title := Text { height: max(18px, self.preferred-height); text: root.title; color: root.title-color; font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body; font-weight: SettingsMetrics.row-title-weight; overflow: elide; }
+            desktop-title := Text { height: max(18px, self.preferred-height); text: root.title; color: root.title-color; font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body; font-weight: SettingsMetrics.row-title-weight; wrap: word-wrap; }
             desktop-description := Text { height: max(17px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
         }
         PickerField {
@@ -512,14 +533,14 @@ export component SettingsLinkRow inherits Rectangle {
         image-fit: contain;
         accessible-role: none;
     }
-    VerticalBox {
-        x: 40px;
+    VerticalLayout {
+        x: 48px;
         y: 7px;
-        width: parent.width - 80px;
+        width: parent.width - self.x - 35px;
         height: parent.height - 14px;
         spacing: 1px;
-        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
-        link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; overflow: elide; }
+        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; }
+        link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; }
     }
     Image {
         x: parent.width - 27px;
@@ -867,7 +888,7 @@ export component SettingsTextRow inherits Rectangle {
                 color: root.title-color;
                 font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
                 font-weight: SettingsMetrics.row-title-weight;
-                overflow: elide;
+                wrap: word-wrap;
             }
             desktop-description := Text {
                 height: max(17px, self.preferred-height);

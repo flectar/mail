@@ -9172,6 +9172,41 @@ msgstr ""
 
 #: ui/components/theme-editor.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
+msgid "Default"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Teal"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+msgid "Custom"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+msgid "Primary"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+msgid "Canvas"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+msgid "Surface"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+msgid "Text"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+msgid "Border"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Theme"
 msgstr ""
 
@@ -9196,21 +9231,6 @@ msgid "Palette"
 msgstr ""
 
 #: ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/menu-bar.slint
-msgid "Default"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Teal"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-msgid "Custom"
-msgstr ""
-
-#: ui/components/theme-editor.slint
 msgid "Custom palette"
 msgstr ""
 
@@ -9221,26 +9241,6 @@ msgstr ""
 #: ui/components/theme-editor.slint
 #: ui/device-sync.slint
 msgid "Saved"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-msgid "Primary"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-msgid "Canvas"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-msgid "Surface"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-msgid "Text"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-msgid "Border"
 msgstr ""
 
 #: ui/components/theme-editor.slint
@@ -9262,11 +9262,11 @@ msgid "Reset this palette"
 msgstr ""
 
 #: ui/components/theme-editor.slint
-msgid "Revert"
+msgid "Save palette"
 msgstr ""
 
 #: ui/components/theme-editor.slint
-msgid "Save palette"
+msgid "Revert"
 msgstr ""
 
 #: ui/components/time-field.slint

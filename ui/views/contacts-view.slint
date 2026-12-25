@@ -959,8 +959,8 @@ export component ContactsView inherits Rectangle {
                             Text { text: @tr("This contact changed on the server. Choose which complete version to keep."); wrap: word-wrap; color: root.body-text; }
                             VerticalLayout {
                                 spacing: 8px;
-                                Button { text: @tr("Keep my version"); enabled: !root.read-only; clicked => { root.resolve-conflict(true); } }
-                                Button { text: @tr("Keep server version"); clicked => { root.resolve-conflict(false); } }
+                                Button { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Keep my version"); enabled: !root.read-only; clicked => { root.resolve-conflict(true); } }
+                                Button { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Keep server version"); clicked => { root.resolve-conflict(false); } }
                             }
                         }
                         // Two fields share a row where their labels fit side by
@@ -1075,7 +1075,7 @@ export component ContactsView inherits Rectangle {
                                 }
                             }
                         }
-                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; text: @tr("Add email"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("email"); } }
+                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Add email"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("email"); } }
                         FieldLabel { label: @tr("PHONE"); }
                         for field[index] in root.phone-values : VerticalBox {
                             padding: 0px;
@@ -1095,7 +1095,7 @@ export component ContactsView inherits Rectangle {
                                 }
                             }
                         }
-                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; text: @tr("Add phone"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("phone"); } }
+                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Add phone"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("phone"); } }
                         FieldLabel { label: @tr("BIRTHDAY"); }
                         LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-birthday; placeholder-text: @tr("YYYY-MM-DD"); }
 
