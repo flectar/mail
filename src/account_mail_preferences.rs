@@ -360,6 +360,7 @@ fn project_identities(
     }));
     list_identities(&ui);
     ui.set_sender_identity_policy(policy_name(config).into());
+    ui.set_gmail_sender_identities(config.mail_protocol == MailProtocol::Gmail);
     let configured = config.settings.default_sender_email.as_deref();
     let index = configured
         .and_then(|email| {
@@ -512,6 +513,7 @@ pub(super) fn register(
         ui.set_sender_identity_status("".into());
         ui.set_sender_identity_rows(ModelRc::default());
         ui.set_sender_identity_policy("never".into());
+        ui.set_gmail_sender_identities(false);
         clear_sender_form(&ui);
         choose_signature(&ui, -1);
         ui.set_fingerprint("".into());
@@ -1730,6 +1732,67 @@ mod tests {
             receiver
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap()();
+        }
+    }
+
+    /// Gmail's settings say which addresses its accounts send from. Those of
+    /// other providers that name the addresses themselves have no such hint
+    /// (#1481).
+    #[test]
+    fn only_gmail_accounts_are_sent_to_the_settings_of_gmail() {
+        use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+        use i_slint_core::item_tree::ItemRc;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::ops::ControlFlow;
+
+        fn starting(app: &AppWindow, start: &str) -> Option<ItemRc> {
+            slint::platform::update_timers_and_animations();
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            ItemRc::new_root(window.component()).visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if label.is_some_and(|label| label.starts_with(start)) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let platform = crate::mail_window_tests::Headless(window);
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 2400));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            ..Default::default()
+        }])));
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+        app.set_settings_open_account(1);
+        app.show().unwrap();
+        app.global::<AccountMailPreferences>().set_account_id(1);
+        starting(&app, "Signatures")
+            .unwrap()
+            .accessible_action(&AccessibilityAction::Default);
+
+        let mut config = crate::account_controller::gmail_imap_config("person@example.com");
+        config.id = 1;
+        for (protocol, hinted, form) in [
+            (MailProtocol::Gmail, true, false),
+            (MailProtocol::Graph, false, false),
+            (MailProtocol::Imap, false, true),
+        ] {
+            config.mail_protocol = protocol;
+            project_identities(&app, &config, &[], None, None);
+            assert!(starting(&app, "Save sender default").is_some());
+            let hint = starting(&app, "Gmail decides which addresses");
+            assert_eq!(hint.is_some(), hinted, "{protocol:?}");
+            let add = starting(&app, "Add a sender address");
+            assert_eq!(add.is_some(), form, "{protocol:?}");
         }
     }
 

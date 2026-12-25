@@ -55,6 +55,8 @@ export global AccountMailPreferences {
     // "any": the server judges at send time; "wildcard": only addresses inside
     // a server *@domain identity; "never": the provider is authoritative.
     in-out property <string> sender-identity-policy: "never";
+    // The provider is Gmail, whose settings add addresses to send from.
+    in-out property <bool> gmail-sender-identities: false;
     in-out property <string> sender-form-email;
     in-out property <string> sender-form-name;
     in-out property <string> sender-form-reply-to;
@@ -340,7 +342,7 @@ export component AccountMailSection inherits VerticalLayout {
                     min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
                     text: @tr("No matching addresses");
                 }
-                if AccountMailPreferences.sender-identity-policy == "never" && !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if AccountMailPreferences.gmail-sender-identities && !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                 if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider || AccountMailPreferences.sender-form-sign-in : VerticalLayout {
                     spacing: 8px;
                     Text {
