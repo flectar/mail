@@ -6122,6 +6122,45 @@ async fn a_raw_sender_and_subject_read_as_the_text_that_comes_later() {
     }
 }
 
+/// The sender is learned with the header, before the text says how to read
+/// the name.
+#[tokio::test]
+async fn a_learned_contact_takes_the_name_its_message_turns_out_to_have() {
+    for (learned, expected) in [("guessed", "Łucja"), ("Lucy", "Lucy")] {
+        let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+        let shown = polish_message(&ctx, &config, &folder, None).await;
+        let id = shown.id;
+        let contact = ctx
+            .db
+            .write(move |conn| {
+                // As the header alone was read.
+                conn.execute(
+                    "UPDATE messages SET from_name = 'guessed' WHERE id = ?1",
+                    [id],
+                )?;
+                conn.execute("DELETE FROM contacts", [])?;
+                conn.execute(
+                    "INSERT INTO contacts (email, name, folded)
+                     VALUES ('lucja@example.test', ?1, 'guessed lucja@example.test')",
+                    [learned],
+                )?;
+                let header = polish_header(None).header_bytes;
+                let encoding = crate::mime::TextEncoding::named("windows-1250");
+                let headers = crate::mime::parse_header_block_with(&header, encoding.as_ref())?;
+                repo::text_readings::store_header(conn, id, &headers)?;
+                Ok(
+                    conn.query_row("SELECT name, folded FROM contacts", [], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(contact.0, expected);
+        assert_eq!(contact.1.starts_with("guessed"), expected != "Łucja");
+    }
+}
+
 /// Text in plain letters says nothing about a subject that names the wrong
 /// encoding, and one that names the right one has nothing to repair.
 #[tokio::test]

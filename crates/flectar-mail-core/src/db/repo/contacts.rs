@@ -129,6 +129,29 @@ pub fn harvest(
     Ok(())
 }
 
+/// The sender of message `message_id` turned out to be called `name`: the
+/// contact learned with the name the message has so far takes it. One that has
+/// another name by now stays, and so do saved contacts, which are kept apart
+/// from these.
+pub fn rename_learned(conn: &Connection, message_id: i64, name: &str) -> Result<()> {
+    let sender = conn
+        .prepare_cached(
+            "SELECT from_addr, from_name FROM messages
+             WHERE id = ?1 AND is_draft = 0 AND from_addr IS NOT NULL AND from_name <> ?2",
+        )?
+        .query_row(params![message_id, name], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .optional()?;
+    if let Some((email, was)) = sender {
+        conn.prepare_cached(
+            "UPDATE contacts SET name = ?3, folded = ?4 WHERE email = ?1 AND name = ?2",
+        )?
+        .execute(params![email, was, name, fold(&format!("{name} {email}"))])?;
+    }
+    Ok(())
+}
+
 /// Learn all recipients of a successfully submitted local message exactly
 /// once. Provider send reconciliation may safely call this more than once.
 pub fn record_sent_recipients(

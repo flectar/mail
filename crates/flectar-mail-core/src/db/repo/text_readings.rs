@@ -161,8 +161,12 @@ pub fn held_header(conn: &Connection, id: i64) -> Result<Option<Vec<u8>>> {
 }
 
 /// Store the subject and the names of message `id` as `headers` has them. A
-/// notification that is out already keeps what it said.
+/// contact learned from the sender follows. A notification that is out already
+/// keeps what it said.
 pub fn store_header(conn: &Connection, id: i64, headers: &ParsedHeaders) -> Result<()> {
+    if let Some(name) = headers.from.as_ref().and_then(|from| from.name.as_deref()) {
+        super::contacts::rename_learned(conn, id, name)?;
+    }
     conn.prepare_cached(
         "UPDATE messages SET subject = ?2, from_name = COALESCE(?3, from_name),
                 to_json = ?4, cc_json = ?5
