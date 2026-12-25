@@ -1023,7 +1023,7 @@ fn views_asked_for_while_a_conversation_loads_go_when_it_opens_on_another_messag
 /// Deleting all local data empties what the app read from the store at its
 /// start as well: the rules and the blocked senders in Settings, how the
 /// lists are ordered, the saved searches, and the servers for AI and
-/// translation.
+/// translation. It forgets what it kept of messages by their numbers too.
 #[test]
 fn nothing_read_at_the_start_outlives_deleting_all_data() {
     let (inbox, events) = inbox_with_events();
@@ -1033,6 +1033,7 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     block_sender::install(app, state, handle);
     ai_features::install(app, state, handle);
     translation::install(app, state, handle);
+    read_receipts::install(app, state, handle);
     let (tasks, _) = bounded_ui_channel();
     register_data_management_callbacks(
         app,
@@ -1097,7 +1098,41 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     block_sender::refresh();
     ai_features::core_ready();
     translation::core_ready(core.clone());
+    // What it knows of messages by their numbers, which start again: a
+    // translation, a switch between plain text and HTML, and the answer to a
+    // request for a receipt.
+    let main = ReaderRef::main(app);
+    let translated = flectar_mail_core::translate::MessageTranslation {
+        html: Some("<p>Hello</p>".into()),
+        text: None,
+        source: None,
+        target: "en".into(),
+        right_to_left: false,
+    };
+    translation::shown(ReaderKey::Main, 2, Ok(translated));
+    main.email().set_message_id(2);
+    plain_text_view::switch_shown(&main);
+    let receipts = app.global::<ReadReceipts>();
+    receipts.set_policy("ask".into());
+    let asks = MailMessage {
+        id: 2,
+        html_part: true,
+        receipt: Some(mail::ReceiptAsk {
+            message_id: 2,
+            request: flectar_mail_core::models::ReceiptRequest {
+                to: Vec::new(),
+                needs_confirmation: true,
+            },
+        }),
+        ..Default::default()
+    };
+    read_receipts::project(&main, &asks);
+    assert!(receipts.get_available());
+    receipts.invoke_ignore();
     let kept = || {
+        // The reset puts the policy back as well.
+        receipts.set_policy("ask".into());
+        read_receipts::project(&main, &asks);
         [
             app.global::<MailRules>().get_rows().row_count() > 0,
             app.global::<BlockSender>().get_addresses().row_count() > 0,
@@ -1105,12 +1140,15 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
             translation::ready(),
             app.get_mail_oldest_first(),
             !state.borrow().saved_searches.is_empty(),
+            translation::shown_html(2).is_some(),
+            plain_text_view::shows_plain(&asks),
+            !receipts.get_available(),
         ]
     };
-    until(&inbox, &events, || kept() == [true; 6]);
+    until(&inbox, &events, || kept() == [true; 9]);
 
     app.invoke_delete_all_data();
-    until(&inbox, &events, || kept() == [false; 6]);
+    until(&inbox, &events, || kept() == [false; 9]);
     assert_eq!(inbox.core.order(scope), ListOrder::NewestFirst);
     assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
 }

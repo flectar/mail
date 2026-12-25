@@ -1707,6 +1707,9 @@ pub(super) fn register_data_management_callbacks(
                         }
                         state.list_order = state.list_order_for_view();
                     }
+                    crate::translation::forget_messages();
+                    crate::plain_text_view::forget_messages();
+                    crate::read_receipts::forget_messages();
                     refresh_connected_accounts(&app, &data_reset_state);
                     let _ = render_current(&app, &data_reset_state, &data_reset_runtime);
                     {
@@ -1749,9 +1752,7 @@ pub(super) fn register_data_management_callbacks(
                     crate::block_sender::refresh();
                     crate::mail_rules::refresh();
                     crate::ai_features::core_ready();
-                    if let Some(core) = &data_reset_state.borrow().core {
-                        crate::translation::core_ready(core.file_core());
-                    }
+                    crate::translation::refresh();
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
                     app.set_storage_loaded(false);
