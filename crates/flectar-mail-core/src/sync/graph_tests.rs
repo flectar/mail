@@ -370,7 +370,7 @@ async fn a_limit_inside_a_graph_batch_holds_up_only_what_met_it() {
         let id = f.message_id(&format!("m{at}")).await.unwrap();
         f.act(id, ActionKind::MarkRead, None).await;
     }
-    let ran = run_actions(&f.ctx, &f.config, &f.session.client).await;
+    let ran = run_actions(&f.ctx, &f.config, &f.session.client, &mut false).await;
     assert!(matches!(
         ran,
         Err(crate::error::CoreError::RateLimited { .. })

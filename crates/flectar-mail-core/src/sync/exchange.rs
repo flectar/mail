@@ -330,7 +330,7 @@ async fn actor(
         if !waiters.is_empty() {
             scope = Scope::Everything;
         }
-        let this = std::mem::replace(&mut scope, Scope::Everything);
+        let mut this = std::mem::replace(&mut scope, Scope::Everything);
         // What this pass leaves to read, which the next one reads at once.
         let mut unfinished: Option<Scope> = None;
         // A pass of everything covers what events told so far.
@@ -362,13 +362,14 @@ async fn actor(
             set_state(&ctx, config.id, "syncing").await;
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
-            let misplaced = make_changes(&ctx, &config, &mut session).await?;
-            let everything = misplaced.then_some(Scope::Everything);
+            if make_changes(&ctx, &config, &mut session).await? {
+                this = Scope::Everything;
+            }
             let mut pass = sync_mail(
                 &ctx,
                 &config,
                 &mut session,
-                everything.as_ref().unwrap_or(&this),
+                &this,
                 live_since,
                 &checks,
                 &mut counted,
@@ -414,7 +415,12 @@ async fn actor(
                 }
                 let delay = if pass.misplaced {
                     unfinished = Some(Scope::Everything);
-                    Some(std::time::Duration::ZERO)
+                    // A server that gives no answer may be asked for the next
+                    // change in that pass, so it gets a moment.
+                    Some(match session.folders {
+                        Some(_) => std::time::Duration::ZERO,
+                        None => pacing::SOONEST,
+                    })
                 } else if pass.more {
                     // The tree was read.
                     unfinished = Some(match this {
@@ -537,11 +543,13 @@ async fn actor(
                 Wake::Actions => match &mut connected {
                     Some(session) => {
                         let actions = make_changes(&ctx, &config, session);
-                        match large_step(actions).await {
+                        let made = large_step(actions).await;
+                        match made {
+                            // One got no answer. A pass asks the server for
+                            // something else first, then makes those behind it.
+                            Ok(false) if session.folders.is_none() => break,
                             Ok(false) => {}
-                            // Mail is to be looked for, or a change got no
-                            // answer. A pass asks the server for something
-                            // else first, then makes those behind it.
+                            // Mail is to be looked for in every folder.
                             Ok(true) => break,
                             Err(error) => {
                                 tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
@@ -574,35 +582,39 @@ enum Wake {
 /// is away, behind a gateway that answers in its place, would use up the tries
 /// of all that waits: so once a change gets no answer, the rest waits until
 /// the server gave one to another request. A change that the server fails over
-/// every time still runs out of tries. Returns whether a sync of every folder
-/// has to follow, as it does after no answer: a move given up for that leaves
-/// open where the mail is.
+/// every time still runs out of tries. Returns whether only a sync of every
+/// folder shows where some of the mail is.
 async fn make_changes(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
 ) -> Result<bool> {
     known_folders(session).await?;
-    match run_actions(ctx, config, &session.client).await {
+    let mut misplaced = false;
+    match run_actions(ctx, config, &session.client, &mut misplaced).await {
         Err(error @ CoreError::Network(_)) => {
             tracing::warn!(account_id = config.id, %error, "Exchange changes got no answer");
             session.folders = None;
-            Ok(true)
         }
-        outcome => outcome,
+        outcome => outcome?,
     }
+    Ok(misplaced)
 }
 
 /// Carries out the changes queued on the account's mail, all that are due,
-/// but its sends, which its submission worker makes. Returns whether only a
-/// sync of every folder shows where some of the mail is.
-async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<bool> {
-    let mut misplaced = false;
+/// but its sends, which its submission worker makes. `misplaced` is set, also
+/// when this fails, if only a sync of every folder shows where some of the
+/// mail is.
+async fn run_actions(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    misplaced: &mut bool,
+) -> Result<()> {
     loop {
-        let (slice, some) = crate::queue::execute_due_on_exchange(ctx, config, client).await?;
-        misplaced |= some;
+        let slice = crate::queue::execute_due_on_exchange(ctx, config, client, misplaced).await?;
         if !slice.due_remaining || slice.processed == 0 {
-            return Ok(misplaced);
+            return Ok(());
         }
     }
 }

@@ -122,15 +122,17 @@ pub(super) async fn execute(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &Mailbox,
-) -> Result<(ActionSliceResult, bool)> {
+    misplaced: &mut bool,
+) -> Result<ActionSliceResult> {
     let mut on_exchange = OnExchange {
         turn: batch::Turn::begin(ctx, config),
         client,
         misplaced: false,
     };
-    on_exchange.run().await?;
-    let misplaced = on_exchange.misplaced;
-    Ok((on_exchange.turn.end().await?, misplaced))
+    let ran = on_exchange.run().await;
+    *misplaced |= on_exchange.misplaced;
+    ran?;
+    on_exchange.turn.end().await
 }
 
 /// The marks that `actions` give a message. The later one of two counts.

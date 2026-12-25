@@ -150,14 +150,15 @@ pub async fn execute_due(
 /// Carry out the due actions of an Exchange account, but its sends, which
 /// its submission worker makes.
 ///
-/// Also returns whether mail wasn't where it was looked for, so that only a
-/// sync of its folders shows where it is.
+/// `misplaced` is set, also when this fails, if mail wasn't where it was
+/// looked for, so that only a sync of its folders shows where it is.
 pub(crate) async fn execute_due_on_exchange(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &crate::sync::exchange::Mailbox,
-) -> Result<(ActionSliceResult, bool)> {
-    exchange_changes::execute(ctx, config, client).await
+    misplaced: &mut bool,
+) -> Result<ActionSliceResult> {
+    exchange_changes::execute(ctx, config, client, misplaced).await
 }
 
 /// Complete the due actions of an account whose mail exists only on this

@@ -29,7 +29,7 @@ impl Fixture {
 
     /// What is due goes out over a connection that breaks.
     async fn broken_off(&self) {
-        let went = run_actions(&self.ctx, &self.config, &self.session.client).await;
+        let went = run_actions(&self.ctx, &self.config, &self.session.client, &mut false).await;
         went.expect_err("the connection broke");
     }
 
@@ -37,9 +37,11 @@ impl Fixture {
     /// the changes asked for that.
     async fn settle(&mut self) -> bool {
         self.due_now().await;
-        let asked = run_actions(&self.ctx, &self.config, &self.session.client).await;
+        let (client, mut asked) = (&self.session.client, false);
+        let went = run_actions(&self.ctx, &self.config, client, &mut asked).await;
         self.pass().await;
-        asked.unwrap()
+        went.unwrap();
+        asked
     }
 
     async fn due_now(&self) {

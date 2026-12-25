@@ -27,7 +27,7 @@ const FAILURE_FIRST: Duration = Duration::from_secs(1);
 const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
 /// How soon after a failed try something that wants the server, such as a
 /// queued change or a check someone asks for, may have the next one.
-const SOONEST: Duration = Duration::from_secs(5);
+pub(crate) const SOONEST: Duration = Duration::from_secs(5);
 /// The longest wait before mail that couldn't reach its server is sent again.
 const SEND_MOST: Duration = Duration::from_secs(30);
 /// A message whose last try is longer ago than this starts over with the
