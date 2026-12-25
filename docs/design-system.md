@@ -1203,7 +1203,13 @@ the Windows-style look's on Windows 11 and the Apple-style look's on macOS.
 The Look screenshots workflow runs it on a machine of each when asked to, and
 the pictures in its artifacts go in `resources/screenshots/looks`.
 
-The window is drawn offscreen, where nothing is behind it. Windows draws its
+Eight pictures are photographs of the released app instead, which the system
+takes from its own screen with its own wallpaper behind the window. Windows 11
+takes the Windows-style look's and `frameless/windows-*`, and macOS takes
+`frameless/macos-*`, `desktop-light` and `desktop-dark`. The scripts still draw
+files of these names. Don't commit those.
+
+The scripts draw the window offscreen, where nothing is behind it. Windows draws its
 material behind a window on the screen only, so
 `scripts/photograph-window-material.py` photographs the material by itself, in
 an empty window over a desktop picture of its own, and the Windows-style
