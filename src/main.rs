@@ -1633,7 +1633,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
     // Before the translation, whose text is laid out again with these fonts.
     han_fallback::set_ui_language(selected, slint::fontique_012::shared_collection);
     if let Err(error) = slint::select_bundled_translation(selected) {
-        eprintln!("could not select {selected} translation: {error}");
+        tracing::warn!(%error, "could not select the translation");
     }
     sidebar_model::reload_mailbox_names(app);
     show_profile_menu(app);
@@ -2666,7 +2666,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         match ProfileAvatarLoader::new(&platform.paths.cache_dir) {
             Ok(loader) => Some(loader),
             Err(error) => {
-                eprintln!("account avatars unavailable: {error}");
+                tracing::warn!(%error, "account avatars unavailable");
                 None
             }
         }
@@ -2699,7 +2699,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .borrow_mut()
         .configure_resources(runtime.clone(), false)
     {
-        eprintln!("email images unavailable: {error}");
+        tracing::warn!(%error, "email images unavailable");
     }
     #[cfg(desktop)]
     if let Some(value) = std::env::var_os("FLECTAR_PREVIEW_SIZE") {
@@ -5276,7 +5276,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     refresh_list_metadata(&app, &mail_metadata_state);
                 }
                 Err(error) => {
-                    eprintln!("mailbox badge refresh failed: {error}");
+                    tracing::warn!(%error, "mailbox badge refresh failed");
                 }
             }
             // Start one coalesced follow-up if another mutation arrived while
@@ -5975,7 +5975,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             match FaviconLoader::new(&startup_paths_for_ui.cache_dir) {
                                 Ok(loader) => Some(loader),
                                 Err(error) => {
-                                    eprintln!("sender icons unavailable: {error}");
+                                    tracing::warn!(%error, "sender icons unavailable");
                                     None
                                 }
                             }
@@ -6020,7 +6020,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 allow_remote_images,
                             );
                         if let Err(error) = configure_result {
-                            eprintln!("email images unavailable: {error}");
+                            tracing::warn!(%error, "email images unavailable");
                             state.remote_images_enabled = false;
                             state.favicon_loader = None;
                         }
@@ -6110,7 +6110,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         refresh_list_metadata(&app, &startup_state);
                     }
                     Err(error) => {
-                        eprintln!("mailbox totals unavailable: {error}");
+                        tracing::warn!(%error, "mailbox totals unavailable");
                         refresh_list_metadata(&app, &startup_state);
                     }
                 },
