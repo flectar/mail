@@ -312,3 +312,42 @@ fn a_failed_send_says_why_in_a_sentence() {
         assert!(message == says(why), "{error:?}");
     }
 }
+
+/// What moved out of a mailbox that is no longer shared is told of until the
+/// user closes it, one mailbox after another, and after a notice that took its
+/// place.
+#[test]
+fn moved_drafts_are_told_of_until_closed() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let said = || {
+        let message = notice.get_message();
+        let sent = message.key.ends_with("sent already.");
+        notice
+            .get_shown()
+            .then(|| (message.argument.to_string(), sent))
+    };
+    let moved = |mailbox: &str, may_be_sent| MovedDrafts {
+        mailbox: mailbox.into(),
+        may_be_sent,
+    };
+    let team = Some(("team@example.org".to_owned(), true));
+    drafts_moved(app, Vec::new());
+    assert_eq!(said(), None);
+    drafts_moved(
+        app,
+        vec![
+            moved("team@example.org", true),
+            moved("sales@example.org", false),
+        ],
+    );
+    assert_eq!(said(), team);
+    warn(app, UiMessage::plain("Add an event title."));
+    notice.invoke_dismiss();
+    assert_eq!(said(), team);
+    notice.invoke_dismiss();
+    assert_eq!(said(), Some(("sales@example.org".to_owned(), false)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+}

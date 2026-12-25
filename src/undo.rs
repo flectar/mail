@@ -14,6 +14,7 @@ pub(super) use permission::set_permissions;
 use super::*;
 use crate::mail_work::UndoableBatch;
 use flectar_mail_core::models::QueueSendResult;
+use flectar_mail_core::unshared_drafts::MovedDrafts;
 use i_slint_core::window::WindowInner;
 
 /// How long "Message sent." stays.
@@ -75,6 +76,8 @@ enum Shown {
     Permission(Request),
     /// A message that may have been sent already, and its draft.
     Uncertain { action_id: i64, draft_id: i64 },
+    /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
+    Moved(MovedDrafts),
     /// An action on a lot of mail still runs.
     Working,
     /// A draft is on its way from the server.
@@ -97,6 +100,9 @@ struct Undo {
     /// The core may know of sends that may have gone out. Their notices come
     /// back after others too, until the user closes each.
     uncertain: Cell<bool>,
+    /// The moved drafts the user hasn't closed the notice of. It comes back
+    /// after others too, as nothing else tells of them.
+    moved: RefCell<Vec<MovedDrafts>>,
     /// The browser asks for one now.
     consenting: Cell<Option<Request>>,
     cancel_consent: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -139,6 +145,7 @@ pub(super) fn install(
             opener,
             asking: RefCell::default(),
             uncertain: Cell::new(false),
+            moved: RefCell::default(),
             consenting: Cell::new(None),
             cancel_consent: RefCell::default(),
             pending: RefCell::default(),
@@ -313,6 +320,32 @@ fn partly_allowed_message() -> UiMessage {
 /// that covers the window closes.
 pub(super) fn warn(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", None));
+}
+
+/// Unsent messages moved to Drafts, as their mailboxes are no longer shared:
+/// tell of each mailbox until the user closes the notice of it.
+pub(super) fn drafts_moved(app: &AppWindow, moved: Vec<MovedDrafts>) {
+    with_undo(|undo| {
+        undo.moved.replace(moved);
+        if undo.shown.borrow().is_none() {
+            undo.ask_again(app);
+        }
+    });
+}
+
+fn moved_message(moved: &MovedDrafts) -> UiMessage {
+    let mailbox = flectar_mail_core::link_safety::shown_email(&moved.mailbox);
+    if moved.may_be_sent {
+        UiMessage::detail(
+            "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts. One of them may have been sent already.",
+            mailbox,
+        )
+    } else {
+        UiMessage::detail(
+            "{} is no longer shared with you. Unsent messages that were only on this device are now in Drafts.",
+            mailbox,
+        )
+    }
 }
 
 /// The server didn't make changes: say why. A notice that told of them as
@@ -636,8 +669,23 @@ impl Undo {
             }
             Some(Shown::Permission(request)) => self.decline(request),
             Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
+            Some(Shown::Moved(moved)) => self.told_of(moved),
             _ => self.hide_notice(),
         }
+    }
+
+    /// The user has read which drafts moved.
+    fn told_of(self: &Rc<Self>, moved: MovedDrafts) {
+        self.moved.borrow_mut().retain(|other| *other != moved);
+        if let Some(core) = self.state.borrow().core.clone() {
+            let core = core.file_core();
+            self.runtime.spawn(async move {
+                if let Err(error) = core.told_of_moved_drafts(moved).await {
+                    tracing::warn!(%error, "the notice of moved drafts comes back");
+                }
+            });
+        }
+        self.hide_notice();
     }
 
     /// The notice's button: take back what it tells of, or open the draft

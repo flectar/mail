@@ -661,7 +661,9 @@ addressed to, or else from the account the mailbox opens with.
 Calendars and address books shared along with the mail open with the mailbox.
 Its events show in the calendar and its contacts among yours. They go from this
 device once they're no longer shared, but for new events and contacts, and
-changes, that never reached the server, which stay on this device.
+changes, that never reached the server, which stay on this device. Drafts that
+never reached the server, and messages still waiting to be sent, move to the
+Drafts of the account the mailbox opened with, and nothing sends them by itself.
 **Calendars** and **Address books** on the mailbox's card choose which ones
 sync. Some servers, such as Stalwart, keep another person's calendars and
 address books, and a team's address book, turned off until you turn them on

@@ -67,6 +67,13 @@ pub(crate) struct GroupView {
     others: bool,
 }
 
+impl GroupView {
+    /// This device's id in hex, while it syncs.
+    pub(crate) fn me(&self) -> Option<&str> {
+        self.me.as_deref()
+    }
+}
+
 /// Cancel on every device the shared send, if any, that the user stopped
 /// here as `action`. Returns whether another device may still send it, or
 /// `None` when it was no shared send.

@@ -5472,6 +5472,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             undo::set_permissions(&app, requests);
         }
+        if let Some(moved) = pending.moved_drafts
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::drafts_moved(&app, moved);
+        }
         // Moves and copies to another account can't be undone, so the
         // notice tells how they went, and a failure stays until it's read.
         if let Some(report) = pending.transfers

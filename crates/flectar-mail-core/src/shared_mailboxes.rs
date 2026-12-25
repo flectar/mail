@@ -408,7 +408,7 @@ impl Core {
                         owner_id,
                         "the server no longer shares a mailbox; removing it"
                     );
-                    match self.remove_unshared_mailbox(config.id).await {
+                    match self.remove_unshared_mailbox(config, owner_id).await {
                         Ok(()) => changed = true,
                         Err(error) => {
                             tracing::warn!(account_id = config.id, %error, "an unshared mailbox stayed");
@@ -470,8 +470,10 @@ impl Core {
     /// contacts with it. Events that exist only here, and edits that never
     /// reached the server, as far as [`repo::caldav::forget_calendar`] keeps
     /// them, stay as events of the user's own on this device. So do such
-    /// edits of its contacts (see [`repo::accounts::delete`]).
-    async fn remove_unshared_mailbox(&self, account_id: i64) -> Result<()> {
+    /// edits of its contacts (see [`repo::accounts::delete`]). Its unsent
+    /// messages become drafts of the account `owner_id` that opened it.
+    async fn remove_unshared_mailbox(&self, mailbox: &AccountConfig, owner_id: i64) -> Result<()> {
+        let account_id = mailbox.id;
         self.cal_tasks.stop(account_id).await;
         self.calendar_db
             .write(move |conn| {
@@ -482,6 +484,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        self.keep_unsent(mailbox, owner_id).await?;
         self.remove_one_account(account_id).await?;
         // The calendar shows them no longer, nor do reminders of them come.
         self.bus
@@ -2530,6 +2533,189 @@ mod tests {
                 (0, None, true, "Renamed here".to_owned())
             ]
         );
+    }
+
+    /// What someone wrote in a mailbox that is no longer shared, and its server
+    /// doesn't have, becomes drafts of the account that opened it. So does
+    /// what waits to be sent, and nothing sends it any more (#1494).
+    #[tokio::test]
+    async fn unsent_messages_of_an_unshared_mailbox_move_to_its_opener() {
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        for id in [owner, mailbox] {
+            core.stop_actor(id).await;
+        }
+        let file = directory.path().join("menu.txt");
+        std::fs::write(&file, "Soup").unwrap();
+        let mut drafts = std::collections::BTreeMap::new();
+        for subject in [
+            "Never uploaded",
+            "Edited since",
+            "Save failed",
+            "Scheduled",
+            "Send failed",
+            "Under way",
+            "Up to date",
+            "Sent",
+            "Scheduled elsewhere",
+        ] {
+            let draft = crate::models::SaveDraftArgs {
+                account_id: mailbox,
+                to: vec![crate::models::Address {
+                    name: None,
+                    email: "ben@example.test".into(),
+                }],
+                subject: subject.into(),
+                body_text: format!("{subject}, all of it"),
+                attachments: vec![crate::models::DraftAttachmentIn {
+                    file_path: file.to_str().unwrap().into(),
+                    filename: "menu.txt".into(),
+                    mime_type: None,
+                }],
+                in_reply_to_header: Some("question@example.test".into()),
+                mode: "reply".into(),
+                ..Default::default()
+            };
+            drafts.insert(subject, core.save_draft(draft).await.unwrap());
+        }
+        let ids = drafts.clone();
+        let written = core.db.write(move |conn| {
+            for (&subject, &id) in &ids {
+                if subject == "Never uploaded" {
+                    continue;
+                }
+                conn.execute(
+                    "UPDATE messages SET jmap_id = ?2, message_id = ?2 || '@example.test'
+                     WHERE id = ?1",
+                    rusqlite::params![id, format!("E{id}")],
+                )?;
+                let save = match subject {
+                    "Edited since" => "pending",
+                    "Save failed" => "failed",
+                    _ => "done",
+                };
+                conn.execute(
+                    "UPDATE pending_actions SET state = ?2 WHERE message_id = ?1",
+                    rusqlite::params![id, save],
+                )?;
+                let (state, payload) = match subject {
+                    "Scheduled" => ("pending", serde_json::json!({"scheduled": true})),
+                    "Send failed" => ("failed", serde_json::json!({})),
+                    "Under way" => ("inflight", serde_json::json!({})),
+                    "Sent" => (
+                        "pending",
+                        serde_json::json!({"jmapSubmissionAccepted": true}),
+                    ),
+                    "Scheduled elsewhere" => (
+                        "pending",
+                        serde_json::json!({"jmapHeld": {"submissionId": "S1"}}),
+                    ),
+                    _ => continue,
+                };
+                let send =
+                    repo::actions::enqueue(conn, mailbox, "send", Some(id), None, &payload, None)?;
+                repo::actions::set_state(conn, send, state, None)?;
+            }
+            Ok(())
+        });
+        written.await.unwrap();
+
+        core.follow_jmap_shared_accounts(owner, &[]).await.unwrap();
+        assert!(shared_ids(&core, owner).await.is_empty());
+        let left: Vec<(i64, i64)> = core
+            .db
+            .read(|conn| {
+                Ok(conn
+                    .prepare("SELECT id, account_id FROM messages ORDER BY id")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .await
+            .unwrap();
+        let moved = [
+            "Never uploaded",
+            "Edited since",
+            "Save failed",
+            "Scheduled",
+            "Send failed",
+            "Under way",
+        ];
+        assert_eq!(left, moved.map(|subject| (drafts[subject], owner)));
+        for subject in moved {
+            let id = drafts[subject];
+            let draft = core.get_draft(id).await.unwrap();
+            assert_eq!(draft.account_id, owner);
+            assert_eq!(draft.from.unwrap().email, "me@example.test");
+            assert_eq!(draft.body_text, format!("{subject}, all of it"));
+            assert_eq!(draft.to[0].email, "ben@example.test");
+            assert_eq!(draft.in_reply_to_header.unwrap(), "question@example.test");
+            let copy = std::fs::read_to_string(&draft.attachments[0].file_path);
+            assert_eq!(copy.unwrap(), "Soup");
+            let queued: Vec<(String, String, i64)> = core
+                .db
+                .read(move |conn| {
+                    Ok(conn
+                        .prepare(
+                            "SELECT kind, state, account_id FROM pending_actions
+                             WHERE message_id = ?1",
+                        )?
+                        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                        .collect::<rusqlite::Result<_>>()?)
+                })
+                .await
+                .unwrap();
+            let save = ("save_draft".to_owned(), "pending".to_owned(), owner);
+            assert_eq!(queued, [save], "{subject}");
+        }
+        let told = core.moved_drafts().await.unwrap();
+        let expected = crate::unshared_drafts::MovedDrafts {
+            mailbox: "team@example.test".into(),
+            may_be_sent: true,
+        };
+        assert_eq!(told, std::slice::from_ref(&expected));
+        core.told_of_moved_drafts(expected).await.unwrap();
+        assert!(core.moved_drafts().await.unwrap().is_empty());
+        core.remove_account(owner).await.unwrap();
+    }
+
+    /// A message being written goes on in the account that opened the mailbox.
+    /// Nothing is told of when no draft moved.
+    #[tokio::test]
+    async fn a_message_being_written_moves_with_an_unshared_mailbox() {
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        for id in [owner, mailbox] {
+            core.stop_actor(id).await;
+        }
+        let kept = core.db.write(move |conn| {
+            conn.execute(
+                "INSERT INTO open_messages (key, account_id, message_json)
+                 VALUES ('k', ?1, json_object('draft', json_object('accountId', ?1)))",
+                [mailbox],
+            )?;
+            Ok(())
+        });
+        kept.await.unwrap();
+        core.follow_jmap_shared_accounts(owner, &[]).await.unwrap();
+        let kept: (i64, i64) = core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT account_id, json_extract(message_json, '$.draft.accountId')
+                     FROM open_messages",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept, (owner, owner));
+        assert!(core.moved_drafts().await.unwrap().is_empty());
+        core.remove_account(owner).await.unwrap();
     }
 
     /// A shared mailbox stays when the server lets the user send from it, or

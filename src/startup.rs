@@ -698,6 +698,8 @@ pub(crate) struct PendingCoreUpdates {
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
     pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
+    /// The mailboxes no longer shared whose unsent messages moved (#1494).
+    pub(crate) moved_drafts: Option<Vec<flectar_mail_core::unshared_drafts::MovedDrafts>>,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -924,6 +926,22 @@ pub(crate) fn spawn_core_event_listener(
                 Err(error) => tracing::warn!(%error, "could not read which sends may be out"),
             }
         }
+        // So does what a mailbox left that is no longer shared, until the user
+        // has closed the notice of it.
+        let moved_drafts = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.moved_drafts().await {
+                    Ok(moved) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .moved_drafts = Some(moved)
+                    }
+                    Err(error) => tracing::warn!(%error, "could not read which drafts moved"),
+                }
+            }
+        };
+        moved_drafts().await;
         wake.wake();
 
         // Core events come from database work: sync steps, new and changed
@@ -1093,6 +1111,7 @@ pub(crate) fn spawn_core_event_listener(
                 // the accounts and the mail lists are read again, quietly.
                 Ok(CoreEvent::SharedMailboxesChanged) => {
                     accounts_changed.note();
+                    moved_drafts().await;
                     let mut pending = pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
