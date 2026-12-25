@@ -4345,7 +4345,7 @@ async fn store_headers(
                         &tx,
                         msg_id,
                         crate::rules::Arrival {
-                            headers: Some(crate::mime::header_fields(&fh.header_bytes)),
+                            headers: Some(sorter.header_fields(&fh.header_bytes)),
                             text: None,
                             // The attachments are known with the body.
                             attachments_known: false,

@@ -61,6 +61,8 @@ pub(super) enum ReadPart<'a> {
     Whole,
     /// A message's header, with what is known of its text's encoding.
     Header(Option<&'a TextEncoding>),
+    /// A message's header for rules, with the names of the fields they test.
+    Tested(&'a [String]),
     /// One part of a message, which doesn't say who sent it. `country` is
     /// the sender's, from [`country_of`].
     Section {
@@ -77,7 +79,7 @@ pub(super) fn parsed<T>(
     read: impl FnOnce(&Message<'_>) -> T,
 ) -> Option<Read<T>> {
     let parser = mail_parser::MessageParser::default();
-    let header_only = matches!(part, ReadPart::Header(_));
+    let header_only = matches!(part, ReadPart::Header(_) | ReadPart::Tested(_));
     let message = if header_only {
         parser.parse_headers(raw)?
     } else {
@@ -116,14 +118,47 @@ pub(super) fn parsed<T>(
 }
 
 fn edits(message: &Message<'_>, raw: &[u8], reading: Reading, part: ReadPart<'_>) -> Vec<Edit> {
-    let (country, body) = match part {
-        ReadPart::Whole => (None, None),
-        ReadPart::Header(body) => (None, body.cloned()),
-        ReadPart::Section { country } => (country, None),
+    let (country, body, tested): (_, _, &[String]) = match part {
+        ReadPart::Whole => (None, None, &[]),
+        ReadPart::Header(body) => (None, body.cloned(), &[]),
+        ReadPart::Tested(names) => (None, None, names),
+        ReadPart::Section { country } => (country, None, &[]),
     };
     let mut edits = Vec::new();
-    collect_edits(message, raw, reading, country, body, &mut edits);
+    let mut waiting = vec![(message, country, body)];
+    while let Some((message, country, body)) = waiting.pop() {
+        let inside = collect_edits(message, raw, reading, country, body, tested, &mut edits);
+        waiting.extend(inside.into_iter().map(|message| (message, None, None)));
+    }
     edits
+}
+
+/// Whether header field `name` holds text to show, or is one of `tested`.
+/// What servers write and what names messages stays as it came.
+fn shows_text(name: &HeaderName<'_>, tested: &[String]) -> bool {
+    match name {
+        HeaderName::From
+        | HeaderName::Sender
+        | HeaderName::ReplyTo
+        | HeaderName::To
+        | HeaderName::Cc
+        | HeaderName::Bcc
+        | HeaderName::Subject
+        | HeaderName::ContentType
+        | HeaderName::ContentDisposition
+        | HeaderName::ContentDescription => true,
+        HeaderName::AuthenticationResults
+        | HeaderName::ArcAuthenticationResults
+        | HeaderName::Received
+        | HeaderName::ReceivedSpf
+        | HeaderName::ReturnPath
+        | HeaderName::MessageId
+        | HeaderName::InReplyTo
+        | HeaderName::References => false,
+        name => tested
+            .iter()
+            .any(|tested| tested.eq_ignore_ascii_case(name.as_str())),
+    }
 }
 
 /// The top-level domain of `address`, by which the detector weighs the
@@ -183,14 +218,17 @@ impl TextEncoding {
     }
 }
 
-fn collect_edits(
-    message: &Message<'_>,
+/// Add the edits of `message` to `edits`, and return the messages inside it.
+fn collect_edits<'a, 'x>(
+    message: &'a Message<'x>,
     raw: &[u8],
     reading: Reading,
     country: Option<&str>,
     mut body: Option<TextEncoding>,
+    tested: &[String],
     edits: &mut Vec<Edit>,
-) {
+) -> Vec<&'a Message<'x>> {
+    let mut inside = Vec::new();
     let sender = message
         .from()
         .and_then(|from| from.first())
@@ -215,7 +253,7 @@ fn collect_edits(
             PartType::Html(_) => true,
             PartType::Text(_) => false,
             PartType::Message(inner) if part.encoding == Transfer::None => {
-                collect_edits(inner, raw, reading, None, None, edits);
+                inside.push(inner);
                 continue;
             }
             _ => continue,
@@ -237,7 +275,7 @@ fn collect_edits(
         names[id] = found;
     }
 
-    let fields = HeaderEncoding::new(message, raw, reading, country, body);
+    let fields = HeaderEncoding::new(message, raw, reading, country, body, tested);
     for (part, name) in message.parts.iter().zip(names) {
         let content_type = part
             .headers
@@ -247,7 +285,7 @@ fn collect_edits(
             let range = field_range(raw, header.offset_start as usize);
             let value = &raw[range.clone()];
             // The parts are told apart by the boundary as it's written.
-            let mut with = if names_boundary(header) {
+            let mut with = if names_boundary(header) || !shows_text(&header.name, tested) {
                 None
             } else {
                 fields
@@ -273,6 +311,7 @@ fn collect_edits(
             });
         }
     }
+    inside
 }
 
 fn names_boundary(header: &mail_parser::Header<'_>) -> bool {
@@ -635,9 +674,11 @@ impl HeaderEncoding {
         reading: Reading,
         country: Option<&str>,
         body: Option<TextEncoding>,
+        tested: &[String],
     ) -> Self {
         let mut sample = Vec::new();
-        for header in message.parts.iter().flat_map(|part| &part.headers) {
+        let headers = message.parts.iter().flat_map(|part| &part.headers);
+        for header in headers.filter(|header| shows_text(&header.name, tested)) {
             let value = &raw[field_range(raw, header.offset_start as usize)];
             if !reads_as_is(value) {
                 sample.extend_from_slice(value);

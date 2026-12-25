@@ -385,6 +385,37 @@ fn a_quoted_content_type_line_stays_in_the_text() {
 }
 
 #[test]
+fn only_fields_that_show_text_are_read_again() {
+    let sample = &SAMPLES[1];
+    let word = encoded(sample.encoding, sample.subject);
+    let field = |name: &str| [name.as_bytes(), b": ", &word, b"\r\n"].concat();
+    let raw = [
+        field("Authentication-Results"),
+        field("Received"),
+        field("X-Topic"),
+        field("X-Other"),
+        field("Subject"),
+        field("Content-Description"),
+        b"Content-Type: text/plain; charset=windows-1251\r\n\r\n".to_vec(),
+        encoded(sample.encoding, sample.text),
+    ]
+    .concat();
+    let read = |tested: &[String]| -> Vec<String> {
+        let fields = crate::mime::header_fields(&raw, tested).into_iter();
+        fields
+            .filter(|(_, value)| value == sample.subject)
+            .map(|(name, _)| name)
+            .collect()
+    };
+    assert_eq!(read(&[]), ["Subject", "Content-Description"]);
+    let tested = ["x-topic".to_owned(), "authentication-results".to_owned()];
+    assert_eq!(read(&tested), ["X-Topic", "Subject", "Content-Description"]);
+    // A message is as it came where nothing of it is shown.
+    let raw = [field("X-Topic"), field("Received"), b"\r\nHello".to_vec()].concat();
+    assert!(!parse_message(&raw).unwrap().headers.reread);
+}
+
+#[test]
 fn each_text_of_a_message_is_read_on_its_own() {
     let (polish, russian) = (&SAMPLES[0], &SAMPLES[1]);
     let raw = [

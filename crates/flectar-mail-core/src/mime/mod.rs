@@ -4946,9 +4946,9 @@ fn returned_receipt(
 
 /// Every header field in `raw`, a header block or a whole message, by name
 /// and value: text as decoded, any other value as written, unfolded. For
-/// rules on any header (#238).
-pub fn header_fields(raw: &[u8]) -> Vec<(String, String)> {
-    text_encoding::parsed(raw, Reading::AsNamed, ReadPart::Header(None), |message| {
+/// rules on any header (#238), which test the fields `tested`.
+pub fn header_fields(raw: &[u8], tested: &[String]) -> Vec<(String, String)> {
+    text_encoding::parsed(raw, Reading::AsNamed, ReadPart::Tested(tested), |message| {
         let raw = message.raw_message();
         let headers = message.headers().iter();
         headers.map(|header| header_field(raw, header)).collect()
@@ -6299,7 +6299,7 @@ mod tests {
     #[test]
     fn header_fields_list_every_header_unfolded_and_decoded() {
         let raw = b"Subject: =?utf-8?q?R=C3=A9sum=C3=A9?=\r\nX-Spam-Flag: YES\r\nX-Folded: one\r\n two\r\nTo: Ana <ana@test.dev>\r\n\r\nbody";
-        let fields = header_fields(raw);
+        let fields = header_fields(raw, &[]);
         let value = |name: &str| {
             fields
                 .iter()

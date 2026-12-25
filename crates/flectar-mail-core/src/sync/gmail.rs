@@ -2718,7 +2718,7 @@ async fn store_resources(
                         &tx,
                         local_message_id,
                         crate::rules::Arrival {
-                            headers: Some(crate::mime::header_fields(&resource.raw_headers)),
+                            headers: Some(sorter.header_fields(&resource.raw_headers)),
                             text: None,
                             // Metadata lists no parts; the body tells.
                             attachments_known: false,
