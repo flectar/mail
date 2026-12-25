@@ -7,9 +7,10 @@ import { DateTimeFields } from "../components/date-time-fields.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
+import { FormCard } from "../components/form-card.slint";
 import { PickerRowArea } from "../components/picker-card.slint";
 import { PopupMenuSpace } from "../components/popup-menu.slint";
-import { FormTitle, Icons, PressSurface, DialogSurface } from "../look.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 
 // One preset time in the time picker.
 export struct WhenChoice {
@@ -276,9 +277,10 @@ export component WhenDialog inherits Rectangle {
         clicked => { WhenUi.open = false; }
     }
 
-    card := DialogSurface {
+    card := FormCard {
         width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
-        height: min(root.height - (root.compact ? 48px : 64px), layout.preferred-height);
+        height: min(root.height - (root.height < 240px ? 8px : root.compact ? 48px : 64px), self.form-height);
+        form-height: layout.preferred-height;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         picker: true;
