@@ -367,7 +367,7 @@ fn translucent_images_shrink_without_dark_fringes() {
     };
     let decoded = limits.decode(&png).unwrap();
     assert_eq!(decoded.pixel_width, 2048);
-    let first = &decoded.data.data()[..4];
+    let first = &decoded.strips[0].data.data()[..4];
     assert!(
         first[0] > 250 && (100..156).contains(&first[3]),
         "{first:?}"
@@ -3489,4 +3489,165 @@ fn a_details_closed_again_frees_no_parent_of_a_split_elements_pseudo() {
         );
     }
     before.absolute_position(0.0, 0.0);
+}
+
+fn render_with_limits(
+    html: &str,
+    image_bytes: &[u8],
+    limits: blitz_dom::net::ImageDecodeLimits,
+    (view_w, view_h): (u32, u32),
+    scale: f32,
+) -> (Vec<u8>, usize) {
+    let images = std::sync::Arc::new(HeldImages::default());
+    let (dev_w, dev_h) = (
+        (view_w as f32 * scale).round() as u32,
+        (view_h as f32 * scale).round() as u32,
+    );
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(dev_w, dev_h, scale, ColorScheme::Light)),
+            net_provider: Some(images.clone()),
+            image_decode_limits: Some(limits),
+            ..Default::default()
+        },
+    );
+    doc.resolve(0.0);
+    for (url, handler) in images.0.lock().unwrap().drain(..) {
+        handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(image_bytes));
+    }
+    doc.resolve(0.0);
+    let strip_count = doc
+        .query_selector("#target")
+        .ok()
+        .flatten()
+        .and_then(|id| doc.get_node(id))
+        .and_then(|node| node.element_data())
+        .and_then(|el| {
+            el.raster_image_data()
+                .map(|img| img.strips.len())
+                .or_else(|| {
+                    el.background_images
+                        .first()
+                        .and_then(|bg| bg.as_ref())
+                        .and_then(|bg| match &bg.image {
+                            blitz_dom::node::ImageData::Raster(img) => Some(img.strips.len()),
+                            _ => None,
+                        })
+                })
+        })
+        .unwrap_or(0);
+    let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut doc, f64::from(scale), dev_w, dev_h, 0, 0),
+        dev_w,
+        dev_h,
+    );
+    (pixels, strip_count)
+}
+
+#[test]
+fn tall_png_and_jpeg_strips_paint_without_seams_at_fractional_scales() {
+    let stripped = blitz_dom::net::ImageDecodeLimits {
+        target_dimension: 64,
+        target_pixels: 256 * 256,
+        ..decode_limits()
+    };
+    let unbroken = blitz_dom::net::ImageDecodeLimits {
+        target_dimension: 512,
+        target_pixels: 256 * 256,
+        ..decode_limits()
+    };
+
+    // High-contrast dark gradient over white backdrop exposes both 1px white
+    // conflation gaps and bilinear discontinuities across strip boundaries.
+    let gradient = image::RgbImage::from_fn(48, 200, |x, y| {
+        image::Rgb([12 + (x as u8), 18 + ((y * 80 / 200) as u8), 90])
+    });
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        let bytes = encoded(format, image::DynamicImage::ImageRgb8(gradient.clone()));
+        for (css_w, scale) in [(73, 1.0_f32), (31, 1.0), (59, 1.5)] {
+            let html = format!(
+                "<body style='margin:0;background:#fff'>\
+                 <img id='target' src='https://cdn.example/tall' \
+                 style='display:block;width:{css_w}px'></body>"
+            );
+            let (actual, strips) = render_with_limits(&html, &bytes, stripped, (140, 340), scale);
+            let (reference, ref_strips) =
+                render_with_limits(&html, &bytes, unbroken, (140, 340), scale);
+            assert!(strips >= 4, "{format:?} strips: {strips}");
+            assert_eq!(ref_strips, 1);
+            let max_diff = actual
+                .iter()
+                .zip(&reference)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 1,
+                "{format:?} width={css_w} scale={scale}: seam diff {max_diff}"
+            );
+        }
+    }
+
+    // Translucent PNG must neither leak unblended white nor double-composite a
+    // darker seam row where two strips meet.
+    let translucent = image::RgbaImage::from_pixel(48, 200, image::Rgba([20, 60, 180, 128]));
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgba8(translucent),
+    );
+    let html = "<body style='margin:0;background:#fff'>\
+                <img id='target' src='https://cdn.example/alpha.png' \
+                style='display:block;width:67px'></body>";
+    let (actual, strips) = render_with_limits(html, &png, stripped, (100, 320), 1.0);
+    let (reference, _) = render_with_limits(html, &png, unbroken, (100, 320), 1.0);
+    assert!(strips >= 4);
+    let max_diff = actual
+        .iter()
+        .zip(&reference)
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0);
+    assert!(max_diff <= 1, "translucent strip seam diff {max_diff}");
+
+    // Repeated CSS background-image with multiple horizontal strips matches an
+    // unbroken background texture across tile and strip boundaries, including
+    // fractional HiDPI tile heights (149 * 1.5 = 223.5 device px).
+    let periodic = image::RgbImage::from_fn(48, 200, |x, y| {
+        let wave = if y < 100 { y } else { 199 - y };
+        image::Rgb([12 + (x as u8), 18 + ((wave * 80 / 100) as u8), 90])
+    });
+    let bg_bytes = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgb8(periodic),
+    );
+    let bg_html = "<body style='margin:0;background:#fff'>\
+                   <div id='target' style='width:90px;height:310px;\
+                   background-image:url(https://cdn.example/bg.png);\
+                   background-size:53px 149px;background-repeat:repeat'></div></body>";
+    for scale in [1.0_f32, 1.5] {
+        let (actual, strips) = render_with_limits(bg_html, &bg_bytes, stripped, (100, 320), scale);
+        let (reference, ref_strips) =
+            render_with_limits(bg_html, &bg_bytes, unbroken, (100, 320), scale);
+        assert!(strips >= 4);
+        assert_eq!(ref_strips, 1);
+        let max_diff = actual
+            .iter()
+            .zip(&reference)
+            .map(|(&a, &b)| a.abs_diff(b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 1,
+            "background strip seam diff {max_diff} at {scale}"
+        );
+    }
+
+    // Near-zero repeated background-size on a multi-strip image must not hang.
+    let tiny_bg = "<body style='margin:0;background:#fff'>\
+                   <div id='target' style='width:90px;height:90px;\
+                   background-image:url(https://cdn.example/bg.png);\
+                   background-size:53px 0.0001px;background-repeat:repeat'></div></body>";
+    let (_, strips) = render_with_limits(tiny_bg, &bg_bytes, stripped, (100, 100), 1.0);
+    assert!(strips >= 4);
 }

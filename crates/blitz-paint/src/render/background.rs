@@ -1,4 +1,4 @@
-use super::{ElementCx, to_image_quality, to_peniko_image};
+use super::{ElementCx, StripPaint, paint_image_strips, to_image_quality, to_peniko_strip};
 use crate::color::{Color, ToColorColor};
 use crate::gradient::to_peniko_gradient;
 use anyrender::PaintScene;
@@ -560,7 +560,74 @@ impl ElementCx<'_, '_> {
             image_width,
             x_ratio,
         );
-        let y = raster_axis_tiling(
+        if let [strip] = &*image_data.strips {
+            let y = raster_axis_tiling(
+                *repeat_y,
+                origin_rect.y0,
+                origin_rect.height(),
+                clip_rect.y0,
+                clip_rect.height(),
+                bg_pos.y,
+                bg_size.height,
+                image_height,
+                y_ratio,
+            );
+
+            let transform = base_transform
+                .pre_scale_non_uniform(x_ratio, y_ratio)
+                .then_translate(Vec2 {
+                    x: x.translate,
+                    y: y.translate,
+                });
+            let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
+
+            // `Repeat` and `Round` fill the whole area with one rect and let
+            // the brush repeat the image, so those axes need `Extend::Repeat`.
+            // The other axes paint each tile once and keep the `<img>` brush's
+            // `Pad`.
+            let mut brush = to_peniko_strip(
+                image_data.pixel_width,
+                strip,
+                quality,
+                brush_extend(*repeat_x),
+            );
+            brush.sampler.y_extend = brush_extend(*repeat_y);
+
+            for hc in 0..y.count {
+                for wc in 0..x.count {
+                    let transform = transform.then_translate(Vec2 {
+                        x: wc as f64 * x.stride,
+                        y: hc as f64 * y.stride,
+                    });
+
+                    scene.fill(
+                        peniko::Fill::NonZero,
+                        transform,
+                        brush.as_ref(),
+                        Some(Affine::scale_non_uniform(
+                            image_data.width as f64 / image_data.pixel_width as f64,
+                            image_data.height as f64 / image_data.pixel_height as f64,
+                        )),
+                        &tile_rect,
+                    );
+                }
+            }
+            return;
+        }
+
+        if image_data.pixel_width == 0
+            || image_data.pixel_height == 0
+            || !(bg_size.width > 0.0
+                && bg_size.height > 0.0
+                && bg_size.width.is_finite()
+                && bg_size.height.is_finite())
+        {
+            return;
+        }
+
+        // Tall images split across horizontal strips cannot repeat vertically
+        // in the sampler, so vertical repeats step tile by tile like gradients.
+        let y = gradient_axis_tiling(
             *repeat_y,
             origin_rect.y0,
             origin_rect.height(),
@@ -568,42 +635,39 @@ impl ElementCx<'_, '_> {
             clip_rect.height(),
             bg_pos.y,
             bg_size.height,
-            image_height,
-            y_ratio,
         );
-
+        if u64::from(x.count) * u64::from(y.count) > 500 {
+            return;
+        }
+        let px_scale_x = bg_size.width / f64::from(image_data.pixel_width);
+        let px_scale_y = bg_size.height / f64::from(image_data.pixel_height);
+        let x_pixel_len = x.rect_len * f64::from(image_data.pixel_width) / image_width;
+        let area = Rect::new(0.0, 0.0, x_pixel_len, f64::from(image_data.pixel_height));
         let transform = base_transform
-            .pre_scale_non_uniform(x_ratio, y_ratio)
+            .pre_scale_non_uniform(px_scale_x, px_scale_y)
             .then_translate(Vec2 {
                 x: x.translate,
                 y: y.translate,
             });
-        let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
-
-        // `Repeat` and `Round` fill the whole area with one rect and let the
-        // brush repeat the image, so those axes need `Extend::Repeat`. The
-        // other axes paint each tile once and keep the `<img>` brush's `Pad`.
-        let mut brush = to_peniko_image(image_data, quality);
-        brush.sampler.x_extend = brush_extend(*repeat_x);
-        brush.sampler.y_extend = brush_extend(*repeat_y);
+        let x_extend = brush_extend(*repeat_x);
+        let snap_repeats = matches!(
+            *repeat_y,
+            BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round
+        );
 
         for hc in 0..y.count {
+            let style = StripPaint {
+                quality,
+                x_extend,
+                snap_top: snap_repeats && hc > 0,
+                snap_bottom: snap_repeats && hc + 1 < y.count,
+            };
             for wc in 0..x.count {
                 let transform = transform.then_translate(Vec2 {
-                    x: wc as f64 * x.stride,
-                    y: hc as f64 * y.stride,
+                    x: f64::from(wc) * x.stride,
+                    y: f64::from(hc) * y.stride,
                 });
-
-                scene.fill(
-                    peniko::Fill::NonZero,
-                    transform,
-                    brush.as_ref(),
-                    Some(Affine::scale_non_uniform(
-                        image_data.width as f64 / image_data.pixel_width as f64,
-                        image_data.height as f64 / image_data.pixel_height as f64,
-                    )),
-                    &tile_rect,
-                );
+                paint_image_strips(scene, image_data, style, transform, area);
             }
         }
     }

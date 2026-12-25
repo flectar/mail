@@ -866,6 +866,20 @@ impl ElementData {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RasterImageStrip {
+    /// First logical pixel row painted by this strip (`0..pixel_height`).
+    pub y: u32,
+    /// Logical pixel rows painted by this strip.
+    pub paint_height: u32,
+    /// First logical pixel row stored in `data` (`0` at the top, `y - 1` below a seam).
+    pub sample_y: u32,
+    /// Rows stored in `data`, including any seam neighbour rows.
+    pub height: u32,
+    /// The raw strip rows in RGBA8 format.
+    pub data: Blob<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RasterImageData {
     /// Decoded pixel dimensions may be smaller than the intrinsic CSS size.
     pub pixel_width: u32,
@@ -874,8 +888,9 @@ pub struct RasterImageData {
     pub width: u32,
     /// The height of the image
     pub height: u32,
-    /// The raw image data in RGBA8 format
-    pub data: Blob<u8>,
+    /// Horizontal strips of at most the target dimension's height, painted
+    /// top to bottom so tall images stay sharp within the GPU image atlas.
+    pub strips: Arc<[RasterImageStrip]>,
 }
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
@@ -884,8 +899,34 @@ impl RasterImageData {
             pixel_height: height,
             width,
             height,
-            data: Blob::new(data),
+            strips: Arc::from([RasterImageStrip {
+                y: 0,
+                paint_height: height,
+                sample_y: 0,
+                height,
+                data: Blob::new(data),
+            }]),
         }
+    }
+
+    pub fn from_strips(
+        width: u32,
+        height: u32,
+        pixel_width: u32,
+        pixel_height: u32,
+        strips: Vec<RasterImageStrip>,
+    ) -> Self {
+        Self {
+            pixel_width,
+            pixel_height,
+            width,
+            height,
+            strips: strips.into(),
+        }
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.strips.iter().map(|strip| strip.data.len()).sum()
     }
 }
 

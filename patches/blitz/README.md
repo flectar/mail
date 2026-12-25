@@ -77,6 +77,7 @@ run only in such a build.
 | 0051 RTL outside list markers | Backports [upstream #1939](https://github.com/DioxusLabs/blitz/pull/1939) by nicoburns. Paint bullets and numbers beyond the right border of an RTL list item. Locally, lay a number out in the item's direction too, so its point is on the side of the text. Drop when `outside_list_markers_follow_the_items_direction` and `list_numbers_go_the_way_of_their_item` pass without it. |
 | 0052 inline directional isolates | Give Parley the [isolate boundaries](https://www.w3.org/TR/css-writing-modes-3/#unicode-bidi) of inline spans, so punctuation stays with its link or name. Only a paragraph with right-to-left content gets them, since the controls keep the space at the end of a line from hanging. They end at a forced break and start again after it ([CSS Writing Modes 4 section 2.4.4](https://www.w3.org/TR/css-writing-modes-4/#bidi-embedding-breaks)), where a mark keeps Parley from ordering the numbers of one line by the letters of the line before. Track generated characters by byte offset to preserve controls present in the message itself. Tied to 0011's inline edges and the reader's search, accessibility and rich copy. |
 | 0053 reader hit testing and selection | Hit the text and the inline boxes that are painted at a point, with their padding and borders, the lower line first. Parley clamps points in empty space onto the first or last line, and lines can be lower than their text. Give the CPU overlay the same selection rectangles as Blitz paint and bind the end to the selected side of a wrap. Keep until the reader can use equivalent upstream geometry and exact hits. |
+| 0055 tall image strips and streaming PNG | Streams sequential PNGs row by row with premultiplied area averaging so tall infographics shrink without holding the full-size image in memory, and stores tall PNG and JPEG images within `MAX_DECODED_PIXELS` as horizontal strips of at most `target_dimension` rows (with a 1-row seam halo and device-pixel-aligned cuts) so they fit the GPU's 4,096-pixel image atlas without a visible seam. Local, tied to 0002's bounded decoder; drop only when `tall_png_and_jpeg_strips_paint_without_seams_at_fractional_scales` passes without it. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -85,7 +86,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052, 0053 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052, 0053, 0055 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -168,8 +169,8 @@ height from glyphs, 0044's style text as written, 0045's hit testing of
 boxes in padded lines, 0046's and 0047's layout parents of freed boxes,
 0049's line breaks in copied text, 0050's automatic paragraph direction,
 0051's marker positions and numbers, 0052's punctuation, line breaks and
-copied text, and 0053's link hit areas, split highlights and RTL paragraph
-breaks.
+copied text, 0053's link hit areas, split highlights and RTL paragraph
+breaks, and 0055's streamed tall PNGs and seamless image strips.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.
