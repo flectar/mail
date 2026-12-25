@@ -136,7 +136,31 @@ flatpak install --user ./flectar-mail-<version>-linux-x64.flatpak
 flatpak run com.flectar.mail
 ```
 
+### Debian and Ubuntu
+
 The Debian package needs Debian 12 or later, or Ubuntu 22.04 or later.
+
+The APT repository keeps Flectar Mail up to date with the rest of the system.
+It starts with the release after `0.1.0-beta.3`. To add it and install Flectar
+Mail, also over a `.deb` you installed before:
+
+```bash
+sudo apt install curl
+sudo curl -fsSLo /etc/apt/sources.list.d/flectar-mail.sources https://flectar.github.io/mail/apt/flectar-mail.sources
+sudo apt update
+sudo apt install flectar-mail
+```
+
+That file also holds the repository's signing key, "Flectar Mail packages",
+which APT then trusts for this repository alone. To check it, run the command
+below before `sudo apt update`. It should show the fingerprint
+`01E9 ED3D E7C7 D405 C1A6  D0F0 A977 04A7 D78B 33EF`.
+
+```bash
+sed 's/^ \.\{0,1\}//' /etc/apt/sources.list.d/flectar-mail.sources | gpg --show-keys --with-fingerprint
+```
+
+To stop using the repository, delete that file.
 
 ### Raspberry Pi
 

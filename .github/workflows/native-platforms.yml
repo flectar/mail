@@ -54,6 +54,7 @@ on:
       - "resources/rpm/**"
       - "scripts/benchmark-startup.py"
       - "scripts/build-appimage.sh"
+      - "scripts/build-apt-repo.sh"
       - "scripts/build-deb.sh"
       - "scripts/build-flatpak.sh"
       - "scripts/build-rpm-repo.sh"
@@ -68,6 +69,7 @@ on:
       - "scripts/release-metadata.py"
       - "scripts/stage-linux-metadata.py"
       - "scripts/stage-pdfium.py"
+      - "scripts/test-apt.sh"
       - "scripts/test-pdf-preview.py"
       - "scripts/test-rpm.sh"
   # Packages main every night with the jobs a pull request runs, and runs the
@@ -618,6 +620,118 @@ jobs:
         with:
           name: rpm-test-${{ matrix.distro.id }}-${{ matrix.arch }}
           path: target/rpm-test
+          if-no-files-found: error
+
+  # One job builds the APT repository of both architectures' Debian packages
+  # and signs its metadata. The packages don't change, so APT gets the files the
+  # release attaches. As with the RPMs above, only release tags get the signing
+  # key, in apt-release.
+  apt-repo:
+    needs: [metadata, linux]
+    if: github.event_name != 'push' || github.ref_type != 'tag'
+    name: APT repository (throwaway key)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install repository tools
+        run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y apt-utils gpgv
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: flectar-mail-linux-*
+          path: target/linux
+      - name: Build the repository and sign it with a throwaway key
+        run: ./scripts/build-apt-repo.sh target/apt-repo target/linux/*/deb/*.deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apt-repository
+          path: target/apt-repo
+          if-no-files-found: error
+
+  apt-release:
+    needs: [metadata, linux]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    name: Signed APT repository
+    runs-on: ubuntu-24.04
+    # Holds the key that signs the RPMs, for both repositories.
+    environment: rpm-release
+    steps:
+      - name: Install repository tools
+        run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y apt-utils gpgv
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: flectar-mail-linux-*
+          path: target/linux
+      - name: Build and sign the repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.RPM_SIGNING_PASSPHRASE }}
+          # A release must carry the real key.
+          FLECTAR_REQUIRE_SIGNING_KEY: "1"
+        run: ./scripts/build-apt-repo.sh target/apt-repo target/linux/*/deb/*.deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apt-repository
+          path: target/apt-repo
+          if-no-files-found: error
+
+  apt-test:
+    # Installs from whichever of the two built this run's repository.
+    needs: [apt-repo, apt-release]
+    if: >-
+      !cancelled() &&
+      (needs.apt-repo.result == 'success' || needs.apt-release.result == 'success')
+    name: APT runtime (${{ matrix.distro.name }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest releases the package supports and those after them, each
+        # image pinned by digest.
+        distro:
+          - { name: Debian 12, image: 'debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6', id: debian-12 }
+          - { name: Debian 13, image: 'debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c', id: debian-13 }
+          - { name: Ubuntu 22.04, image: 'ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f', id: ubuntu-22.04 }
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09', id: ubuntu-24.04 }
+          - { name: Ubuntu 26.04, image: 'ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd', id: ubuntu-26.04 }
+        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: apt-repository
+          path: target/apt-repo
+      - name: Install from the signed repository in a clean container
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.distro.image }}
+        run: |
+          mkdir -p target/apt-test
+          docker run --rm \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/work,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/target/apt-test,target=/results" \
+            "$IMAGE" \
+            bash /work/scripts/test-apt.sh /work/target/apt-repo /results \
+            2>&1 | tee target/apt-test/transaction.log
+      - name: Preserve APT runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apt-test-${{ matrix.distro.id }}-${{ matrix.arch }}
+          path: target/apt-test
           if-no-files-found: error
 
   flatpak:
@@ -1751,7 +1865,8 @@ jobs:
       needs.metadata.result == 'success' && needs.quality.result == 'success' &&
       (needs.apple-lints.result == 'success' ||
       (needs.apple-lints.result == 'skipped' && needs.apple-lints-passed.outputs.passed == 'true')) &&
-      needs.linux.result == 'success' && needs.rpm.result == 'success' &&
+      needs.linux.result == 'success' && needs.apt-release.result == 'success' &&
+      needs.apt-test.result == 'success' && needs.rpm.result == 'success' &&
       needs.rpm-release.result == 'success' && needs.rpm-test.result == 'success' &&
       needs.flatpak.result == 'success' && needs.flathub.result == 'success' &&
       needs.windows.result == 'success' &&
@@ -1759,7 +1874,7 @@ jobs:
       needs.macos.result == 'success' && needs.macos-release.result == 'success' &&
       needs.macos-release-check.result == 'success' &&
       needs.android.result == 'success' && needs.ios.result == 'success'
-    needs: [metadata, quality, apple-lints-passed, apple-lints, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, macos-release-check, android, ios]
+    needs: [metadata, quality, apple-lints-passed, apple-lints, linux, apt-release, apt-test, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, macos-release-check, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -1794,8 +1909,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: bash scripts/publish-release.sh
 
-  rpm-pages:
-    name: Publish the RPM repository
+  package-pages:
+    name: Publish the APT and RPM repositories
     needs: release
     # Without a status check GitHub adds success(), which also wants every job
     # further up to have run, and some are skipped on purpose; beta.1's
@@ -1808,6 +1923,6 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    uses: ./.github/workflows/publish-rpm-repository.yml
+    uses: ./.github/workflows/publish-package-repositories.yml
     with:
       run-id: ${{ github.run_id }}
