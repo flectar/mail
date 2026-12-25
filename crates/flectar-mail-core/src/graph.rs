@@ -87,6 +87,10 @@ pub struct GraphEvent<'a> {
     /// Omitted keeps the existing pattern; JSON null removes it.
     pub recurrence: Option<serde_json::Value>,
     pub time_zone: Option<String>,
+    /// What tells a new event from every other one made here, the same each
+    /// time it is sent. Outlook then makes it once, also when its answer got
+    /// lost.
+    pub made: Option<String>,
 }
 
 /// When an event takes place, sent in UTC.
@@ -618,6 +622,27 @@ fn owned_calendar(calendar: &serde_json::Value, default: Option<&serde_json::Val
         && owner(calendar).is_some_and(|address| default.and_then(owner) == Some(address))
 }
 
+/// An id for a request made of `parts`, in the form of a GUID as Microsoft's
+/// examples have it. The content belongs in it: Outlook refuses another event
+/// under an id it knows.
+fn transaction_id(parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part);
+        digest.update("\n");
+    }
+    let hex = format!("{:x}", digest.finalize());
+    [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32],
+    ]
+    .join("-")
+}
+
 /// Create an event in a Microsoft 365 calendar (the default one when
 /// `calendar_id` is None). Times are sent in UTC (`timeZone: "UTC"`);
 /// Outlook/Teams render them in the viewer's own timezone. Returns the Graph
@@ -632,7 +657,11 @@ pub async fn create_calendar_event(
         Some(id) => graph_resource_url(&["me", "calendars", id, "events"])?.to_string(),
         None => "/me/events".to_string(),
     };
-    let created = post(owner, access_token, &path, &event_payload(ev)?).await?;
+    let mut payload = event_payload(ev)?;
+    if let Some(made) = &ev.made {
+        payload["transactionId"] = transaction_id(&[&path, made, &payload.to_string()]).into();
+    }
+    let created = post(owner, access_token, &path, &payload).await?;
     Ok(created
         .get("id")
         .and_then(|v| v.as_str())

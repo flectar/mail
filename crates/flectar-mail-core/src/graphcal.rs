@@ -118,7 +118,7 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             if let Some(href) = href {
                 repo::calendar::delete_by_href(conn, calendar_id, &href)?;
             }
-            repo::calendar::hard_delete(conn, event_id)
+            repo::calendar::deleted_on_server(conn, event_id)
         })
         .await?;
         return Ok(());
@@ -144,6 +144,13 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             ev.body = ev.body.filter(|body| !body.is_empty());
             // Outlook keeps one reminder.
             ev.reminder = Some(push.reminders.first().copied());
+            let raw = row.ical_raw.as_deref().unwrap_or_default();
+            ev.made = Some(format!(
+                "{} {} {}",
+                row.ical_uid,
+                row.sequence,
+                crate::calendar::created(raw).unwrap_or_default()
+            ));
             let id =
                 graph::create_calendar_event(owner, token, Some(&push.calendar.url), &ev).await?;
             if id.is_empty() {

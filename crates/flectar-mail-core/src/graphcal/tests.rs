@@ -109,6 +109,93 @@ async fn local_series(db: &Db) -> i64 {
     .unwrap()
 }
 
+async fn pushes(db: &Db) -> Vec<PendingPush> {
+    db.read(|conn| {
+        let routes = crate::caldav::route::pending(conn, 1, &[], &Default::default())?;
+        Ok(routes.pushes.into_values().flatten().collect())
+    })
+    .await
+    .unwrap()
+}
+
+/// Outlook makes an event once for one id, and refuses another under it. An
+/// event it deleted meanwhile is a new one.
+#[tokio::test]
+async fn an_event_sent_again_has_the_same_id_until_it_is_another() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let event = local_series(db).await;
+    let failed = || Response {
+        status: 500,
+        body: json!({"error": {"code": "InternalServerError"}}),
+    };
+    let made = |id: &str| Response {
+        status: 201,
+        body: json!({"id": id}),
+    };
+    let deleted = Response {
+        status: 204,
+        body: json!(null),
+    };
+    let mut mock = MockGraph::start(vec![
+        failed(),
+        failed(),
+        made("first"),
+        deleted,
+        made("second"),
+    ])
+    .await;
+    let owner = Owner::Account(1);
+    let up = async |pushes: Vec<PendingPush>| {
+        push_routed(db, owner, &mock.token, &pushes).await.unwrap()
+    };
+    up(pushes(db).await).await;
+    up(pushes(db).await).await;
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE calendar_events SET summary = 'Edited' WHERE id = ?1",
+            [event],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    up(pushes(db).await).await;
+
+    // It is brought back while its deletion is on its way.
+    db.write(move |conn| repo::calendar::mark_deleted(conn, event))
+        .await
+        .unwrap();
+    let deletion = pushes(db).await;
+    assert!(deletion[0].row.deleted);
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE calendar_events SET deleted = 0, dirty = 1 WHERE id = ?1",
+            [event],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    up(deletion).await;
+    up(pushes(db).await).await;
+
+    let requests = mock.finish().await;
+    let methods: Vec<&str> = requests.iter().map(|r| r.method.as_str()).collect();
+    assert_eq!(methods, ["POST", "POST", "POST", "DELETE", "POST"]);
+    let id = |n: usize| requests[n].body["transactionId"].as_str().unwrap();
+    assert_eq!(id(0).len(), 36);
+    assert_eq!(id(0), id(1));
+    assert_ne!(id(1), id(2));
+    assert_ne!(id(2), id(4));
+    let row = db
+        .read(move |conn| repo::calendar::sync_row_for(conn, event))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.caldav_href.as_deref(), Some("second"));
+}
+
 #[tokio::test]
 async fn graph_series_keeps_default_reminder_and_patches_only_the_edited_category() {
     let (_temp, core) = core().await;
