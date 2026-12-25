@@ -19761,6 +19761,7 @@ mod replaced_worker_tests {
         )
         .await
         .unwrap();
+        db::testutil::sorted_after_start(&core).await;
         let (thread_id, message_id) = core
             .db
             .write(|conn| {
