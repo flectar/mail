@@ -1875,6 +1875,10 @@ the message, links and formatting included, and **Show original** brings the
 message back. Translations stay on your device for 15 days, so a message opened
 again isn't sent again, and search never sees them.
 
+When the service leaves out parts of a message, those stay as they were and
+the bar says so. **Try again** asks only for the missing parts. A translation
+with parts missing isn't kept on your device.
+
 In the composer, **Translate** in the toolbar translates the selected text, or
 the whole message when nothing is selected, into the language you pick. A
 reply starts with the language of the message it answers, and after that the

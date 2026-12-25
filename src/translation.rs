@@ -37,6 +37,8 @@ struct Shown {
     html: String,
     source: Option<String>,
     target: String,
+    /// The service left out parts, which are in the original.
+    partial: bool,
 }
 
 struct Env {
@@ -110,6 +112,7 @@ pub(super) fn failure(error: &CoreError) -> (&'static str, String) {
             TranslationError::BadAddress => ("address", String::new()),
             TranslationError::TooLong => ("long", String::new()),
             TranslationError::SameLanguage => ("same", String::new()),
+            TranslationError::Partial => ("partial", String::new()),
             TranslationError::Service(message) => ("service", message.clone()),
         },
         CoreError::Offline => ("offline", String::new()),
@@ -187,16 +190,21 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
     let ui = reader.global::<Translation>();
     ui.set_language_name("".into());
     ui.set_always(false);
-    match SHOWN.with_borrow(|shown| shown.get(&id).map(|shown| shown.target.clone())) {
-        Some(target) => {
-            ui.set_target_name(names::name(&app_language(), &target, "").into());
-            ui.set_state("shown".into());
-        }
-        None if RUNNING.with_borrow(|running| running.contains_key(&id)) => {
-            ui.set_state("translating".into());
-        }
-        None => ui.set_state("".into()),
+    let shown = SHOWN.with_borrow(|shown| {
+        let shown = shown.get(&id)?;
+        Some((shown.target.clone(), shown.partial))
+    });
+    if let Some((target, _)) = &shown {
+        ui.set_target_name(names::name(&app_language(), target, "").into());
     }
+    ui.set_partial(shown.as_ref().is_some_and(|(_, partial)| *partial));
+    let state = match shown {
+        _ if RUNNING.with_borrow(|running| running.contains_key(&id)) => "translating",
+        Some((_, true)) => "partial",
+        Some(_) => "shown",
+        None => "",
+    };
+    ui.set_state(state.into());
     if message.body_pending {
         return;
     }
@@ -206,7 +214,9 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
 /// No message is open.
 pub(super) fn clear(reader: &ReaderRef) {
     OPEN.with(|open| open.remove(reader.key()));
-    reader.global::<Translation>().set_state("".into());
+    let ui = reader.global::<Translation>();
+    ui.set_partial(false);
+    ui.set_state("".into());
 }
 
 /// A reader's window closed.
@@ -328,6 +338,12 @@ pub(super) fn under_way(message_id: i64) -> Option<tokio::task::AbortHandle> {
     RUNNING.with_borrow(|running| running.get(&message_id).cloned())
 }
 
+/// `task` translates the message.
+#[cfg(test)]
+pub(super) fn runs(message_id: i64, task: tokio::task::AbortHandle) {
+    RUNNING.with_borrow_mut(|running| running.insert(message_id, task));
+}
+
 /// Stops translating the message. What is translated so far is kept for the
 /// next try.
 fn cancel(message_id: i64) {
@@ -341,10 +357,16 @@ fn cancel(message_id: i64) {
                 open.is_some_and(|open| open.language.is_some())
             })
         });
-        // The way to translate it stays where its language is known, and the
-        // message's menu has it anyway.
-        let state = if known { "offer" } else { "" };
-        reader.global::<Translation>().set_state(state.into());
+        let ui = reader.global::<Translation>();
+        // What was translated before stays shown. Otherwise the way to
+        // translate it stays where its language is known, and the message's
+        // menu has it anyway.
+        let state = match (ui.get_partial(), known) {
+            (true, _) => "partial",
+            (false, true) => "offer",
+            (false, false) => "",
+        };
+        ui.set_state(state.into());
     }
 }
 
@@ -399,6 +421,7 @@ pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreErro
                         html,
                         source: translation.source.clone(),
                         target: translation.target.clone(),
+                        partial: translation.partial,
                     },
                 )
             });
@@ -416,7 +439,13 @@ pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreErro
                     ui.set_language_name(names::name(&language, source, "").into());
                 }
                 ui.set_target_name(names::name(&language, &translation.target, "").into());
-                ui.set_state("shown".into());
+                ui.set_partial(translation.partial);
+                let state = if translation.partial {
+                    "partial"
+                } else {
+                    "shown"
+                };
+                ui.set_state(state.into());
                 render_again(reader);
             }
         }
@@ -431,6 +460,8 @@ fn show_original(reader: &ReaderRef) {
     let Some(message_id) = open_message(reader.key()) else {
         return;
     };
+    // The missing parts may be on their way.
+    cancel(message_id);
     let source = SHOWN.with_borrow_mut(|shown| shown.remove(&message_id));
     let known = source.is_some_and(|shown| shown.source.is_some());
     for reader in readers_of(message_id) {
@@ -438,7 +469,9 @@ fn show_original(reader: &ReaderRef) {
             OPEN.with(|open| open.with(reader.key(), |open| open.is_some_and(|open| open.offer)));
         // The way to translate it again stays where the translation was.
         let state = if offer || known { "offer" } else { "" };
-        reader.global::<Translation>().set_state(state.into());
+        let ui = reader.global::<Translation>();
+        ui.set_partial(false);
+        ui.set_state(state.into());
         render_again(&reader);
     }
 }

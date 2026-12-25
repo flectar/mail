@@ -89,6 +89,8 @@ pub(crate) struct Target {
 #[derive(Debug, Default)]
 pub(crate) struct Translated {
     pub(crate) texts: Vec<String>,
+    /// For each piece, whether the service left out words of it.
+    pub(crate) left_out: Vec<bool>,
     pub(crate) source: Option<String>,
 }
 
@@ -147,6 +149,12 @@ impl Progress {
     fn ask_for_less(&self) {
         let mut so_far = self.so_far();
         so_far.model_bytes = (so_far.model_bytes / 2).max(MODEL_BYTES_LEAST);
+    }
+
+    /// As if the model had brought nothing new for too long.
+    #[cfg(test)]
+    pub(crate) fn wait_out(&self) {
+        self.so_far().since -= MODEL_STALLED;
     }
 
     fn keep(&self, text: &str, translation: &str) {
@@ -224,6 +232,14 @@ impl Service {
             let missing = |part: &&Part| !so_far.done.contains_key(&part.text);
             parts.iter().filter(missing).collect()
         };
+        // The model brings nothing new any more. What there is shows, with
+        // the rest left out.
+        let gives_up = |error: &TranslationError| {
+            let so_far = progress.so_far();
+            *error == TranslationError::TooMany
+                && !so_far.done.is_empty()
+                && so_far.since.elapsed() >= MODEL_STALLED
+        };
         for batch in batches(&rest, most, request, measure) {
             let batch: Vec<&str> = batch.iter().map(|part| part.text.as_str()).collect();
             let (translated, found) = match self {
@@ -233,11 +249,14 @@ impl Service {
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
                 }
-                Service::Model { url, model, key } => (
-                    model_translate(url, model, key, &batch, target_name, context, progress)
-                        .await?,
-                    None,
-                ),
+                Service::Model { url, model, key } => {
+                    let translated =
+                        model_translate(url, model, key, &batch, target_name, context, progress);
+                    match translated.await {
+                        Err(error) if gives_up(&error) => break,
+                        translated => (translated?, None),
+                    }
+                }
             };
             if translated.len() != batch.len() {
                 return Err(TranslationError::Service(
@@ -257,6 +276,7 @@ impl Service {
             .collect();
         Ok(Translated {
             texts: parts::join(pieces.len(), &parts, &texts),
+            left_out: parts::left_out(pieces.len(), &parts, &texts),
             source: so_far.source.clone(),
         })
     }
@@ -895,7 +915,8 @@ async fn model_translate(
         let entries = answer_entries(content, group.len());
         let mut found = vec![None; group.len()];
         for (id, text) in entries {
-            found[id - 1] = Some(text);
+            // An empty one is no translation.
+            found[id - 1] = Some(text).filter(|text| !text.trim().is_empty());
         }
         // Did the model put its entries outside the texts array, or fail to
         // write a JSON object at all? A model in JSON mode that does so may

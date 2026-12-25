@@ -358,6 +358,7 @@ fn a_translation_under_way_is_shown_and_cancelled_in_every_reader() {
         source: Some("de".into()),
         target: "en".into(),
         right_to_left: false,
+        partial: false,
     };
     crate::translation::ended(id, task.id(), Ok(translation));
     assert_eq!(states(), ["", ""]);

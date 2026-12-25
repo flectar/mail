@@ -550,8 +550,15 @@ async fn a_model_that_gets_nowhere_is_left_alone_and_what_it_did_is_kept() {
     let service = small_model(origin);
     let got = service
         .translate_rest(&hundred(), "en", "English", "", &progress)
-        .await;
-    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+        .await
+        .unwrap();
+    // What is there shows, and the rest is known to be missing.
+    assert_eq!(got.texts[39], "SATZ 39");
+    assert_eq!(got.texts[40], "");
+    assert_eq!(
+        got.left_out.iter().filter(|left_out| **left_out).count(),
+        60
+    );
     // One that brought 40 texts, and two that brought nothing in 8 minutes.
     assert_eq!(requests.lock().unwrap().len(), 3);
 
@@ -570,6 +577,41 @@ async fn a_model_that_gets_nowhere_is_left_alone_and_what_it_did_is_kept() {
         .collect();
     let rest: Vec<String> = (40..100).map(|n| format!("Satz {n}")).collect();
     assert_eq!(again, rest);
+}
+
+/// Nothing at all came: there is nothing to show.
+#[tokio::test]
+async fn a_model_that_brings_nothing_is_busy() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, _) = server(move |_, _| {
+        later(&clock, 4);
+        says("I cannot translate this.")
+    })
+    .await;
+    let got = small_model(origin)
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+}
+
+/// An empty translation is none: it is asked for again.
+#[tokio::test]
+async fn an_empty_translation_is_asked_for_again() {
+    let (origin, requests) = server(|n, request| {
+        let mut answer = shouted(&model_answers(request));
+        if n == 0 {
+            answer["texts"][1]["text"] = json!("");
+        }
+        says(&answer.to_string())
+    })
+    .await;
+    let out = small_model(origin)
+        .translate(&pieces(&["Hallo", "Zwei"]), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO", "ZWEI"]);
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 /// It answers the connection but not in time: it is there, only too slow.

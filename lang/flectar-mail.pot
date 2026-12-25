@@ -15961,6 +15961,10 @@ msgid "This message is already in {}."
 msgstr ""
 
 #: ui/translation.slint
+msgid "Parts of this message weren't translated."
+msgstr ""
+
+#: ui/translation.slint
 msgid "The text changed while it was being translated. Translate it again."
 msgstr ""
 
