@@ -3054,7 +3054,7 @@ export component SettingsDialog inherits Rectangle {
                                                 col: 0;
                                                 horizontal-stretch: 1;
                                                 min-width: 0px;
-                                                min-height: 20px;
+                                                min-height: max(20px, self.preferred-height);
                                                 text: root.sync_status == "" ? @tr("Provider synchronization is ready.") : root.sync_status;
                                                 color: root.faint-text;
                                                 font-size: TypeScale.caption;
