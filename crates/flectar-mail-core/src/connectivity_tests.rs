@@ -374,3 +374,61 @@ async fn whether_it_is_metered_holds_before_an_account_wakes() {
     assert!(core.downloads_wait());
     assert!(drained(&mut heard).is_empty());
 }
+
+#[tokio::test]
+async fn mail_that_reached_no_server_goes_out_at_once() {
+    let (_directory, core, ids, _heard) = core(&["idle"]).await;
+    let account = ids[0];
+    let in_an_hour = now_ms() + 3_600_000;
+    let (waiting, scheduled) = core
+        .db
+        .write(move |conn| {
+            let send = |conn: &rusqlite::Connection| {
+                conn.execute(
+                    "INSERT INTO pending_actions
+                        (account_id, kind, payload, state, not_before, created_at)
+                     VALUES (?1, 'send', '{}', 'pending', ?2, 0)",
+                    rusqlite::params![account, in_an_hour],
+                )?;
+                Ok::<_, CoreError>(conn.last_insert_rowid())
+            };
+            Ok((send(conn)?, send(conn)?))
+        })
+        .await
+        .unwrap();
+    core.pace.account(account).send_unreached(waiting);
+    assert!(core.expedite_unreached_sends(account).await);
+    let due = core
+        .db
+        .read(move |conn| {
+            let due = |id: i64| {
+                conn.query_row(
+                    "SELECT not_before FROM pending_actions WHERE id = ?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )
+            };
+            Ok((due(waiting)?, due(scheduled)?))
+        })
+        .await
+        .unwrap();
+    assert!(due.0 <= now_ms());
+    // One set for later stays so.
+    assert_eq!(due.1, in_an_hour);
+}
+
+#[test]
+fn a_server_that_asked_to_wait_or_refused_the_sign_in_is_left_alone() {
+    let limited = CoreError::RateLimited {
+        service: "dav.example.test".into(),
+        kind: crate::error::LimitKind::Requests,
+        retry_after: None,
+        detail: "too many requests".into(),
+    };
+    assert!(!may_try_again(&limited.to_string()));
+    assert!(!may_try_again(CoreError::NeedsReauth.code()));
+    assert!(may_try_again(&CoreError::Offline.to_string()));
+    assert!(may_try_again(
+        &CoreError::CalDav("no answer in time".into()).to_string()
+    ));
+}

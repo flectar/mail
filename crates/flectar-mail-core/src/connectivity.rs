@@ -18,6 +18,8 @@
 
 use crate::Core;
 use crate::db::repo;
+use crate::error::CoreError;
+use crate::models::now_ms;
 use crate::net::slept;
 use crate::sync::engine::SyncCmd;
 use crate::sync::pacing;
@@ -410,6 +412,7 @@ impl Core {
             // The proxy may be another one here, and kept connections dead.
             crate::net::proxy::system_changed();
         }
+        self.device_sync_network(returned);
         // It may be metered again since.
         let unmetered = unmetered && !self.metered.is_metered();
         if unmetered {
@@ -427,8 +430,11 @@ impl Core {
         for account in accounts {
             let checks = returned || account.offline;
             let id = account.id;
+            let sends = self.expedite_unreached_sends(id).await;
+            let calendars = self.calendars_to_wake(id, returned).await;
+            let contacts = self.contacts_to_wake(id, returned).await;
             let resumes = unmetered && !account.refused;
-            if !(checks || resumes) {
+            if !(checks || sends || calendars || contacts || resumes) {
                 continue;
             }
             let delay = pacing::start_delay_with(turn, rand::random());
@@ -440,10 +446,18 @@ impl Core {
             if let Some(handle) = self.handles.read().await.get(&id) {
                 if checks {
                     handle.send(SyncCmd::NetworkBack);
+                } else if sends {
+                    handle.wake_sender();
                 }
                 if resumes {
                     handle.send(SyncCmd::SyncNow { complete: None });
                 }
+            }
+            if calendars {
+                self.nudge_cal(Some(id)).await;
+            }
+            if contacts && let Some(handle) = self.card_handles.read().await.get(&id) {
+                handle.nudge();
             }
         }
     }
@@ -465,6 +479,82 @@ impl Core {
             })
             .await
     }
+
+    /// Make the account's messages that reached no server due now. Whether
+    /// there are any.
+    pub(crate) async fn expedite_unreached_sends(&self, account_id: i64) -> bool {
+        let actions = self.pace.account(account_id).unreached_sends();
+        if actions.is_empty() {
+            return false;
+        }
+        self.db
+            .write(move |conn| repo::actions::expedite_waiting(conn, &actions, now_ms()))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(account_id, %error, "network: waiting mail couldn't be hurried");
+                false
+            })
+    }
+
+    /// Whether the account's calendars are to sync: all when the network
+    /// came back, else those that couldn't, but none whose servers all refuse
+    /// the sign-in or asked to wait. Their changes that waited for the network
+    /// are due now.
+    async fn calendars_to_wake(&self, account_id: i64, returned: bool) -> bool {
+        if !self.cal_tasks.is_running(account_id).await {
+            return false;
+        }
+        let wake = self
+            .calendar_db
+            .read(move |conn| {
+                Ok(repo::caldav::account_connections(conn, account_id)?
+                    .iter()
+                    .filter(|connection| connection.enabled)
+                    .any(|connection| match connection.last_error.as_deref() {
+                        Some(error) => may_try_again(error),
+                        None => returned,
+                    }))
+            })
+            .await
+            .unwrap_or(false);
+        if wake {
+            let offline = CoreError::Offline.to_string();
+            let hurried = self
+                .calendar_db
+                .write(move |conn| {
+                    repo::actions::expedite_offline_calendar(conn, account_id, &offline, now_ms())
+                })
+                .await;
+            if let Err(error) = hurried {
+                tracing::warn!(account_id, %error, "network: waiting calendar changes couldn't be hurried");
+            }
+        }
+        wake
+    }
+
+    /// As [`Self::calendars_to_wake`], for the contacts the account syncs
+    /// apart from its mail.
+    async fn contacts_to_wake(&self, account_id: i64, returned: bool) -> bool {
+        self.db
+            .read(move |conn| repo::carddav::get_config(conn, account_id))
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|config| {
+                config.enabled
+                    && match config.last_error.as_deref() {
+                        Some(error) => may_try_again(error),
+                        None => returned,
+                    }
+            })
+    }
+}
+
+/// Whether a calendar or contacts server whose last sync ended with `error`
+/// is asked again once the network changed: not after it refused the sign-in
+/// or asked to wait, which another network doesn't change.
+fn may_try_again(error: &str) -> bool {
+    error != CoreError::NeedsReauth.code() && !CoreError::asks_to_wait(error)
 }
 
 #[cfg(test)]

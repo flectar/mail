@@ -420,7 +420,7 @@ fn holds_other_sends(target: &ActionTarget<'_>, error: &CoreError) -> bool {
 }
 
 /// Leave the account's sends that are due now until `until`, without
-/// counting an attempt, and say why.
+/// counting an attempt, and say why. The network's return doesn't hurry them.
 async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str) -> Result<()> {
     let now = now_ms();
     let saved = reason.to_owned();
@@ -429,6 +429,7 @@ async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str
         .write(move |conn| repo::actions::defer_due_sends(conn, account_id, now, until, &saved))
         .await?;
     for action_id in held {
+        ctx.pace.account(account_id).forget_send(action_id);
         ctx.bus.emit(CoreEvent::ActionState {
             action_id,
             state: "retrying".into(),

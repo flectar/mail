@@ -555,6 +555,18 @@ impl AccountPace {
         state.unsent.contains_key(&action) && !state.wanted_back.contains(&action)
     }
 
+    /// The messages whose last try reached no server and that may be tried
+    /// again.
+    pub(crate) fn unreached_sends(&self) -> Vec<i64> {
+        let state = lock(&self.state);
+        state
+            .unsent
+            .keys()
+            .filter(|action| !state.wanted_back.contains(action))
+            .copied()
+            .collect()
+    }
+
     /// Someone asked for a check: a wait sync chose ends, one the server
     /// named goes on. Returns the wait that goes on.
     pub(crate) fn asked(&self) -> Option<Pause> {
