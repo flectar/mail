@@ -4,13 +4,14 @@
 //! can be reached.
 use i_slint_core::InternalToken;
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::input::FocusReason;
+use i_slint_core::input::{FocusReason, TouchPhase};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{AccessibleRole, Clip, Flickable, ScrollBehavior, TextInput};
-use i_slint_core::lengths::LogicalLength;
+use i_slint_core::lengths::{LogicalLength, LogicalVector};
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, ModelRc, Rgb8Pixel, VecModel};
@@ -312,6 +313,31 @@ impl Phone {
             .unwrap_or_else(|| panic!("no {label}"))
     }
 
+    /// A finger comes down on an element, goes down the screen by this much and
+    /// leaves it.
+    fn drag_down(&self, item: &ItemRc, by: f32) {
+        let geometry = item.geometry();
+        let from = item.map_to_window(geometry.origin) + geometry.size.to_vector() / 2.0;
+        let touch = |step: u8, phase| {
+            self.clock.set(self.clock.get() + Duration::from_millis(16));
+            self.ui
+                .window()
+                .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                    id: 0,
+                    position: from + LogicalVector::new(0.0, by * f32::from(step) / 10.0),
+                    phase,
+                    event_time: None,
+                    history: Default::default(),
+                }));
+        };
+        touch(0, TouchPhase::Started);
+        for step in 1..=10 {
+            touch(step, TouchPhase::Moved);
+        }
+        touch(10, TouchPhase::Ended);
+        self.settle();
+    }
+
     /// Scrolls to an element, which then has to show whole above the keyboard.
     #[track_caller]
     fn assert_reaches(&self, label: &str, edge: f32, form: &str) {
@@ -470,6 +496,31 @@ fn onedrive_can_be_connected_on_a_turned_phone() {
             assert_eq!(phone.fields().len(), fields, "{platform}");
         }
     }
+}
+
+/// Only from its top does the page follow a finger down to refresh.
+#[test]
+fn a_finger_takes_the_empty_file_page_back_to_its_top() {
+    let phone = Phone::new();
+    phone.ui.global::<AppIcon>().set_platform("android".into());
+    let files = phone.ui.global::<FilesUi>();
+    files.set_attachments(false);
+    files.set_account_is_microsoft(true);
+    let refreshed = Rc::new(Cell::new(false));
+    files.on_command({
+        let refreshed = refreshed.clone();
+        move |command, _, _| refreshed.set(refreshed.get() || command == "refresh")
+    });
+    phone.open("files", 640, 280);
+    let title = || place(&phone.item("No files to show")).start;
+    let top = title();
+    phone.assert_reaches("Connect OneDrive", 224.0, "files");
+    let scrolled = top - title();
+    assert!(scrolled > 20.0, "the page scrolled by {scrolled}");
+
+    phone.drag_down(&phone.item("No files to show"), 150.0);
+    assert_eq!(title(), top);
+    assert!(!refreshed.get());
 }
 
 #[test]
