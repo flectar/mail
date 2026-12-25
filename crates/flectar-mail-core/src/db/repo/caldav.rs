@@ -752,9 +752,20 @@ pub fn retain_calendars(
 /// invitation's state, tombstones included) and edits that never reached
 /// the server, to a whole event or to one occurrence of a series, which
 /// become events of the user's own here, to edit or delete, or conflict
-/// copies when another calendar of the account has the event. Detached rows
-/// are no longer pending, so they cannot surface in another calendar.
+/// copies when another calendar of the account has the event. These are no
+/// account's, as an event made without one is: with an account, their next
+/// edit would go to its default calendar.
 pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
+    let Some(account_id) = conn
+        .query_row(
+            "SELECT account_id FROM calendars WHERE id = ?1",
+            params![calendar_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
     let occurrences = conn
         .prepare(
             "SELECT a.id FROM pending_actions a
@@ -774,16 +785,16 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
         .prepare(
             "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
-             server_raw = NULL, is_local = 1, message_id = NULL
+             server_raw = NULL, is_local = 1, message_id = NULL, account_id = 0
          WHERE calendar_id = ?1 AND deleted = 0
            AND ((dirty = 1 AND (message_id IS NULL OR is_local = 1 OR edited_fields <> 0))
                 OR id IN (SELECT json_extract(payload, '$.eventId') FROM pending_actions
                           WHERE kind = 'cal_occurrence' AND state IN ('pending', 'inflight')
                             AND json_extract(payload, '$.change') IS NOT NULL))
-         RETURNING account_id, ical_uid",
+         RETURNING ical_uid",
         )?
-        .query_map(params![calendar_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+        .query_map(params![calendar_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
     conn.execute(
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
@@ -800,7 +811,7 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
         conn.execute("DELETE FROM pending_actions WHERE id = ?1", params![id])?;
     }
     conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
-    for (account_id, uid) in kept {
+    for uid in kept {
         let elsewhere: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM calendar_events
                             WHERE account_id = ?1 AND ical_uid = ?2 AND calendar_id IS NOT NULL)",
@@ -828,7 +839,8 @@ pub fn hand_over_calendar(conn: &Connection, calendar_id: i64, to: i64) -> Resul
         "UPDATE calendar_events
          SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
              server_raw = NULL,
-             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END,
+             account_id = CASE WHEN message_id IS NULL THEN 0 ELSE account_id END
          WHERE calendar_id = ?1
            AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
         params![calendar_id],
@@ -1276,6 +1288,35 @@ pub(crate) mod tests {
         assert_eq!(waiting.len(), 2, "those of the forgotten calendar are gone");
     }
 
+    /// A switch to the server's JMAP calendars keeps them the same way.
+    #[test]
+    fn what_a_switch_leaves_here_is_no_accounts() {
+        let c = testutil::calendar_conn();
+        let cfg = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let url = "https://dav.example.com/cal/work/";
+        let calendar = upsert_calendar(&c, &cfg, url, None, None, false).unwrap();
+        let to = add_connection(&c, 1, CalendarConnectionKind::Generic).id;
+        c.execute(
+            "INSERT INTO calendar_events
+                 (account_id, ical_uid, summary, starts_at, calendar_id, is_local, dirty)
+             VALUES (1, 'new', 'New', 1000, ?1, 1, 1),
+                    (1, 'theirs', 'Theirs', 1000, ?1, 0, 0)",
+            params![calendar],
+        )
+        .unwrap();
+
+        hand_over_calendar(&c, calendar, to).unwrap();
+
+        let left: Vec<(String, i64)> = c
+            .prepare("SELECT ical_uid, account_id FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(left, [("new".to_owned(), 0), ("theirs".to_owned(), 1)]);
+    }
+
     /// A change of one date of the series `event` that waits to go up.
     fn queue_change(c: &Connection, event: i64) {
         let payload = serde_json::json!({
@@ -1355,7 +1396,7 @@ pub(crate) mod tests {
         let left: Vec<(String, String, bool)> = c
             .prepare(
                 "SELECT ical_uid, summary, calendar_id IS NULL FROM calendar_events
-                 WHERE account_id = 1 ORDER BY id",
+                 WHERE ical_uid NOT LIKE '%-conflict-%' ORDER BY id",
             )
             .unwrap()
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))

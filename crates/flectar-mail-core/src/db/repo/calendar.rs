@@ -1009,7 +1009,8 @@ fn apply_occurrences(
 /// An attendee's answer to an event the user organizes: their status in it
 /// follows the newest answer heard from them, so an older one read later
 /// can't undo it (RFC 5546 §2.1.5). Answers to an earlier version of the
-/// event, or for single occurrences, change nothing. The answer goes up to
+/// event, or for single occurrences, change nothing. An event that outlived
+/// its calendar is no account's, and hears its answers too. The answer goes up to
 /// the event's copy on its calendar server too, unless the server takes it
 /// in itself (see [`send_answers_up`]).
 fn apply_reply(
@@ -1025,7 +1026,7 @@ fn apply_reply(
     let mut statement = conn.prepare(
         "SELECT id, sequence, attendees_json, organizer, is_local
          FROM calendar_events
-         WHERE account_id = ?1 AND ical_uid = ?2 AND deleted = 0",
+         WHERE account_id IN (?1, 0) AND ical_uid = ?2 AND deleted = 0",
     )?;
     let rows = statement
         .query_map(params![account_id, reply.uid], |row| {
@@ -1169,14 +1170,14 @@ pub fn message_link_of_remote(
 /// server's copy: a change that outlived its calendar (see
 /// [`super::caldav::forget_calendar`]) becomes a conflict copy once another
 /// calendar has the event. Until then it keeps its UID, by which its guests
-/// answer.
+/// answer. It is no account's, and an edit of it waits for no server.
 pub(super) fn set_kept_apart(conn: &Connection, account_id: i64, uid: &str) -> Result<()> {
     let kept = conn
         .prepare_cached(
             "SELECT id FROM calendar_events
-             WHERE account_id = ?1 AND ical_uid = ?2 AND calendar_id IS NULL
+             WHERE account_id IN (?1, 0) AND ical_uid = ?2 AND calendar_id IS NULL
                AND is_local = 1 AND message_id IS NULL AND switched_to IS NULL
-               AND dirty = 0 AND deleted = 0",
+               AND (dirty = 0 OR account_id = 0) AND deleted = 0",
         )?
         .query_map(params![account_id, uid], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<i64>>>()?;
@@ -3032,6 +3033,11 @@ mod tests {
         assert_eq!(status(&c).as_deref(), Some("ACCEPTED"));
         apply(&c, 52, &reply("TENTATIVE", "20261102T090000Z"));
         assert_eq!(status(&c).as_deref(), Some("TENTATIVE"));
+        // Kept on this device as its calendar went, it is no account's.
+        c.execute("UPDATE calendar_events SET account_id = 0", [])
+            .unwrap();
+        apply(&c, 53, &reply("ACCEPTED", "20261103T090000Z"));
+        assert_eq!(status(&c).as_deref(), Some("ACCEPTED"));
 
         let ev = get(&c, id).unwrap().unwrap();
         assert_eq!(

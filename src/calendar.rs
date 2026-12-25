@@ -430,6 +430,16 @@ fn push_destination<'a>(
         })
 }
 
+/// What the calendar of the events that only this device has is called.
+fn local_calendar_label(app: &AppWindow) -> SharedString {
+    app.global::<I18n>().invoke_ui_message_calendar(
+        "Local calendar".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+    )
+}
+
 /// Shows the editor's destinations. `connections` are the calendar servers
 /// as Settings lists them now, so a sync just paused there shows at once.
 pub(crate) fn apply_editor_targets(
@@ -441,8 +451,7 @@ pub(crate) fn apply_editor_targets(
     let words = app.global::<I18n>();
     let calendar_label =
         words.invoke_ui_message_calendar("Calendar".into(), "".into(), "".into(), "".into());
-    let local_label =
-        words.invoke_ui_message_calendar("Local calendar".into(), "".into(), "".into(), "".into());
+    let local_label = local_calendar_label(app);
     let paused = connections
         .iter()
         .filter(|connection| !connection.enabled)
@@ -867,12 +876,7 @@ pub(crate) fn apply_agenda(
     }
     let mut filters = vec![CalendarAgendaFilterRow {
         id: -1,
-        name: app.global::<I18n>().invoke_ui_message_calendar(
-            "Local calendar".into(),
-            "".into(),
-            "".into(),
-            "".into(),
-        ),
+        name: local_calendar_label(app),
         checked: !state.agenda_hidden.contains(&-1),
         ..Default::default()
     }];
@@ -1004,10 +1008,12 @@ fn event_row(
             })
             .unwrap_or_default()
             .into(),
-        calendar: source
-            .map(|source| source.name.as_str())
-            .unwrap_or_default()
-            .into(),
+        calendar: match source {
+            Some(source) => source.name.as_str().into(),
+            // No account's: on this device alone (see `editor_targets`).
+            None if event.account_id == 0 => local_calendar_label(app),
+            None => SharedString::default(),
+        },
         location: event.location.clone().into(),
         organizer: event.organizer.clone().into(),
         description: event.description.clone().into(),
@@ -1934,7 +1940,14 @@ mod tests {
                 (row.someone_elses, row.in_shared_calendar),
                 (someone_elses, in_shared_calendar)
             );
+            assert_eq!(row.calendar, "");
         }
+        // One that only this device has names no server's calendar.
+        let row = event_row(&app, &state, &formats, &event(1, 8, 600, 60, false));
+        assert_eq!(
+            (&*row.provider, &*row.calendar),
+            ("local", "Local calendar")
+        );
     }
 
     #[test]

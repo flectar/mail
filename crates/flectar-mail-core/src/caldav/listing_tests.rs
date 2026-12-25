@@ -744,6 +744,58 @@ async fn unsent_changes_outlive_their_calendar() {
     assert_eq!(titles, [(false, theirs), (true, mine)]);
 }
 
+/// An event kept as its calendar went is like any other that only this
+/// device has: no edit of it goes to another calendar.
+#[tokio::test]
+async fn an_event_that_outlived_its_calendar_stays_on_this_device() {
+    let server = Server::with(&["work", "family"]);
+    let mut device = Device::synced(&server).await;
+    device
+        .run(
+            "UPDATE calendar_events SET summary = 'Mine', dirty = 1
+             WHERE ical_uid = 'family@server';
+             INSERT INTO calendar_events
+                 (account_id, ical_uid, summary, starts_at, calendar_id, dirty, is_local)
+             SELECT 1, 'new', 'New', 1000, id, 1, 1 FROM calendars WHERE display_name = 'family';",
+        )
+        .await;
+    server.remove("family");
+    device.check(&server).await;
+    device.check_later(&server, 20).await;
+    let accounts: Vec<i64> = device
+        .db
+        .read(|conn| {
+            Ok(conn
+                .prepare("SELECT account_id FROM calendar_events WHERE calendar_id IS NULL")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(accounts, [0, 0], "as one made without an account");
+
+    // Edited once more, with a calendar left that new events go to.
+    assert!(device.default().await.is_some());
+    device
+        .run("UPDATE calendar_events SET dirty = 1 WHERE calendar_id IS NULL")
+        .await;
+    server.seen();
+    device.check(&server).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/"]);
+
+    // The calendar is back, and its event doesn't pass for the edited one.
+    server.add("family");
+    device.check(&server).await;
+    let titles: Vec<String> = device
+        .events()
+        .await
+        .into_iter()
+        .map(|(_, _, title)| title)
+        .collect();
+    assert!(titles.contains(&"Mine (conflict copy)".to_owned()));
+    assert!(!titles.contains(&"Mine".to_owned()));
+}
+
 /// Nothing goes up while the server finds nothing at all, as during an
 /// update: it would take a deletion as done.
 #[tokio::test]
