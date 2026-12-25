@@ -2829,12 +2829,11 @@ impl WindowAdapterInternal for WinitWindowAdapter {
             #[cfg(target_os = "macos")]
             {
                 use winit::platform::macos::WindowExtMacOS;
-                let (text, cursor, anchor) = surrounding_text_excerpt(
-                    &props.text,
+                winit_window.set_ime_surrounding_text(
+                    props.text.to_string(),
                     props.cursor_position,
                     props.anchor_position.unwrap_or(props.cursor_position),
                 );
-                winit_window.set_ime_surrounding_text(text, cursor, anchor);
             }
         }
 
@@ -3120,22 +3119,4 @@ fn canvas_has_explicit_size_set(canvas: &web_sys::HtmlCanvasElement) -> bool {
 
     computed_style.get_property_value("width").ok().as_deref() != Some("auto")
         || computed_style.get_property_value("height").ok().as_deref() != Some("auto")
-}
-
-/// An excerpt of at most 4000 bytes of `text` around the cursor, as winit 0.31 takes, with the
-/// cursor and anchor offsets in it. An anchor outside the excerpt moves to its edge.
-#[cfg(target_os = "macos")]
-fn surrounding_text_excerpt(text: &str, cursor: usize, anchor: usize) -> (String, usize, usize) {
-    const MAX_BYTES: usize = 4000;
-    let floor = |mut offset: usize| {
-        while !text.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        offset
-    };
-    let cursor = floor(cursor.min(text.len()));
-    let start = floor(cursor.saturating_sub(MAX_BYTES / 2).min(text.len().saturating_sub(MAX_BYTES)));
-    let end = floor((start + MAX_BYTES).min(text.len()));
-    let anchor = floor(anchor.clamp(start, end));
-    (text[start..end].to_owned(), cursor - start, anchor - start)
 }
