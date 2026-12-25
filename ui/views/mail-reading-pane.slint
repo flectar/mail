@@ -12,6 +12,7 @@ import { EmailLinkContextArea } from "../components/email-link-context-area.slin
 import { SelectableText } from "../components/selectable-text.slint";
 import { FileTypeIcon } from "../components/file-type-icon.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { KbdShortcut, KeyboardKeys } from "../components/kbd.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { LoadingSkeletonBlock } from "../components/loading-skeleton.slint";
@@ -1945,11 +1946,13 @@ export component MailReadingPane inherits FocusScope {
                                                     accessible-label: @tr("Available labels");
                                                     accessible-item-count: root.mail-label-results.length;
 
-                                                    for label[index] in root.mail-label-results : Rectangle {
+                                                    for label[index] in root.mail-label-results : label-row := Rectangle {
                                                         width: label-list.visible-width;
                                                         height: label-name.height + label-detail.height + 6px;
                                                         border-radius: label-picker.row-corner;
                                                         background: label-hit.has-hover ? label-picker.row-fill : transparent;
+                                                        private property <[Shortcut]> keys: Shortcuts.keys-of("label-" + label.place);
+                                                        private property <int> key: label.place == 0 || root.compact ? -1 : Shortcuts.first-on(self.keys);
 
                                                         Image {
                                                             x: 15px - self.width / 2;
@@ -1963,9 +1966,18 @@ export component MailReadingPane inherits FocusScope {
                                                             image-fit: contain;
                                                             accessible-role: none;
                                                         }
+                                                        // The key that puts it on the message, as a cap, so that
+                                                        // it doesn't read as a count. Phones have no keys to press.
+                                                        label-key := HorizontalLayout {
+                                                            x: parent.width - 66px - self.width;
+                                                            width: self.preferred-width;
+                                                            height: parent.height;
+                                                            alignment: end;
+                                                            if label-row.key >= 0 : KbdShortcut { keys: label-row.keys[label-row.key].keys; }
+                                                        }
                                                         label-name := Text {
                                                             x: 30px;
-                                                            width: parent.width - 88px;
+                                                            width: parent.width - 88px - (label-key.width > 0px ? label-key.width + 16px : 0px);
                                                             y: label-detail.text == "" ? (parent.height - self.height) / 2 : 3px;
                                                             height: max(20px, self.preferred-height);
                                                             text: MailboxWords.label-name(label);
@@ -1979,7 +1991,7 @@ export component MailReadingPane inherits FocusScope {
                                                         label-detail := Text {
                                                             x: 30px;
                                                             y: label-name.height + 2px;
-                                                            width: parent.width - 88px;
+                                                            width: label-name.width;
                                                             height: max(16px, self.preferred-height);
                                                             text: label.is_auto ? @tr("Smart category") : label.account_name;
                                                             color: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.muted-text;
@@ -2001,6 +2013,9 @@ export component MailReadingPane inherits FocusScope {
                                                             accessible-role: checkbox;
                                                             accessible-checkable: true;
                                                             accessible-label: MailboxWords.label-name(label) + (label.account_name == "" ? "" : ", " + label.account_name);
+                                                            accessible-description: label-row.key < 0
+                                                                ? ""
+                                                                : @tr("{}, {}", @tr("Keyboard shortcut"), KeyboardKeys.text(label-row.keys[label-row.key].keys));
                                                             accessible-checked: label.applied;
                                                             accessible-item-index: index;
                                                             accessible-action-default => {

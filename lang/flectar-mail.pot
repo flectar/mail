@@ -8810,6 +8810,7 @@ msgstr ""
 
 #: ui/components/settings-components.slint
 #: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "{}, {}"
 msgstr ""
 
@@ -14369,6 +14370,7 @@ msgid "The system uses this key."
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Keyboard shortcut"
 msgstr ""
 

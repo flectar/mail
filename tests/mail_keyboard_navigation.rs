@@ -1,5 +1,5 @@
 //! Drive real keyboard events through the mail components without a display.
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::lengths::LogicalPoint;
@@ -20,18 +20,19 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
-    export { MailDragApi, MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
+    export { MailDragApi, MailListNavigation, MailNavigationTarget, EmailReader, MailLabelRow, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
     export { LabelKey, Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { LabelKeys } from "../ui/label-keys.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MailView } from "../ui/views/mail-view.slint";
     import { ReaderUi, ReaderWindows } from "../ui/reader-ui.slint";
-    export { ReaderWindows }
+    export { ReaderUi, ReaderWindows }
 
     export component MailKeyboardHarness inherits Window {
         preferred-width: 500px;
@@ -189,6 +190,9 @@ slint::slint! {
 // Compile the production resolver against this harness's generated UI types.
 #[path = "../src/mail_navigation.rs"]
 mod mail_navigation;
+
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
@@ -1439,6 +1443,85 @@ fn number_keys_label_what_has_focus() {
     key(ui.window(), "w");
     let numbers: Vec<i32> = take().iter().map(|(number, _)| *number).collect();
     assert_eq!(numbers, [2]);
+}
+
+#[test]
+fn the_label_menu_shows_each_labels_key_as_a_shortcut() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let row = |name: &str, place| MailLabelRow {
+        name: name.into(),
+        place,
+        ..Default::default()
+    };
+    ui.global::<ReaderUi>()
+        .set_mail_label_results(ModelRc::new(VecModel::from(vec![
+            row("Family", 1),
+            row("Travel", 2),
+            row("Receipts", 0),
+        ])));
+    ui.show().unwrap();
+    render(&window, 1200, 600, "label-menu");
+    shown(
+        ui.window(),
+        AccessibleStringProperty::Id,
+        "message-label-button",
+    )
+    .accessible_action(&AccessibilityAction::Default);
+    render(&window, 1200, 600, "label-menu");
+
+    // What screen readers say after each label's name, which is the key the
+    // menu draws.
+    let described = || {
+        render(&window, 1200, 600, "label-menu");
+        let popups = WindowInner::from_pub(ui.window()).active_popups();
+        let menu = ItemRc::new_root(popups.last().expect("the label menu").component.clone());
+        ["Family", "Travel", "Receipts"].map(|name| {
+            let found = menu.visit_descendants(|item| {
+                if item
+                    .accessible_string_property(AccessibleStringProperty::Checkable)
+                    .is_some()
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some(name)
+                {
+                    std::ops::ControlFlow::Break(
+                        item.accessible_string_property(AccessibleStringProperty::Description)
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+            found.unwrap_or_else(|| panic!("no {name} in the menu"))
+        })
+    };
+    assert_eq!(
+        described(),
+        ["Keyboard shortcut, 1", "Keyboard shortcut, 2", ""]
+    );
+
+    // Settings can give a label another key, and take its key away.
+    let shortcuts = ui.global::<Shortcuts>();
+    shortcuts.set_label_1(ModelRc::new(VecModel::from(vec![Shortcut {
+        keys: slint::Keys::from_parts(["w"]).unwrap(),
+        character: true,
+    }])));
+    shortcuts.set_label_2(ModelRc::default());
+    assert_eq!(described(), ["Keyboard shortcut, W", "", ""]);
+
+    // A key that is off, or that a phone doesn't have, isn't shown.
+    shortcuts.set_single_keys(false);
+    assert_eq!(described(), ["", "", ""]);
+    shortcuts.set_single_keys(true);
+    ui.set_compact(true);
+    assert_eq!(described(), ["", "", ""]);
 }
 
 #[test]

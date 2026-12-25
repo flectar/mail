@@ -197,14 +197,20 @@ export global Shortcuts {
         return single-keys || !shortcut.character;
     }
 
-    // An action's first key that works now, as menus show it. Actions have
+    // The place of an action's first key that works now, or -1. Actions have
     // `most-keys` keys at most.
+    public pure function first-on(list: [Shortcut]) -> int {
+        if list.length > 0 && on(list[0]) { return 0; }
+        if list.length > 1 && on(list[1]) { return 1; }
+        if list.length > 2 && on(list[2]) { return 2; }
+        if list.length > 3 && on(list[3]) { return 3; }
+        return -1;
+    }
+
+    // An action's first key that works now, as menus show it.
     public pure function menu-text(list: [Shortcut]) -> string {
-        if list.length > 0 && on(list[0]) { return KeyboardKeys.text(list[0].keys); }
-        if list.length > 1 && on(list[1]) { return KeyboardKeys.text(list[1].keys); }
-        if list.length > 2 && on(list[2]) { return KeyboardKeys.text(list[2].keys); }
-        if list.length > 3 && on(list[3]) { return KeyboardKeys.text(list[3].keys); }
-        return "";
+        let first = first-on(list);
+        return first < 0 ? "" : KeyboardKeys.text(list[first].keys);
     }
 
     // An action's keys by its name, for the editor.

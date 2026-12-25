@@ -76,10 +76,11 @@ forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
 **Shift-Command-L** stars it in place of **Insert**.
 
 **1** to **9** put a label on the message, or take it off again: each stands for
-the label at that place in **Manage labels**, not counting the categories. **0**
-takes all its labels off, but leaves the categories. With messages checked, they
-all get the label when any of them lacks it, and otherwise all lose it. After
-**Select all** that goes for the whole list, and the app asks first.
+the label at that place in **Manage labels**, not counting the categories, and
+the list there shows its key. **0** takes all its labels off, but leaves the
+categories. With messages checked, they all get the label when any of them lacks
+it, and otherwise all lose it. After **Select all** that goes for the whole
+list, and the app asks first.
 
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
