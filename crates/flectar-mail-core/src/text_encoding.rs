@@ -23,8 +23,8 @@ impl Core {
             .db
             .read(move |conn| repo::messages::detail(conn, message_id))
             .await?;
-        // A server that decoded the text may have read it in another way than
-        // it names, so its original can be the better one as it is.
+        // A server that decoded the text may have lost letters of it or read
+        // them in another way, so its original can be the better one as it is.
         let better = match &parsed.repaired {
             Some(_) => true,
             None => {
@@ -142,11 +142,15 @@ async fn parse(raw: Vec<u8>) -> Result<(ParsedBody, Vec<u8>)> {
         .map_err(|error| CoreError::Other(error.to_string()))
 }
 
-/// The letters of a text alone: a server lays its spaces out in its own way.
+/// The letters of a text that depend on its encoding, and what stands for lost
+/// ones. A server can lay the rest out in its own way.
 fn letters(text: Option<&str>) -> String {
     text.unwrap_or_default()
         .chars()
-        .filter(|letter| letter.is_alphanumeric())
+        .filter(|letter| {
+            !letter.is_ascii()
+                && (letter.is_alphanumeric() || *letter == char::REPLACEMENT_CHARACTER)
+        })
         .collect()
 }
 

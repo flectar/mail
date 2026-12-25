@@ -270,6 +270,33 @@ async fn older_mail_offers_a_repair_until_none_is_found() {
 }
 
 /// Without its original, a message stays as it is and still offers it.
+/// A text that shows its letters right has nothing to gain from its original,
+/// however its server laid it out.
+#[tokio::test]
+async fn a_repair_that_shows_the_same_letters_is_none() {
+    let (_directory, core) = core().await;
+    let id = import(&core, &message("windows-1250")).await;
+    for (stored, better) in [
+        (format!("{TEXT}\n\nSent from a phone 1"), false),
+        (TEXT.replace('ń', "\u{fffd}"), true),
+        (TEXT.replace('ń', "ñ"), true),
+    ] {
+        core.db
+            .write(move |conn| {
+                Ok(conn.execute(
+                    "UPDATE message_bodies SET text_body = ?2 WHERE message_id = ?1",
+                    rusqlite::params![id, stored],
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(core.repair_text_encoding(id).await.unwrap(), better);
+        let shown = detail(&core, id).await;
+        assert_eq!(shown.text_repair == TextRepair::Repaired, better);
+        assert_eq!(shown.text_body.as_deref().unwrap().trim() == TEXT, better);
+    }
+}
+
 #[tokio::test]
 async fn a_repair_without_the_original_changes_nothing() {
     let (_directory, core) = core().await;
