@@ -3556,6 +3556,17 @@ impl Core {
     }
 
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
+        self.add_account_password_named(args, None).await
+    }
+
+    /// As [`Self::add_account_password`], where a new account sends with the
+    /// name `sender_name` (#1483). An account that is edited keeps its own.
+    pub async fn add_account_password_named(
+        &self,
+        args: AddPasswordAccountArgs,
+        sender_name: Option<String>,
+    ) -> Result<Account> {
+        let sender_name = sender_identities::chosen_sender_name(sender_name)?;
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
         net::tls::validate_exceptions(&args.connection.certificate_exceptions)?;
         net::tls::validate_dhe_servers(&args.connection.dhe_servers)?;
@@ -3997,7 +4008,10 @@ impl Core {
                             smtp_host: &a.smtp_host,
                             smtp_port: a.smtp_port,
                         },
-                        &AccountSettings::new(a.connection.clone()),
+                        &AccountSettings {
+                            sender_name,
+                            ..AccountSettings::new(a.connection.clone())
+                        },
                         repo::accounts::CREDENTIAL_SETUP_STATE,
                     )?;
                     if let Some(probe) = pop3_probe {
@@ -7707,18 +7721,15 @@ impl Core {
             _ => return DrawnBody::unchanged(html),
         };
         let mut fetched = Vec::new();
+        // The parts read, also those that turn out to be no image.
+        let mut read = 0;
         let mut remaining = limits.message;
         for (attachment_id, content_id, mime, declared_size, file_path) in atts {
-            if fetched.len() == limits.images || remaining == 0 {
+            if read == limits.images || remaining == 0 {
                 break;
             }
             let normalized = crate::mime::normalize_cid(&content_id);
-            // Only an image whose type can go into the markup as written.
-            if !referenced.contains(&normalized)
-                || !mime
-                    .as_deref()
-                    .is_some_and(|value| crate::mime::image_media_type(value).is_some())
-            {
+            if !referenced.contains(&normalized) || !crate::mime::may_be_image(mime.as_deref()) {
                 continue;
             }
             let max_bytes = limits.image.min(remaining);
@@ -7739,12 +7750,16 @@ impl Core {
             let Ok(bytes) = crate::file_io::read(path, max_bytes, "inline image").await else {
                 continue;
             };
+            read += 1;
             remaining -= bytes.len();
+            let Some(mime_type) = crate::mime::shown_image_type(mime.as_deref(), &bytes) else {
+                continue;
+            };
             fetched.push((
                 normalized,
                 crate::mime::CidImage {
                     attachment_id,
-                    mime_type: mime.unwrap_or_else(|| "application/octet-stream".to_string()),
+                    mime_type,
                     bytes,
                 },
             ));
@@ -7841,13 +7856,10 @@ impl Core {
         let mut message_counts: HashMap<i64, usize> = HashMap::new();
         for (message_id, attachment_id, content_id, mime, file_path, declared_size) in atts {
             let normalized = crate::mime::normalize_cid(&content_id);
-            // Only an image whose type can go into the markup as written.
             if !referenced
                 .get(&message_id)
                 .is_some_and(|cids| cids.contains(&normalized))
-                || !mime
-                    .as_deref()
-                    .is_some_and(|value| crate::mime::image_media_type(value).is_some())
+                || !crate::mime::may_be_image(mime.as_deref())
             {
                 continue;
             }
@@ -7873,16 +7885,18 @@ impl Core {
             };
             match bytes {
                 Some(bytes) => {
+                    // Also a part that turns out to be no image counts.
                     *count += 1;
                     *message_remaining -= bytes.len();
                     thread_remaining -= bytes.len();
+                    let mime_type = crate::mime::shown_image_type(mime.as_deref(), &bytes);
+                    let Some(mime_type) = mime_type else { continue };
                     fetched.push((
                         message_id,
                         normalized,
                         crate::mime::CidImage {
                             attachment_id,
-                            mime_type: mime
-                                .unwrap_or_else(|| "application/octet-stream".to_string()),
+                            mime_type,
                             bytes,
                         },
                     ));
@@ -30602,6 +30616,180 @@ mod body_image_tests {
         );
         let shown = quoted.attachments.iter().filter(|file| file.in_body);
         assert_eq!(shown.map(|file| file.id).collect::<Vec<_>>(), [logo]);
+    }
+
+    /// An image whose part has a generic type, or none, shows by what its
+    /// bytes are (#1594), wherever the message is read, and isn't listed as a
+    /// file below it then. A part that says it's something else stays a file.
+    #[tokio::test]
+    async fn an_image_without_a_type_of_its_own_shows_in_the_body() {
+        const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk\
+                             +A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        for (declared, stored, drawn) in [
+            ("image/png", Some("image/png"), true),
+            (
+                "application/octet-stream",
+                Some("application/octet-stream"),
+                true,
+            ),
+            ("application/octet-stream", None, true),
+            ("text/html", Some("text/html"), false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+                .await
+                .unwrap();
+            let raw = format!(
+                "From: sender@test.example\r\nTo: reader@mail.example\r\n\
+                 Subject: Chart\r\nMessage-ID: <chart@test.example>\r\n\
+                 MIME-Version: 1.0\r\n\
+                 Content-Type: multipart/related; boundary=\"demo\"\r\n\r\n\
+                 --demo\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+                 <p>Black square:</p><img src=\"cid:chart@test.example\">\r\n\
+                 --demo\r\nContent-Type: {declared}; name=\"chart.png\"\r\n\
+                 Content-ID: <chart@test.example>\r\n\
+                 Content-Disposition: attachment; filename=\"chart.png\"\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{PIXEL}\r\n--demo--\r\n"
+            );
+            let raw_path = temp.path().join("chart.eml").to_string_lossy().into_owned();
+            std::fs::write(&raw_path, &raw).unwrap();
+            let mut parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+            parsed.attachments[0].mime_type = stored.map(str::to_owned);
+            let (id, thread) = core
+                .db
+                .write(move |conn| {
+                    db::testutil::seed_account(conn);
+                    let (thread, id) =
+                        db::testutil::seed_message(conn, "sender@test.example", "Chart", false);
+                    sync::ingest::store_body(conn, id, &raw_path, &parsed)?;
+                    Ok((id, thread))
+                })
+                .await
+                .unwrap();
+            let shows = |detail: &MessageDetail| {
+                let html = detail.html_body.as_deref().unwrap();
+                let shown = html.contains(&format!("src=\"data:image/png;base64,{PIXEL}\""));
+                assert_eq!(detail.attachments.len(), 1, "{stored:?}");
+                assert_eq!(detail.attachments[0].in_body, shown, "{stored:?}");
+                shown
+            };
+
+            // The part isn't on this device yet: the conversation fetches it
+            // in the background and says when it's here.
+            let mut events = core.bus.subscribe();
+            let opened = core.get_thread(thread).await.unwrap();
+            assert!(!shows(&opened.messages[0]), "{stored:?}");
+            if drawn {
+                let here = async {
+                    while !matches!(
+                        events.recv().await,
+                        Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread]
+                    ) {}
+                };
+                let here = tokio::time::timeout(std::time::Duration::from_secs(60), here);
+                here.await.expect("the image");
+            }
+            let mut opened = core.get_thread(thread).await.unwrap();
+            for detail in [
+                opened.messages.remove(0),
+                core.get_body(id).await.unwrap(),
+                core.get_stored_body(id).await.unwrap().unwrap(),
+                core.get_latest_thread_body(thread).await.unwrap(),
+                // What a reply or forward carries.
+                core.get_body_for_compose(id).await.unwrap(),
+            ] {
+                assert_eq!(shows(&detail), drawn, "{stored:?}");
+            }
+        }
+    }
+
+    /// A message whose HTML names 40 parts of text without a type of their own,
+    /// none of them on this device yet: its conversation and its id.
+    async fn message_with_many_untyped_parts(core: &Core, dir: &std::path::Path) -> (i64, i64) {
+        let named = (0..40).map(|n| format!("<img src=\"cid:part{n}@test.example\">"));
+        let parts = (0..40).map(|n| {
+            format!(
+                "--demo\r\nContent-Type: application/octet-stream; name=\"part{n}.bin\"\r\n\
+                 Content-ID: <part{n}@test.example>\r\n\r\nJust text.\r\n"
+            )
+        });
+        let raw = format!(
+            "From: sender@test.example\r\nTo: reader@mail.example\r\n\
+             Subject: Parts\r\nMessage-ID: <parts@test.example>\r\n\
+             MIME-Version: 1.0\r\n\
+             Content-Type: multipart/related; boundary=\"demo\"\r\n\r\n\
+             --demo\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+             <p>Parts:</p>{}\r\n{}--demo--\r\n",
+            named.collect::<String>(),
+            parts.collect::<String>(),
+        );
+        let raw_path = dir.join("parts.eml").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &raw).unwrap();
+        let parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.attachments.len(), 40);
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (thread, id) =
+                    db::testutil::seed_message(conn, "sender@test.example", "Parts", false);
+                sync::ingest::store_body(conn, id, &raw_path, &parsed)?;
+                Ok((thread, id))
+            })
+            .await
+            .unwrap()
+    }
+
+    /// How many parts of messages this device has got.
+    async fn parts_here(core: &Core) -> usize {
+        core.db
+            .read(|conn| {
+                let here = "SELECT COUNT(*) FROM attachments WHERE file_path IS NOT NULL";
+                Ok(conn.query_row(here, [], |row| row.get::<_, i64>(0))?)
+            })
+            .await
+            .unwrap() as usize
+    }
+
+    /// Parts that turn out to be no image count towards the limit for images,
+    /// also once they are on this device.
+    #[tokio::test]
+    async fn a_message_reads_no_more_untyped_parts_than_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (_, id) = message_with_many_untyped_parts(&core, temp.path()).await;
+        for _ in 0..2 {
+            let html = core.get_body(id).await.unwrap().html_body.unwrap();
+            assert!(!html.contains("data:"));
+            assert_eq!(parts_here(&core).await, MAX_INLINE_CID_IMAGES_PER_MESSAGE);
+        }
+    }
+
+    /// The same in a conversation, which fetches them in the background. Once
+    /// they are here, opening it again asks for no more.
+    #[tokio::test]
+    async fn a_conversation_fetches_no_more_untyped_parts_than_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (thread, _) = message_with_many_untyped_parts(&core, temp.path()).await;
+        let mut events = core.bus.subscribe();
+        core.get_thread(thread).await.unwrap();
+        let here = async {
+            while !matches!(
+                events.recv().await,
+                Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread]
+            ) {}
+        };
+        let here = tokio::time::timeout(std::time::Duration::from_secs(60), here);
+        here.await.expect("the parts");
+        assert_eq!(parts_here(&core).await, MAX_INLINE_CID_IMAGES_PER_MESSAGE);
+
+        core.get_thread(thread).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(parts_here(&core).await, MAX_INLINE_CID_IMAGES_PER_MESSAGE);
     }
 
     /// The copy of a sent message this device keeps has its images in its HTML
