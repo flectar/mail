@@ -1746,6 +1746,7 @@ mod warm_start_tests {
     #[test]
     fn a_launch_asks_about_notifications_only_once_it_knows_they_are_on() {
         use crate::notifications::{Alert, AlertId, Availability, Failure, HostFuture};
+        use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         #[derive(Default)]
@@ -1761,7 +1762,13 @@ mod warm_start_tests {
             }
 
             fn availability(&self) -> HostFuture<Availability> {
-                Box::pin(std::future::ready(Availability::NotAsked))
+                // Once asked, the user has answered.
+                let asked = self.0.load(Ordering::Relaxed) > 0;
+                Box::pin(std::future::ready(if asked {
+                    Availability::Allowed
+                } else {
+                    Availability::NotAsked
+                }))
             }
 
             fn request_permission(&self) -> HostFuture<Availability> {
@@ -1788,7 +1795,7 @@ mod warm_start_tests {
                     tokio::task::yield_now().await;
                 }
             });
-            host.0.swap(0, Ordering::Relaxed) > 0
+            host.0.swap(0, Ordering::Relaxed)
         };
         let off = Settings {
             notifications_enabled: false,
@@ -1796,21 +1803,67 @@ mod warm_start_tests {
         };
 
         harness.apply_single_account_snapshot();
-        assert!(!asked(), "the stored settings aren't read yet");
+        assert_eq!(asked(), 0, "the stored settings aren't read yet");
         harness.apply(&off, SettingsChange::Startup);
         harness.apply_single_account_snapshot();
-        assert!(!asked(), "notifications are off");
+        assert_eq!(asked(), 0, "notifications are off");
 
         // On, it asks for the accounts that show already.
         harness.apply(&Settings::default(), SettingsChange::Startup);
-        assert!(asked());
+        assert_eq!(asked(), 1);
 
         // Without an account there is nothing to tell of, until the first.
         apply_connected_account_rows(app, Vec::new());
         harness.apply(&Settings::default(), SettingsChange::Startup);
-        assert!(!asked());
+        assert_eq!(asked(), 0);
         harness.apply_single_account_snapshot();
-        assert!(asked());
+        assert_eq!(asked(), 1);
+
+        // On a new phone, a backup brings an account and the setting.
+        apply_connected_account_rows(app, Vec::new());
+        assert!(app.get_notifications_enabled());
+        let core_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let core = core_runtime
+            .block_on(CoreMailSource::start(
+                Paths::for_tests(&data.path().join("data")),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    data.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let backup = serde_json::json!({
+            "format": flectar_mail_core::accounts::backup::FORMAT,
+            "version": 1,
+            "accounts": [{
+                "email": "person@example.test",
+                "provider": "imap",
+                "authKind": "password",
+                "username": "person",
+                "jmapUrl": "",
+                "imapHost": "mail.example.test",
+                "imapPort": 993,
+                "smtpHost": "mail.example.test",
+                "smtpPort": 587
+            }],
+            "preferences": {"notificationsEnabled": false}
+        });
+        crate::data_controller::restore_account_backup(
+            app,
+            backup.to_string().as_bytes(),
+            &core,
+            &harness.state,
+            core_runtime.handle(),
+        )
+        .unwrap();
+        assert_eq!(app.get_connected_accounts().row_count(), 1);
+        assert!(!app.get_notifications_enabled());
+        assert_eq!(asked(), 0, "the backup has notifications off");
     }
 
     /// The mail kept from the last run looks ready while nothing takes a
