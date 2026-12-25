@@ -20,9 +20,9 @@ use flectar_mail::{
     ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
     ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
     MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow,
+    MotionSettings, ProfileEditor, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -796,6 +796,8 @@ fn reset(app: &AppWindow) {
     app.set_active_mail_profile(MailProfileRow::default());
     show_profile_menu(app);
     app.invoke_close_settings();
+    // It stays open while another view shows.
+    app.global::<ProfileEditor>().invoke_close();
     app.set_settings_open_account(-1);
     app.global::<AccountMailPreferences>().set_account_id(-1);
     app.set_contact_source("Personal · jamie.rivera@example.com".into());
@@ -1214,14 +1216,17 @@ fn states() -> Vec<State> {
             app.invoke_open_settings();
             press(app, "No profile");
         }),
-        state("settings account color", |app| {
-            app.set_settings_tab("Accounts".into());
-            app.set_settings_open_account(2);
-            app.invoke_open_settings();
-            press(app, "No profile");
-            slint::platform::update_timers_and_animations();
-            press(app, "Custom color…");
-        }),
+        State {
+            dismiss: Some("Done"),
+            ..state("settings account color", |app| {
+                app.set_settings_tab("Accounts".into());
+                app.set_settings_open_account(2);
+                app.invoke_open_settings();
+                press(app, "No profile");
+                slint::platform::update_timers_and_animations();
+                press(app, "Custom color…");
+            })
+        },
         state("settings caldav form", |app| {
             app.set_settings_tab("Accounts".into());
             app.invoke_open_settings();
