@@ -7,6 +7,7 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -16,6 +17,7 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Choreographer;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Magnifier;
@@ -214,6 +216,28 @@ public final class FlectarActivity extends NativeActivity {
         WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
         return Build.VERSION.SDK_INT < 29 || insets == null
                 || insets.getTappableElementInsets().bottom > 0;
+    }
+
+    /**
+     * Called from Rust as something answers the finger on it. Android lets
+     * the finger feel that, if the user has it so.
+     *
+     * @param what 0 if it was held, 1 if letting go would act now, and 2 if it
+     *     no longer would
+     */
+    public void feel(int what) {
+        int feedback;
+        if (what == 0) {
+            feedback = HapticFeedbackConstants.LONG_PRESS;
+        } else if (Build.VERSION.SDK_INT >= 34) {
+            feedback = what == 1 ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+                    : HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE;
+        } else {
+            // What AndroidX takes in their place.
+            feedback = what == 1 ? HapticFeedbackConstants.CONTEXT_CLICK
+                    : HapticFeedbackConstants.CLOCK_TICK;
+        }
+        runOnUiThread(() -> getWindow().getDecorView().performHapticFeedback(feedback));
     }
 
     private Magnifier selectionMagnifier;
@@ -445,9 +469,15 @@ public final class FlectarActivity extends NativeActivity {
     private static native void nativeMicrosoftRedirect(String redirectUri);
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Without a color for their bar, Android colors its buttons for
+            // the light background of the theme, on a dark page too.
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");

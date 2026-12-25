@@ -26,6 +26,7 @@ import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
+import { PageScroll } from "../components/back-to-top.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -78,6 +79,7 @@ import { Badge } from "../components/badge.slint";
 import { EventReminderSettings } from "../components/event-reminder-settings.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
+import { FormCard } from "../components/form-card.slint";
 import { CardSurface, DialogSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
@@ -122,6 +124,11 @@ component AccountActions inherits HorizontalLayout {
         tooltip-text: @tr("Sync");
         clicked => { root.sync(); }
     }
+}
+
+// What a page of Settings scrolls in. Some are there while another one shows.
+component SettingsScroll inherits PageScroll {
+    page: self.visible ? "settings" : "";
 }
 
 component SettingsPageTitle inherits Text {
@@ -2069,7 +2076,7 @@ export component SettingsDialog inherits Rectangle {
                     height: parent.height;
                     background: TabStripMetrics.layered ? transparent : root.surface-raised;
 
-                    if root.settings_tab == "General" : general-scroll := ScrollView {
+                    if root.settings_tab == "General" : general-scroll := SettingsScroll {
                         // Another tab, or a search's results, start at the top.
                         property <int> tab: root.general-tab;
                         changed tab => { self.content-y = 0px; }
@@ -3171,7 +3178,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Contacts" : contacts-settings-scroll := ScrollView {
+                    if root.settings_tab == "Contacts" : contacts-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3362,7 +3369,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Translation" : translation-settings-scroll := ScrollView {
+                    if root.settings_tab == "Translation" : translation-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3393,7 +3400,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "AI" : ai-settings-scroll := ScrollView {
+                    if root.settings_tab == "AI" : ai-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3420,7 +3427,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    rules-settings-scroll := ScrollView {
+                    rules-settings-scroll := SettingsScroll {
                         visible: root.settings_tab == "Rules";
                         width: parent.width;
                         height: parent.height;
@@ -3663,7 +3670,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    accounts-scroll := ScrollView {
+                    accounts-scroll := SettingsScroll {
                         visible: root.settings_tab == "Accounts";
                         width: parent.width;
                         height: parent.height;
@@ -4767,9 +4774,9 @@ export component SettingsDialog inherits Rectangle {
                                 Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: LayoutMetrics.small-control-height; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
                                 oauth-fields := VerticalBox {
                                     x: 20px; y: oauth-card.content-y + 58px; width: parent.width - 40px; height: self.preferred-height; spacing: 8px;
-                                    if root.custom_oauth_open && !root.compact : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
-                                    if root.custom_oauth_open && root.compact : VerticalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail settings"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
-                                    if root.custom_oauth_open : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.ms_client_id; placeholder-text: @tr("Microsoft Entra desktop client ID"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Outlook"); clicked => { root.save_oauth_app("microsoft", root.ms_client_id, ""); } } }
+                                    if root.custom_oauth_open && !root.compact : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; text-kind: verbatim; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
+                                    if root.custom_oauth_open && root.compact : VerticalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; text-kind: verbatim; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail settings"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
+                                    if root.custom_oauth_open : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.ms_client_id; text-kind: verbatim; placeholder-text: @tr("Microsoft Entra desktop client ID"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Outlook"); clicked => { root.save_oauth_app("microsoft", root.ms_client_id, ""); } } }
                                     if root.custom_oauth_open : Text { text: @tr("Outlook public desktop clients use PKCE and do not need a client secret."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
                                 }
                             }
@@ -4779,7 +4786,7 @@ export component SettingsDialog inherits Rectangle {
                     // Made only while it shows. Slint builds the account view's
                     // elements in one stack frame, which every page always there
                     // makes larger.
-                    if root.settings_tab == "Network" : network-settings-scroll := ScrollView {
+                    if root.settings_tab == "Network" : network-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4806,7 +4813,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Data" : data-scroll := ScrollView {
+                    if root.settings_tab == "Data" : data-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4904,7 +4911,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Notifications" : notifications-scroll := ScrollView {
+                    if root.settings_tab == "Notifications" : notifications-scroll := SettingsScroll {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
@@ -5074,7 +5081,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "Shortcuts" : shortcuts-scroll := ScrollView {
+                    if root.settings_tab == "Shortcuts" : shortcuts-scroll := SettingsScroll {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
@@ -5193,7 +5200,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "Sync" : sync-scroll := ScrollView {
+                    if root.settings_tab == "Sync" : sync-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5221,7 +5228,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Agents" : agents-scroll := ScrollView {
+                    if root.settings_tab == "Agents" : agents-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5249,7 +5256,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Services" : services-scroll := ScrollView {
+                    if root.settings_tab == "Services" : services-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5279,7 +5286,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "About" : about-scroll := ScrollView {
+                    if root.settings_tab == "About" : about-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5676,14 +5683,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.close-caldav-settings(); } }
 
-            caldav-panel := DialogSurface {
+            caldav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(caldav-column.preferred-height, parent.height - 24px);
-                foot: caldav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: caldav-column.preferred-height;
+                least-height: caldav-column.min-height;
+                form-foot: caldav-answers.foot;
                 edge: root.border-subtle;
 
                 caldav-focus := FocusScope {
@@ -5729,7 +5738,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         caldav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: caldav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5747,6 +5757,7 @@ export component SettingsDialog inherits Rectangle {
                                     height: self.preferred-height;
                                     label: @tr("Server address");
                                     value <=> root.caldav_url;
+                                    text-kind: verbatim;
                                     placeholder: @tr("https://calendar.example.com/");
                                     label-color: root.secondary-text;
                                 }
@@ -5766,6 +5777,7 @@ export component SettingsDialog inherits Rectangle {
                                     height: self.preferred-height;
                                     label: @tr("Username");
                                     value <=> root.caldav_username;
+                                    text-kind: verbatim;
                                     placeholder: @tr("Usually your email address");
                                     label-color: root.secondary-text;
                                 }
@@ -5820,14 +5832,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.close-carddav-settings(); } }
 
-            carddav-panel := DialogSurface {
+            carddav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(carddav-column.preferred-height, parent.height - 24px);
-                foot: carddav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: carddav-column.preferred-height;
+                least-height: carddav-column.min-height;
+                form-foot: carddav-answers.foot;
                 edge: root.border-subtle;
 
                 // Catches clicks on the card so they don't close it.
@@ -5876,7 +5890,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         carddav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: carddav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5894,6 +5909,7 @@ export component SettingsDialog inherits Rectangle {
                                     height: self.preferred-height;
                                     label: @tr("Server address");
                                     value <=> root.carddav_url;
+                                    text-kind: verbatim;
                                     placeholder: @tr("https://contacts.example.com/");
                                     label-color: root.secondary-text;
                                 }
@@ -5906,6 +5922,7 @@ export component SettingsDialog inherits Rectangle {
                                     height: self.preferred-height;
                                     label: @tr("Username");
                                     value <=> root.carddav_username;
+                                    text-kind: verbatim;
                                     placeholder: @tr("Usually your email address");
                                     label-color: root.secondary-text;
                                 }
@@ -5965,14 +5982,16 @@ export component SettingsDialog inherits Rectangle {
 
             InputShield { clicked => { root.account_form_open = false; } }
 
-            account-panel := DialogSurface {
+            account-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(640px, parent.width - 24px);
                 // As tall as the form, up to a height from which its fields
                 // scroll.
-                height: min(root.compact || root.account_has_servers ? 520px : 480px, account-content.preferred-height, parent.height - 24px);
-                foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
+                height: min(max(root.compact || root.account_has_servers ? 520px : 480px, self.least-height), self.form-height, parent.height - 24px);
+                form-height: account-content.preferred-height;
+                least-height: account-content.min-height;
+                form-foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
                 edge: root.border-subtle;
                 // Phone-width dialogs stack the buttons when a label does not
                 // fit in half the row.
@@ -6029,6 +6048,8 @@ export component SettingsDialog inherits Rectangle {
                                 self.content-y = 0px;
                             }
                             vertical-stretch: 1;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: account-fields.preferred-height;
                             content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
@@ -6059,15 +6080,15 @@ export component SettingsDialog inherits Rectangle {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; text-kind: verbatim; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; text-kind: verbatim; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if root.compact : VerticalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: self.preferred-height; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
-                                    FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: self.preferred-height; label: @tr("Email address"); value <=> root.account_email; text-kind: verbatim; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; text-kind: verbatim; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
                                 FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
@@ -6089,6 +6110,7 @@ export component SettingsDialog inherits Rectangle {
                                     height: self.preferred-height;
                                     label: @tr("Server address · Optional");
                                     value <=> root.jmap_url;
+                                    text-kind: verbatim;
                                     placeholder: @tr("Discovered from your email domain");
                                     label-color: root.secondary-text;
                                 }
@@ -6096,6 +6118,7 @@ export component SettingsDialog inherits Rectangle {
                                     height: self.preferred-height;
                                     label: @tr("Server address · Optional");
                                     value <=> root.ews_url;
+                                    text-kind: verbatim;
                                     placeholder: @tr("Discovered from your email domain");
                                     label-color: root.secondary-text;
                                 }
@@ -6109,15 +6132,15 @@ export component SettingsDialog inherits Rectangle {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server"); value <=> root.incoming_host; placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
-                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.incoming_port; placeholder: MailPorts.incoming(root.account_protocol, root.incoming_security); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server"); value <=> root.incoming_host; text-kind: verbatim; placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.incoming_port; text-kind: number; placeholder: MailPorts.incoming(root.account_protocol, root.incoming_security); label-color: root.secondary-text; }
                                 }
                                 if root.account_has_servers && root.account_sends_mail : HorizontalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
-                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; text-kind: verbatim; placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; text-kind: number; placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
                                 }
                                 if MailProviders.bridge-available && root.account_protocol == "imap" : Text {
                                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
@@ -6340,6 +6363,7 @@ export component SettingsDialog inherits Rectangle {
                         profile-name-field := FormField {
                             label: @tr("Profile name");
                             value <=> ProfileEditor.name;
+                            text-kind: title;
                             placeholder: @tr("Personal or Work");
                             label-color: root.secondary-text;
                             edited(value) => { ProfileEditor.error = ""; }

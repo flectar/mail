@@ -686,6 +686,8 @@ pub struct WinitWindowAdapter {
     transparent: Cell<bool>,
     #[cfg(target_os = "macos")]
     input_method: crate::macos_ime::InputMethod,
+    #[cfg(target_os = "ios")]
+    pub(crate) input_method: crate::ios::InputMethod,
     /// The text input that the input method is enabled for.
     #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
     ime_client: RefCell<Option<corelib::item_tree::ItemWeak>>,
@@ -793,7 +795,7 @@ impl WinitWindowAdapter {
             fullscreen: Cell::default(),
             #[cfg(target_os = "macos")]
             transparent: Cell::default(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             input_method: Default::default(),
             #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
             ime_client: Default::default(),
@@ -1314,6 +1316,8 @@ impl WinitWindowAdapter {
         }
         if matches!(outcome?, DrawOutcome::Success) {
             self.has_presentable_frame.set(true);
+            #[cfg(target_os = "ios")]
+            self.input_method.follow_text();
         } else {
             // Frame was skipped (e.g. surface occluded). pending_redraw was already
             // cleared above, so re-arm it so we try again.
@@ -2126,13 +2130,31 @@ impl WinitWindowAdapter {
                     }
                 };
                 if let Some(finger_id) = finger_id {
-                    self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
-                        id: finger_id,
+                    // iOS's keyboard may write a correction first, which takes a moment.
+                    #[cfg(target_os = "ios")]
+                    let event_time =
+                        Some(corelib::animations::Instant::now(runtime_window.context()));
+                    #[cfg(not(target_os = "ios"))]
+                    let event_time = None;
+                    let hand_on = |position, phase| {
+                        self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
+                            id: finger_id,
+                            position,
+                            phase: winit_touch_phase(phase),
+                            event_time,
+                            history: Default::default(),
+                        });
+                    };
+                    #[cfg(target_os = "ios")]
+                    self.input_method.touch(
+                        &self.self_weak,
+                        finger_id,
                         position,
-                        phase: winit_touch_phase(touch.phase),
-                        event_time: None,
-                        history: Default::default(),
-                    });
+                        touch.phase,
+                        hand_on,
+                    );
+                    #[cfg(not(target_os = "ios"))]
+                    hand_on(position, touch.phase);
                 }
             }
             WinitWindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer } => {
@@ -2783,30 +2805,39 @@ impl WindowAdapterInternal for WinitWindowAdapter {
         MouseCursorHandling::Platform
     }
 
+    #[cfg(target_os = "ios")]
+    fn text_pressed(&self) {
+        self.input_method.text_pressed();
+    }
+
+    #[cfg(target_os = "ios")]
+    fn focus_is_left(&self) {
+        self.input_method.text_is_left();
+    }
+
     fn input_method_request(&self, request: corelib::window::InputMethodRequest) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_os = "ios")]
+        if let Some(winit_window) = self.winit_window() {
+            self.input_method.request(&self.self_weak, &winit_window, &request);
+        }
+
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
             #[cfg(target_os = "macos")]
             let request = self.input_method.filter(request);
             let props = match &request {
                 corelib::window::InputMethodRequest::Enable(props) => {
                     // Ends what the input method had going on, in the last text input or in this
-                    // one, which has put its composition into the text already. On iOS this would
-                    // put the keyboard away and bring it back.
-                    #[cfg(not(target_os = "ios"))]
-                    {
-                        let client =
-                            WindowInner::from_pub(self.window()).focus_item.borrow().clone();
-                        let last = self.ime_client.replace(Some(client.clone()));
-                        if self.ime_composing.take() || last.is_some_and(|last| last != client) {
-                            winit_window.set_ime_allowed(false);
-                        }
+                    // one, which has put its composition into the text already.
+                    let client = WindowInner::from_pub(self.window()).focus_item.borrow().clone();
+                    let last = self.ime_client.replace(Some(client.clone()));
+                    if self.ime_composing.take() || last.is_some_and(|last| last != client) {
+                        winit_window.set_ime_allowed(false);
                     }
                     winit_window.set_ime_allowed(true);
                     props
                 }
                 corelib::window::InputMethodRequest::Disable => {
-                    #[cfg(not(target_os = "ios"))]
                     self.ime_client.take();
                     self.ime_composing.set(false);
                     return winit_window.set_ime_allowed(false);

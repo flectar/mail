@@ -18,6 +18,9 @@ export component DialogSurface inherits Rectangle {
     in property <length> corner: LayoutMetrics.corner-base * 1.2;
     in property <bool> picker: false;
     in property <bool> flat: false;
+    // What a row on it is filled with while it is lit.
+    out property <color> row-fill: AppTheme.control-bg;
+    out property <color> row-muted: AppTheme.muted;
 
     border-radius: root.fills-window ? 0px : root.corner;
     border-width: root.fills-window ? 0px : ControlMetrics.dialog-line-width;

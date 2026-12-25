@@ -1293,6 +1293,40 @@ fn touch_long_press_selection_slop_word_drag_and_handle_order() {
     assert_eq!(r.selected_text().as_deref(), Some(" hello"));
 }
 
+/// Android's magnifier goes along with a finger as far as the letters of its
+/// line do, so a caret says where they begin and end.
+#[test]
+fn a_caret_says_where_its_line_begins_and_ends() {
+    let mut r = renderer(
+        "<body style='margin:0;font:20px/32px sans-serif'><p style='margin:0 40px'>\
+         Go internationalization<br>Stop</p><p dir=rtl style='margin:0'>שלום עולם</p></body>",
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let word_at = |r: &mut GpuEmailRenderer, x, y| {
+        r.clear_selection();
+        r.handle_pointer_event(x, y, "long-press", InputModifiers::default());
+        r.handle_pointer_event(x, y, "up", InputModifiers::default());
+        r.selection_carets()
+    };
+    let (go, go_end) = word_at(&mut r, 45., 16.);
+    assert_eq!(r.selected_text().as_deref(), Some("Go"));
+    assert!(near(go.x, 40.) && near(go.line_left, 40.), "{go:?}");
+    assert!(go_end.line_right > go_end.x + 100., "{go_end:?}");
+    let (long, long_end) = word_at(&mut r, go_end.line_right - 10., 16.);
+    assert_eq!(long.line_left, go.line_left);
+    assert!(near(long_end.x, go_end.line_right), "{long_end:?}");
+    // The line below is a short one.
+    let (stop, stop_end) = word_at(&mut r, 45., 48.);
+    assert_eq!(r.selected_text().as_deref(), Some("Stop"));
+    assert!(near(stop.line_left, stop.x), "{stop:?}");
+    assert!(near(stop_end.line_right, stop_end.x), "{stop_end:?}");
+    // From right to left, the first word begins at the right end.
+    r.find("שלום", 0);
+    let (first, first_end) = r.selection_carets();
+    assert!(near(first.x, first.line_right), "{first:?}");
+    assert!(first_end.x > first_end.line_left + 20., "{first_end:?}");
+}
+
 #[test]
 fn links_include_images_padding_transforms_and_exclude_hidden() {
     let mut r = renderer(

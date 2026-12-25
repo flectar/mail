@@ -28,9 +28,11 @@ import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { BackToTop } from "../components/back-to-top.slint";
 import { SearchTips } from "../components/search-tips.slint";
 import { SwipeRow } from "../components/swipe-row.slint";
 import { SwipeSettings } from "../swipe-settings.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
 import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
@@ -1016,6 +1018,15 @@ export component MailListPane inherits FocusScope {
         bars-scroll.show();
     }
 
+    BackToTop {
+        page: root.visible ? "mail" : "";
+        requested => {
+            root.cursor-in-view = false;
+            TabsUi.list-restore = -1px;
+            bars-scroll.show();
+            mail-list-scroll.ensure-row-visible(0, ScrollBehavior.smooth);
+        }
+    }
     // After the user scrolls the list.
     function list-scrolled() {
         root.cursor-in-view = false;
@@ -1329,7 +1340,7 @@ export component MailListPane inherits FocusScope {
 
                                 tips := SearchTips {
                                     width: parent.width;
-                                    room: max(160px, root.height - search-tips-popup.y - 16px);
+                                    room: max(160px, root.height - search-tips-popup.y - 16px - WindowChrome.end-inset);
                                 }
                             }
                         }
@@ -1698,6 +1709,7 @@ export component MailListPane inherits FocusScope {
                                     : TabStripMetrics.layered ? transparent : root.surface;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
+                                private property <duration> hold-time;
                                 // The latest press checked messages or opened the menu, so
                                 // the double-click it may complete opens no window.
                                 private property <bool> modified-press: false;
@@ -1760,11 +1772,12 @@ export component MailListPane inherits FocusScope {
                                 }
 
                                 Timer {
-                                    interval: 1s;
+                                    interval: mail-row.hold-time;
                                     running: !entry.is_header && mail-row.touch-pending;
                                     triggered => {
                                         mail-row.touch-pending = false;
                                         mail-row.long-press-triggered = true;
+                                        TouchFeedback.held();
                                         root.set_email_checked(mail-data.id, true);
                                         root.anchor-at(mail-data.id);
                                     }
@@ -1860,6 +1873,7 @@ export component MailListPane inherits FocusScope {
                                                         mail-row.touch-start-x = row-hit.mouse-x / 1px;
                                                         mail-row.touch-start-y = row-hit.mouse-y / 1px;
                                                         mail-row.long-press-triggered = false;
+                                                        mail-row.hold-time = TouchFeedback.left-to-hold(event, 1s);
                                                         mail-row.touch-pending = true;
                                                     } else {
                                                         // A plain click leaves only its own message

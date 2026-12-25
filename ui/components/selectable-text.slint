@@ -1,5 +1,6 @@
 import { AppTheme } from "../design-system.slint";
 import { PopupMenu } from "popup-menu.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 // Text people can select and copy, as in a browser: drag or Shift with the
 // arrow keys selects, Ctrl+C copies, and right-click offers Copy and Select
@@ -26,6 +27,7 @@ export component SelectableText {
     private property <bool> touch-pending: false;
     private property <length> touch-x: 0px;
     private property <length> touch-y: 0px;
+    private property <duration> hold-time;
     preferred-height: root.max-lines > 0
         ? min(input.preferred-height, root.max-lines * root.line-height)
         : input.preferred-height;
@@ -42,10 +44,11 @@ export component SelectableText {
     }
 
     Timer {
-        interval: 550ms;
+        interval: root.hold-time;
         running: root.touch-pending;
         triggered => {
             root.touch-pending = false;
+            TouchFeedback.held();
             menu.open-at(hit.absolute-position.x + root.touch-x, hit.absolute-position.y + root.touch-y, false);
         }
     }
@@ -62,6 +65,7 @@ export component SelectableText {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                     root.touch-x = self.mouse-x;
                     root.touch-y = self.mouse-y;
+                    root.hold-time = TouchFeedback.left-to-hold(event, 550ms);
                     root.touch-pending = true;
                 } else if event.kind == PointerEventKind.move && root.touch-pending
                     && (abs(self.mouse-x - root.touch-x) > 8px || abs(self.mouse-y - root.touch-y) > 8px)

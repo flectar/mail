@@ -752,9 +752,7 @@ impl Window {
             crate::platform::WindowEvent::Resized { size } => {
                 self.0.set_window_item_geometry(size.to_euclid());
                 self.0.window_adapter().renderer().resize(size.to_physical(self.scale_factor()))?;
-                if let Some(item_rc) = self.0.focus_item.borrow().upgrade() {
-                    item_rc.try_scroll_into_visible(crate::items::ScrollBehavior::Instant);
-                }
+                self.0.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Instant);
                 WindowEventDispatchResult::Accepted
             }
             crate::platform::WindowEvent::CloseRequested => {
@@ -772,13 +770,15 @@ impl Window {
                 WindowEventDispatchResult::Accepted
             }
             crate::platform::WindowEvent::Internal(event) => match event.into_inner() {
-                crate::platform::InternalEvent::Mouse(BackendMouseEvent::Exit) => {
+                crate::platform::InternalEvent::Mouse {
+                    event: BackendMouseEvent::Exit, ..
+                } => {
                     // Teardown event, always accepted like `WindowEvent::PointerExited`.
                     self.0.process_mouse_left();
                     WindowEventDispatchResult::Accepted
                 }
-                crate::platform::InternalEvent::Mouse(event) => {
-                    self.0.process_mouse_input(event.into()).into()
+                crate::platform::InternalEvent::Mouse { event, event_time } => {
+                    self.0.process_mouse_input(MouseEvent::from_backend(event, event_time)).into()
                 }
                 crate::platform::InternalEvent::Key(event) => {
                     self.0.process_key_input(event).into()

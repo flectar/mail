@@ -1,0 +1,524 @@
+//! When the edit menu of iOS comes and goes over a text of the app
+//! (crates/i-slint-backend-winit/ios/text_input/touches.rs). The rules are those of
+//! UIKit's own text fields, as a probe saw them on iOS 26.5 and 27.2.
+#[rustfmt::skip] // It is formatted as the rest of its crate.
+#[path = "../crates/i-slint-backend-winit/ios/text_input/touches.rs"]
+mod touches;
+
+use std::ops::Range;
+use std::time::{Duration, Instant};
+use touches::{Menu, Selected, Touches};
+
+const SOON: Menu = Menu::Show {
+    after: Duration::ZERO,
+};
+const AFTER_A_WAIT: Menu = Menu::Show {
+    after: Duration::from_millis(250),
+};
+
+/// "alpha beta gamma" with a finger on it, whose letters are 10 px wide, and
+/// what the text does with a finger.
+struct Screen {
+    touches: Touches<&'static str>,
+    now: Instant,
+    selected: Range<usize>,
+    /// The menu is still to come.
+    is_due: bool,
+}
+
+impl Screen {
+    fn new(selected: Range<usize>) -> Self {
+        Self {
+            touches: Touches::default(),
+            now: Instant::now(),
+            selected,
+            is_due: false,
+        }
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.now += Duration::from_millis(ms);
+    }
+
+    fn selected(&self) -> Option<Selected<&'static str>> {
+        Some(Selected {
+            input: "line",
+            range: self.selected.clone(),
+        })
+    }
+
+    fn lands(&mut self, at: f32) {
+        let is_due = std::mem::take(&mut self.is_due);
+        self.touches
+            .lands(1, (at, 20.0), self.now, self.selected(), is_due);
+    }
+
+    fn selects(&mut self, selected: Range<usize>) {
+        self.touches.presses_text();
+        self.selected = selected;
+    }
+
+    /// What the menu does, which is then so.
+    fn menu(&mut self, menu: Menu) -> Menu {
+        match menu {
+            Menu::Leave => {}
+            Menu::Hide => self.touches.menu_goes(self.now),
+            Menu::Show { .. } => self.touches.menu_came(),
+        }
+        menu
+    }
+
+    fn moves(&mut self, at: f32) -> Menu {
+        let menu = self.touches.moves(1, (at, 20.0), self.now);
+        self.menu(menu)
+    }
+
+    fn lifts(&mut self) -> Menu {
+        let menu = self.touches.lifts(1, self.now, self.selected());
+        self.menu(menu)
+    }
+
+    /// Where the finger is, once it is held.
+    fn held_at(&self) -> Option<f32> {
+        self.touches.held_at(self.now).map(|(x, _)| x)
+    }
+
+    /// A tap that leaves `selected` behind.
+    fn tap(&mut self, at: f32, selected: Range<usize>) -> Menu {
+        self.lands(at);
+        self.wait(60);
+        self.selects(selected);
+        let menu = self.lifts();
+        self.wait(1000);
+        menu
+    }
+
+    /// Two taps, of which the second selects `word`.
+    fn double_tap(&mut self, at: f32, word: Range<usize>) -> Menu {
+        self.tap(at, word.start..word.start);
+        self.now -= Duration::from_millis(860);
+        self.lands(at + 2.0);
+        self.selects(word);
+        self.wait(60);
+        let menu = self.lifts();
+        self.wait(1000);
+        menu
+    }
+}
+
+#[test]
+fn a_tap_where_the_cursor_is_opens_and_closes_the_menu() {
+    let mut screen = Screen::new(3..3);
+    assert_eq!(screen.tap(60.0, 6..6), Menu::Hide, "the cursor goes there");
+    assert_eq!(screen.tap(60.0, 6..6), AFTER_A_WAIT);
+    assert_eq!(screen.tap(60.0, 6..6), Menu::Hide, "it was open");
+    assert_eq!(screen.tap(60.0, 6..6), AFTER_A_WAIT);
+    assert_eq!(screen.tap(110.0, 11..11), Menu::Hide, "elsewhere");
+}
+
+#[test]
+fn a_double_tap_opens_the_menu_for_the_word() {
+    let mut screen = Screen::new(3..3);
+    assert_eq!(screen.double_tap(70.0, 6..10), SOON);
+    assert_eq!(screen.tap(80.0, 6..10), Menu::Hide, "on the selection");
+    assert_eq!(screen.tap(80.0, 6..10), SOON, "again");
+    assert_eq!(screen.tap(120.0, 11..11), Menu::Hide, "beside it");
+
+    screen.double_tap(70.0, 6..10);
+    assert_eq!(screen.double_tap(120.0, 11..16), SOON, "another word");
+}
+
+/// The text keeps the selection for the first tap, and the second one selects
+/// the same word again.
+#[test]
+fn a_double_tap_on_the_selected_word_leaves_the_menu_open() {
+    let mut screen = Screen::new(3..3);
+    screen.double_tap(70.0, 6..10);
+    screen.lands(70.0);
+    screen.selects(6..10);
+    screen.wait(60);
+    assert_eq!(screen.lifts(), Menu::Hide);
+    screen.wait(140);
+    screen.lands(70.0);
+    screen.selects(6..10);
+    screen.wait(60);
+    assert_eq!(screen.lifts(), SOON);
+}
+
+#[test]
+fn a_second_tap_that_goes_on_selects_and_opens_the_menu() {
+    let mut screen = Screen::new(6..6);
+    screen.lands(70.0);
+    screen.wait(60);
+    screen.selects(6..6);
+    assert_eq!(screen.lifts(), AFTER_A_WAIT);
+    screen.wait(100);
+    screen.lands(70.0);
+    screen.selects(6..10);
+    screen.wait(100);
+    assert_eq!(screen.moves(130.0), Menu::Hide);
+    screen.selects(6..16);
+    assert_eq!(screen.moves(150.0), Menu::Leave);
+    screen.wait(300);
+    assert_eq!(screen.lifts(), SOON);
+}
+
+#[test]
+fn a_held_finger_moves_the_cursor_without_a_menu() {
+    let mut screen = Screen::new(3..3);
+    screen.tap(30.0, 3..3);
+    screen.lands(70.0);
+    screen.wait(490);
+    assert!(!screen.touches.begins_to_hold(screen.now));
+    screen.wait(10);
+    assert!(screen.touches.begins_to_hold(screen.now));
+    assert!(!screen.touches.begins_to_hold(screen.now), "only once");
+    assert_eq!(screen.held_at(), None, "not on the text yet");
+    screen.selects(7..7);
+    assert_eq!(screen.held_at(), Some(70.0));
+    assert!(!screen.touches.taps_text(1, screen.now));
+    assert_eq!(screen.moves(90.0), Menu::Hide);
+    screen.selects(9..9);
+    screen.wait(300);
+    assert_eq!(screen.held_at(), Some(90.0));
+    assert_eq!(screen.lifts(), Menu::Hide);
+    assert_eq!(screen.held_at(), None);
+
+    // One that rests without a move, too.
+    screen.wait(1000);
+    screen.lands(70.0);
+    screen.wait(500);
+    screen.selects(7..7);
+    screen.wait(300);
+    assert_eq!(screen.lifts(), Menu::Hide);
+}
+
+#[test]
+fn a_finger_that_goes_on_before_it_is_held_never_is() {
+    let mut screen = Screen::new(3..3);
+    screen.lands(70.0);
+    screen.selects(7..7);
+    screen.wait(490);
+    assert_eq!(screen.held_at(), None);
+    screen.moves(90.0);
+    screen.wait(500);
+    assert_eq!(screen.held_at(), None);
+    assert!(!screen.touches.begins_to_hold(screen.now));
+}
+
+/// The timer for that can be late, so the lift asks as well.
+#[test]
+fn a_finger_that_lifts_late_was_held() {
+    let mut screen = Screen::new(3..3);
+    screen.lands(70.0);
+    screen.wait(700);
+    assert!(screen.touches.begins_to_hold(screen.now));
+    screen.selects(7..7);
+    assert_eq!(screen.lifts(), Menu::Hide);
+    assert!(!screen.touches.begins_to_hold(screen.now), "none is down");
+}
+
+/// It is still one on its place if it trembles, to each side for itself.
+#[test]
+fn a_finger_may_tremble() {
+    let mut screen = Screen::new(3..3);
+    screen.lands(70.0);
+    screen.selects(7..7);
+    for (at, menu) in [((78.0, 28.0), Menu::Leave), ((81.0, 20.0), Menu::Hide)] {
+        assert_eq!(screen.touches.moves(1, at, screen.now), menu, "{at:?}");
+        assert_eq!(screen.touches.taps(1, screen.now), menu == Menu::Leave);
+    }
+}
+
+/// Such as the third one, for the paragraph, on a word between its handles.
+#[test]
+fn a_tap_soon_after_another_is_one_on_the_text() {
+    let mut screen = Screen::new(3..3);
+    let taps_again = |screen: &Screen, at| screen.touches.taps_again((at, 20.0), screen.now);
+    assert!(!taps_again(&screen, 70.0));
+    screen.lands(70.0);
+    screen.wait(60);
+    screen.lifts();
+    assert!(taps_again(&screen, 75.0));
+    assert!(!taps_again(&screen, 90.0), "elsewhere");
+    screen.wait(450);
+    assert!(!taps_again(&screen, 70.0), "too late");
+}
+
+#[test]
+fn a_held_finger_in_an_empty_field_opens_the_menu() {
+    let mut screen = Screen::new(0..0);
+    screen.lands(70.0);
+    screen.wait(500);
+    screen.selects(0..0);
+    screen.wait(500);
+    assert_eq!(screen.lifts(), AFTER_A_WAIT);
+
+    // UIKit has put it away as the finger landed.
+    screen.wait(1000);
+    screen.lands(70.0);
+    screen.wait(500);
+    screen.selects(0..0);
+    screen.wait(500);
+    assert_eq!(screen.lifts(), AFTER_A_WAIT, "again");
+}
+
+/// So it is where the cursor is in a text, while a selection keeps still.
+#[test]
+fn a_finger_held_where_the_cursor_is_opens_the_menu() {
+    let mut screen = Screen::new(14..14);
+    for _ in 0..2 {
+        screen.lands(140.0);
+        screen.wait(500);
+        screen.selects(14..14);
+        screen.wait(300);
+        assert_eq!(screen.lifts(), AFTER_A_WAIT);
+        screen.wait(1000);
+    }
+
+    screen.double_tap(70.0, 6..10);
+    screen.lands(80.0);
+    screen.selects(6..10);
+    screen.wait(800);
+    assert_eq!(screen.lifts(), Menu::Hide, "on the selection");
+}
+
+#[test]
+fn a_scroll_hides_the_menu_until_the_finger_lifts() {
+    let mut screen = Screen::new(3..3);
+    screen.double_tap(70.0, 6..10);
+    screen.lands(70.0);
+    screen.wait(30);
+    assert_eq!(screen.moves(40.0), Menu::Hide);
+    screen.wait(300);
+    let after = Duration::from_millis(100);
+    assert_eq!(screen.lifts(), Menu::Show { after });
+
+    // The next finger comes before the menu does.
+    screen.touches.menu_goes(screen.now);
+    screen.wait(280);
+    for is_due in [true, false] {
+        screen.is_due = is_due;
+        screen.lands(70.0);
+        screen.wait(30);
+        assert_eq!(screen.moves(40.0), Menu::Hide);
+        screen.wait(300);
+        let menu = if is_due {
+            Menu::Show { after }
+        } else {
+            Menu::Hide
+        };
+        assert_eq!(screen.lifts(), menu, "due: {is_due}");
+        screen.touches.menu_goes(screen.now);
+        screen.wait(1000);
+    }
+
+    // Without a selection it stays away, and so it does if it was away.
+    screen.wait(1000);
+    screen.tap(110.0, 11..11);
+    screen.tap(110.0, 11..11);
+    for _ in 0..2 {
+        screen.lands(70.0);
+        assert_ne!(screen.moves(40.0), Menu::Leave);
+        screen.wait(300);
+        assert_eq!(screen.lifts(), Menu::Hide);
+        screen.selected = 6..10;
+        screen.wait(1000);
+    }
+}
+
+#[test]
+fn a_tap_on_something_else_hides_the_menu() {
+    let mut screen = Screen::new(3..3);
+    screen.double_tap(70.0, 6..10);
+    screen.lands(300.0);
+    screen.wait(60);
+    assert_eq!(screen.lifts(), Menu::Hide);
+}
+
+/// UIKit puts the menu away as a finger lands beside it.
+#[test]
+fn a_menu_that_the_finger_has_put_away_stays_away() {
+    let mut screen = Screen::new(6..6);
+    screen.tap(60.0, 6..6);
+    screen.touches.menu_goes(screen.now);
+    screen.wait(5);
+    assert_eq!(screen.tap(60.0, 6..6), Menu::Hide);
+    assert!(!screen.touches.menu_just_went(screen.now));
+    assert_eq!(screen.tap(60.0, 6..6), AFTER_A_WAIT);
+}
+
+#[test]
+fn another_text_input_has_no_menu_at_first() {
+    let mut screen = Screen::new(0..0);
+    screen
+        .touches
+        .lands(1, (10.0, 20.0), screen.now, None, false);
+    screen.wait(60);
+    screen.selects(0..0);
+    assert_eq!(screen.lifts(), Menu::Hide);
+    screen.wait(1000);
+    let other = Selected {
+        input: "subject",
+        range: 0..0,
+    };
+    screen
+        .touches
+        .lands(1, (10.0, 60.0), screen.now, Some(other), false);
+    screen.wait(60);
+    screen.selects(0..0);
+    assert_eq!(screen.lifts(), Menu::Hide);
+}
+
+#[test]
+fn two_fingers_and_a_cancelled_one_leave_the_menu_alone() {
+    let mut screen = Screen::new(6..6);
+    screen.lands(60.0);
+    screen
+        .touches
+        .lands(2, (90.0, 20.0), screen.now, screen.selected(), false);
+    screen.selects(6..6);
+    assert_eq!(screen.lifts(), Menu::Leave);
+    assert_eq!(
+        screen.touches.lifts(2, screen.now, screen.selected()),
+        Menu::Leave
+    );
+
+    screen.wait(1000);
+    screen.lands(60.0);
+    screen.touches.is_cancelled(1);
+    assert_eq!(screen.lifts(), Menu::Leave);
+}
+
+/// The cursor goes to the edge of a word only then.
+#[test]
+fn a_tap_is_told_from_the_rest() {
+    let mut screen = Screen::new(3..3);
+    let taps_text = |screen: &Screen| screen.touches.taps_text(1, screen.now);
+    screen.lands(70.0);
+    assert!(!taps_text(&screen), "not on the text yet");
+    screen.selects(7..7);
+    assert!(taps_text(&screen));
+    screen.lifts();
+    // The next one can be too late for the text to select a word with it.
+    screen.wait(400);
+    screen.lands(70.0);
+    screen.selects(7..7);
+    assert!(taps_text(&screen));
+    screen.wait(500);
+    assert!(!taps_text(&screen), "held");
+}
+
+/// UIKit's keyboard hears of a change before it is made, and corrects the word
+/// at the cursor then. A finger that scrolls changes nothing.
+#[test]
+fn what_a_finger_may_change_is_known_before() {
+    let mut screen = Screen::new(3..3);
+    let taps = |screen: &Screen| screen.touches.taps(1, screen.now);
+    let along = |screen: &Screen| screen.touches.takes_text_along(1, screen.now);
+
+    // A tap changes something as it lifts, whatever it is on.
+    screen.lands(70.0);
+    screen.wait(60);
+    assert!(!screen.touches.taps_twice(1));
+    assert!(taps(&screen) && !along(&screen));
+    screen.lifts();
+
+    // The second one selects as it lands, and goes on to.
+    screen.wait(100);
+    screen.lands(70.0);
+    assert!(screen.touches.taps_twice(1));
+    screen.selects(6..10);
+    screen.moves(130.0);
+    assert!(along(&screen) && !taps(&screen));
+    screen.lifts();
+
+    // One that is held takes the cursor along, on the text only.
+    screen.wait(1000);
+    screen.lands(300.0);
+    screen.wait(500);
+    assert!(!along(&screen) && !taps(&screen));
+    screen.selects(16..16);
+    assert!(along(&screen));
+    screen.moves(130.0);
+    assert!(along(&screen));
+    screen.lifts();
+
+    // One that scrolls does neither.
+    screen.wait(1000);
+    screen.lands(70.0);
+    screen.wait(30);
+    screen.moves(40.0);
+    assert!(!along(&screen) && !taps(&screen));
+    screen.lifts();
+    assert!(!along(&screen) && !taps(&screen), "none is down");
+}
+
+/// A tap in the word that has the cursor leaves it where it is.
+#[test]
+fn a_finger_knows_where_the_cursor_was() {
+    let mut screen = Screen::new(14..14);
+    assert_eq!(screen.touches.cursor_before(&"line"), None);
+    screen.lands(110.0);
+    screen.selects(11..11);
+    assert_eq!(screen.touches.cursor_before(&"line"), Some(14));
+    assert_eq!(screen.touches.cursor_before(&"subject"), None);
+    screen.lifts();
+
+    screen.wait(1000);
+    screen.selected = 6..10;
+    screen.lands(110.0);
+    assert_eq!(screen.touches.cursor_before(&"line"), None, "a selection");
+}
+
+/// The keyboard corrects the word that was typed last as the finger lifts, and
+/// the cursor is somewhere else after that. iOS then offers there what was
+/// typed, where the menu would be.
+#[test]
+fn a_correction_at_a_tap_keeps_the_menu_away() {
+    let mut screen = Screen::new(14..14);
+    screen.lands(120.0);
+    screen.wait(60);
+    screen.touches.word_is_corrected(screen.now);
+    screen.selects(16..16);
+    screen.touches.begins_with(screen.selected());
+    assert_eq!(screen.touches.cursor_before(&"line"), Some(16));
+    assert_eq!(screen.lifts(), Menu::Hide);
+
+    // The second tap has selected as it landed.
+    screen.wait(100);
+    screen.lands(120.0);
+    screen.selects(11..16);
+    screen.touches.begins_with(screen.selected());
+    assert_eq!(screen.touches.cursor_before(&"line"), Some(16));
+    assert_eq!(screen.lifts(), SOON);
+}
+
+/// UIKit can correct it before the finger is known, and later as well.
+#[test]
+fn only_the_finger_that_has_a_word_corrected_gets_no_menu() {
+    for (before_landing, after_landing, menu) in [
+        (50, None, Menu::Hide),
+        (1000, None, AFTER_A_WAIT),
+        (1000, Some(500), Menu::Hide),
+    ] {
+        let mut screen = Screen::new(16..16);
+        screen.touches.word_is_corrected(screen.now);
+        screen.wait(before_landing);
+        screen.lands(160.0);
+        if let Some(held) = after_landing {
+            screen.wait(held);
+            screen.touches.word_is_corrected(screen.now);
+        }
+        screen.wait(60);
+        screen.selects(16..16);
+        assert_eq!(screen.lifts(), menu, "{before_landing} {after_landing:?}");
+
+        screen.wait(1000);
+        let next = match menu {
+            Menu::Hide => AFTER_A_WAIT,
+            _ => Menu::Hide,
+        };
+        assert_eq!(screen.tap(160.0, 16..16), next);
+    }
+}

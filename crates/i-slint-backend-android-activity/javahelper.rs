@@ -117,6 +117,8 @@ bind_java_type! {
                 anchor_y: jint,
                 cursor_height: jint,
                 input_type: jint,
+                search: jboolean,
+                keeps_formatting: jboolean,
                 show_cursor_handles: jboolean,
                 new_client: jboolean,
                 update_editing_state: jboolean
@@ -136,6 +138,10 @@ bind_java_type! {
         },
         fn hide_action_menu {
             name = "hide_action_menu",
+            sig = (),
+        },
+        fn show_cursor_handle {
+            name = "show_cursor_handle",
             sig = (),
         },
         fn defer_action_menu {
@@ -585,17 +591,17 @@ impl JavaHelper {
             // the max edge counts as visible.
             let clip_rect = data.clip_rect.map(|r| r.inflate(1., 1.));
 
+            // A handle hangs from the bottom of its line. Like Android's own, it shows as long
+            // as that place does.
+            let cursor_size = i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size);
             let cur_visible = clip_rect.map_or(true, |r| {
-                r.contains(i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin))
+                let origin = i_slint_core::lengths::logical_point_from_api(data.cursor_rect_origin);
+                r.contains(origin + euclid::vec2(0., cursor_size.height))
             });
             let anchor_visible = clip_rect.map_or(true, |r| {
-                // anchor_point is `origin + cursor_size` for handle placement; check the anchor
-                // cursor's origin instead.
-                let anchor_origin =
-                    i_slint_core::lengths::logical_point_from_api(data.anchor_point)
-                        - i_slint_core::lengths::logical_size_from_api(data.cursor_rect_size)
-                            .to_vector();
-                r.contains(anchor_origin)
+                // anchor_point is `origin + cursor_size`.
+                let end = i_slint_core::lengths::logical_point_from_api(data.anchor_point);
+                r.contains(end - euclid::vec2(cursor_size.width, 0.))
             });
 
             // Add 2*cur_size.width to the y position to be a bit under the cursor
@@ -621,6 +627,8 @@ impl JavaHelper {
                 anchor_y,
                 cursor_height,
                 input_type,
+                data.input_type == InputType::Search,
+                data.pastes_formatting,
                 show_cursor_handles,
                 new_client,
                 update_editing_state,
@@ -714,6 +722,11 @@ impl JavaHelper {
 
     pub fn hide_action_menu(&self) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.hide_action_menu(env))
+    }
+
+    /// Shows the cursor's handle for a while, once a finger has tapped the text.
+    pub fn show_cursor_handle(&self) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.show_cursor_handle(env))
     }
 
     /// Keeps the text selection menu from showing for a new selection while `deferred` is set.
@@ -851,16 +864,15 @@ fn callback_move_cursor_handle<'local>(
                         .pixel_size
                         .unwrap_or_default()
                         .get();
-                    let pos =
-                        euclid::point2(
-                            pos_x as f32 / scale_factor,
-                            pos_y as f32 / scale_factor - size / 2.,
-                        ) - focus_item.map_to_window(focus_item.geometry().origin).to_vector();
-                    let (text_pos, affinity) = text_input.as_pin_ref().byte_offset_for_position(
-                        pos,
-                        &adaptor,
-                        &focus_item,
-                    );
+                    let pos = euclid::point2(
+                        pos_x as f32 / scale_factor,
+                        pos_y as f32 / scale_factor - size / 2.,
+                    ) - focus_item
+                        .map_to_native_window(focus_item.geometry().origin)
+                        .to_vector();
+                    let (text_pos, affinity) = text_input
+                        .as_pin_ref()
+                        .byte_offset_for_shown_position(pos, &adaptor, &focus_item);
 
                     let (cur_pos, cur_affinity) = if id == 0 {
                         text_input.anchor_position_byte_offset.set(text_pos as i32);
@@ -907,18 +919,25 @@ fn callback_popup_menu_action<'local>(
 ) -> Result<(), jni::errors::Error> {
     i_slint_core::api::invoke_from_event_loop(move || {
         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
-            if let Some(focus_item) = i_slint_core::window::WindowInner::from_pub(&adaptor.window)
+            // The application may move the focus as it takes the change.
+            let focus_item = i_slint_core::window::WindowInner::from_pub(&adaptor.window)
                 .focus_item
                 .borrow()
-                .upgrade()
-            {
+                .upgrade();
+            if let Some(focus_item) = focus_item {
                 if let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() {
                     let text_input = text_input.as_pin_ref();
+                    let keeps_formatting = text_input.pastes_formatting();
                     let adaptor = adaptor.clone() as Rc<dyn WindowAdapter>;
                     match id {
+                        // The application's own keys for these copy and paste the formatting too.
+                        0 if keeps_formatting => press_with_control(&adaptor, "x", false),
+                        1 if keeps_formatting => press_with_control(&adaptor, "c", false),
+                        2 if keeps_formatting => press_with_control(&adaptor, "v", false),
+                        4 if keeps_formatting => press_with_control(&adaptor, "v", true),
                         0 if !text_input.read_only() => text_input.cut(&adaptor, &focus_item),
                         1 => text_input.copy(&adaptor),
-                        2 if !text_input.read_only() => text_input.paste(&adaptor, &focus_item),
+                        2 | 4 if !text_input.read_only() => text_input.paste(&adaptor, &focus_item),
                         3 => text_input.select_all(&adaptor, &focus_item),
                         _ => (),
                     }
@@ -928,6 +947,18 @@ fn callback_popup_menu_action<'local>(
     })
     .unwrap();
     Ok(())
+}
+
+fn press_with_control(adaptor: &Rc<dyn WindowAdapter>, letter: &str, shift: bool) {
+    let modifiers = [Some(Key::Control), shift.then_some(Key::Shift)].into_iter().flatten();
+    let keys: Vec<SharedString> =
+        modifiers.map(SharedString::from).chain([letter.into()]).collect();
+    for text in &keys {
+        adaptor.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    }
+    for text in keys.into_iter().rev() {
+        adaptor.window().dispatch_event(WindowEvent::KeyReleased { text });
+    }
 }
 
 fn callback_on_back_invoked<'local>(

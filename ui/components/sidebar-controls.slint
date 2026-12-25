@@ -9,9 +9,10 @@ import { IconButton, LineEdit } from "controls.slint";
 import { WorkspaceMiniHeading } from "workspace-layout.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { PopupMenu } from "popup-menu.slint";
+import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
 import { SidebarCount } from "../look-parts.slint";
 import { Icons } from "../look.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 component SidebarIcon {
     in property <image> icon;
@@ -36,14 +37,14 @@ component SidebarIcon {
 // A row's pointer area, which sits inside the row's ContextMenuArea so taps
 // reach it first: on Android, Slint holds every press on a menu's own area to
 // wait for a long press, which swallowed taps on the rows above it. A
-// right-click opens the menu, and so does holding a finger still for half a
-// second, as on Android and iOS.
+// right-click opens the menu, and so does a finger that holds still.
 component SidebarRowHit inherits TouchArea {
     in property <bool> menu-enabled;
     callback activated();
     callback open-menu(Point);
     private property <bool> holding: false;
     private property <bool> held: false;
+    private property <duration> hold-time;
     private property <length> hold-x;
     private property <length> hold-y;
 
@@ -55,6 +56,7 @@ component SidebarRowHit inherits TouchArea {
             } else if event.button == PointerEventButton.left && event.touch-finger-id != 0 && root.menu-enabled {
                 self.hold-x = self.mouse-x;
                 self.hold-y = self.mouse-y;
+                self.hold-time = TouchFeedback.left-to-hold(event, 0ms);
                 self.holding = true;
             }
         } else if event.kind == PointerEventKind.move {
@@ -74,11 +76,12 @@ component SidebarRowHit inherits TouchArea {
     }
 
     Timer {
-        interval: 500ms;
+        interval: root.hold-time;
         running: root.holding;
         triggered => {
             root.holding = false;
             root.held = true;
+            TouchFeedback.held();
             root.open-menu({ x: root.hold-x, y: root.hold-y });
         }
     }
@@ -686,7 +689,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 
     status-popup := PopupWindow {
         x: 4px;
-        y: root.height + 2px;
+        y: PopupMenuSpace.clear-y(root.height + 2px, self.height, root.absolute-position.y, 0px);
         // On a desktop it may reach over the message list; in a phone drawer
         // it stays inside the drawer.
         width: root.touch-mode ? root.width - 8px : max(300px, root.width - 8px);
@@ -822,6 +825,7 @@ export component SidebarSearch inherits Rectangle {
         outlined: false;
         filled: true;
         text <=> root.query;
+        text-kind: search;
         placeholder-text: root.placeholder;
         input-label: root.placeholder;
         show-leading-icon: true;

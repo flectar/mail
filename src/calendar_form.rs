@@ -419,7 +419,7 @@ fn with_suggested_category(current: &str, suggestion: &str) -> String {
 #[derive(Default)]
 pub(crate) struct CalendarForm {
     document: RichComposeDocument,
-    surface: LazyComposeEditor,
+    surface: Rc<RefCell<LazyComposeEditor>>,
     opened_categories: String,
     opened_text: String,
     opened_html: Option<String>,
@@ -812,7 +812,7 @@ impl CalendarForm {
         if ui.get_editor_width() < 1.0 {
             return;
         }
-        let rendered = self.surface.render(
+        let rendered = self.surface.borrow_mut().render(
             &self.document,
             self.document.selection(),
             ui.get_editor_width(),
@@ -943,6 +943,10 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             {
                 state.document.update_selection(anchor, cursor);
                 state.apply(&app);
+                crate::input_method::shows_in_field(
+                    app.window(),
+                    LazyComposeEditor::drawn_text(&state.surface, || false),
+                );
             }
         });
     let weak = app.as_weak();
@@ -1011,7 +1015,9 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let CalendarForm {
                     document, surface, ..
                 } = &mut *state;
-                if let Some(selected) = surface.handle_pointer(
+                let waited =
+                    i_slint_core::window::WindowInner::from_pub(app.window()).time_since_press();
+                let selected = surface.borrow_mut().handle_pointer(
                     document,
                     selection,
                     ui.get_editor_width(),
@@ -1022,14 +1028,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     y,
                     &kind,
                     shift,
-                ) {
+                    waited,
+                );
+                if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);
                 }
                 state.apply(&app);
+                drop(state);
                 #[cfg(mobile)]
-                if kind == "up" {
-                    drop(state);
-                    crate::input_method::show_keyboard_again(app.window());
+                match kind.as_str() {
+                    "down" | "touch" => crate::input_method::text_pressed(app.window()),
+                    "up" => crate::input_method::show_keyboard_again(app.window()),
+                    _ => {}
                 }
             }
         });
@@ -1059,7 +1069,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             let CalendarForm {
                 document, surface, ..
             } = &mut *state;
-            let selected = surface.handle_navigation(
+            let selected = surface.borrow_mut().handle_navigation(
                 document,
                 selection,
                 ui.get_editor_width(),
@@ -1155,8 +1165,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
         });
     let kept = state.clone();
     app.global::<CalendarEditorForm>().on_closed(move || {
-        if let Ok(mut state) = kept.try_borrow_mut() {
-            state.surface.release();
+        if let Ok(state) = kept.try_borrow_mut() {
+            state.surface.borrow_mut().release();
         }
     });
     let weak = app.as_weak();

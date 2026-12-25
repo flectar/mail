@@ -45,8 +45,7 @@ thread_local! {
 const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How far, in logical pixels, a finger may wander from where it pressed
-/// before it drags: the editor's tap test and the reader's long press allow
-/// as much.
+/// before it drags, as after the reader's long press.
 const TOUCH_SLOP: f32 = 8.0;
 
 /// What every composer shares: the main window, the mail state and the
@@ -102,7 +101,7 @@ pub(super) struct ComposeSession {
     /// the original's files that finishes later attaches to nothing.
     generation: Cell<u64>,
     pub(super) document: RefCell<RichComposeDocument>,
-    pub(super) editor: RefCell<LazyComposeEditor>,
+    pub(super) editor: Rc<RefCell<LazyComposeEditor>>,
     /// Where a finger pressed in the editor, while it's down.
     touch_down: Cell<Option<(f32, f32)>>,
     /// Whether the system's magnifier shows the text under a finger.
@@ -1121,7 +1120,7 @@ impl Composers {
             link_timer: Timer::default(),
             generation: Cell::new(0),
             document: RefCell::default(),
-            editor: RefCell::default(),
+            editor: Rc::default(),
             touch_down: Cell::new(None),
             magnifying: Cell::new(false),
             contacts: RefCell::default(),
@@ -3217,8 +3216,8 @@ impl ComposeSession {
             return true;
         }
         // A picture copied on its own, such as a screenshot, goes in as an image.
-        let image = crate::reader_clipboard::image_png()
-            .and_then(|png| crate::rich_compose::InlineImage::from_file_bytes(png, ""));
+        let image = crate::reader_clipboard::picture()
+            .and_then(|file| crate::rich_compose::InlineImage::from_file_bytes(file, ""));
         match image {
             Some(image) => {
                 self.insert_image(image);
@@ -3792,6 +3791,16 @@ impl ComposeSession {
         let view = host.view();
         apply_rich_compose_state(&view.ui, &document, selection);
         apply_compose_editor_surface(&view, &document, selection, &mut self.editor.borrow_mut());
+        let session = self.this.clone();
+        let keeps_formatting = move || {
+            session
+                .upgrade()
+                .is_some_and(|session| !session.plain_text.get())
+        };
+        crate::input_method::shows_in_field(
+            host.window(),
+            LazyComposeEditor::drawn_text(&self.editor, keeps_formatting),
+        );
     }
 
     fn history(&self, direction: &str) {
@@ -3885,12 +3894,13 @@ impl ComposeSession {
     /// A press, move or release in the editor at `x`, `y`, which is at
     /// `window` in the window, by a finger when `touch`.
     fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool, touch: bool, window: (f32, f32)) {
-        if kind == "down" {
+        if matches!(kind, "down" | "touch" | "cancel") {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
             return;
         };
+        let waited = i_slint_core::window::WindowInner::from_pub(host.window()).time_since_press();
         let dragged =
             self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
                 editor.handle_pointer(
@@ -3904,19 +3914,22 @@ impl ComposeSession {
                     y,
                     kind,
                     shift,
+                    waited,
                 )
             });
         self.magnify(&host, kind, touch, dragged, (x, y), window);
         #[cfg(mobile)]
-        if kind == "up" {
-            crate::input_method::show_keyboard_again(host.window());
+        match kind {
+            "down" | "touch" => crate::input_method::text_pressed(host.window()),
+            "up" => crate::input_method::show_keyboard_again(host.window()),
+            _ => {}
         }
     }
 
     /// Shows the system's magnifier while a finger drags the selection, as
     /// text fields do for touch: once the finger has left where it pressed,
-    /// at its x on the line it selects, until it lifts. A mouse or touchpad
-    /// drag gets none.
+    /// at its x on the line it selects, until it lifts. Past the end of that
+    /// line it keeps to the last letter. A mouse or touchpad drag gets none.
     fn magnify(
         &self,
         host: &HostRef,
@@ -3941,14 +3954,20 @@ impl ComposeSession {
                 {
                     return;
                 }
-                self.magnifying.set(true);
                 // The caret is the end the finger drags, so its line is the one
                 // the finger selects.
+                let Some((left, right)) = self.editor.borrow().line_ends() else {
+                    return;
+                };
+                self.magnifying.set(true);
                 let ui = host.ui();
                 let line_middle =
                     window_y - y + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
                 let scale = host.window().scale_factor();
-                crate::platform::show_magnifier(window_x * scale, line_middle * scale);
+                crate::platform::show_magnifier(
+                    (window_x - x + x.clamp(left, right)) * scale,
+                    line_middle * scale,
+                );
             }
             "up" | "cancel" => {
                 self.touch_down.set(None);
@@ -7312,8 +7331,31 @@ mod tests {
         let scale = host.window().scale_factor();
         let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
         assert_eq!(taken(), vec![Some((160.0 * scale, line_middle * scale))]);
+        // Nothing stands that far to the right. The line's last letter shows.
+        pointer("move", true, 500.0, 40.0);
+        let last = 100.0 + ui.get_editor_caret_x();
+        assert!(last < 400.0, "the line is short");
+        assert_eq!(taken(), vec![Some((last * scale, line_middle * scale))]);
         pointer("up", true, 60.0, 40.0);
         assert_eq!(taken(), vec![None]);
+
+        // After two taps the selection grows by words, and the magnifier still
+        // goes along with the finger.
+        let words = "In internationalization";
+        session.document.borrow_mut().load(words, 0, 0);
+        for kind in ["down", "up", "down"] {
+            pointer(kind, true, 4.0, 4.0);
+        }
+        for x in [40.0, 60.0, 80.0] {
+            pointer("move", true, x, 4.0);
+            let selected = (ui.get_selection_start(), ui.get_selection_end());
+            assert_eq!(selected, (0, words.len() as i32), "at {x}");
+            let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
+            assert_eq!(
+                taken(),
+                vec![Some(((100.0 + x) * scale, line_middle * scale))]
+            );
+        }
     }
 
     fn signature(html: &str) -> Signature {

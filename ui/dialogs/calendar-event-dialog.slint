@@ -1,4 +1,4 @@
-import { ScrollView } from "../scroll-view.slint";
+import { PageScroll } from "../components/back-to-top.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DiscardQuestion } from "discard-question.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
@@ -302,6 +302,9 @@ export component CalendarEventDialog inherits FocusScope {
     // whether the change is for every event of a repeating series.
     callback calendar-save-event(bool);
     private property <bool> asking-series: false;
+    // A phone held sideways has room for a field and the buttons beside its
+    // keyboard, and none for the title.
+    private property <bool> short: root.compact && root.height < 240px;
     // A new event in a calendar of a mail account, which can invite people.
     private property <bool> inviting-allowed: !root.calendar_event_editing && CalendarEditorCalendars.invites;
     changed calendar_editor_open => {
@@ -461,7 +464,7 @@ export component CalendarEventDialog inherits FocusScope {
                 flat: true;
                 TouchArea { }
 
-                event-heading := FormTitle { x: 24px; y: 22px; width: parent.width - 48px; height: max(28px, self.preferred-height); text: root.calendar_event_editing ? @tr("Edit event") : @tr("New event"); color: root.title-color; size: TypeScale.title-small; }
+                event-heading := FormTitle { visible: !root.short; x: 24px; y: root.short ? -self.height : 22px; width: parent.width - 48px; height: max(28px, self.preferred-height); text: root.calendar_event_editing ? @tr("Edit event") : @tr("New event"); color: root.title-color; size: TypeScale.title-small; }
                 event-error := Text {
                     x: 24px;
                     y: event-heading.y + event-heading.height + 8px;
@@ -473,11 +476,13 @@ export component CalendarEventDialog inherits FocusScope {
                     wrap: word-wrap;
                     accessible-live-region: polite;
                 }
-                fields-scroll := ScrollView {
+                fields-scroll := PageScroll {
+                    page: "calendar-editor";
                     // From side to side, as a finger beside the fields scrolls
                     // them too.
                     x: 0px;
-                    y: event-heading.y + event-heading.height + 12px + event-error.height;
+                    y: event-error.y + event-error.height
+                        + (!root.short ? 4px : CalendarEditorForm.error == "" ? -4px : 0px);
                     // The scrollbar occupies the margin, not the fields' edge.
                     private property <length> beside: root.compact ? 0px : 4px;
                     width: parent.width - self.beside;
@@ -508,6 +513,7 @@ export component CalendarEventDialog inherits FocusScope {
                             LineEdit {
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 text <=> root.calendar_event_location;
+                                text-kind: name;
                                 placeholder-text: @tr("Add a location");
                                 input-label: @tr("Location");
                             }
@@ -592,11 +598,11 @@ export component CalendarEventDialog inherits FocusScope {
                         extras := CalendarEditorExtras { reminder-removed => { tab-start.focus(); } compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
                     }
                 }
-                // Above the buttons, 12 px under the form. A card that draws
-                // a line there itself needs none.
+                // Above the buttons, 12 px under the form or halfway to them.
+                // A card that draws a line there itself needs none.
                 Rectangle {
                     x: 0px;
-                    y: event-answers.y - event-answers.above + 12px;
+                    y: event-answers.y - max(event-answers.above - 12px, event-answers.above / 2);
                     width: parent.width;
                     height: 1px;
                     background: DialogMetrics.form-foot > 0px ? transparent : root.border-subtle;
@@ -606,8 +612,8 @@ export component CalendarEventDialog inherits FocusScope {
                     y: parent.height - self.height - self.below;
                     width: parent.width - 48px;
                     height: self.preferred-height;
-                    above: root.compact ? 24px : 36px;
-                    below: root.compact ? 16px : 26px;
+                    above: root.short ? 16px : root.compact ? 24px : 36px;
+                    below: root.short ? 8px : root.compact ? 16px : 26px;
                     button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     cancel-label: @tr("Cancel");
                     cancel-room: 82px;

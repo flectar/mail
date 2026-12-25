@@ -4,14 +4,25 @@
 //!
 //! A word that an input method hasn't finished, as every Korean text has at its end, stays in the
 //! field the cursor leaves.
+//!
+//! Android's long press selects the word at the cursor, so a text says when a press took the
+//! cursor there.
+//!
+//! Android hangs a round handle from the cursor, which goes as its line scrolls away. So the
+//! system also has to know where the field shows. Two more hang from a selection, and where the
+//! app draws the text itself, it says where that starts and ends.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use i_slint_core::window::{InputMethodRequest, WindowAdapterInternal};
+use i_slint_core::items::{DrawnText, TextCursorAffinity, TextInput};
+use i_slint_core::lengths::{LogicalPoint, LogicalRect};
+use i_slint_core::window::{
+    InputMethodProperties, InputMethodRequest, WindowAdapterInternal, WindowInner,
+};
 use slint::platform::software_renderer::SoftwareRenderer;
 use slint::platform::{Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent};
-use slint::{LogicalPosition, PhysicalSize, PlatformError, Window};
-use std::cell::RefCell;
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, PhysicalSize, PlatformError, Window};
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 #[path = "../src/input_method.rs"]
@@ -26,6 +37,11 @@ slint::slint! {
         out property <string> texts: first.text + "|" + second.text;
         out property <string> unfinished: first.preedit-text + "|" + second.preedit-text;
         public function select-second() { second.select-all(); }
+        public function select-drawn() { drawn.select-all(); }
+        public function select-in-second(text: string, start: int, end: int) {
+            second.text = text;
+            second.set-selection-offsets(start, end);
+        }
         public function leave() { second.clear-focus(); }
         in property <bool> sending;
         // What is typed into the first field takes the cursor to the last.
@@ -53,13 +69,37 @@ slint::slint! {
             }
         }
     }
+
+    // A field in a page that scrolls.
+    export component Page inherits Window {
+        in property <length> scrolled;
+        in property <length> room: 100px;
+        width: 200px;
+        height: 200px;
+        public function write() { field.focus(); }
+
+        Flickable {
+            y: 20px;
+            height: root.room;
+            content-height: 400px;
+            content-y: -root.scrolled;
+
+            field := TextInput {
+                y: 50px;
+                height: 300px;
+            }
+        }
+    }
 }
 
-/// A window that notes when the input method is switched on and off.
+/// A window that notes when the input method is switched on and off, how often a text was
+/// pressed, and what it last heard about the field.
 struct Noting {
     window: Window,
     renderer: SoftwareRenderer,
     asked: RefCell<Vec<&'static str>>,
+    pressed: Cell<usize>,
+    field: RefCell<Option<InputMethodProperties>>,
 }
 
 impl WindowAdapter for Noting {
@@ -80,10 +120,19 @@ impl WindowAdapter for Noting {
 impl WindowAdapterInternal for Noting {
     fn input_method_request(&self, request: InputMethodRequest) {
         match request {
-            InputMethodRequest::Enable(_) => self.asked.borrow_mut().push("on"),
+            InputMethodRequest::Enable(field) => {
+                self.asked.borrow_mut().push("on");
+                self.field.replace(Some(field));
+            }
+            InputMethodRequest::Update(field) => {
+                self.field.replace(Some(field));
+            }
             InputMethodRequest::Disable => self.asked.borrow_mut().push("off"),
             _ => {}
         }
+    }
+    fn text_pressed(&self) {
+        self.pressed.set(self.pressed.get() + 1);
     }
 }
 
@@ -97,13 +146,19 @@ impl Platform for Headless {
 
 /// The fields in the window in front, which notes what it asks the input method for.
 fn fields() -> (Rc<Noting>, Fields) {
+    in_front(Fields::new)
+}
+
+fn in_front<T: ComponentHandle>(create: fn() -> Result<T, PlatformError>) -> (Rc<Noting>, T) {
     let noting = Rc::new_cyclic(|me: &Weak<Noting>| Noting {
         window: Window::new(me.clone() as Weak<dyn WindowAdapter>),
         renderer: SoftwareRenderer::new(),
         asked: RefCell::default(),
+        pressed: Cell::default(),
+        field: RefCell::default(),
     });
     slint::platform::set_platform(Box::new(Headless(noting.clone()))).unwrap();
-    let ui = Fields::new().unwrap();
+    let ui = create().unwrap();
     ui.show().unwrap();
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -117,6 +172,14 @@ fn tap(ui: &Fields, y: f32) {
         .dispatch_event(WindowEvent::PointerPressed { position, button });
     ui.window()
         .dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+fn key(ui: &Fields, key: Key) {
+    let text = slint::SharedString::from(key);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
 /// Show a word that an input method is still at, as it does.
@@ -135,13 +198,7 @@ fn the_keyboard_only_goes_when_no_field_takes_the_cursor() {
     let (noting, ui) = fields();
     let asked = || std::mem::take(&mut *noting.asked.borrow_mut());
     let tap = |y| tap(&ui, y);
-    let key = |key: Key| {
-        let text = slint::SharedString::from(key);
-        ui.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        ui.window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-    };
+    let key = |by| key(&ui, by);
 
     tap(20.);
     assert_eq!(asked(), ["on"], "the first field");
@@ -263,4 +320,197 @@ fn a_command_finishes_the_word_the_cursor_is_at() {
 
     tap(&ui, 140.);
     assert!(!finish(), "no field has the cursor");
+}
+
+/// Typing and a focus that moves don't count, as a thumb can rest on the page meanwhile.
+#[test]
+fn a_text_says_that_it_was_pressed() {
+    let (noting, ui) = fields();
+    let pressed = || noting.pressed.take();
+
+    tap(&ui, 20.);
+    assert_eq!(pressed(), 1, "a field without the cursor");
+    tap(&ui, 20.);
+    assert_eq!(pressed(), 1, "one with it");
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
+    compose(&ui, "하");
+    key(&ui, Key::Tab);
+    assert!(ui.get_second_focused());
+    assert_eq!(pressed(), 0, "a word is typed, and a key goes on");
+    tap(&ui, 100.);
+    assert_eq!(pressed(), 1, "a text that can only be read");
+    tap(&ui, 140.);
+    assert_eq!(pressed(), 0, "something that takes no text");
+
+    tap(&ui, 180.);
+    assert!(ui.get_drawn_focused());
+    assert_eq!(pressed(), 0, "a text the app draws itself");
+    let window = ui.as_weak();
+    ui.on_lifted(move || input_method::text_pressed(window.unwrap().window()));
+    tap(&ui, 180.);
+    assert_eq!(pressed(), 1, "for which the app says so");
+}
+
+/// A text on lines twice as high as those of the field that stands for it. The selection comes
+/// from the line above, further left.
+struct Shown;
+
+impl DrawnText for Shown {
+    fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)> {
+        let on_line = |x, y| LogicalRect::new(LogicalPoint::new(x, y), (0., 36.).into());
+        Some((on_line(0., 0.), on_line(-30., -36.)))
+    }
+    fn cursor_rect_for_byte_offset(
+        &self,
+        byte_offset: usize,
+        affinity: TextCursorAffinity,
+    ) -> Option<LogicalRect> {
+        let x = if affinity == TextCursorAffinity::NextCharacter {
+            10.
+        } else {
+            20.
+        };
+        (byte_offset == 1).then(|| LogicalRect::new(LogicalPoint::new(x, 0.), (0., 36.).into()))
+    }
+    fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize> {
+        Some(if position.y < 0. { 0 } else { 2 })
+    }
+}
+
+#[test]
+fn handles_hang_where_the_app_shows_the_text() {
+    let (noting, ui) = fields();
+    let told = || {
+        noting
+            .field
+            .borrow()
+            .clone()
+            .expect("a field has the cursor")
+    };
+    tap(&ui, 180.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: "wörd".into(),
+    });
+    ui.invoke_select_drawn();
+    let own = told();
+    let (cursor, line) = (own.cursor_rect_origin, own.cursor_rect_size);
+    assert!(cursor.x > 0. && line.height < 36.);
+    assert_eq!(own.anchor_position, Some(0));
+    assert_eq!(
+        (own.anchor_point.x, own.anchor_point.y),
+        (line.width, 160. + line.height),
+        "the field's own text starts at its left"
+    );
+
+    input_method::shows_in_field(ui.window(), Rc::new(Shown));
+    ui.invoke_select_drawn();
+    let shown = told();
+    assert_eq!(
+        shown.cursor_rect_origin, cursor,
+        "the cursors are at one place"
+    );
+    assert_eq!(shown.cursor_rect_size, LogicalSize::new(0., 36.));
+    assert_eq!(
+        (shown.anchor_point.x, shown.anchor_point.y),
+        (cursor.x - 30., cursor.y)
+    );
+
+    // A handle finds the letters that show as well.
+    let window = WindowInner::from_pub(ui.window());
+    let item = window.focus_item.borrow().upgrade().unwrap();
+    let field = item.downcast::<TextInput>().unwrap();
+    let letter_at = |y: f32| {
+        let place = LogicalPoint::new(cursor.x, cursor.y - 160. + y);
+        let field = field.as_pin_ref();
+        field
+            .byte_offset_for_shown_position(place, &window.window_adapter(), &item)
+            .0
+    };
+    assert_eq!(letter_at(-5.), 0, "on the line above");
+    assert_eq!(letter_at(5.), 3, "and never within a letter");
+
+    // An input method can ask for a place other than the cursor's.
+    let place_of = |byte_offset, affinity| {
+        let place = field.as_pin_ref().shown_cursor_rect(
+            byte_offset,
+            affinity,
+            &window.window_adapter(),
+            &item,
+        );
+        (place.origin.x, place.origin.y, place.size.height)
+    };
+    let top = cursor.y - 160.;
+    for (affinity, x) in [
+        (TextCursorAffinity::NextCharacter, 10.),
+        (TextCursorAffinity::PreviousCharacter, 20.),
+    ] {
+        assert_eq!(place_of(1, affinity), (cursor.x + x, top, 36.));
+    }
+    assert_eq!(
+        place_of(0, TextCursorAffinity::NextCharacter),
+        (0., 0., line.height),
+        "one the app doesn't know is the field's own"
+    );
+}
+
+/// A line that runs in both directions goes on elsewhere where they meet, so each end of a
+/// selection is beside the letter that is selected there, not beside the next one.
+#[test]
+fn the_ends_of_a_selection_are_beside_its_letters() {
+    let (noting, ui) = fields();
+    tap(&ui, 60.);
+    let ends = |text: &str, start: usize, end: usize| {
+        ui.invoke_select_in_second(text.into(), start as i32, end as i32);
+        let field = noting.field.borrow();
+        let field = field.as_ref().expect("the field has the cursor");
+        assert_eq!(field.anchor_position, Some(start));
+        let anchor = field.anchor_point.x - field.cursor_rect_size.width;
+        (anchor.round(), field.cursor_rect_origin.x.round())
+    };
+    let word = "שלום";
+    let text = format!("Re {word} now");
+    let (from, to) = (3, 3 + word.len());
+    let (before, after) = (ends(&text, 0, from).1, ends(&text, to, text.len()).0);
+    assert!(before < after, "{before} {after}");
+    assert_eq!(
+        ends(&text, from, to),
+        (after, before),
+        "the word starts on the right"
+    );
+    assert_eq!(ends(&text, to, from), (before, after), "from its end");
+    assert_eq!(ends(&text, 0, text.len()).0, 0., "all of it");
+}
+
+#[test]
+fn a_field_says_where_it_shows() {
+    let (noting, page) = in_front(Page::new);
+    let cursor_and_page = || {
+        slint::platform::update_timers_and_animations();
+        let field = noting.field.borrow();
+        let field = field.as_ref().expect("the field has the cursor");
+        let shown = field.clip_rect.expect("the page clips it");
+        (field.cursor_rect_origin.y, shown.min_y(), shown.max_y())
+    };
+    page.invoke_write();
+    assert_eq!(cursor_and_page(), (70., 20., 120.));
+    let keyboard = |top: f32| {
+        noting.window.set_virtual_keyboard(
+            LogicalPosition::new(0., top),
+            LogicalSize::new(200., 200. - top),
+            InternalToken,
+        );
+    };
+    keyboard(110.);
+    assert_eq!(
+        cursor_and_page(),
+        (70., 20., 110.),
+        "in part behind a keyboard"
+    );
+    keyboard(200.);
+    assert_eq!(cursor_and_page(), (70., 20., 120.), "without the keyboard");
+    page.set_scrolled(60.);
+    assert_eq!(cursor_and_page(), (10., 20., 120.), "scrolled");
+    page.set_room(40.);
+    assert_eq!(cursor_and_page(), (10., 20., 60.), "with less room");
 }

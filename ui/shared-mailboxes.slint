@@ -3,7 +3,8 @@ import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
 import { IconButton, LineEdit } from "components/controls.slint";
 import { FittingTitle } from "components/fitting-title.slint";
-import { DialogSurface, Icons } from "look.slint";
+import { FormCard } from "components/form-card.slint";
+import { Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
 
 // Shared mailboxes (src/shared_mailboxes.rs). A work or school Outlook
@@ -46,8 +47,9 @@ export component SharedMailboxDialog inherits Rectangle {
     }
 
     // The card is drawn on a face, so the root stays plain.
-    face := DialogSurface {
-        foot: root.compact ? 0px : DialogMetrics.form-foot;
+    face := FormCard {
+        form-height: content.preferred-height;
+        form-foot: root.compact ? 0px : DialogMetrics.form-foot;
         edge: AppTheme.border-subtle;
         corner: LayoutMetrics.container-radius;
 
@@ -115,6 +117,7 @@ export component SharedMailboxDialog inherits Rectangle {
                     field := LineEdit {
                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         text <=> SharedMailboxes.address;
+                        text-kind: verbatim;
                         placeholder-text: @tr("name@example.com");
                         input-label: root.address-label;
                         enabled: !SharedMailboxes.adding;

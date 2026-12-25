@@ -86,11 +86,34 @@ clicked. Brushing the screen with another finger during a scroll opened the
 message under the first one, and moving two fingers apart in a message opened
 the link under one of them.
 
+Slint 1.19 scrolls to a text input when it gets the focus and when a keyboard
+opens, but only when all of it fits. A taller one stays where it is. On a phone
+held sideways about 100 pixels are left above the keyboard, so the description
+of an event was typed out of sight. As the keyboard goes, Slint scrolls to the
+input again, also when someone had scrolled on to read.
+
+Android's long press selects the word at the cursor, so it has to know that the
+finger has moved the cursor there. Slint 1.19 only tells the backend where a text
+input is, which says little about a text that Flectar Mail draws itself.
+
+Slint 1.19 tells the backend that a text input shows wherever its parent is. In
+a `Flickable` that is all of the content, so the round handle that Android hangs
+from the cursor stayed on the screen once its line had scrolled away. In a long
+message it covered Send.
+
+On iOS every scroll view gives as it is pulled past its edge. A list of Slint
+1.19 doesn't at its top, unless the application binds its `content-y`.
+
+What a finger holds should answer after the phone's own time. A `Flickable` that
+can scroll keeps a press to itself for 100 ms, and one inside another does so
+again. Slint 1.19 doesn't tell what is pressed how long the finger has been down
+by then, nor the backend that a text input without the focus is held.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-two patches. The
-ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below. The ninth,
+the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
@@ -277,6 +300,78 @@ field or with a high number of lines. Where Windows is set to scroll one screen
 at a time, this makes it a page of the list. Slint's main branch has no such
 limit.
 
+`0025-text-inputs-above-the-keyboard.patch` brings the line with the cursor into
+view where the whole input doesn't fit, when a keyboard opens, when the window
+changes its size beside one, and when the application or the Tab key gives an
+input the focus. A press leaves the content where it is, as the cursor goes to a
+place in view. A `Flickable` inside another one scrolls to the line first, and
+the outer one then to as much of the input as the inner one shows. Only the
+outermost has less room for the keyboard, since it scrolls the others above it.
+An application can lay out its page for the keyboard in a `changed` callback, so
+that callback runs before the content scrolls. A keyboard that goes hides
+nothing, so the content stays where it is. Android does the same. It pans a
+window behind the keyboard to the rectangle that the focused view names, which
+for a
+[`TextView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/TextView.java)
+is the line of the cursor, and a
+[`ScrollView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/ScrollView.java)
+whose room changes goes back to a field only if it was in view.
+
+`0026-tell-when-a-text-is-pressed.patch` tells the backend that a press has moved
+the cursor of the focused text input to where it was. An application that draws a
+text itself can say the same. The Android backend's
+`0012-touches-before-timers.patch` goes together with it.
+
+`0027-visible-part-of-a-text-input.patch` tells the backend which part of a text
+input shows, between all that clips it and above an on-screen keyboard, also
+when a page gets lower around an input that stays where it is. The Android
+backend's `0013-handles-as-in-android.patch` goes together with it.
+
+`0028-lists-give-at-their-top-on-ios.patch` lets a list on iOS keep the offset
+it is pulled to. The `Flickable` it lies in brings it back when the finger
+lifts.
+
+`0029-a-finger-that-stops-a-glide.patch` leaves a finger that comes down while
+the content of a `Flickable` glides to the `Flickable`, which stops. Otherwise
+that finger also taps what happens to be there, or Android's long press selects
+a word there. Android's own lists keep such a finger to themselves
+([`RecyclerView`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/recyclerview/recyclerview/src/main/java/androidx/recyclerview/widget/RecyclerView.java),
+[`ScrollView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/ScrollView.java)),
+and iOS drops a tap that interrupts a scroll view's deceleration
+([WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm)).
+While the content goes back from beyond an edge a tap still counts, as on iOS.
+Where an edge cuts a glide short a finger may be on its way already, so for
+300 ms it doesn't tap there either. Android's lists take such a finger while
+their edge still stretches
+([`EdgeEffect`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/EdgeEffect.java)).
+A glide runs by the clock, also while the application is too busy to draw. The
+finger then stops the content where the last frame showed it. A `Flickable` or
+`SwipeGestureHandler` around the gliding one doesn't hold that finger back
+first, so the content stops at once.
+
+`0030-a-text-the-application-draws.patch` lets an application that draws a text
+itself, with an unseen text input over it, say where the selection starts and
+ends and which letter is at a place. Such an input lies where its cursor is at
+the one drawn, and its other letters are elsewhere. So Android's handle at the
+start of a selection hung beside the word, and took letters away from the finger
+that dragged it. In an input's own text it reports each end beside the letter
+that is selected there, as Android's own handles hang. With an Arabic word in an
+English line both hung on the same side of it. The Android backend's
+`0014-handles-at-the-text-that-shows.patch` goes together with it.
+
+`0031-a-late-swipe.patch` goes by the times at which a finger pressed and moved,
+where the backend knows them, as the Android backend does. A `Flickable` takes a
+drag back from what was pressed in it only in the first half second, and it
+counted that by the application's clock. One that was busy in between got to the
+swipe too late, and the content stayed where it was.
+
+`0032-what-a-finger-holds.patch` tells the application how long ago a press
+reached the window, and the backend which text input is pressed. On Android an
+input gets the focus only as a finger lifts from it. A word held in it is
+selected before that, and not selected any more if the touch is taken away. The
+Android backend's `0016-a-held-word-without-the-focus.patch` goes together with
+it.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -293,17 +388,22 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
-scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
-limit, places the Android text menu of read-only text, shows an image the
-application draws at the size it takes, lets the application choose its own
-motion preference, stops blinking the text cursor after a while, doesn't repaint
-an input of which nothing shows, gives a list's rows the swipes across them and
-a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
-leaves, lets the application ask for the keyboard, clicks nothing with two
-fingers, gives the hover to what is under the mouse after scrolling and keeps a
-step of the wheel in view, remove the vendored crate, this directory, the three
-manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+save memory and time, and don't have to outlive the others. When a Slint release
+keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
+edge, reports a reliable layer texture limit, places the Android text menu of
+read-only text, shows an image the application draws at the size it takes, lets
+the application choose its own motion preference, stops blinking the text cursor
+after a while, doesn't repaint an input of which nothing shows, gives a list's
+rows the swipes across them and a list the quick drags over its scroll bar,
+keeps a touch when the mouse pointer leaves, lets the application ask for the
+keyboard, clicks nothing with two fingers, gives the hover to what is under the
+mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
+line of a tall text input in view, tells the backend when an input is pressed
+and which part of it shows, lets a list on iOS give at its top, taps nothing
+with a finger that stops a list, takes a swipe by the finger's own times, tells
+how long ago a press was and which input it is on, asks the application where
+the text is that it draws itself and places each end of a selection beside its
+own letter, remove the vendored crate, this directory, the three manifest
+patches, the root workspace exclusion, the `.gitattributes` entry, the verifier,
+its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then update the
+three lockfiles and `packaging/flatpak/cargo-sources.json`.

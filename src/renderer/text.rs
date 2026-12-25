@@ -4,7 +4,7 @@ use blitz_dom::{
     node::{GeneratedText, TextLayout},
 };
 use keyboard_types::NamedKey;
-use parley::layout::{Affinity, Cluster, Cursor, Selection};
+use parley::layout::{Affinity, Cluster, Cursor, PositionedLayoutItem, Selection};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -41,6 +41,24 @@ pub(super) fn handle_cursor(inline: &TextLayout, at: usize, side: Affinity) -> C
         };
     }
     cursor
+}
+
+/// Where what stands in the line of the caret at `x` begins and ends, from
+/// left to right. The caret begins at `top`.
+pub(super) fn line_ends(inline: &TextLayout, top: f32, x: f32) -> (f32, f32) {
+    let line = inline.layout.lines().find(|line| {
+        let line = line.metrics();
+        line.block_min_coord.min(line.content_block_min_coord) >= top
+    });
+    line.into_iter()
+        .flat_map(|line| line.items())
+        .map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => (run.offset(), run.advance()),
+            PositionedLayoutItem::InlineBox(picture) => (picture.x, picture.width),
+        })
+        .fold((x, x), |(left, right), (start, width)| {
+            (left.min(start), right.max(start + width))
+        })
 }
 
 /// A glyph run can contain several styles, and runs appear in visual

@@ -60,13 +60,14 @@ export component TimeField inherits Rectangle {
     private property <int> highlighted-index: -1;
     private property <length> scroll-y: 0px;
     private property <bool> open: list-popup.is-open;
-    private property <length> list-height: min(root.max-list-height, root.choices.length * root.item-height + 2 * MenuMetrics.list-ends);
+    private property <length> list-height: PopupMenuSpace.clear-height(min(root.max-list-height,
+        root.choices.length * root.item-height + 2 * MenuMetrics.list-ends));
     // The rows in view, inside the list's 4 px edges.
     private property <length> rows-height: root.list-height - 2 * MenuMetrics.list-ends;
     private property <int> page: max(1, floor(root.rows-height / root.item-height) - 1);
     private property <bool> list-below: PopupMenuSpace.window-height <= 0px
-        || root.absolute-position.y + root.height + 4px + root.list-height <= PopupMenuSpace.window-height
-        || root.absolute-position.y - 4px - root.list-height < 0px;
+        || root.absolute-position.y + root.height + 4px + root.list-height <= PopupMenuSpace.bottom
+        || root.absolute-position.y - 4px - root.list-height < PopupMenuSpace.covered-top;
 
     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     horizontal-stretch: 1;
@@ -175,6 +176,7 @@ export component TimeField inherits Rectangle {
             width: parent.width;
             height: parent.height;
             text <=> root.text;
+            text-kind: verbatim;
             input-label: root.label;
             input-description: root.error != "" ? root.error : root.form-error;
             enabled: root.enabled;
@@ -227,7 +229,8 @@ export component TimeField inherits Rectangle {
 
     list-popup := PopupWindow {
         x: 0px;
-        y: root.list-below ? root.height + 4px : -root.list-height - 4px;
+        y: PopupMenuSpace.clear-y(root.list-below ? root.height + 4px : -root.list-height - 4px,
+            root.list-height, root.absolute-position.y, 0px);
         width: max(root.width, 120px);
         height: root.list-height;
         close-policy: close-on-click-outside;

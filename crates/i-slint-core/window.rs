@@ -267,6 +267,14 @@ pub trait WindowAdapterInternal: core::any::Any {
     /// This method allow editable input field to communicate with the platform about input methods
     fn input_method_request(&self, _: InputMethodRequest) {}
 
+    /// This function is called when the focused text input has taken a press, once its cursor is
+    /// where that was. A long press can then select the word at the cursor.
+    fn text_pressed(&self) {}
+
+    /// Called before the focus leaves an item. An input method may have something left to do with
+    /// the text there, such as to correct the last word.
+    fn focus_is_left(&self) {}
+
     /// Handle focus change
     // used for accessibility
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}
@@ -397,6 +405,9 @@ pub struct InputMethodProperties {
     /// Such text never enables the input method. On Android it still sends updates, from
     /// which the backend places the selection handles and the text menu.
     pub read_only: bool,
+    /// Whether what is pasted keeps its formatting, see
+    /// [`crate::items::TextInput::pastes_formatting`].
+    pub pastes_formatting: bool,
 }
 
 /// This struct describes layout constraints of a resizable element, such as a window.
@@ -1071,18 +1082,26 @@ impl WindowInner {
         let released_event = matches!(event, MouseEvent::Released { .. });
         let had_delay = mouse_input_state.has_delayed_event();
 
-        let last_top_item = mouse_input_state.top_item_including_delayed();
+        let click_target =
+            if pressed_event || had_delay { self.click_state.target() } else { None };
         if released_event {
             mouse_input_state = crate::input::resolve_delayed_event_on_release(
                 &window_adapter,
                 mouse_input_state,
                 &event,
+                click_target.as_ref(),
             );
+            if had_delay && !mouse_input_state.has_delayed_event() {
+                self.click_state.press_delivered(mouse_input_state.top_item());
+                // The release carries the count of the press it ends.
+                event = self.click_state.check_repeat(event, self.context());
+            }
         } else if matches!(event, MouseEvent::Moved { .. }) {
             mouse_input_state = crate::input::resolve_delayed_event_on_move(
                 &window_adapter,
                 mouse_input_state,
                 &event,
+                click_target.as_ref(),
             );
         }
 
@@ -1213,6 +1232,8 @@ impl WindowInner {
 
             if let Some(root) = root {
                 event.translate(-offset.to_vector());
+                let last_top_item =
+                    if pressed_event { click_target.clone() } else { mouse_input_state.top_item() };
                 let crate::input::MouseInputResult { mut state, accepted } =
                     crate::input::process_mouse_input(
                         root,
@@ -1220,6 +1241,7 @@ impl WindowInner {
                         &event,
                         &window_adapter,
                         mouse_input_state,
+                        last_top_item.as_ref(),
                     );
                 state.offset = offset;
                 dispatch_accepted = accepted;
@@ -1243,9 +1265,12 @@ impl WindowInner {
             matches!(event, MouseEvent::Drop { .. }).then(|| event.position()).flatten();
         let accepted = dispatch_accepted | grab_accepted;
 
-        if last_top_item != mouse_input_state.top_item_including_delayed() {
-            self.click_state.reset();
-            self.click_state.check_repeat(event, self.context());
+        // The item that holds the press. Checked on every event while grabbed: a Flickable takes
+        // over a held press on a move, and the grab stays set while its holder changes.
+        if (pressed_event || mouse_input_state.is_grabbed())
+            && !mouse_input_state.has_delayed_event()
+        {
+            self.click_state.press_delivered(mouse_input_state.top_item());
         }
 
         if !had_delay && mouse_input_state.has_delayed_event() {
@@ -1305,6 +1330,21 @@ impl WindowInner {
         }
 
         Some(MouseDispatchResult { drag_action, accepted })
+    }
+
+    /// How long ago the last press reached the window. An item in something that scrolls gets it
+    /// later than that, or not at all.
+    pub fn time_since_press(&self) -> core::time::Duration {
+        self.click_state.time_since_press(self.context())
+    }
+
+    /// The text input that a finger or a button is down on. On phones it doesn't need to have the
+    /// focus, which a finger only brings as it lifts.
+    pub fn pressed_text_input(&self) -> Option<ItemRc> {
+        let state = self.mouse_input_state.take();
+        let pressed = state.top_item();
+        self.mouse_input_state.set(state);
+        pressed.filter(|item| item.downcast::<crate::items::TextInput>().is_some())
     }
 
     /// Follows the mouse for [`Self::content_scrolled`].
@@ -1375,6 +1415,17 @@ impl WindowInner {
             BackendDragEvent::Drop { .. } | BackendDragEvent::Leave => None,
         };
         self.process_mouse_input(event.into()).and_then(|result| result.drag_action)
+    }
+
+    /// Tells the text input that a finger rests on that the finger has been held, which moves the
+    /// cursor there as in iOS's native text fields.
+    #[cfg(target_os = "ios")]
+    pub fn finger_is_held(&self) {
+        if let Some(item) = self.pressed_text_input()
+            && let Some(text_input) = item.downcast::<crate::items::TextInput>()
+        {
+            text_input.as_pin_ref().finger_is_held(&self.window_adapter(), &item);
+        }
     }
 
     /// The position of the drag that started in this window, while it is in flight.
@@ -1564,10 +1615,15 @@ impl WindowInner {
 
     /// Called by the input code's internal timer to send an event that was delayed
     pub(crate) fn process_delayed_event(&self) {
-        self.mouse_input_state.set(crate::input::process_delayed_event(
+        let state = crate::input::process_delayed_event(
             &self.window_adapter(),
             self.mouse_input_state.take(),
-        ));
+            self.click_state.target().as_ref(),
+        );
+        if !state.has_delayed_event() {
+            self.click_state.press_delivered(state.top_item());
+        }
+        self.mouse_input_state.set(state);
     }
 
     /// Receive a key event and pass it to the items of the component to
@@ -1860,6 +1916,9 @@ impl WindowInner {
     ///
     /// This sends the event which must be either FocusOut or WindowLostFocus for popups
     fn take_focus_item(&self, event: &FocusEvent) -> Option<ItemRc> {
+        if let Some(w) = self.window_adapter().internal(crate::InternalToken) {
+            w.focus_is_left();
+        }
         self.focus_item_visibility_tracker.clear();
         self.focus_item_position_tracker.clear();
         let focus_item = self.focus_item.take();
@@ -1935,7 +1994,8 @@ impl WindowInner {
         );
     }
 
-    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes.
+    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes,
+    /// or where it can show there.
     /// The tracking is reset when the item loses focus.
     ///
     /// This is called by the item itself (e.g. TextInput) rather than from `track_focus_item`,
@@ -1950,7 +2010,10 @@ impl WindowInner {
             (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
             |(item, _, _)| {
                 let Some(item) = item.upgrade() else { return Default::default() };
-                Some(item.map_to_native_window(item.geometry().origin))
+                Some((
+                    item.map_to_native_window(item.geometry().origin),
+                    item.clip_rect_in_native_window(),
+                ))
             },
             |(item, window_adapter, on_moved), _| {
                 let (Some(item), Some(window_adapter)) = (item.upgrade(), window_adapter.upgrade())
@@ -2918,10 +2981,40 @@ impl WindowInner {
         let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item) else {
             return;
         };
+        // A keyboard that goes hides nothing, so the content stays where it was scrolled to.
+        let covers_more = size.height > 0.
+            && self.window_item_virtual_keyboard().is_none_or(|(old_origin, old_size)| {
+                origin.y < old_origin.y || size.width != old_size.width
+            });
         window_item.virtual_keyboard_position.set(origin);
         window_item.virtual_keyboard_size.set(size);
-        if let Some(focus_item) = self.focus_item.borrow().upgrade() {
-            focus_item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+        if covers_more {
+            self.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Smooth);
+        }
+    }
+
+    /// Brings the focused item into view after the room for the content has changed.
+    pub(crate) fn scroll_focus_item_into_visible(
+        &self,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let focus_item = || self.focus_item.borrow().upgrade();
+        let has_keyboard = self.window_item_virtual_keyboard().is_some();
+        if has_keyboard && focus_item().is_some() {
+            // The application can lay out its content for the keyboard in a `changed` callback.
+            self.ensure_tree_instantiated();
+        }
+        let Some(focus_item) = focus_item() else {
+            return;
+        };
+        match focus_item.downcast::<crate::items::TextInput>().filter(|_| has_keyboard) {
+            // It may be higher than the room that is left.
+            Some(text_input) => text_input.as_pin_ref().scroll_into_visible(
+                &self.window_adapter(),
+                &focus_item,
+                scroll_behavior,
+            ),
+            None => focus_item.try_scroll_into_visible(scroll_behavior),
         }
     }
 

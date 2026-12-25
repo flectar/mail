@@ -22,7 +22,8 @@ import { DialogBack } from "../dialog-back.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
 import { DateTimeFields } from "date-time-fields.slint";
-import { HideOnScroll, SlidingBars } from "hide-on-scroll.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "hide-on-scroll.slint";
+import { BackToTop } from "back-to-top.slint";
 import { PullToRefresh } from "pull-to-refresh.slint";
 import { Icons, PopoverSurface, PressSurface } from "../look.slint";
 
@@ -319,6 +320,10 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
         account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
         account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
 
+        BackToTop {
+            page: "calendar";
+            requested => { source-scroll.ensure-row-visible(0, ScrollBehavior.smooth); }
+        }
         source-scroll := ListView {
             // Keep a direct ListView repeater; Slint does not
             // virtualize through a wrapper or inherited ListView.
@@ -563,16 +568,20 @@ export component FunctionalCalendarView inherits Rectangle {
     // On phones the bars above the agenda slide away while the user scrolls
     // it down and come back as soon as they scroll it up. The agenda keeps
     // room for them above its first row and shows from below them, so the
-    // rows don't move. The month's grid stays put, and its bars with it.
-    private property <bool> bars-overlay: root.compact && root.view-mode == "agenda";
+    // rows don't move. The month's grid stays put, and its bars with it,
+    // unless the page is too low for the grid and an event below it, as on a
+    // phone held sideways. Then they scroll together, as the agenda does.
+    private property <bool> month-scrolls: root.compact && root.view-mode != "agenda"
+        && root.height - 116px - root.navigation-height < 378px;
+    private property <bool> bars-overlay: root.compact && (root.view-mode == "agenda" || root.month-scrolls);
     private property <length> bars-height: root.view-mode == "agenda" ? 160px : 112px;
     private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
-    // The agenda's scroll, which goes away with it.
-    private property <length> agenda-content-y: 0px;
+    // The scroll of the agenda or the month, which goes away with it.
+    private property <length> page-content-y: 0px;
     bars-scroll := HideOnScroll {
         enabled: root.bars-overlay;
         bars-height: root.bars-height;
-        content-y: root.agenda-content-y;
+        content-y: root.page-content-y;
         keep-near-top: root.bars-room;
     }
 
@@ -634,14 +643,14 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <length> day-list-x;
     private property <length> day-list-y;
     private property <length> day-list-width: min(320px, root.width - 16px);
-    private property <length> day-list-height: min(root.height - 16px, 58px + root.day-list-events.length * 56px);
+    private property <length> day-list-height: min(root.height - WindowChrome.end-inset - 16px, 58px + root.day-list-events.length * 56px);
 
     // List every event of a day, in a card over the day's cell at x, y.
     function show-day(title: string, events: [CalendarEventRow], x: length, y: length) {
         root.day-list-title = title;
         root.day-list-events = events;
         root.day-list-x = max(8px, min(x, root.width - root.day-list-width - 8px));
-        root.day-list-y = max(8px, min(y, root.height - root.day-list-height - 8px));
+        root.day-list-y = max(8px, min(y, root.height - WindowChrome.end-inset - root.day-list-height - 8px));
         day-list.show();
     }
 
@@ -985,6 +994,10 @@ export component FunctionalCalendarView inherits Rectangle {
                 }
             }
             Rectangle { y: 47px + root.strip-height; width: parent.width; height: 1px; background: root.ui-border-color; }
+            BackToTop {
+                page: "calendar";
+                requested => { hour-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth); }
+            }
             hour-scroll := ScrollView {
                 x: 0px;
                 y: 48px + root.strip-height;
@@ -1199,21 +1212,57 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
         }
-        // Above the navigation. Pulling the month down from the top of its
-        // agenda checks the calendars.
-        if root.view-mode != "agenda": PullToRefresh {
+        // Above the navigation, or where it scrolls, under it and from below
+        // the bars.
+        if root.view-mode != "agenda": Rectangle {
             accessible-role: tab-panel;
             accessible-label: compact-view-tabs.labels[0];
-            y: 116px;
+            y: root.month-scrolls ? bars-scroll.bars-cover : 116px;
             width: parent.width;
-            height: max(0px, parent.height - 116px - root.end-cover);
-            at-top: agenda-scroll.content-y >= -1px;
+            height: max(0px, parent.height - self.y - (root.month-scrolls ? 0px : root.end-cover));
+            clip: true;
+
+        BackToTop {
+            page: "calendar";
+            requested => {
+                bars-scroll.show();
+                month-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+                agenda-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+            }
+        }
+
+        // Pulling the month down from its top checks the calendars.
+        PullToRefresh {
+            y: root.month-scrolls ? -bars-scroll.bars-cover : 0px;
+            width: parent.width;
+            height: root.month-scrolls ? root.height : parent.height;
+            top-inset: root.bars-room;
+            at-top: month-scroll.content-y >= -1px && agenda-scroll.content-y >= -1px;
             refreshing: root.refreshing;
             refresh => { root.refresh(); }
+        month-scroll := ScrollView {
+            // The month starts below the bars that go over it.
+            property <length> top: root.month-scrolls ? 116px : 0px;
+            // The end of its scroll. Slint leaves an offset past it where it is
+            // if another scroll shares it, as the scrollbar below does. That
+            // is so once the phone stands upright again, or for a day with
+            // fewer events.
+            property <length> end: min(0px, self.visible-height - self.content-height);
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            content-height: root.month-scrolls ? agenda-scroll.y + agenda-scroll.height + root.navigation-height : self.visible-height;
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: always-off;
+            mouse-drag-pan-enabled: true;
+            init => { root.page-content-y = self.content-y; }
+            changed content-y => { root.page-content-y = self.content-y; }
+            changed end => { self.content-y = max(self.content-y, self.end); }
+            scrolled => { bars-scroll.user-scrolled(); }
         Rectangle {
             x: 8px;
-            y: 0px;
-            width: parent.width - 16px;
+            y: month-scroll.top;
+            width: month-scroll.width - 16px;
             height: 264px;
             for name[index] in root.weekday-initials : Text {
                 x: index * parent.width / 7;
@@ -1257,19 +1306,19 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
 
-        Rectangle { x: 14px; y: 270px; width: parent.width - 28px; height: 1px; background: root.subtle-border-color; }
-        Text { x: 16px; y: 278px; width: parent.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
+        Rectangle { x: 14px; y: month-scroll.top + 270px; width: month-scroll.width - 28px; height: 1px; background: root.subtle-border-color; }
+        Text { x: 16px; y: month-scroll.top + 278px; width: month-scroll.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
 
         // From side to side, so that a finger beside the events scrolls them too.
         agenda-scroll := ScrollView {
             x: 0px;
-            y: 306px;
-            width: parent.width;
-            height: max(0px, parent.height - 314px);
+            y: month-scroll.top + 306px;
+            width: month-scroll.width;
+            height: root.month-scrolls ? events.preferred-height : max(0px, month-scroll.height - 314px);
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
             mouse-drag-pan-enabled: true;
-            VerticalBox {
+            events := VerticalBox {
                 width: agenda-scroll.visible-width;
                 padding-left: 16px;
                 padding-right: 12px;
@@ -1302,6 +1351,19 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
         }
+        // The month's scrollbar, clear of the bars and the navigation.
+        ListScrollbar {
+            visible: root.month-scrolls;
+            x: parent.width - self.width;
+            y: bars-scroll.bars-cover;
+            height: max(0px, parent.height - self.y - root.end-cover);
+            list-content-height: month-scroll.content-height;
+            list-visible-height: month-scroll.visible-height;
+            content-y <=> month-scroll.content-y;
+            scrolled => { bars-scroll.user-scrolled(); }
+        }
+        }
+        }
     }
 
     // The agenda shows from below the bars. On phones its scroll keeps its
@@ -1314,6 +1376,15 @@ export component FunctionalCalendarView inherits Rectangle {
         width: root.main-width;
         height: max(0px, root.height - self.y);
         clip: true;
+
+    // It has days above the one it opens on, and goes back to that one.
+    BackToTop {
+        page: "calendar";
+        requested => {
+            bars-scroll.show();
+            agenda.scroll-to-selection(ScrollBehavior.smooth);
+        }
+    }
 
     PullToRefresh {
         y: root.compact ? -bars-scroll.bars-cover : 0px;
@@ -1336,8 +1407,8 @@ export component FunctionalCalendarView inherits Rectangle {
         bottom-room: root.navigation-height;
         top-cover: root.bars-overlay ? bars-scroll.bars-cover : 0px;
         bottom-cover: root.navigation-cover;
-        init => { root.agenda-content-y = self.scroll-offset; }
-        changed scroll-offset => { root.agenda-content-y = self.scroll-offset; }
+        init => { root.page-content-y = self.scroll-offset; }
+        changed scroll-offset => { root.page-content-y = self.scroll-offset; }
         scrolled => { bars-scroll.user-scrolled(); }
         private property <bool> editor-open: root.editor-open;
         changed editor-open => {
