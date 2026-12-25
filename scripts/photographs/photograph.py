@@ -4,8 +4,14 @@
     python scripts/photographs/photograph.py APP OUT [SYSTEM]
 
 The system takes every photograph, from its screen: the app as it was released,
-the system's own wallpaper behind it and nothing in between. Afterwards the
-window is cut out along its own edge. No color is changed and nothing is scaled.
+and the system's own wallpaper behind it. Afterwards the window is cut out along
+its own edge. No color is changed and nothing is scaled.
+
+GitHub's machines have no screen of high resolution, so one is added. On a Mac,
+where macOS leaves its wallpaper off that screen, the same file is shown in a
+window under all others, and transparency, motion and scroll bars are set as on a
+new Mac. Windows draws Mica without a graphics card. The clock stands at the demo
+mail's day.
 
 OUT gets `pictures`, laid out as resources/screenshots, and `screens`, the uncut
 photographs. It runs only on GitHub's machines, which are thrown away: it deletes
@@ -163,7 +169,8 @@ def photograph(system, look, theme, out):
 
 
 def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true":
+    # A runner of our own has the first of them too, and isn't thrown away.
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         sys.exit("This would delete Flectar Mail's data on this computer, with all accounts and mail in it, and change"
                  " the clock, the theme and the screen. It runs only on GitHub's machines (.github/workflows/photographs.yml).")
     name = sys.argv[3] if len(sys.argv) == 4 else SYSTEMS.get(sys.platform)

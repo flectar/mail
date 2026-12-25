@@ -1205,6 +1205,12 @@ the desktop around the window is cut away, and on Windows the thin border the
 system draws around it. No color is changed and nothing is scaled. Remote images
 are switched on for the pictures, which the app leaves off at first.
 
+GitHub's machines have no screen of high resolution, so the script adds one. On a
+Mac it also shows macOS's own wallpaper file in a window under all others where
+macOS leaves it off, and sets transparency, motion and scroll bars as on a new
+Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
+demo mail's day.
+
 `scripts/photographs/photograph.py` takes them. It starts a small mail
 server with the demo mailbox on the same machine, and the app fetches its mail
 from there. It deletes the app's data on the machine first, so it runs only on
