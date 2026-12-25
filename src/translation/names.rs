@@ -77,7 +77,8 @@ pub(crate) fn menu_name(app_language: &str, tag: &str, fallback: &str) -> String
 
 /// A service's languages, each a tag and the service's own name for it, as a
 /// list shows them, by name. Where two would look the same, such as Serbian
-/// in both its scripts, a variant takes the service's name.
+/// in both its scripts, a variant takes the service's name, and so does
+/// Microsoft's "ku", which is Central Kurdish, beside Northern Kurdish.
 pub(crate) fn menu_names(
     app_language: &str,
     targets: Vec<(String, String)>,
@@ -86,12 +87,14 @@ pub(crate) fn menu_names(
         .iter()
         .map(|(tag, service)| menu_name(app_language, tag, service))
         .collect();
+    let northern = targets.iter().any(|(tag, _)| tag == "kmr");
     let mut named: Vec<(String, String)> = targets
         .into_iter()
         .zip(&shown)
         .map(|((tag, service), name)| {
             let twice = shown.iter().filter(|other| *other == name).count() > 1;
-            if twice && tag.contains('-') && !service.trim().is_empty() {
+            let apart = (twice && tag.contains('-')) || (northern && tag == "ku");
+            if apart && !service.trim().is_empty() {
                 (tag, service.trim().to_owned())
             } else {
                 (tag, name.clone())
@@ -149,6 +152,8 @@ mod tests {
             ("sr-Latn", "Serbian (Latin)"),
             ("de", "German"),
             ("fr-CA", "French (Canada)"),
+            ("ku", "Kurdish (Central)"),
+            ("kmr", "Kurdish (Northern)"),
         ];
         let targets = targets.map(|(tag, name)| (tag.to_owned(), name.to_owned()));
         let named = menu_names("en", targets.to_vec());
@@ -161,6 +166,8 @@ mod tests {
             [
                 ("fr-CA", "Canadian French"),
                 ("de", "German"),
+                ("ku", "Kurdish (Central)"),
+                ("kmr", "Kurdish (Northern)"),
                 ("sr-Cyrl", "Serbian (Cyrillic)"),
                 ("sr-Latn", "Serbian (Latin)"),
                 ("es", "Spanish"),

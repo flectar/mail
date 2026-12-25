@@ -243,6 +243,8 @@ fn parts(tag: &str) -> (String, Option<String>, Option<String>) {
 /// service's own list when there is one: the same tag, else the same
 /// language and script or region, else the language. DeepL needs a variant
 /// of English and Portuguese, LibreTranslate and DeepL a script of Chinese.
+/// Microsoft's "ku" is Central Kurdish, in Arabic letters, and "kmr" the
+/// Northern one, in Latin letters.
 fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String {
     let (primary, script, region) = parts(wanted);
     let traditional =
@@ -279,6 +281,12 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
                 "pt".to_owned()
             }
         }
+        (Service::Microsoft { .. }, "ckb") => "ku".to_owned(),
+        (Service::Microsoft { .. }, "ku") => {
+            let central = script.as_deref() == Some("arab")
+                || (script.is_none() && matches!(region.as_deref(), Some("IQ" | "IR")));
+            if central { "ku" } else { "kmr" }.to_owned()
+        }
         (Service::LibreTranslate { .. }, "pt") if region.as_deref() == Some("BR") => {
             "pt-BR".to_owned()
         }
@@ -295,7 +303,18 @@ fn service_target(service: &Service, wanted: &str, targets: &[Target]) -> String
             .find(|target| target.code.eq_ignore_ascii_case(code))
             .map(|target| target.code.clone())
     };
+    let same_script = || {
+        script.as_ref()?;
+        targets
+            .iter()
+            .find(|target| {
+                let (language, written, _) = parts(&target.code);
+                language == primary && written == script
+            })
+            .map(|target| target.code.clone())
+    };
     same(wanted.trim())
+        .or_else(same_script)
         .or_else(|| same(&fixed))
         .or_else(|| same(&primary))
         .or_else(|| {
