@@ -257,7 +257,8 @@ component ScrollBar inherits Rectangle {
             if !ScrollBars.always-shown || delta == 0px {
                 return reject;
             }
-            root.go(-root.value - delta);
+            // One screen at a time comes as the window's height.
+            root.go(-root.value - clamp(delta, -root.page-size, root.page-size));
             accept
         }
     }

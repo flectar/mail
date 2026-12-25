@@ -1,5 +1,7 @@
 import { ScrollView } from "../scroll-view.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { DiscardQuestion } from "discard-question.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { AddressField, CheckBox, LineEdit } from "../components/controls.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
@@ -10,6 +12,7 @@ import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
 import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
 import { ComposerContactMenu } from "../components/composer-contact-menu.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
@@ -22,6 +25,8 @@ export struct CalendarEditorTarget {
     provider: string,
     // Its account's calendar sync is turned off in Settings.
     paused: bool,
+    // Someone else's, where the user may add only events without guests.
+    plain-events-only: bool,
 }
 
 export global CalendarEditorCalendars {
@@ -34,6 +39,11 @@ export global CalendarEditorCalendars {
     out property <bool> paused: CalendarEditorCalendars.current-index >= 0
         && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
         && CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].paused;
+    out property <bool> plain-events-only: CalendarEditorCalendars.current-index >= 0
+        && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
+        && CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].plain-events-only;
+    // Whether a new event there can invite people.
+    out property <bool> invites: !CalendarEditorCalendars.local && !CalendarEditorCalendars.plain-events-only;
 }
 
 // What the editor says of times it can't save, once each field holds a date
@@ -293,7 +303,7 @@ export component CalendarEventDialog inherits FocusScope {
     callback calendar-save-event(bool);
     private property <bool> asking-series: false;
     // A new event in a calendar of a mail account, which can invite people.
-    private property <bool> inviting-allowed: !root.calendar_event_editing && !CalendarEditorCalendars.local;
+    private property <bool> inviting-allowed: !root.calendar_event_editing && CalendarEditorCalendars.invites;
     changed calendar_editor_open => {
         if !root.calendar_editor_open {
             CalendarDescription.link-editor-open = false;
@@ -321,7 +331,7 @@ export component CalendarEventDialog inherits FocusScope {
     private property <bool> question-open: root.asking-series || CalendarEditorForm.confirm-discard;
     changed question-open => {
         if root.calendar_editor_open && !root.question-open {
-            CalendarEditorForm.discard-answered(false);
+            UnsavedChanges.answered(UnsavedForm.event, false);
             tab-start.focus();
         }
     }
@@ -436,7 +446,7 @@ export component CalendarEventDialog inherits FocusScope {
             height: parent.height;
             background: AppTheme.scrim;
             z: 500;
-            TouchArea { clicked => { root.request-close(); } }
+            InputShield { clicked => { root.request-close(); } }
 
             DialogSurface {
                 accessible-role: groupbox;
@@ -522,6 +532,12 @@ export component CalendarEventDialog inherits FocusScope {
                                 text: CalendarEditorCalendars.local
                                     ? @tr("Saved only on this device. Not synced to a calendar server.")
                                     : @tr("Sync is paused for this calendar. Changes wait until you turn it back on in Settings.");
+                                color: root.muted-text;
+                                font-size: TypeScale.caption;
+                                wrap: word-wrap;
+                            }
+                            if CalendarEditorCalendars.plain-events-only && !root.calendar_event_editing : Text {
+                                text: @tr("You don't have permission to invite people in this calendar.");
                                 color: root.muted-text;
                                 font-size: TypeScale.caption;
                                 wrap: word-wrap;
@@ -627,23 +643,14 @@ export component CalendarEventDialog inherits FocusScope {
             confirmed => { root.calendar-save-event(CalendarEditorForm.recurrence-changed()); }
             alternative-confirmed => { root.calendar-save-event(true); }
         }
-        if CalendarEditorForm.confirm-discard : ConfirmationDialog {
+        if CalendarEditorForm.confirm-discard : DiscardQuestion {
             z: 1000;
             width: parent.width; height: parent.height;
             open <=> CalendarEditorForm.confirm-discard;
-            title: @tr("Discard event changes?");
-            description: @tr("The event has not been saved.");
-            detail: "";
-            confirm-label: @tr("Discard changes");
-            cancel-label: @tr("Keep editing");
-            icon: Icons.calendar;
-            dialog-border-color: root.border-subtle;
-            title-color: root.title-color;
-            body-color: root.title-color;
-            muted-color: root.muted-text;
+            form: UnsavedForm.event;
             confirmed => {
                 root.calendar_editor_open = false;
-                CalendarEditorForm.discard-answered(true);
+                UnsavedChanges.answered(UnsavedForm.event, true);
             }
         }
         link-start := FocusScope {

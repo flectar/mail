@@ -614,8 +614,12 @@ export struct CalendarEventRow {
     // An invitation the user can answer: they are among its guests, don't
     // organize it, and it isn't cancelled.
     answerable: bool,
+    // It's a shared mailbox's, whose owner the answer is from.
+    someone_elses: bool,
+    // It's in a calendar of the shared mailbox, not known from its mail alone.
+    in_shared_calendar: bool,
     // A cancelled event from someone else, which the user can take out of
-    // their calendar.
+    // its calendar.
     removable: bool,
     // An event of the user's own made here, which they can delete.
     deletable: bool,
@@ -743,11 +747,13 @@ export struct ComposeAttachment {
     size: string,
 }
 
-// A file the message sends by link: its name, and how its upload went.
+// A file the message sends by link: its name, and how its upload went. Or an
+// `attached` file of the forwarded message, which couldn't be fetched.
 export struct ComposeLink {
     name: string,
     detail: string,
     failed: bool,
+    attached: bool,
 }
 
 // A deliberately small contact shape for compose autocomplete. The core
@@ -846,7 +852,7 @@ export struct ContactSidebarRow {
 // A row of the reader view. A "section" row is the summary of a collapsible
 // section of the message: `section` counts the message's sections in document
 // order, and `open` tells whether it shows its content.
-export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool }
+export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool, rtl: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }

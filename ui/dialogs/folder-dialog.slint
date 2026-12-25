@@ -1,4 +1,5 @@
 import { LineEdit } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -45,7 +46,7 @@ export component FolderDialog inherits Rectangle {
 
     init => { folder-name-input.focus(); }
 
-    TouchArea { }
+    InputShield { }
 
     FocusScope {
         key-pressed(event) => {

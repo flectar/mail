@@ -25,6 +25,7 @@ use crate::{
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use unicode_normalization::char::is_combining_mark;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,16 +179,14 @@ pub struct ConnectionSettings {
 fn attachment_match_query(query: &str) -> String {
     let mut output = String::new();
     for word in query
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c))
         .filter(|s| !s.is_empty())
         .take(32)
     {
         if !output.is_empty() {
             output.push_str(" AND ");
         }
-        output.push('"');
-        output.push_str(word);
-        output.push_str("\"*");
+        output.push_str(&crate::search::starting(word));
     }
     output
 }

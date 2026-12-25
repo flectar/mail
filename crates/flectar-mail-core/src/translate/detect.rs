@@ -222,7 +222,7 @@ fn header_block_at(lines: &[&str], index: usize) -> bool {
     lines.len() >= index + 3 && lines[index..index + 3].iter().all(|line| header(line))
 }
 
-fn is_url_or_address(word: &str) -> bool {
+pub(super) fn is_url_or_address(word: &str) -> bool {
     let lower = word.to_ascii_lowercase();
     lower.contains("://")
         || lower.starts_with("www.")
@@ -230,10 +230,15 @@ fn is_url_or_address(word: &str) -> bool {
         || lower.starts_with("cid:")
         || lower.starts_with("tel:")
         || (word.contains('@') && word.contains('.'))
-        // Long runs of letters and digits mixed, such as ids and keys.
-        || (word.len() > 24
-            && word.chars().any(|c| c.is_ascii_digit())
-            && word.chars().all(|c| c.is_ascii_alphanumeric() || "+/=-_".contains(c)))
+}
+
+/// Long runs of letters and digits mixed, such as ids and keys.
+fn is_identifier(word: &str) -> bool {
+    word.len() > 24
+        && word.chars().any(|c| c.is_ascii_digit())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+/=-_".contains(c))
 }
 
 /// The words of a message without links, addresses or lines without
@@ -260,7 +265,7 @@ pub(crate) fn own_words(text: &str, own: bool) -> String {
         let trimmed = trimmed.trim_start_matches(['>', ' ']);
         let words: Vec<&str> = trimmed
             .split_whitespace()
-            .filter(|word| !is_url_or_address(word))
+            .filter(|word| !is_url_or_address(word) && !is_identifier(word))
             .collect();
         if words.iter().any(|word| has_words(word)) {
             kept.push(words.join(" "));

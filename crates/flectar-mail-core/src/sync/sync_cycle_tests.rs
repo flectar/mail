@@ -4700,6 +4700,27 @@ async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String
         .unwrap()
 }
 
+#[tokio::test]
+async fn an_imap_account_is_back_soon_after_its_server() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
+    let (tx, actor) = spawn_actor(&ctx, &config);
+    server
+        .passes(|| tx.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    actor.abort();
+}
+
+#[tokio::test]
+async fn an_imap_account_checks_as_often_as_it_should_in_an_outage() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, mut config, _) = deleted_mail_context(server.port).await;
+    config.settings.check_interval = crate::models::CheckInterval::Minutes(1);
+    let (_tx, actor) = spawn_actor(&ctx, &config);
+    server.is_tried_each_minute().await;
+    actor.abort();
+}
+
 /// After the server refused the account's sign-in, work in the background
 /// doesn't sign in again until the wait is over or the account gets new
 /// credentials: servers lock accounts, and fail2ban bans addresses, that

@@ -283,7 +283,10 @@ light paper and `dark-link` on dark. An error is in
 ## Dialogs
 
 A dialog is a card in the middle of the dimmed window, a `DialogSurface`. It is
-as tall as its contents and scrolls them where the window is lower. Escape,
+as tall as its contents and scrolls them where the window is lower. Under the
+card an `InputShield` (`input-shield.slint`) covers all that is dimmed, so that
+neither a click nor the wheel reaches it. A plain `TouchArea` takes only the
+clicks. A phone's drawer has one over the page beside it as well. Escape,
 Android's back and a mouse's back button close the one on top, and so does a
 window's close button on a computer. For the last three `ui/app.slint` counts up
 `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that Mail or the
@@ -303,7 +306,12 @@ arrives after the answer to `error`, and the question asks again with it, and
 turn `can-confirm` off while the answer is carried out.
 `DeleteQuestion` (`ui/dialogs/delete-question.slint`) is the one that asks
 before a folder, a label, an address book, a calendar or a saved search is
-deleted.
+deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is the one that
+asks before a form with unsaved changes closes. A form that has nothing to lose
+closes without it. A new form gets a value in `UnsavedForm`
+(`ui/unsaved-changes.slint`), tells `UnsavedChanges.answered` what was answered,
+and joins the forms the app asks about before it ends
+(`ask_about_unsaved_changes` in `src/window_controller.rs`).
 
 **A form** starts with a `FormTitle` and ends with `FormAnswers`, which puts
 Cancel and the button that confirms where the look has them. A title beside the
@@ -726,10 +734,11 @@ table with `scripts/check-system-symbols.swift`.
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the seven files that hand it on, when one
 takes a scroll view from Slint's own widgets, when a text takes the red of a
-fill, when a face handles input, when another look lacks a file, a face, a
-value, an input or an icon that the default one has, and when a `slint!` test
-draws the app's UI without naming the look. Its `--fix` writes each look's list
-of icons and turns each icon named by file into its role.
+fill, when a dialog lets the wheel through to what it dims, when a face handles
+input, when another look lacks a file, a face, a value, an input or an icon that
+the default one has, and when a `slint!` test draws the app's UI without naming
+the look. Its `--fix` writes each look's list of icons and turns each icon named
+by file into its role.
 
 ### Menus and questions the system shows
 

@@ -1,5 +1,6 @@
 // The editor of a rule that sorts new mail (#238): its name and account,
 // the conditions mail must meet, and what to do with it (src/rules.rs).
+import { UnsavedChanges } from "../unsaved-changes.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { Select } from "select.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
@@ -311,7 +312,11 @@ export component RuleEditor inherits DialogSurface {
     clip: true;
     out property <length> content-height: content.preferred-height;
 
-    FocusScope {
+    // The question about its changes takes the focus with it as it closes.
+    private property <bool> asked: UnsavedChanges.asking;
+    changed asked => { if !root.asked { keys.focus(); } }
+
+    keys := FocusScope {
         forward-focus: name-field;
         key-pressed(event) => {
             if event.text == Key.Escape {

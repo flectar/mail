@@ -5,6 +5,8 @@ import { Button } from "button.slint";
 import { LineEdit, TextEdit } from "controls.slint";
 import { SettingsPickerRow, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
 import { SearchChoice } from "search-picker.slint";
+import { InputShield } from "input-shield.slint";
+import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { Icons } from "../look.slint";
 
 export struct SignatureChoice { id: string, name: string, text: string }
@@ -646,6 +648,8 @@ export component AccountMailSection inherits VerticalLayout {
 export component OpenPgpReader inherits Rectangle {
     visible: AccountMailPreferences.reader-open;
     background: AppTheme.surface;
+    InputShield { }
+    if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
     VerticalBox {
         padding: 24px; spacing: 12px;
         Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("OpenPGP message"); color: AppTheme.heading; font-size: TypeScale.subtitle; font-weight: 700; }

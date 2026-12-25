@@ -666,6 +666,14 @@ pub(crate) struct AccountSyncState {
     pub(crate) retry_at: Option<i64>,
 }
 
+/// Changes to mail that won't be made on the server, with why the last of
+/// them failed. However many there are, one notice tells of them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FailedChanges {
+    pub(crate) action_ids: HashSet<i64>,
+    pub(crate) error: String,
+}
+
 /// Cross-thread core events are collapsed to the latest meaningful state.
 /// A massive backfill can therefore never grow an unbounded UI queue or make
 /// one Slint callback drain thousands of historical notifications.
@@ -676,7 +684,7 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) account_states: HashMap<i64, AccountSyncState>,
     /// When each account's latest check caught its Inbox up.
     pub(crate) caught_up: HashMap<i64, i64>,
-    pub(crate) action_error: Option<String>,
+    pub(crate) failed_changes: Option<FailedChanges>,
     /// A send ended without the mail server confirming it.
     pub(crate) send_uncertain: bool,
     /// A send was tried, so the Scheduled view shows how it went.
@@ -724,6 +732,12 @@ impl PendingCoreUpdates {
                 self.damaged_stores.push((store, words));
             }
         }
+    }
+
+    pub(crate) fn record_failed_change(&mut self, action_id: i64, error: String) {
+        let failed = self.failed_changes.get_or_insert_default();
+        failed.action_ids.insert(action_id);
+        failed.error = error;
     }
 
     fn record_threads(&mut self, thread_ids: Vec<i64>) {
@@ -951,16 +965,11 @@ pub(crate) fn spawn_core_event_listener(
                         .insert(account_id, at);
                     true
                 }
-                Ok(CoreEvent::ActionState {
-                    state,
-                    error: Some(error),
-                    ..
-                }) if state == "failed" => {
-                    let mut pending = pending
+                Ok(CoreEvent::ChangeFailed { action_id, error }) => {
+                    pending
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    pending.action_error = Some(error);
-                    pending.send_tried = true;
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_failed_change(action_id, error);
                     true
                 }
                 // A send the mail server may have taken without saying so.
@@ -972,10 +981,10 @@ pub(crate) fn spawn_core_event_listener(
                     pending.send_tried = true;
                     true
                 }
-                // An action waits to be tried again, as a send after a
-                // sign-in the server refused.
+                // An action failed or waits to be tried again, as a send after
+                // a sign-in the server refused.
                 Ok(CoreEvent::ActionState { state, .. })
-                    if state == "paused" || state == "retrying" =>
+                    if matches!(state.as_str(), "failed" | "paused" | "retrying") =>
                 {
                     pending
                         .lock()

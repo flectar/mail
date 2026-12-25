@@ -459,8 +459,7 @@ mod tests {
             CoreError::Network("connect mail.test.dev: timed out after 30s".into()),
             CoreError::Network("Exchange didn't answer within 60s".into()),
             CoreError::Network(
-                "JMAP request failed: could not connect (https://mail.test.dev/jmap/): refused"
-                    .into(),
+                "JMAP discovery at mail.test.dev failed: could not connect: refused".into(),
             ),
             CoreError::Network(
                 "JMAP message download failed: the server did not answer in time".into(),
