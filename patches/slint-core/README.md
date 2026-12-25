@@ -285,6 +285,13 @@ it borrows the component. An item without children is told apart before its
 component is looked up, which goes together with
 `0040-visit-items-without-children.patch` of `patches/slint-compiler`.
 
+`0041-join-the-nearest-changed-areas.patch` keeps the areas to draw again small.
+A frame holds up to three of them. A fourth was joined with whichever of the
+three grew least, however far away. When another message opened, the tab's new
+title was joined with a row of the list, and the sidebar between them was drawn
+again. Now the two areas are joined, whether old or new, that add the least
+between them. Slint's main branch still joins the new one only.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -300,8 +307,9 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth, the twenty-second and the fortieth patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
+eighteenth, the twenty-second and the fortieth patch. The thirteenth, the
+fourteenth and the forty-first only save memory and time, and don't have to
+outlive the others. When a Slint release keeps flings with reduced motion,
 scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
 application draws at the size it takes, lets the application choose its own
@@ -312,6 +320,5 @@ leaves, lets the application ask for the keyboard, clicks nothing with two
 fingers, gives the hover to what is under the mouse after scrolling and keeps a
 step of the wheel in view, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
