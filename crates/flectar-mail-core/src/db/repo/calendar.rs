@@ -2075,8 +2075,9 @@ pub fn forget_event(conn: &Connection, event_id: i64) -> Result<()> {
 /// to, so a later series-wide deletion can find it via `delete_by_href`.
 /// Record that the occurrence `href` belongs to Exchange's series
 /// `series_master_id`, known by `series_uid`, the UID its invitation
-/// carried. An invitation to that series known from mail is then the
-/// series Exchange holds: it is answered there and shown from there.
+/// carried. An invitation to that series known from mail, also one whose
+/// message is gone, is then the series Exchange holds: it is answered there
+/// and shown from there.
 pub fn set_series_master(
     conn: &Connection,
     calendar_id: i64,
@@ -2091,7 +2092,8 @@ pub fn set_series_master(
     )?;
     conn.execute(
         "UPDATE calendar_events SET series_master_id = ?3
-         WHERE calendar_id IS NULL AND message_id IS NOT NULL AND ical_uid = ?2
+         WHERE calendar_id IS NULL AND (message_id IS NOT NULL OR is_local = 0)
+           AND ical_uid = ?2
            AND account_id = (SELECT account_id FROM calendars WHERE id = ?1)",
         params![calendar_id, series_uid, series_master_id],
     )?;
@@ -2360,8 +2362,15 @@ const IN_RANGE_SQL: &str = event_select!(
             SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
        ))
        -- An invitation known from mail whose series Exchange holds shows
-       -- from there.
-       AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
+       -- from there. Once its message is gone, only while Exchange has the
+       -- series, and a date the user keeps on this device always shows.
+       AND (calendar_id IS NOT NULL OR series_master_id IS NULL
+            OR (message_id IS NULL AND (is_local = 1 OR NOT EXISTS (
+                SELECT 1 FROM calendars c JOIN calendar_events held
+                  ON held.calendar_id = c.id AND held.deleted = 0
+                     AND held.series_master_id = calendar_events.series_master_id
+                WHERE c.account_id = calendar_events.account_id
+            ))))
      ORDER BY starts_at ASC, id ASC"
 );
 
@@ -2381,8 +2390,15 @@ const RECURRING_MASTERS_SQL: &str = sync_event_select!(
             SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
        ))
        -- An invitation known from mail whose series Exchange holds shows
-       -- from there.
-       AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
+       -- from there. Once its message is gone, only while Exchange has the
+       -- series, and a date the user keeps on this device always shows.
+       AND (calendar_id IS NOT NULL OR series_master_id IS NULL
+            OR (message_id IS NULL AND (is_local = 1 OR NOT EXISTS (
+                SELECT 1 FROM calendars c JOIN calendar_events held
+                  ON held.calendar_id = c.id AND held.deleted = 0
+                     AND held.series_master_id = calendar_events.series_master_id
+                WHERE c.account_id = calendar_events.account_id
+            ))))
      ORDER BY starts_at ASC, id ASC"
 );
 
@@ -3663,6 +3679,40 @@ mod tests {
             held_series(&c, mail).unwrap(),
             Some(("master-1".into(), calendar))
         );
+    }
+
+    /// A date of an Outlook series whose change never went up stays on this
+    /// device once it leaves its calendar, beside the dates Outlook has.
+    #[test]
+    fn a_date_kept_on_this_device_shows_beside_its_series() {
+        let c = testutil::calendar_conn();
+        let calendar = seed_calendar(&c);
+        exchange_occurrences(&c, calendar);
+        let dates = shown(&c);
+        c.execute(
+            "UPDATE calendar_events SET dirty = 1 WHERE id = ?1",
+            [dates[0]],
+        )
+        .unwrap();
+        forget_event(&c, dates[0]).unwrap();
+        assert_eq!(shown(&c), dates);
+    }
+
+    /// An invitation whose message is gone still shows once nothing else has
+    /// its meeting.
+    #[test]
+    fn an_invitation_without_its_message_shows_once_exchange_drops_the_series() {
+        let c = testutil::calendar_conn();
+        let calendar = seed_calendar(&c);
+        apply(&c, 80, SERIES);
+        let mail = for_message(&c, 80).unwrap()[0].id;
+        exchange_occurrences(&c, calendar);
+        c.execute("UPDATE calendar_events SET message_id = NULL", [])
+            .unwrap();
+        assert!(!shown(&c).contains(&mail));
+        crate::db::repo::caldav::forget_calendar(&c, calendar).unwrap();
+        assert_eq!(shown(&c), [mail]);
+        assert_eq!(recurring_masters(&c, i64::MAX / 2).unwrap().len(), 1);
     }
 
     #[test]
