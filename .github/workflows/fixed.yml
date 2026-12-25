@@ -1,0 +1,108 @@
+name: Mac app, the sidebar
+on:
+  push:
+    branches: [tmp/probe-mac-sidebar]
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+  # As native-platforms.yml sets it.
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+jobs:
+  build:
+    name: Quick build, ${{ matrix.part }}
+    strategy:
+      matrix:
+        include:
+          - part: program
+            command: cargo build --locked --release --target x86_64-apple-darwin --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+            file: flectar-mail
+          - part: look
+            command: >-
+              cargo rustc --locked --release --target x86_64-apple-darwin --lib --crate-type cdylib
+              --no-default-features --features remote-content,gpu-renderer,look-apple
+              -- -C link-arg=-Wl,-install_name,@executable_path/../Frameworks/libflectar-mail-look.dylib
+            file: libflectar_mail.dylib
+    runs-on: macos-15-intel
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          targets: x86_64-apple-darwin
+      - run: xcodebuild -version; xcrun --sdk macosx --show-sdk-version; sysctl -n hw.ncpu hw.memsize; df -h /
+      - run: ${{ matrix.command }}
+      - run: tar -C target/x86_64-apple-darwin/release -cf ${{ matrix.part }}.tar ${{ matrix.file }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: built-${{ matrix.part }}
+          path: ${{ matrix.part }}.tar
+          if-no-files-found: error
+          retention-days: 5
+  package:
+    name: Package
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: built-*
+          path: built
+          merge-multiple: true
+      - run: |
+          mkdir -p packed target/macos
+          for part in program look; do tar -C packed -xf built/$part.tar; done
+          file packed/*
+          scripts/package-macos.sh packed/flectar-mail target/macos x64 packed/libflectar_mail.dylib
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-app-look-apple
+          path: target/macos/flectar-mail-macos-x64.zip
+          if-no-files-found: error
+          retention-days: 5
+  photograph:
+    needs: package
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-app-look-apple
+          path: packed
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p results app
+          cp packed/*.zip app/
+          shasum -a 256 app/*.zip
+          ditto -x -k app/*.zip app
+          clang -fobjc-arc -Wall -framework Cocoa -framework ImageIO -framework QuartzCore -o desk .probe/desk.m
+          python3 -m venv venv && venv/bin/pip install -q pillow
+          for key in reduceTransparency reduceMotion; do defaults write com.apple.universalaccess $key -bool false; done
+          killall universalaccessd cfprefsd Dock Finder ControlCenter SystemUIServer WindowManager || true
+          sleep 4
+          venv/bin/python -u .probe/photograph.py "app/Flectar Mail.app" .probe/pictures results/pictures 2>&1 | tee results/log.txt; exit ${PIPESTATUS[0]}
+      - if: always()
+        run: |
+          venv/bin/python -u .probe/switch.py "app/Flectar Mail.app" .probe/pictures results/switch 2>&1 | tee results/switch.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: photographs
+          path: results
+          retention-days: 5

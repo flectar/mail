@@ -306,7 +306,12 @@ arrives after the answer to `error`, and the question asks again with it, and
 turn `can-confirm` off while the answer is carried out.
 `DeleteQuestion` (`ui/dialogs/delete-question.slint`) is the one that asks
 before a folder, a label, an address book, a calendar or a saved search is
-deleted.
+deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is the one that
+asks before a form with unsaved changes closes. A form that has nothing to lose
+closes without it. A new form gets a value in `UnsavedForm`
+(`ui/unsaved-changes.slint`), tells `UnsavedChanges.answered` what was answered,
+and joins the forms the app asks about before it ends
+(`ask_about_unsaved_changes` in `src/window_controller.rs`).
 
 **A form** starts with a `FormTitle` and ends with `FormAnswers`, which puts
 Cancel and the button that confirms where the look has them. A title beside the

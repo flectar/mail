@@ -71,10 +71,13 @@ on:
       - "scripts/test-pdf-preview.py"
       - "scripts/test-rpm.sh"
   # Packages main every night with the jobs a pull request runs, and runs the
-  # Android emulator tests. Off the hour, when GitHub is least likely to delay
-  # or drop a scheduled run.
+  # Android emulator tests. Sunday's run also builds the Mac and iPhone apps,
+  # which hold every Mac we get for hours, so a build that no longer works
+  # shows before a release does. Their jobs know that run by its cron line. Off
+  # the hour, when GitHub is least likely to delay or drop a scheduled run.
   schedule:
-    - cron: "43 2 * * *"
+    - cron: "43 2 * * 1-6"
+    - cron: "43 2 * * 0"
   push:
     tags:
       - "v*.*.*"
@@ -83,7 +86,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.ref }}
+  # The nightly runs have a group of their own, so a run started by hand on main
+  # doesn't wait for them, least of all for Sunday's Mac builds.
+  group: native-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -95,11 +100,78 @@ jobs:
     if: github.event_name == 'push' || inputs.run_quality
     name: Release quality gate
     uses: ./.github/workflows/quality.yml
+    with:
+      # A release runs them in the apple-lints job below.
+      apple_lints_apart: ${{ github.event_name == 'push' }}
     # Its tests pull the Flectar Mail Sync server image. A called workflow's
     # token gets no more than the caller grants here.
     permissions:
       contents: read
       packages: read
+
+  # A release starts six long Mac jobs besides the lints, GitHub gives us five
+  # Macs at once (docs.github.com, Actions limits), and it doesn't say which
+  # waiting job gets the next one. So this holds ios-look and the lints back
+  # until the four Mac builds and the iPhone app each have a Mac or are over. Two
+  # of the five over is enough: the three that are left and the two held back
+  # then have a Mac each. The Mac apps, whose signing someone has to approve, are
+  # ready as early as they can be that way. Only the order depends on this job,
+  # so the others also start when it fails, and it gives up by itself when it
+  # can't tell or has waited for three hours.
+  first-macs:
+    needs: metadata
+    if: github.event_name == 'push'
+    name: Leave the first Macs to the apps
+    runs-on: ubuntu-24.04
+    # More than the script's own limit.
+    timeout-minutes: 200
+    permissions:
+      contents: read
+      # To list this run's jobs.
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Wait until they have them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/wait-for-first-macs.py
+
+  # The lints run again only when they haven't passed on this commit on main.
+  apple-lints-passed:
+    needs: [metadata, first-macs]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.metadata.result == 'success' }}
+    name: Look for main's Apple lints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To list this repository's workflow runs and their jobs.
+      actions: read
+    outputs:
+      passed: ${{ steps.main.outputs.passed }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Ask whether they passed on this commit
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/apple-lints-passed.py
+
+  apple-lints:
+    needs: [metadata, apple-lints-passed]
+    # Anything but a clear yes lints, also when the job that asks broke.
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.metadata.result == 'success' &&
+      needs.apple-lints-passed.outputs.passed != 'true'
+    name: Apple lints
+    uses: ./.github/workflows/apple-lints.yml
+    permissions:
+      contents: read
 
   # A pull request runs these by itself, and only when it changes what they
   # test (android-tests.yml). Main runs them every night, so a break that gets
@@ -957,10 +1029,10 @@ jobs:
   # each has a job of its own and they build at once. Intel Macs build the
   # Apple silicon app as well: they have twice the memory of GitHub's Apple
   # silicon ones, and GitHub has them free sooner. The macos job packages what
-  # these made and runs it on the kind of Mac it is for.
+  # these made, and macos-release-check runs it on the kind of Mac it is for.
   macos-build:
     needs: metadata
-    if: github.event_name == 'push' || inputs.include_macos
+    if: github.event_name == 'push' || github.event.schedule == '43 2 * * 0' || inputs.include_macos
     name: macOS build (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -996,7 +1068,8 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        # Sunday's run builds from scratch, as a release does.
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-macos-${{ matrix.architecture }}
@@ -1051,21 +1124,23 @@ jobs:
           # Long enough to run a failed packaging again.
           retention-days: 7
 
+  # Both on an Intel Mac, so that nothing on the way to the signing waits for
+  # an Apple silicon one, which GitHub often has none of. An Intel Mac can't
+  # run the Apple silicon app, so that app's tests are macos-release-check's
+  # alone.
   macos:
     needs: [metadata, macos-build]
-    if: github.event_name == 'push' || inputs.include_macos
+    if: github.event_name == 'push' || github.event.schedule == '43 2 * * 0' || inputs.include_macos
     name: macOS application (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Apple silicon
-            runner: macos-15
             architecture: arm64
           - name: Intel
-            runner: macos-15-intel
             architecture: x64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1096,10 +1171,10 @@ jobs:
           exit 1
 
       # The same steps as the Developer ID signing, on this app, with a
-      # self-signed identity that never leaves the job, then the PDF test on
-      # the app from the signed ZIP, as macos-release-check runs it. Only
-      # notarization and the Gatekeeper checks need Apple's certificate, so
-      # only they are left out.
+      # self-signed identity that never leaves the job, then for the Intel app
+      # the tests on the app from the signed ZIP, as macos-release-check runs
+      # them. Only notarization and the Gatekeeper checks need Apple's
+      # certificate, so only they are left out.
       - name: Exercise Developer ID signing with a throwaway identity
         run: |
           bash scripts/test-macos-signing.sh \
@@ -1202,13 +1277,16 @@ jobs:
           overwrite: true
 
   macos-release-check:
-    needs: macos-release
+    needs: [macos, macos-release]
     # Runs the app as people download it, after macos-release, in a job that
     # can't see the signing secrets. Under the hardened runtime's library
     # validation, the PDF worker loads PDFium only because one team signed
-    # both, and this is the test that it does. When nothing was signed, it
-    # tests the ad-hoc build again.
-    if: needs.macos-release.result == 'success'
+    # both, and this is the test that it does. In a run that signs nothing it
+    # tests the ad-hoc build, and for the Apple silicon app no job before this
+    # one does. A release publishes only when both of these pass.
+    if: >-
+      !cancelled() && needs.macos.result == 'success' &&
+      (needs.macos-release.result == 'success' || needs.macos-release.result == 'skipped')
     name: macOS signed app check (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -1373,13 +1451,15 @@ jobs:
           if-no-files-found: error
 
   # The app takes hours to build, once for each of its two looks, and a job
-  # gets six. So the two build at once, as ios-app and ios-look, and ios
-  # packages what they made. All three run on Intel Macs, as the Mac builds do
+  # gets six. So each has a job, ios-app and ios-look, and ios packages what
+  # they made. All three run on Intel Macs, as the Mac builds do
   # and with the same Xcode as the Apple silicon image: nothing here runs the
   # app.
   ios-app:
     needs: metadata
-    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    if: >-
+      github.event_name == 'push' || github.event.schedule == '43 2 * * 0' ||
+      (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS app build (arm64)
     runs-on: macos-26-intel
     env:
@@ -1394,7 +1474,7 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-ios-arm64-xcode26
@@ -1437,8 +1517,12 @@ jobs:
   # the app as a framework, which the program loads when Settings chose it
   # (src/system_look.rs).
   ios-look:
-    needs: metadata
-    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    # Only a release has first-macs, and this starts whatever became of it.
+    needs: [metadata, first-macs]
+    if: >-
+      !cancelled() && needs.metadata.result == 'success' &&
+      (github.event_name == 'push' || github.event.schedule == '43 2 * * 0' ||
+      (inputs.include_ios && inputs.app_store_archive_run_id == ''))
     name: iOS Apple-style look (arm64)
     runs-on: macos-26-intel
     env:
@@ -1452,7 +1536,7 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-ios-look-arm64-xcode26
@@ -1482,7 +1566,9 @@ jobs:
 
   ios:
     needs: [metadata, ios-app, ios-look]
-    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    # Without a status check GitHub adds success(), which also wants first-macs
+    # to have passed, and only a release runs that.
+    if: ${{ !cancelled() && needs.ios-app.result == 'success' && needs.ios-look.result == 'success' }}
     name: iOS app (arm64, unsigned)
     runs-on: macos-26-intel
     env:
@@ -1663,6 +1749,8 @@ jobs:
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
       needs.metadata.result == 'success' && needs.quality.result == 'success' &&
+      (needs.apple-lints.result == 'success' ||
+      (needs.apple-lints.result == 'skipped' && needs.apple-lints-passed.outputs.passed == 'true')) &&
       needs.linux.result == 'success' && needs.rpm.result == 'success' &&
       needs.rpm-release.result == 'success' && needs.rpm-test.result == 'success' &&
       needs.flatpak.result == 'success' && needs.flathub.result == 'success' &&
@@ -1671,7 +1759,7 @@ jobs:
       needs.macos.result == 'success' && needs.macos-release.result == 'success' &&
       needs.macos-release-check.result == 'success' &&
       needs.android.result == 'success' && needs.ios.result == 'success'
-    needs: [metadata, quality, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, macos-release-check, android, ios]
+    needs: [metadata, quality, apple-lints-passed, apple-lints, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, macos-release-check, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       actions: read

@@ -1024,6 +1024,49 @@ pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> 
     Ok(true)
 }
 
+/// The vCard of the server's version of a contact, without the changes that
+/// wait to upload.
+pub(super) fn server_version(conn: &Connection, entry: i64) -> Result<Option<String>> {
+    let stored = conn
+        .query_row(
+            "SELECT c.card, c.dirty, e.document
+             FROM jmap_cards c JOIN contact_entries e ON e.id = c.entry_id
+             WHERE c.entry_id = ?1 AND c.deleted = 0",
+            [entry],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(match stored {
+        Some((Some(_), false, document)) => Some(document),
+        Some((Some(card), true, document)) => serde_json::from_str(&card)
+            .ok()
+            .and_then(|card| changes::shown(&card, &document).ok()),
+        _ => None,
+    })
+}
+
+/// Keeps `server`, the vCard of the server's version of a contact, beside
+/// an edit of it for the user to choose. Returns false when no JMAP card
+/// shows the entry.
+pub(super) fn keep_server_version(conn: &Connection, entry: i64, server: &str) -> Result<bool> {
+    let kept = conn.execute(
+        "UPDATE jmap_cards SET conflict_card = card, conflict_document = ?2,
+           conflict_deleted = 0, dirty = 1
+         WHERE entry_id = ?1 AND deleted = 0 AND card IS NOT NULL",
+        params![entry, server],
+    )? > 0;
+    if kept {
+        bump_entry_revision(conn, Some(entry))?;
+    }
+    Ok(kept)
+}
+
 /// Keeps one version of a contact whose change conflicts with the server's
 /// version. Keeping this device's uploads it over the server's next time,
 /// as a new card when the server deleted it. Returns false when no JMAP
@@ -1135,6 +1178,7 @@ mod tests {
     use super::*;
     use crate::db::{repo::accounts, repo::contacts, testutil};
     use crate::models::ContactSync;
+    use serde_json::json;
 
     fn card(uid: &str, name: &str) -> Card {
         Card::parse(format!(
@@ -1562,6 +1606,177 @@ mod tests {
         // A contact no JMAP card shows is left to CardDAV.
         let local = contact_entries::store(&conn, None, &card("bob", "Bob")).unwrap();
         assert!(!resolve_conflict(&conn, local, 1, true).unwrap());
+    }
+
+    #[test]
+    fn a_field_the_server_changed_too_waits_for_the_user_to_choose() {
+        let served = |phone: &str, note: &str| {
+            json!({
+                "@type": "Card", "version": "1.0", "id": "c1", "uid": "ada",
+                "addressBookIds": { "personal": true },
+                "name": { "full": "Ada" },
+                "phones": { "p1": { "@type": "Phone", "number": phone } },
+                "notes": { "n1": { "@type": "Note", "note": note } },
+            })
+        };
+        // An earlier edit of the notes may still wait to upload.
+        for waiting in [false, true] {
+            for keep_mine in [true, false] {
+                let conn = testutil::conn();
+                testutil::seed_account(&conn);
+                open(&conn, 1, "remote").unwrap();
+                put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+                let put = |phone: &str| {
+                    let card = served(phone, "Old");
+                    let shown = changes::shown(card.as_object().unwrap(), "").unwrap();
+                    put_card(
+                        &conn,
+                        1,
+                        "c1",
+                        &card.to_string(),
+                        &books(&["personal"]),
+                        Ok(&Card::parse(shown).unwrap()),
+                    )
+                    .unwrap()
+                };
+                put("123");
+                let id = entry(&conn, 1, "c1").unwrap();
+                let form = || contact_entries::open(&conn, id).unwrap().unwrap();
+                if waiting {
+                    let mut noted = form();
+                    noted.notes = "New".into();
+                    contact_entries::save(&conn, &noted).unwrap();
+                }
+                let opened = form();
+                assert!(put("456"));
+                assert_ne!(form().details.sync, ContactSync::Conflict);
+                let mut edited = opened.clone();
+                edited.details.phones[0].value = "789".into();
+                contact_entries::save_edit(&conn, &opened, &edited).unwrap();
+                let saved = form();
+                assert_eq!(saved.details.sync, ContactSync::Conflict);
+                assert_eq!(saved.details.phones[0].value, "789");
+                assert!(pending(&conn).is_empty());
+                // The server's version again asks nothing new.
+                assert!(!put("456"));
+                assert!(resolve_conflict(&conn, id, saved.details.revision, keep_mine).unwrap());
+                let kept = form();
+                let expected = match (keep_mine, waiting) {
+                    (true, true) => ("789", "New"),
+                    (true, false) => ("789", "Old"),
+                    (false, _) => ("456", "Old"),
+                };
+                assert_eq!((&*kept.details.phones[0].value, &*kept.notes), expected);
+                assert_eq!(pending(&conn).len(), usize::from(keep_mine));
+            }
+        }
+    }
+
+    /// The form was open since before both changes on the server.
+    #[test]
+    fn a_newer_version_or_a_deletion_already_kept_stays() {
+        for deleted in [false, true] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            open(&conn, 1, "remote").unwrap();
+            put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+            let put = |phone: &str, note: &str| {
+                let card = json!({
+                    "@type": "Card", "version": "1.0", "id": "c1", "uid": "ada",
+                    "addressBookIds": { "personal": true },
+                    "name": { "full": "Ada" },
+                    "phones": { "p1": { "@type": "Phone", "number": phone } },
+                    "notes": { "n1": { "@type": "Note", "note": note } },
+                });
+                let shown = changes::shown(card.as_object().unwrap(), "").unwrap();
+                put_card(
+                    &conn,
+                    1,
+                    "c1",
+                    &card.to_string(),
+                    &books(&["personal"]),
+                    Ok(&Card::parse(shown).unwrap()),
+                )
+                .unwrap()
+            };
+            put("123", "Old");
+            let id = entry(&conn, 1, "c1").unwrap();
+            let form = || contact_entries::open(&conn, id).unwrap();
+            let mut noted = form().unwrap();
+            noted.notes = "New".into();
+            contact_entries::save(&conn, &noted).unwrap();
+            let opened = form().unwrap();
+            // Merged with the note that waits, then in conflict with it.
+            put("456", "Old");
+            assert_ne!(form().unwrap().details.sync, ContactSync::Conflict);
+            if deleted {
+                assert!(remove_card(&conn, 1, "c1").unwrap());
+            } else {
+                put("456", "Theirs");
+            }
+            assert_eq!(form().unwrap().details.sync, ContactSync::Conflict);
+            let mut edited = opened.clone();
+            edited.details.phones[0].value = "789".into();
+            // Nothing is saved over it before the user chose.
+            assert!(contact_entries::save_edit(&conn, &opened, &edited).is_err());
+            let revision = form().unwrap().details.revision;
+            assert!(resolve_conflict(&conn, id, revision, false).unwrap());
+            let kept = form().map(|record| record.notes);
+            assert_eq!(kept.as_deref(), (!deleted).then_some("Theirs"));
+        }
+    }
+
+    /// The mailbox's address book is someone else's, and the right to change
+    /// it may go while a contact of it is open.
+    #[test]
+    fn an_edit_in_a_shared_mailbox_needs_the_right_to_write() {
+        for may_write in [true, false] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            testutil::share_account(&conn, 1);
+            open(&conn, 1, "remote").unwrap();
+            let share = |may_write: bool| {
+                let team = Book {
+                    may_write,
+                    ..book("team", "Team", true)
+                };
+                put_books(&conn, 1, &[team]).unwrap();
+            };
+            share(true);
+            let put = |phone: &str| {
+                let card = json!({
+                    "@type": "Card", "version": "1.0", "id": "c1", "uid": "ada",
+                    "addressBookIds": { "team": true },
+                    "name": { "full": "Ada" },
+                    "phones": { "p1": { "@type": "Phone", "number": phone } },
+                });
+                let shown = changes::shown(card.as_object().unwrap(), "").unwrap();
+                let card = card.to_string();
+                let shown = Card::parse(shown).unwrap();
+                put_card(&conn, 1, "c1", &card, &books(&["team"]), Ok(&shown)).unwrap();
+            };
+            put("123");
+            let id = entry(&conn, 1, "c1").unwrap();
+            let form = || contact_entries::open(&conn, id).unwrap().unwrap();
+            let opened = form();
+            put("456");
+            share(may_write);
+            let mut edited = opened.clone();
+            edited.details.phones[0].value = "789".into();
+            let saved = contact_entries::save_edit(&conn, &opened, &edited);
+            assert_eq!(saved.is_ok(), may_write);
+            // Without the right, nothing is left to choose or to upload.
+            let (sync, phone) = if may_write {
+                (ContactSync::Conflict, "789")
+            } else {
+                (ContactSync::Synced, "456")
+            };
+            let now = form();
+            assert_eq!(now.details.sync, sync);
+            assert_eq!(now.details.phones[0].value, phone);
+            assert_eq!(now.details.read_only, !may_write);
+            assert!(pending(&conn).is_empty());
+        }
     }
 
     #[test]

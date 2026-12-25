@@ -5,7 +5,7 @@ use crate::caldav::discovery::belongs_to;
 use crate::carddav::discovery::DiscoveredAddressBook;
 use crate::carddav::vcard::{self, Card};
 use crate::error::{CoreError, Result};
-use crate::models::{AddressBook, CardDavConnection, CardDavKind};
+use crate::models::{AddressBook, CardDavConnection, CardDavKind, ContactName};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,9 @@ pub struct PendingUpload {
     pub deleted: bool,
     pub revision: i64,
     pub document: Option<String>,
+    /// The name parts changed here since the last upload
+    /// (`ContactName::changes`), the only ones Outlook is sent.
+    pub name_changes: u8,
 }
 
 /// The connection kind stored in column `index`.
@@ -81,6 +84,7 @@ fn pending_upload_row(row: &Row<'_>) -> rusqlite::Result<PendingUpload> {
         deleted: row.get(5)?,
         revision: row.get(6)?,
         document: row.get(7)?,
+        name_changes: row.get(8)?,
     })
 }
 
@@ -393,7 +397,8 @@ pub fn has_failed_resources(conn: &Connection, book_id: i64) -> Result<bool> {
 /// books. Conflicts and failed resources wait for the user or the server.
 pub fn pending_uploads(conn: &Connection, account_id: i64) -> Result<Vec<PendingUpload>> {
     let mut stmt = conn.prepare(
-        "SELECT o.id,o.addressbook_id,o.href,o.etag,o.remote_exists,o.deleted,o.revision,e.document
+        "SELECT o.id,o.addressbook_id,o.href,o.etag,o.remote_exists,o.deleted,o.revision,e.document,
+                o.graph_name_changes
          FROM carddav_objects o
          JOIN carddav_addressbooks b ON b.id=o.addressbook_id
          LEFT JOIN contact_entries e ON e.id=o.entry_id
@@ -765,6 +770,53 @@ pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> 
     Ok(true)
 }
 
+/// As `attach_new_contact`, for a contact made here and not read from a file.
+/// Over CardDAV a name without parts goes up as the given name too, for
+/// clients that show the parts alone.
+pub fn attach_contact_made_here(conn: &Connection, account_id: i64, entry_id: i64) -> Result<bool> {
+    let outlook =
+        get_config(conn, account_id)?.is_some_and(|config| config.kind == CardDavKind::Microsoft);
+    if !outlook && new_contact_book(conn, account_id)?.is_some() {
+        let document: String = conn.query_row(
+            "SELECT document FROM contact_entries WHERE id=?1",
+            [entry_id],
+            |r| r.get(0),
+        )?;
+        if let Some(named) = vcard::name_as_given(&document)? {
+            contact_entries::store(conn, Some(entry_id), &Card::parse(named)?)?;
+        }
+    }
+    attach_new_contact(conn, account_id, entry_id)
+}
+
+/// The server's version of a contact that has no change waiting to upload.
+pub(super) fn server_version(conn: &Connection, entry: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT e.document FROM carddav_objects o JOIN contact_entries e ON e.id=o.entry_id
+             WHERE o.entry_id=?1 AND o.dirty=0 AND o.deleted=0 AND o.remote_exists=1",
+            [entry],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Keep `server`, the version this contact had before an edit, beside the
+/// edit for the user to choose. Returns false when it isn't in an address
+/// book here.
+pub(super) fn keep_server_version(conn: &Connection, entry: i64, server: &str) -> Result<bool> {
+    let kept = conn.execute(
+        "UPDATE carddav_objects SET conflict_vcard=?2,conflict_etag=etag,conflict_deleted=0,
+           dirty=1
+         WHERE entry_id=?1 AND deleted=0",
+        params![entry, server],
+    )? > 0;
+    if kept {
+        bump_entry_revision(conn, Some(entry))?;
+    }
+    Ok(kept)
+}
+
 /// Keep one complete version of a conflicting contact. Keeping the local
 /// version uploads it over the server's current version on the next sync.
 pub fn resolve_conflict(
@@ -828,9 +880,9 @@ pub fn resolve_conflict(
         conn.execute(
             "UPDATE carddav_objects SET etag=conflict_etag,remote_exists=1-conflict_deleted,
                conflict_vcard=NULL,conflict_etag=NULL,conflict_deleted=0,dirty=1,
-               revision=revision+1,last_error=NULL,graph_refused=NULL
+               revision=revision+1,last_error=NULL,graph_refused=NULL,graph_name_changes=?2
              WHERE id=?1",
-            [id],
+            params![id, ContactName::ALL_CHANGES],
         )?;
         return bump_entry_revision(conn, Some(entry));
     }

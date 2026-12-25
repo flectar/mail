@@ -60,10 +60,18 @@ pub fn set_app_active(active: bool) {
             crate::notifications::app_became_active();
             let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         }
+        let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
     } else {
         #[cfg(background_checks)]
         crate::notifications::app_left_the_front();
+        let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
     }
+}
+
+/// The app went to the background: it isn't on the screen any more, where the
+/// system may end it without a word.
+pub fn app_was_hidden() {
+    let _ = slint::invoke_from_event_loop(crate::composer::app_was_hidden);
 }
 
 /// Whether the app is in front of the user.

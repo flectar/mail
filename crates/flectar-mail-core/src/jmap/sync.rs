@@ -206,7 +206,7 @@ async fn actor(
     let mut waiters = Vec::new();
     // Waits after failures other than the server asking to wait. Those the
     // account's pace keeps.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     let mut identities_synced_at: Option<std::time::Instant> = None;
     // Contacts sync in idle time, after a pass that may have missed changes
     // to them, or when a push of them or a request asks. A sync that failed
@@ -405,7 +405,7 @@ async fn actor(
         let interval = check_interval(&ctx.db, &config.settings).await;
         let (connected, delay) = match outcome {
             Ok((connected, actions_remaining)) => {
-                backoff.reset();
+                retry.reset();
                 ctx.pace.account(config.id).reached();
                 if actions_remaining {
                     // The rest of a long queue goes on in passes of its own
@@ -448,10 +448,11 @@ async fn actor(
                 finish_waiters(&mut waiters, Err(message));
                 contacts.answer();
                 // Never later than the next check would be.
-                let retry = backoff.after(&error).duration;
+                let due = retry.failed(&error);
+                let wait = due.saturating_duration_since(Instant::now());
                 (
                     None,
-                    Some(interval.map_or(retry, |interval| interval.min(retry))),
+                    Some(interval.map_or(wait, |interval| interval.min(wait))),
                 )
             }
         };
@@ -522,18 +523,24 @@ async fn actor(
             };
             match wake {
                 Wake::Shutdown => return,
-                Wake::Sync { contacts } => {
-                    contacts_due |= contacts || contacts_failed;
-                    break;
-                }
+                Wake::Sync { contacts } => contacts_due |= contacts || contacts_failed,
                 // Mail is as it was. Without a connection, a pass makes one.
                 Wake::Contacts => {
                     contacts_due = true;
-                    if connected.is_none() {
-                        break;
+                    if connected.is_some() {
+                        continue;
                     }
                 }
             }
+            // After a pass that failed, what wants the next one waits a moment.
+            if connected.is_none() {
+                let at = retry.sooner(deadline.deadline());
+                if at > Instant::now() {
+                    deadline.as_mut().reset(at);
+                    continue;
+                }
+            }
+            break;
         }
         session = connected;
     }
@@ -2172,8 +2179,9 @@ async fn persist_emails(
                 // In the order a reply passes them on: References, then what
                 // only In-Reply-To names.
                 let mut references = email.references().unwrap_or_default().to_vec();
+                let mut seen = references.iter().cloned().collect::<HashSet<_>>();
                 for id in email.in_reply_to().unwrap_or_default() {
-                    if !references.contains(id) {
+                    if seen.insert(id.clone()) {
                         references.push(id.clone());
                     }
                 }
