@@ -4251,14 +4251,23 @@ async fn store_headers(
 
                 // Dedupe: same Message-ID already stored (e.g. our own sent
                 // message APPENDed earlier, or Gmail label duplication).
+                let in_sent = folder_role.as_deref() == Some(roles::SENT);
+                let is_draft = !in_sent
+                    && (fh.flags.draft || folder_role.as_deref() == Some(roles::DRAFTS));
                 let mut existing = match &parsed.message_id {
-                    Some(mid) => repo::messages::by_message_id(&tx, account_id, mid)?,
+                    Some(mid) => repo::messages::of_server_message(
+                        &tx,
+                        account_id,
+                        mid,
+                        is_draft,
+                        (!in_sent).then_some(folder_id),
+                    )?,
                     None => None,
                 };
                 // A stable client marker survives providers rewriting Message-ID.
                 // Never guess identity from a subject or a timestamp.
                 if existing.is_none()
-                    && folder_role.as_deref() == Some(roles::SENT)
+                    && in_sent
                     && let Some(submission_id) = parsed.submission_id.as_deref()
                 {
                     existing = repo::messages::outgoing_sent_adoption_candidate(
@@ -4268,7 +4277,7 @@ async fn store_headers(
                 if let Some(existing) = existing {
                     // SMTP and IMAP workers run concurrently: the server copy
                     // can arrive before send_action commits local completion.
-                    let sending = folder_role.as_deref() == Some(roles::SENT)
+                    let sending = in_sent
                         && existing.raw_path.is_some()
                         && tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM pending_actions a JOIN messages m ON m.id=a.message_id
@@ -6820,6 +6829,100 @@ mod sent_identity_tests {
             .unwrap();
         assert_eq!(row.uid, Some(99));
         assert_eq!(row.folder_id, Some(1));
+    }
+
+    /// The server filed a copy of a message whose send ended without a
+    /// confirmation. The copy shows in Sent as a message of its own, which is
+    /// what a change to it and later syncs reach. The draft stays where it is,
+    /// whether it is on the server or only here (#1621).
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_the_draft_of_a_send_that_may_be_out() {
+        for draft_uid in [None, Some(12_i64)] {
+            let (_temp, core, config, action) = local_outgoing().await;
+            let draft = action.message_id.unwrap();
+            core.db
+                .write(move |c| {
+                    c.execute(
+                        "INSERT INTO folders(id,account_id,path,role) VALUES (2,1,'Drafts','drafts')",
+                        [],
+                    )?;
+                    c.execute(
+                        "UPDATE messages SET is_outgoing=0, is_draft=1, folder_id=2, uid=?2 WHERE id=?1",
+                        rusqlite::params![draft, draft_uid],
+                    )?;
+                    c.execute("UPDATE pending_actions SET kind='send'", [])?;
+                    repo::actions::fail_uncertain(c, action.id, "no reply")
+                })
+                .await
+                .unwrap();
+            let arrives = async |uid: u32| {
+                let folder = core.db.read(|c| repo::folders::get(c, 1)).await.unwrap();
+                let header = FetchedHeader {
+                    uid,
+                    flags: Default::default(),
+                    internal_date_ms: None,
+                    size: None,
+                    header_bytes: b"Message-ID: <submission@test.dev>\r\nX-Flectar-Submission-ID: submission@test.dev\r\nSubject: Status\r\n\r\n".to_vec(),
+                    has_attachments: false,
+                    mime_plan: None,
+                };
+                store_headers(
+                    &core.sync_ctx(),
+                    &config,
+                    &folder.unwrap(),
+                    vec![header],
+                    None,
+                    NewHeaders::Insert,
+                )
+                .await
+                .unwrap();
+            };
+            // Every message, as folder, UID and whether it is a draft.
+            let stored = async || {
+                core.db
+                    .read(|c| {
+                        let mut rows =
+                            c.prepare("SELECT folder_id, uid, is_draft FROM messages ORDER BY id")?;
+                        let rows = rows.query_map([], |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, Option<i64>>(1)?,
+                                row.get::<_, bool>(2)?,
+                            ))
+                        })?;
+                        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                    })
+                    .await
+                    .unwrap()
+            };
+            arrives(99).await;
+            let kept = (2, draft_uid, true);
+            assert_eq!(stored().await, [kept, (1, Some(99), false)]);
+            let copy = core
+                .db
+                .read(|c| repo::messages::by_message_id(c, 1, "submission@test.dev"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(copy.id, draft);
+
+            // The next sync, and one after the server numbered Sent anew.
+            arrives(99).await;
+            assert_eq!(stored().await, [kept, (1, Some(99), false)]);
+            let copy = copy.id;
+            core.db
+                .write(move |c| {
+                    c.execute(
+                        "UPDATE messages SET uid=NULL, relink_pending=1 WHERE id=?1",
+                        [copy],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            arrives(7).await;
+            assert_eq!(stored().await, [kept, (1, Some(7), false)]);
+        }
     }
 }
 
