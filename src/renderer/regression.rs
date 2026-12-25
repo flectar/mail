@@ -1376,6 +1376,19 @@ fn images_name_the_attachment_they_show() {
 }
 
 #[test]
+fn the_messages_own_image_over_the_limits_is_counted_and_opens() {
+    let mut r = renderer(
+        "<body style='margin:0'><img style='display:block' width='200' height='40' src='cid:' data-attachment='7' alt='A chart of the year'><img style='display:block' width='200' height='40' src='cid:other@x'></body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    assert_eq!(r.missing_image_counts().limited, 1);
+    assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
+    assert_eq!(r.image_at(5.0, 10.0), Some(7));
+    assert_eq!(r.image_at(190.0, 35.0), Some(7));
+    assert_eq!(r.image_at(5.0, 50.0), None);
+}
+
+#[test]
 fn dragging_from_link_selects_without_navigation() {
     let mut r = renderer(BODY);
     let link = r.email.as_ref().unwrap().links[0].clone();

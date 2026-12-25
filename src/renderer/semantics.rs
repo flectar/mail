@@ -318,21 +318,39 @@ impl GpuEmailRenderer {
             .and_then(|email| email.document.hit(x / self.zoom, y / self.zoom))
             .is_some_and(|hit| hit.is_text)
     }
-    /// The attachment that the image at a point shows, when it is one of
-    /// the message's own: the core names it on each image it draws in.
+    /// The attachment that the image at a point shows, or would if it could
+    /// be shown, when it is one of the message's own.
     pub fn image_at(&self, x: f32, y: f32) -> Option<i64> {
         let email = self.email.as_ref()?;
-        let hit = email.document.hit(x / self.zoom, y / self.zoom)?;
-        let node = email.document.get_node(hit.node_id)?;
-        if !node.data.is_element_with_tag_name(&local_name!("img")) {
-            return None;
+        let shown = email
+            .document
+            .hit(x / self.zoom, y / self.zoom)
+            .and_then(|hit| email.document.get_node(hit.node_id))
+            .filter(|node| node.data.is_element_with_tag_name(&local_name!("img")));
+        match shown {
+            Some(node) => attachment(node),
+            None => self.missing_image_at(x, y, |node, _| attachment(node)),
         }
-        node.data
-            .attr(blitz_dom::LocalName::from(
-                flectar_mail_core::mime::IMAGE_ATTACHMENT_ATTRIBUTE,
-            ))?
-            .parse()
-            .ok()
+    }
+    /// What `find` says of the missing image whose box is at a point.
+    fn missing_image_at<T>(
+        &self,
+        x: f32,
+        y: f32,
+        find: impl Fn(&blitz_dom::Node, Option<ResourceState>) -> Option<T>,
+    ) -> Option<T> {
+        let (x, y) = (x / self.zoom, y / self.zoom);
+        let mut found = None;
+        self.missing_images(|node, state| {
+            let pos = node.absolute_position(0.0, 0.0);
+            let size = node.final_layout().size;
+            if (pos.x..pos.x + size.width).contains(&x)
+                && (pos.y..pos.y + size.height).contains(&y)
+            {
+                found = find(node, state);
+            }
+        });
+        found
     }
     /// Where a link to `fragment` within the message scrolls to. Like a
     /// browser, it targets the first element with that id, or else the first
@@ -414,6 +432,17 @@ fn tiny(node: &blitz_dom::Node) -> bool {
     })
 }
 
+/// The attachment an image shows, when it is one of the message's own: the
+/// core names it.
+fn attachment(node: &blitz_dom::Node) -> Option<i64> {
+    node.data
+        .attr(blitz_dom::LocalName::from(
+            flectar_mail_core::mime::IMAGE_ATTACHMENT_ATTRIBUTE,
+        ))?
+        .parse()
+        .ok()
+}
+
 /// What became of loading an image, or `None` if it was never asked for.
 fn image_state(
     ledger: &HashMap<(usize, u64), ResourceState>,
@@ -421,6 +450,11 @@ fn image_state(
     node: &blitz_dom::Node,
 ) -> Option<ResourceState> {
     let source = node.data.attr(local_name!("src"))?;
+    // The core draws the message's own images in, and leaves this of one over
+    // its limits.
+    if source == "cid:" && attachment(node).is_some() {
+        return Some(ResourceState::Limited);
+    }
     let state = |url: &str| ledger.get(&resource_key(document.id(), url)).copied();
     // The provider knows an address as the URL parser writes it.
     state(source).or_else(|| state(url::Url::parse(source.trim()).ok()?.as_str()))

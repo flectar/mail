@@ -2772,7 +2772,8 @@ fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
 
 /// The attribute that names the attachment an image shows, which the reader
 /// opens and saves from its menu. The core writes it only into an `<img>`
-/// whose `src` it fills, and the sanitizer keeps no `data-` attribute of a
+/// whose `src` it fills, or whose image is over its limits and has a `src`
+/// of only `cid:`, and the sanitizer keeps no `data-` attribute of a
 /// sender's, so the body can't name another file.
 pub const IMAGE_ATTACHMENT_ATTRIBUTE: &str = "data-attachment";
 
@@ -2869,6 +2870,23 @@ pub struct CidImage {
     pub attachment_id: i64,
     pub mime_type: String,
     pub bytes: Vec<u8>,
+}
+
+/// Has each image of `over_limits` (attachments, keyed by [`normalize_cid`])
+/// name its attachment ([`IMAGE_ATTACHMENT_ATTRIBUTE`]) though the HTML can't
+/// hold it.
+pub fn name_cid_images_over_limits(
+    html: &str,
+    over_limits: &std::collections::HashMap<String, i64>,
+) -> String {
+    rewrite_cid_references(
+        html,
+        |id| over_limits.get(id).copied(),
+        |_| "cid:".len(),
+        // Not the sender's ID, which can hold quotes.
+        |rewritten, _| rewritten.push_str("cid:"),
+        |attachment| Some(*attachment),
+    )
 }
 
 /// Write cached CID image bytes directly into the final HTML. This avoids a
@@ -2976,7 +2994,8 @@ mod media_type_tests {
 #[cfg(test)]
 mod cid_tests {
     use super::{
-        CidImage, normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images,
+        CidImage, name_cid_images_over_limits, normalize_cid, referenced_cids, rewrite_cid_src,
+        rewrite_cid_src_with_images,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -3041,6 +3060,28 @@ mod cid_tests {
         let (unmarked, shown) = rewrite_cid_src_with_images(html, &map, false);
         assert!(!unmarked.contains("data-attachment"));
         assert_eq!(shown, HashSet::from([7]));
+    }
+
+    #[test]
+    fn names_the_attachments_of_images_over_the_limits() {
+        let over_limits = HashMap::from([("big\"@x".to_owned(), 7)]);
+        let html = concat!(
+            r#"<img src='cid:<big"@x>' alt="Chart"><img src="cid:logo@x">"#,
+            r#"<td background='cid:big"@x'>"#,
+        );
+        let named = name_cid_images_over_limits(html, &over_limits);
+        assert_eq!(
+            named,
+            concat!(
+                r#"<img src="cid:" data-attachment="7" alt="Chart"><img src="cid:logo@x">"#,
+                r#"<td background="cid:">"#,
+            )
+        );
+        // The images that fit are drawn next, and leave these as they are.
+        let map = HashMap::from([("logo@x".to_owned(), image(8, "image/png", &[1, 2, 3]))]);
+        let (rewritten, shown) = rewrite_cid_src_with_images(&named, &map, true);
+        assert!(rewritten.contains(r#"<img src="cid:" data-attachment="7""#));
+        assert_eq!(shown, HashSet::from([8]));
     }
 
     #[test]
