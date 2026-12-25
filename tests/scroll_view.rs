@@ -249,14 +249,21 @@ impl Screen {
     }
 
     fn finger(&self, x: f32, y: f32, phase: TouchPhase) {
-        self.send(WindowEvent::internal(InternalEvent::Touch {
-            id: 0,
-            position: LogicalPoint::new(x, y),
-            phase,
-            event_time: None,
-            history: Default::default(),
-        }));
+        self.touch(x, y, phase, None);
+        self.advance(0);
         self.advance(16);
+    }
+
+    /// A finger that came at `time`, with no frame after it.
+    fn touch(&self, x: f32, y: f32, phase: TouchPhase, time: Option<Duration>) {
+        self.window
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(x, y),
+                phase,
+                event_time: time.map(Into::into),
+                history: Default::default(),
+            }));
     }
 }
 
@@ -374,6 +381,30 @@ fn bars_that_always_show_have_room_of_their_own() {
     screen.advance(0);
     near(ui.get_room(), 300.0, "and there is none without need");
 }
+
+/// Slint brings a page back that is scrolled past its end, but not one whose place is
+/// linked with something else's, as with its bar's.
+macro_rules! a_page_that_gets_shorter {
+    ($($name:ident: $on:ident),*) => {$(
+        #[test]
+        fn $name() {
+            let (screen, ui) = $on();
+            screen.wheel(100.0, 100.0, 5000.0);
+            near(ui.get_place(), -MAXIMUM, "at the end");
+            for (tall, end) in [(600.0, -200.0), (300.0, 0.0)] {
+                ui.set_tall(tall);
+                screen.advance(0);
+                screen.advance(0);
+                near(ui.get_place(), end, "and at the new one");
+            }
+        }
+    )*};
+}
+
+a_page_that_gets_shorter!(
+    a_page_that_gets_shorter_shows_its_end: on_a_mac,
+    a_page_that_gets_shorter_shows_its_end_on_windows: on_windows
+);
 
 #[test]
 fn a_hidden_bar_leaves_the_press_to_the_content() {
