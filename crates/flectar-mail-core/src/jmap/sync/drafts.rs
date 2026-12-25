@@ -135,7 +135,11 @@ async fn listed_in_drafts(
             c.send_single(request).await.map_err(client::map_error)?;
         for email in emails.take_list() {
             let ids = email.message_id().unwrap_or_default();
-            if let Some(id) = email.id().filter(|_| ids.iter().any(|id| id == message_id)) {
+            let of_the_draft = ids.iter().any(|id| id == message_id);
+            // Mail that arrives between two pages shows an Email on both.
+            if let Some(id) = email.id().filter(|_| of_the_draft)
+                && !found.iter().any(|known| known == id)
+            {
                 found.push(id.to_owned());
             }
         }

@@ -162,6 +162,11 @@ struct MockJmap {
     late_import: Arc<AtomicBool>,
     /// It got to that one, which changed the state of its mail.
     late_arrived: AtomicBool,
+    /// Mail arrives before each Email/import that names a state.
+    never_rests: bool,
+    /// Mail arrives between two pages of a mailbox, so the last Email of one
+    /// is on the next again.
+    pages_overlap: bool,
     /// Email/import takes no mail.
     refuse_imports: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
@@ -252,6 +257,8 @@ impl Default for MockJmap {
             search_behind: false,
             late_import: Arc::default(),
             late_arrived: AtomicBool::new(false),
+            never_rests: false,
+            pages_overlap: false,
             refuse_imports: false,
             ignore_holds: false,
             gone: Vec::new(),
@@ -656,6 +663,7 @@ impl MockJmap {
                     .as_u64()
                     .map_or(usize::MAX, |limit| limit as usize);
                 let position = args["position"].as_u64().unwrap_or(0) as usize;
+                let position = position.saturating_sub(self.pages_overlap.into());
                 let places = self.places.lock().unwrap();
                 let mut kept = self.kept();
                 if message_id.is_some() && self.search_behind {
@@ -730,7 +738,7 @@ impl MockJmap {
                 let state = self.mail_state();
                 if args["ifInState"]
                     .as_str()
-                    .is_some_and(|wanted| wanted != state)
+                    .is_some_and(|wanted| self.never_rests || wanted != state)
                 {
                     return Err(json!({"type": "stateMismatch"}));
                 }

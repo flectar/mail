@@ -325,6 +325,56 @@ async fn an_import_that_arrives_late_leaves_no_second_draft() {
     mock.task.abort();
 }
 
+/// The mail of a busy server changes before each import, so none that names a
+/// state is taken. The save goes through without one in the end.
+#[tokio::test]
+async fn a_save_goes_through_on_a_server_whose_mail_keeps_changing() {
+    let (_dir, ctx, config, mock, _, save) = with_save(MockJmap {
+        lose_import: Arc::new(AtomicBool::new(true)),
+        never_rests: true,
+        ..MockJmap::default()
+    })
+    .await;
+    run_due(&ctx, &config, &mock).await;
+    let before = mock.calls("Email/import").len();
+    try_all_again(&ctx, &config, &mock).await;
+    let tries = mock.calls("Email/import").split_off(before);
+    let guarded = tries.iter().map(|tried| tried["ifInState"].is_string());
+    assert_eq!(guarded.collect::<Vec<_>>(), [true, true, true, false]);
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(there(&mock), ["E-uploaded-2"]);
+    assert_eq!(here(&ctx).await, [Some("E-uploaded-2".to_owned())]);
+    mock.task.abort();
+}
+
+/// Mail that arrives while Drafts is read shows the version that an
+/// interrupted save left on two pages. It is one version all the same.
+#[tokio::test]
+async fn a_version_shown_on_two_pages_counts_once() {
+    let mut emails = vec![plans_draft("E1")];
+    for other in 1..=8 {
+        let mut draft = plans_draft(&format!("O{other}"));
+        draft["messageId"] = json!([format!("other-{other}@mail.example")]);
+        emails.push(draft);
+    }
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails,
+        places: draft_e1(),
+        imported: Some(Arc::default()),
+        lose_import: Arc::new(AtomicBool::new(true)),
+        pages_overlap: true,
+        ..MockJmap::default()
+    })
+    .await;
+    let save = save(&ctx, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock), ["E-uploaded-1", "E1"]);
+    try_all_again(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(there(&mock), ["E-uploaded-2"]);
+    mock.task.abort();
+}
+
 /// A sync finds what a save left that isn't tried again. The draft goes on
 /// with that version and keeps the text it has here.
 #[tokio::test]
