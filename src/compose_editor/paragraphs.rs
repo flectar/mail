@@ -143,14 +143,17 @@ impl Paragraphs {
                 .min(self.preedit.len())
     }
 
-    pub(super) fn document_offset(&self, cursor: Cursor) -> i32 {
-        let visual = self
-            .ranges
+    /// Where a cursor is in the text that shows, with what is being composed.
+    pub(super) fn shown_offset(&self, cursor: Cursor) -> usize {
+        self.ranges
             .get(cursor.line)
             .map_or(self.text.len(), |range| {
                 range.start + cursor.index.min(range.len())
-            });
-        i32::try_from(self.document_byte(visual)).unwrap_or(i32::MAX)
+            })
+    }
+
+    pub(super) fn document_offset(&self, cursor: Cursor) -> i32 {
+        i32::try_from(self.document_byte(self.shown_offset(cursor))).unwrap_or(i32::MAX)
     }
 
     /// Hit testing can see several glyphs for one emoji, especially across
@@ -339,6 +342,15 @@ pub(super) fn caret(buffer: &Buffer, cursor: Cursor) -> Option<(f32, f32, f32)> 
         }
     }
     fallback
+}
+
+/// Where the letters of the caret's line begin and end, from left to right.
+pub(super) fn line_ends(buffer: &Buffer, cursor: Cursor) -> Option<(f32, f32)> {
+    let (x, top, _) = caret(buffer, cursor)?;
+    let line = buffer.layout_runs().find(|run| run.line_top >= top)?;
+    Some(line.glyphs.iter().fold((x, x), |(left, right), glyph| {
+        (left.min(glyph.x), right.max(glyph.x + glyph.w))
+    }))
 }
 
 /// Left and Right in cosmic-text 0.19 use the paragraph direction even

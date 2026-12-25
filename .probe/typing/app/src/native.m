@@ -1,0 +1,830 @@
+// Apple's own text fields, what any text field holds as UIKit sees it, and the same questions put to one of ours
+// and one of Apple's.
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+
+extern void typing_set_text(const char *text);
+extern void typing_focus(int field);
+extern void typing_main(void);
+
+static NSString *env(NSString *name) { return NSProcessInfo.processInfo.environment[name] ?: @""; }
+static BOOL is_native(void) { return [env(@"KIND") isEqualToString:@"native"]; }
+
+/// Adds a line to a file of the folder that the test reads.
+static void say(NSString *name, NSString *line) {
+    NSString *path = [env(@"OUT") stringByAppendingPathComponent:[name stringByAppendingString:@".txt"]];
+    if (![NSFileManager.defaultManager fileExistsAtPath:path])
+        [NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:@{NSFilePosixPermissions : @0666}];
+    line = [[line stringByReplacingOccurrencesOfString:@"\n" withString:@"⏎"] stringByAppendingString:@"\n"];
+    NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
+    [file seekToEndOfFile];
+    [file writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    [file closeFile];
+}
+void typing_say(const char *name, const char *line) { say(@(name), @(line)); }
+
+static UIView *responder_in(UIView *view) {
+    if (view.isFirstResponder) return view;
+    for (UIView *one in view.subviews) {
+        UIView *found = responder_in(one);
+        if (found) return found;
+    }
+    return nil;
+}
+static UIView *responder(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            UIView *found = responder_in(window);
+            if (found) return found;
+        }
+    }
+    return nil;
+}
+
+static NSInteger place(id<UITextInput> input, UITextPosition *position) {
+    return position ? [input offsetFromPosition:input.beginningOfDocument toPosition:position] : -1;
+}
+
+/// The text with [ and ] around what is marked, and | or { and } for the selection.
+static NSString *shown(id<UITextInput> input) {
+    NSMutableString *text = [NSMutableString string];
+    UITextRange *all = [input textRangeFromPosition:input.beginningOfDocument toPosition:input.endOfDocument];
+    [text appendString:[input textInRange:all] ?: @""];
+    if ([(id)input respondsToSelector:@selector(isSecureTextEntry)] && ((id<UITextInputTraits>)input).isSecureTextEntry)
+        text = [[@"" stringByPaddingToLength:text.length withString:@"*" startingAtIndex:0] mutableCopy];
+    UITextRange *marked = input.markedTextRange, *selected = input.selectedTextRange;
+    void (^put)(NSInteger, NSString *) = ^(NSInteger at, NSString *sign) {
+      if (at >= 0 && at <= (NSInteger)text.length) [text insertString:sign atIndex:at];
+    };
+    NSMutableArray *signs = [NSMutableArray array];
+    NSInteger from = selected ? place(input, selected.start) : -1, to = selected ? place(input, selected.end) : -1;
+    if (marked) [signs addObject:@[ @(place(input, marked.start)), @0, @"[" ]];
+    if (from == to) [signs addObject:@[ @(from), @1, @"|" ]];
+    else [signs addObjectsFromArray:@[ @[ @(from), @1, @"{" ], @[ @(to), @2, @"}" ] ]];
+    if (marked) [signs addObject:@[ @(place(input, marked.end)), @3, @"]" ]];
+    [signs sortUsingComparator:^(NSArray *a, NSArray *b) {
+      return [a[0] isEqual:b[0]] ? [b[1] compare:a[1]] : [b[0] compare:a[0]];
+    }];
+    for (NSArray *sign in signs) put([sign[0] integerValue], sign[2]);
+    return text;
+}
+
+static void tell_text(NSString *now);
+static void watch(void) {
+    __block NSString *last = nil;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:0.016 repeats:YES block:^(NSTimer *_) {
+      UIView *view = responder();
+      NSString *now = [view conformsToProtocol:@protocol(UITextInput)] ? shown((id<UITextInput>)view)
+                      : view ? [@"a " stringByAppendingString:NSStringFromClass(view.class)] : @"nothing";
+      if (![now isEqualToString:last]) {
+          say(@"uikit", now);
+          if ([env(@"PAGE") isEqualToString:@"menu"]) tell_text(now);
+      }
+      last = now;
+    }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+}
+
+// How the test brings up the keyboard it asks for. "own" is Apple's: a responder that says which one it wants,
+// https://developer.apple.com/documentation/uikit/uiresponder/textinputmode . "only" makes it the only one there is
+// and "prepare" also reads it in again, as WebKit's own tests do in Tools/WebKitTestRunner/ios/TestControllerIOS.mm .
+// "set" chooses it as the key with the globe does.
+@interface UIKeyboardInputMode : UITextInputMode
++ (UIKeyboardInputMode *)keyboardInputModeWithIdentifier:(NSString *)identifier;
+@end
+@interface UIKeyboardInputModeController : NSObject
++ (UIKeyboardInputModeController *)sharedInputModeController;
+@property (nonatomic, strong) UIKeyboardInputMode *currentInputMode;
+@end
+@interface UIKeyboardImpl : UIView
++ (UIKeyboardImpl *)activeInstance;
++ (UIKeyboardImpl *)sharedInstance;
+- (void)setCorrectionLearningAllowed:(BOOL)allowed;
+- (void)prepareKeyboardInputModeFromPreferences:(UIKeyboardInputMode *)mode;
+@end
+static id one_mode;
+static id current_mode(id self, SEL _cmd) { return one_mode; }
+static NSArray *all_modes(id self, SEL _cmd) { return @[ one_mode ]; }
+static NSString *identifier_of(id mode) { return mode ? [mode valueForKey:@"identifier"] : @"none"; }
+static UITextInputMode *mode_of(NSString *identifier) {
+    for (UITextInputMode *mode in UITextInputMode.activeInputModes)
+        if ([identifier_of(mode) isEqualToString:identifier]) return mode;
+    NSString *language = [identifier componentsSeparatedByString:@"@"].firstObject;
+    for (UITextInputMode *mode in UITextInputMode.activeInputModes)
+        if ([[identifier_of(mode) componentsSeparatedByString:@"@"].firstObject isEqualToString:language]) return mode;
+    return nil;
+}
+static NSString *wanted;
+static id wanted_mode(id self, SEL _cmd) { return mode_of(wanted); }
+static BOOL is_way(NSString *way) {
+    NSString *chosen = env(@"WAY").length ? env(@"WAY") : @"own";
+    return [chosen isEqualToString:way];
+}
+static id board(void) {
+    Class class = NSClassFromString(@"UIKeyboardImpl");
+    return [class activeInstance] ?: [class sharedInstance];
+}
+static void use_keyboard(NSString *identifier) {
+    wanted = identifier;
+    say(@"modes", [NSString stringWithFormat:@"wanted %@ by \"%@\", among the active ones: %@", identifier, env(@"WAY"), mode_of(identifier) ? @"yes" : @"NO"]);
+    if (is_way(@"own")) {
+        for (NSString *name in @[ @"UIResponder", @"UITextField", @"UITextView" ])
+            class_replaceMethod(NSClassFromString(name), @selector(textInputMode), (IMP)wanted_mode, "@@:");
+        return;
+    }
+    if (is_way(@"set")) return;
+    one_mode = [NSClassFromString(@"UIKeyboardInputMode") keyboardInputModeWithIdentifier:identifier];
+    Class controller = NSClassFromString(@"UIKeyboardInputModeController");
+    say(@"modes", [NSString stringWithFormat:@"got %@ of %@", one_mode, controller]);
+    if (!one_mode) return;
+    for (NSString *name in @[ @"currentInputMode", @"currentInputModeInPreference", @"activeInputModes" ]) {
+        Method method = class_getInstanceMethod(controller, NSSelectorFromString(name));
+        if (method) method_setImplementation(method, [name isEqual:@"activeInputModes"] ? (IMP)all_modes : (IMP)current_mode);
+        else say(@"modes", [@"there is no " stringByAppendingString:name]);
+    }
+    if (is_way(@"prepare")) {
+        if ([board() respondsToSelector:@selector(prepareKeyboardInputModeFromPreferences:)]) [board() prepareKeyboardInputModeFromPreferences:nil];
+        else say(@"modes", [NSString stringWithFormat:@"%@ prepares nothing", board()]);
+    }
+}
+/// Once a keyboard is there: the mode that the text field says, and the one that is in use.
+static void after_the_keyboard(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardDidShowNotification object:nil queue:nil usingBlock:^(NSNotification *_) {
+      UIKeyboardInputModeController *controller = [NSClassFromString(@"UIKeyboardInputModeController") sharedInputModeController];
+      if (is_way(@"set") && wanted && mode_of(wanted)) controller.currentInputMode = (UIKeyboardInputMode *)mode_of(wanted);
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        UIView *view = responder();
+        say(@"modes", [NSString stringWithFormat:@"the keyboard is there: a %@ says %@, in use is %@", view.class, identifier_of(view.textInputMode), identifier_of(controller.currentInputMode)]);
+      });
+    }];
+}
+/// What is typed in one run doesn't change what the keyboard corrects in the next one.
+static void learn_nothing(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillShowNotification object:nil queue:nil usingBlock:^(NSNotification *_) {
+      id board = [NSClassFromString(@"UIKeyboardImpl") activeInstance];
+      if ([board respondsToSelector:@selector(setCorrectionLearningAllowed:)]) [board setCorrectionLearningAllowed:NO];
+      else say(@"modes", [NSString stringWithFormat:@"%@ always learns", board]);
+    }];
+}
+
+// For the menu: what fingers do, and what comes of it, each with the time since the last finger.
+static CFAbsoluteTime last_finger;
+static NSString *field_name = @"?";
+static void tell(NSString *what) {
+    say(@"log", [NSString stringWithFormat:@"  %5d ms  %@", (int)((CFAbsoluteTimeGetCurrent() - last_finger) * 1000), what]);
+}
+@implementation UIApplication (Typing)
+- (void)typing_sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypeTouches)
+        for (UITouch *touch in event.allTouches) {
+            NSString *does = touch.phase == UITouchPhaseBegan ? @"comes down" : touch.phase == UITouchPhaseEnded ? @"lifts" : touch.phase == UITouchPhaseCancelled ? @"is taken away" : nil;
+            if (!does) continue;
+            CGPoint at = [touch locationInView:nil];
+            last_finger = CFAbsoluteTimeGetCurrent();
+            tell([NSString stringWithFormat:@"a finger %@ at %d,%d, tap %lu, in a %@", does, (int)at.x, (int)at.y, (unsigned long)touch.tapCount, touch.view.class]);
+        }
+    // An experiment: iOS hears that the selection will change before our text field does anything with the finger.
+    BOOL counts = NO;
+    if (env(@"BEFORE").length && event.type == UIEventTypeTouches)
+        for (UITouch *touch in event.allTouches) counts |= touch.phase == UITouchPhaseBegan || touch.phase == UITouchPhaseEnded;
+    UIView<UITextInput> *view = counts ? (UIView<UITextInput> *)responder() : nil;
+    if (![view conformsToProtocol:@protocol(UITextInput)]) view = nil;
+    if (view) {
+        tell([NSString stringWithFormat:@"told before: %@", view.inputDelegate.class]);
+        [view.inputDelegate selectionWillChange:view];
+    }
+    [self typing_sendEvent:event];
+    if (view) [view.inputDelegate selectionDidChange:view];
+}
+@end
+static NSString *titles(NSArray<UIMenuElement *> *elements) {
+    NSMutableArray *said = [NSMutableArray array];
+    for (UIMenuElement *one in elements)
+        [said addObject:[one isKindOfClass:UIMenu.class] ? [NSString stringWithFormat:@"%@(%@)", one.title, titles(((UIMenu *)one).children)] : [NSString stringWithFormat:@"\"%@\"", one.title]];
+    return [said componentsJoinedByString:@" "];
+}
+/// Puts a line into the log before what a method of our view does.
+static void listen(Class class, NSString *name, void (^before)(NSArray *)) {
+    SEL selector = NSSelectorFromString(name);
+    Method method = class_getInstanceMethod(class, selector);
+    if (!method) return tell([@"NO " stringByAppendingString:name]);
+    IMP old = method_getImplementation(method);
+    if ([name componentsSeparatedByString:@":"].count == 2)
+        method_setImplementation(method, imp_implementationWithBlock(^(id self, id a) {
+          before(@[ a ?: NSNull.null ]);
+          ((void (*)(id, SEL, id))old)(self, selector, a);
+          tell([name stringByAppendingString:@" is done"]);
+        }));
+    else
+        method_setImplementation(method, imp_implementationWithBlock(^(id self, id a, id b, id c) {
+          before(@[ a, b, c ]);
+          ((void (*)(id, SEL, id, id, id))old)(self, selector, a, b, c);
+        }));
+}
+static void listen_to_lines(UIView<UITextInput> *view);
+static void listen_to(Class class) {
+    listen(class, @"editMenuInteraction:willPresentMenuForConfiguration:animator:", ^(NSArray *all) {
+      tell([field_name stringByAppendingString:@": THE MENU COMES"]);
+      [(id<UIEditMenuInteractionAnimating>)all[2] addCompletion:^{ tell(@"the menu is there"); }];
+    });
+    listen(class, @"editMenuInteraction:willDismissMenuForConfiguration:animator:", ^(NSArray *all) {
+      tell([field_name stringByAppendingString:@": THE MENU GOES"]);
+      [(id<UIEditMenuInteractionAnimating>)all[2] addCompletion:^{ tell(@"the menu is gone"); }];
+    });
+    for (NSString *action in @[ @"cut:", @"copy:", @"paste:", @"pasteAndMatchStyle:", @"select:", @"selectAll:" ])
+        listen(class, action, ^(NSArray *_) { tell([@"UIKit asks for " stringByAppendingString:action]); });
+    SEL asks = @selector(editMenuInteraction:menuForConfiguration:suggestedActions:);
+    Method method = class_getInstanceMethod(class, asks);
+    if (!method) return tell(@"NO menu of our own");
+    UIMenu *(*old)(id, SEL, id, id, id) = (UIMenu *(*)(id, SEL, id, id, id))method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^UIMenu *(id self, id menu, id configuration, NSArray *actions) {
+      tell([NSString stringWithFormat:@"%@: a menu: %@", field_name, titles(actions)]);
+      UIMenu *ours = old(self, asks, menu, configuration, actions);
+      if (ours) tell([NSString stringWithFormat:@"%@: ours instead: %@", field_name, titles(ours.children)]);
+      return ours;
+    }));
+}
+static CGRect moved(CGRect rect, CGRect whole) {
+    NSString *way = env(@"RECT");
+    if ([way isEqualToString:@"inset"]) return CGRectIntersection(rect, CGRectInset(whole, 20, 0));
+    if ([way isEqualToString:@"more"]) return CGRectIntersection(rect, CGRectInset(whole, 40, 0));
+    if ([way isEqualToString:@"middle"]) return CGRectMake(CGRectGetMidX(rect) - 100, rect.origin.y, 200, rect.size.height);
+    if ([way isEqualToString:@"left"]) return CGRectMake(rect.origin.x, rect.origin.y, 110, rect.size.height);
+    if ([way isEqualToString:@"line"]) return CGRectMake(rect.origin.x, CGRectGetMaxY(rect) - 20, rect.size.width, 20);
+    return rect;
+}
+/// Writes where the menu points, and with POINT or RECT points it elsewhere.
+static void listen_to_places(Class class) {
+    Method method = class_getInstanceMethod(class, @selector(editMenuInteraction:targetRectForConfiguration:));
+    if (!method) return tell(@"NO target");
+    CGRect (*old)(id, SEL, id, id) = (CGRect (*)(id, SEL, id, id))method_getImplementation(method);
+    __block NSString *last = nil;
+    method_setImplementation(method, imp_implementationWithBlock(^CGRect(UIView *self, id menu, UIEditMenuConfiguration *configuration) {
+      CGRect whole = self.bounds, was = old(self, @selector(editMenuInteraction:targetRectForConfiguration:), menu, configuration), rect = moved(was, whole);
+      NSString *now = [NSString stringWithFormat:@"the target is %@, given as %@, from %@, in a view of %@", NSStringFromCGRect(was), NSStringFromCGRect(rect), NSStringFromCGPoint(configuration.sourcePoint), NSStringFromCGRect([self convertRect:whole toView:nil])];
+      if (![now isEqualToString:last]) tell(last = now);
+      return rect;
+    }));
+    Method shows = class_getInstanceMethod(UIEditMenuInteraction.class, @selector(presentEditMenuWithConfiguration:));
+    void (*present)(id, SEL, id) = (void (*)(id, SEL, id))method_getImplementation(shows);
+    method_setImplementation(shows, imp_implementationWithBlock(^(UIEditMenuInteraction *self, UIEditMenuConfiguration *configuration) {
+      NSString *way = env(@"POINT");
+      CGRect rect = [(id<UIEditMenuInteractionDelegate>)self.view editMenuInteraction:self targetRectForConfiguration:configuration];
+      CGPoint point = configuration.sourcePoint;
+      if ([way isEqualToString:@"zero"]) point = CGPointZero;
+      if ([way isEqualToString:@"origin"]) point = rect.origin;
+      if ([way isEqualToString:@"above"]) point = CGPointMake(CGRectGetMidX(rect), CGRectGetMinY(rect));
+      if ([way isEqualToString:@"below"]) point = CGPointMake(CGRectGetMidX(rect), CGRectGetMaxY(rect));
+      present(self, @selector(presentEditMenuWithConfiguration:), [UIEditMenuConfiguration configurationWithIdentifier:configuration.identifier sourcePoint:point]);
+    }));
+}
+/// Who calls: the names of the methods on the way here, without the app's own.
+static NSString *callers_up_to(NSUInteger most);
+static NSString *callers(void) { return callers_up_to(9); }
+static NSString *callers_up_to(NSUInteger most) {
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSString *frame in NSThread.callStackSymbols) {
+        NSArray *words = [[frame componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+        if (words.count < 5 || [words[1] isEqualToString:@"typing"]) continue;
+        NSString *name = [[words subarrayWithRange:NSMakeRange(3, words.count - 5)] componentsJoinedByString:@" "];
+        if ([name hasPrefix:@"_dispatch"] || [name hasPrefix:@"__CF"] || [name hasPrefix:@"CFRunLoop"] || [name hasPrefix:@"GS"]) continue;
+        [names addObject:name];
+        if (names.count == most) break;
+    }
+    return [names componentsJoinedByString:@" < "];
+}
+/// Puts every change that iOS makes to our text into the log, with who asks for it.
+static void listen_to_edits(Class class) {
+    void (^wrap)(SEL, id (^)(IMP)) = ^(SEL selector, id (^with)(IMP)) {
+      Method method = class_getInstanceMethod(class, selector);
+      if (!method) return tell([@"NO " stringByAppendingString:NSStringFromSelector(selector)]);
+      IMP new = imp_implementationWithBlock(with(method_getImplementation(method)));
+      if (!class_addMethod(class, selector, new, method_getTypeEncoding(method))) method_setImplementation(method, new);
+    };
+    NSString *(^range)(id<UITextInput>, UITextRange *) = ^(id<UITextInput> view, UITextRange *r) {
+      return r ? [NSString stringWithFormat:@"%ld to %ld", (long)place(view, r.start), (long)place(view, r.end)] : @"nothing";
+    };
+    wrap(@selector(setSelectedTextRange:), ^id(IMP old) {
+      return ^(id<UITextInput> self, UITextRange *r) {
+        tell([NSString stringWithFormat:@"iOS SELECTS %@, by %@", range(self, r), callers()]);
+        ((void (*)(id, SEL, id))old)(self, @selector(setSelectedTextRange:), r);
+      };
+    });
+    wrap(@selector(replaceRange:withText:), ^id(IMP old) {
+      return ^(id<UITextInput> self, UITextRange *r, NSString *text) {
+        tell([NSString stringWithFormat:@"iOS REPLACES %@ with \"%@\", by %@", range(self, r), text, callers_up_to(30)]);
+        ((void (*)(id, SEL, id, id))old)(self, @selector(replaceRange:withText:), r, text);
+      };
+    });
+    wrap(@selector(insertText:), ^id(IMP old) {
+      return ^(id self, NSString *text) {
+        tell([NSString stringWithFormat:@"iOS INSERTS \"%@\", by %@", text, callers_up_to([text isEqualToString:@" "] ? 30 : 9)]);
+        ((void (*)(id, SEL, id))old)(self, @selector(insertText:), text);
+      };
+    });
+    for (NSString *name in @[ @"deleteBackward", @"unmarkText" ]) {
+        SEL selector = NSSelectorFromString(name);
+        wrap(selector, ^id(IMP old) {
+          return ^(id self) {
+            tell([NSString stringWithFormat:@"iOS CALLS %@, by %@", name, callers()]);
+            ((void (*)(id, SEL))old)(self, selector);
+          };
+        });
+    }
+    for (NSString *name in @[ @"setMarkedText:selectedRange:", @"setAttributedMarkedText:selectedRange:" ]) {
+        SEL selector = NSSelectorFromString(name);
+        if (!class_getInstanceMethod(class, selector)) continue;
+        wrap(selector, ^id(IMP old) {
+          return ^(id self, id text, NSRange r) {
+            tell([NSString stringWithFormat:@"iOS MARKS \"%@\" %@, by %@", text, NSStringFromRange(r), callers()]);
+            ((void (*)(id, SEL, id, NSRange))old)(self, selector, text, r);
+          };
+        });
+    }
+}
+/// Puts into the log when UIKit is told of a change, and when it is done with that: what it does to our text in
+/// between happens before the change.
+static void listen_to_the_keyboard(id delegate) {
+    Class class = [delegate class];
+    tell([NSString stringWithFormat:@"the keyboard's delegate is a %@", class]);
+    for (NSString *name in @[ @"selectionWillChange:", @"selectionDidChange:", @"textWillChange:", @"textDidChange:" ]) {
+        SEL selector = NSSelectorFromString(name);
+        Method method = class_getInstanceMethod(class, selector);
+        if (!method) { tell([@"NO " stringByAppendingString:name]); continue; }
+        IMP old = method_getImplementation(method);
+        class_replaceMethod(class, selector, imp_implementationWithBlock(^(id self, id input) {
+          tell([NSString stringWithFormat:@"%@ {", name]);
+          ((void (*)(id, SEL, id))old)(self, selector, input);
+          tell([NSString stringWithFormat:@"} %@", name]);
+        }), method_getTypeEncoding(method));
+    }
+}
+void typing_focused(const char *name) {
+    field_name = @(name);
+    tell([field_name stringByAppendingString:@": has the cursor"]);
+}
+
+/// Where the cursor would be at each place of a text, for the tests to hit a letter. A slow simulator takes a while
+/// to bring the cursor there.
+static void write_places(int field);
+static void write_places_of(int field, int tries) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      NSString *name = @[ @"empty", @"line", @"secret", @"area", @"long" ][field];
+      UIView<UITextInput> *view = (UIView<UITextInput> *)responder();
+      BOOL is_text = [view conformsToProtocol:@protocol(UITextInput)];
+      // A few more turns after it has come, for the keyboard.
+      if (tries > 3 && [field_name isEqualToString:name] && is_text) return write_places_of(field, 3);
+      if (tries > 0) return write_places_of(field, tries - 1);
+      if (is_text && [field_name isEqualToString:name]) {
+          static dispatch_once_t once;
+          dispatch_once(&once, ^{
+            listen_to(view.class);
+            listen_to_places(view.class);
+            if (env(@"EDITS").length) {
+                listen_to_edits(view.class);
+                if ([NSStringFromClass(view.class) hasPrefix:@"Slint"]) listen_to_lines(view);
+                if (view.inputDelegate) listen_to_the_keyboard(view.inputDelegate);
+                else tell(@"NO delegate of the keyboard");
+            }
+          });
+          NSInteger length = MIN(place(view, view.endOfDocument), 120);
+          for (NSInteger n = 0; n <= length; n++) {
+              CGRect caret = [view convertRect:[view caretRectForPosition:[view positionFromPosition:view.beginningOfDocument offset:n]] toView:nil];
+              say([@"places-" stringByAppendingString:name], [NSString stringWithFormat:@"%.2f %.2f", CGRectGetMidX(caret), CGRectGetMidY(caret)]);
+          }
+      } else say(@"log", [NSString stringWithFormat:@"NO text view for %@: %@ of %@", name, view, field_name]);
+      write_places(field + 1);
+    });
+}
+static void write_places(int field) {
+    if (field > 4) {
+        typing_focus(5);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ say(@"ready", @"yes"); });
+        return;
+    }
+    typing_focus(field);
+    write_places_of(field, 100);
+}
+
+static void tell_text(NSString *now) { tell([NSString stringWithFormat:@"%@: %@", field_name, now.length > 90 ? [now substringToIndex:90] : now]); }
+
+static NSString *name_of(NSInteger granularity) { return @[ @"character", @"word", @"sentence", @"paragraph", @"line", @"document" ][granularity]; }
+
+/// What a text field answers to everything that UIKit may ask about its text.
+static NSDictionary<NSString *, NSString *> *answers(id<UITextInput> input) {
+    NSMutableDictionary *said = [NSMutableDictionary dictionary];
+    NSString *(^range)(UITextRange *) = ^(UITextRange *r) {
+      return r ? [NSString stringWithFormat:@"%ld to %ld", (long)place(input, r.start), (long)place(input, r.end)] : @"nil";
+    };
+    NSString *(^at)(UITextPosition *) = ^(UITextPosition *p) { return p ? @(place(input, p)).stringValue : @"nil"; };
+    NSInteger length = place(input, input.endOfDocument);
+    said[@"length"] = @(length).stringValue;
+    said[@"has text"] = @(input.hasText).stringValue;
+    said[@"selection"] = range(input.selectedTextRange);
+    said[@"marked"] = range(input.markedTextRange);
+    id<UITextInputTokenizer> tokenizer = input.tokenizer;
+    for (NSInteger n = 0; n <= length; n++) {
+        UITextPosition *here = [input positionFromPosition:input.beginningOfDocument offset:n];
+        NSString *at_n = [NSString stringWithFormat:@"%02ld ", (long)n];
+        said[[at_n stringByAppendingString:@"itself"]] = at(here);
+        if (!here) continue;
+        for (NSInteger by = -2; by <= 2; by++)
+            said[[at_n stringByAppendingFormat:@"offset %ld", (long)by]] = at([input positionFromPosition:here offset:by]);
+        for (NSNumber *direction in @[ @(UITextLayoutDirectionRight), @(UITextLayoutDirectionLeft) ]) {
+            NSString *way = direction.integerValue == UITextLayoutDirectionRight ? @"right" : @"left";
+            for (NSInteger by = 1; by <= 2; by++)
+                said[[at_n stringByAppendingFormat:@"%@ %ld", way, (long)by]] = at([input positionFromPosition:here inDirection:direction.integerValue offset:by]);
+        }
+        for (NSInteger unit = UITextGranularityCharacter; unit <= UITextGranularityDocument; unit++)
+            for (NSInteger way = 0; way < 4; way++) {
+                NSString *what = [at_n stringByAppendingFormat:@"%@ %@ ", name_of(unit), @[ @"forward", @"backward", @"right", @"left" ][way]];
+                said[[what stringByAppendingString:@"is at"]] = @([tokenizer isPosition:here atBoundary:unit inDirection:way]).stringValue;
+                said[[what stringByAppendingString:@"is within"]] = @([tokenizer isPosition:here withinTextUnit:unit inDirection:way]).stringValue;
+                said[[what stringByAppendingString:@"to"]] = at([tokenizer positionFromPosition:here toBoundary:unit inDirection:way]);
+                said[[what stringByAppendingString:@"range"]] = range([tokenizer rangeEnclosingPosition:here withGranularity:unit inDirection:way]);
+            }
+    }
+    return said;
+}
+
+/// One edit as a keyboard makes it.
+static void edit(UIView<UITextInput> *view, NSArray *step) {
+    UITextPosition *(^at)(NSNumber *) = ^(NSNumber *n) { return [view positionFromPosition:view.beginningOfDocument offset:n.integerValue]; };
+    NSString *what = step[0];
+    if ([what isEqualToString:@"insert"]) [view insertText:step[1]];
+    else if ([what isEqualToString:@"mark"]) [view setMarkedText:step[1] selectedRange:NSMakeRange([step[2] integerValue], [step[3] integerValue])];
+    else if ([what isEqualToString:@"unmark"]) [view unmarkText];
+    else if ([what isEqualToString:@"delete"]) [view deleteBackward];
+    else if ([what isEqualToString:@"select"]) view.selectedTextRange = [view textRangeFromPosition:at(step[1]) toPosition:at(step[2])];
+    else if ([what isEqualToString:@"replace"]) [view replaceRange:[view textRangeFromPosition:at(step[1]) toPosition:at(step[2])] withText:step[3]];
+}
+
+/// The same edits in one of our fields and in one of Apple's. Each row starts with the text that is there at first.
+static void edit_both(NSArray<NSArray *> *rows) {
+    if (rows.count == 0) return say(@"asked", @"done");
+    NSString *text = rows.firstObject.firstObject;
+    typing_set_text(text.UTF8String);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      UIView<UITextInput> *ours = (UIView<UITextInput> *)responder();
+      if (![ours conformsToProtocol:@protocol(UITextInput)]) return say(@"edits", @"NO text view");
+      UITextView *theirs = [[UITextView alloc] initWithFrame:CGRectMake(20, 270, ours.bounds.size.width - 40, 100)];
+      theirs.font = [UIFont systemFontOfSize:17];
+      theirs.text = text;
+      [ours.window insertSubview:theirs atIndex:0];
+      theirs.selectedRange = NSMakeRange(text.length, 0);
+      say(@"edits", [NSString stringWithFormat:@"== \"%@\"", text]);
+      for (NSArray *step in [rows.firstObject subarrayWithRange:NSMakeRange(1, rows.firstObject.count - 1)]) {
+          edit(ours, step);
+          edit(theirs, step);
+          NSString *a = shown(ours), *b = shown(theirs), *what = [step componentsJoinedByString:@" "];
+          if ([a isEqualToString:b]) say(@"edits", [NSString stringWithFormat:@"   %@: %@", what, a]);
+          else say(@"edits", [NSString stringWithFormat:@"NO %@: ours %@, UIKit's %@", what, a, b]);
+      }
+      [theirs removeFromSuperview];
+      edit_both([rows subarrayWithRange:NSMakeRange(1, rows.count - 1)]);
+    });
+}
+
+static NSArray<NSArray *> *edits(void) {
+    return @[
+        @[ @"", @[ @"mark", @"か", @1, @0 ], @[ @"mark", @"かな", @2, @0 ], @[ @"mark", @"かなた", @3, @0 ], @[ @"mark", @"彼方", @0, @2 ], @[ @"mark", @"彼方", @2, @0 ], @[ @"insert", @"彼方" ], @[ @"mark", @"は", @1, @0 ], @[ @"unmark" ], @[ @"delete" ] ],
+        @[ @"abc ", @[ @"mark", @"n", @1, @0 ], @[ @"mark", @"ni", @2, @0 ], @[ @"mark", @"ni h", @4, @0 ], @[ @"mark", @"ni hao", @6, @0 ], @[ @"insert", @"你好" ], @[ @"mark", @"w", @1, @0 ], @[ @"mark", @"", @0, @0 ], @[ @"insert", @"x" ] ],
+        @[ @"", @[ @"insert", @"ㅎ" ], @[ @"delete" ], @[ @"insert", @"하" ], @[ @"delete" ], @[ @"insert", @"한" ], @[ @"replace", @0, @1, @"핚" ], @[ @"mark", @"그", @1, @0 ], @[ @"mark", @"글", @1, @0 ], @[ @"insert", @" " ] ],
+        @[ @"one two three", @[ @"select", @4, @7 ], @[ @"mark", @"か", @1, @0 ], @[ @"insert", @"木" ], @[ @"select", @0, @3 ], @[ @"insert", @"X" ], @[ @"select", @1, @2 ], @[ @"delete" ], @[ @"delete" ] ],
+        @[ @"one two three", @[ @"replace", @0, @3, @"eins" ], @[ @"replace", @5, @8, @"" ], @[ @"select", @2, @2 ], @[ @"replace", @0, @1, @"E" ], @[ @"replace", @4, @6, @"😀" ], @[ @"delete" ] ],
+        @[ @"one two", @[ @"mark", @"かな", @2, @0 ], @[ @"select", @1, @1 ], @[ @"insert", @"x" ] ],
+        @[ @"one two", @[ @"mark", @"かな", @2, @0 ], @[ @"select", @8, @8 ], @[ @"mark", @"かたな", @1, @1 ], @[ @"unmark" ] ],
+        @[ @"one two", @[ @"mark", @"かな", @2, @0 ], @[ @"replace", @0, @3, @"eins" ], @[ @"unmark" ] ],
+        @[ @"", @[ @"mark", @"ni hao", @6, @0 ], @[ @"delete" ], @[ @"delete" ], @[ @"insert", @"a" ] ],
+        @[ @"", @[ @"mark", @"か", @1, @0 ], @[ @"insert", @"\n" ], @[ @"insert", @"あ" ] ],
+        @[ @"", @[ @"insert", @"👨‍👩‍👧" ], @[ @"insert", @"e\u0301" ], @[ @"insert", @"🇩🇪" ], @[ @"delete" ], @[ @"delete" ], @[ @"delete" ] ],
+        @[ @"", @[ @"insert", @"a\nb\tc" ], @[ @"delete" ], @[ @"delete" ], @[ @"delete" ], @[ @"delete" ] ],
+        @[ @"abc ", @[ @"insert", @"שלום" ], @[ @"mark", @"ע", @1, @0 ], @[ @"unmark" ], @[ @"delete" ], @[ @"delete" ] ],
+        @[ @"สวัส", @[ @"delete" ], @[ @"delete" ], @[ @"insert", @"\u0E31" ], @[ @"insert", @"น" ], @[ @"insert", @"\u0E35" ], @[ @"insert", @"\u0E49" ], @[ @"delete" ], @[ @"delete" ], @[ @"delete" ] ],
+        @[ @"one two", @[ @"select", @4, @7 ], @[ @"insert", @"" ], @[ @"mark", @"", @0, @0 ] ],
+    ];
+}
+
+// How UIKit goes from line to line in a text of the app's own, as it does to underline a word that it has corrected.
+// It asks the text's tokenizer, and an answer that doesn't bring it on lets it ask forever.
+@interface UIResponder (Walk)
+- (id)_underlineRectsByDocumentLineForSelectionRange:(UITextRange *)range;
+@end
+static NSString *const rules[] = { @"as it is", @"nothing at the text's ends", @"nothing beyond a hard break", @"a line with its break" };
+static int walk_rule = 0;
+static BOOL walks, walk_is_endless;
+static NSInteger walk_depth, walk_asked;
+static NSMutableArray<NSString *> *walk_steps;
+static UIView<UITextInput> *walked;
+/// Notes a question, and ends a walk that doesn't end by itself. Never while Rust is on the way to UIKit and back.
+static void note_step(NSString * (^what)(void)) {
+    if (!walks || walk_depth) return;
+    walk_asked++;
+    walk_depth++;
+    if (walk_steps.count < 30) [walk_steps addObject:what()];
+    walk_depth--;
+    if (walk_asked > 90) {
+        walk_is_endless = YES;
+        @throw [NSException exceptionWithName:@"Endless" reason:@"UIKit asks forever" userInfo:nil];
+    }
+}
+static NSString *numbers(UITextRange *r) { return r ? [NSString stringWithFormat:@"%ld..%ld", (long)place(walked, r.start), (long)place(walked, r.end)] : @"nil"; }
+static NSString *number(UITextPosition *p) { return p ? @(place(walked, p)).stringValue : @"nil"; }
+/// The line with a place in it by one of the rules, from what our tokenizer says.
+static UITextRange *line_by_rule(UITextRange *said, UITextPosition *position, UITextDirection direction) {
+    if (walk_rule == 0 || !said) return said;
+    NSInteger at = place(walked, position), end = place(walked, walked.endOfDocument), from = place(walked, said.start), to = place(walked, said.end);
+    NSString *text = [walked textInRange:[walked textRangeFromPosition:walked.beginningOfDocument toPosition:walked.endOfDocument]];
+    BOOL forward = direction == UITextStorageDirectionForward || direction == UITextLayoutDirectionRight;
+    BOOL breaks_after = at == end || [text characterAtIndex:at] == '\n', breaks_before = at == 0 || [text characterAtIndex:at - 1] == '\n';
+    if (walk_rule == 1) return (forward ? at == end : at == 0) ? nil : said;
+    if (walk_rule == 2) return (forward ? breaks_after : breaks_before) ? nil : said;
+    // A line has the break behind it, the place before that is in the line and the one after it in the next.
+    if (forward && at == end) return nil;
+    if (!forward && at == 0) return nil;
+    if (!forward && breaks_before) {
+        NSRange before = [text rangeOfString:@"\n" options:NSBackwardsSearch range:NSMakeRange(0, at - 1)];
+        from = before.location == NSNotFound ? 0 : NSMaxRange(before);
+        return [walked textRangeFromPosition:[walked positionFromPosition:walked.beginningOfDocument offset:from] toPosition:position];
+    }
+    if (to < end && [text characterAtIndex:to] == '\n') to++;
+    return [walked textRangeFromPosition:said.start toPosition:[walked positionFromPosition:walked.beginningOfDocument offset:to]];
+}
+static void listen_to_lines(UIView<UITextInput> *view) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      Class tokens = [(NSObject *)view.tokenizer class], class = view.class;
+      Method (^own)(Class, SEL) = ^(Class of, SEL selector) {
+        Method method = class_getInstanceMethod(of, selector);
+        class_addMethod(of, selector, method_getImplementation(method), method_getTypeEncoding(method));
+        return class_getInstanceMethod(of, selector);
+      };
+      SEL encloses = @selector(rangeEnclosingPosition:withGranularity:inDirection:);
+      Method method = own(tokens, encloses);
+      id (*enclosing)(id, SEL, id, NSInteger, NSInteger) = (id (*)(id, SEL, id, NSInteger, NSInteger))method_getImplementation(method);
+      method_setImplementation(method, imp_implementationWithBlock(^id(id self, UITextPosition *p, NSInteger unit, NSInteger way) {
+        walk_depth++;
+        UITextRange *said = enclosing(self, encloses, p, unit, way);
+        if (walks && unit == UITextGranularityLine) said = line_by_rule(said, p, way);
+        walk_depth--;
+        note_step(^{ return [NSString stringWithFormat:@"%@ around %@ %ld: %@", name_of(unit), number(p), (long)way, numbers(said)]; });
+        return said;
+      }));
+      SEL goes = @selector(positionFromPosition:toBoundary:inDirection:);
+      method = own(tokens, goes);
+      id (*to)(id, SEL, id, NSInteger, NSInteger) = (id (*)(id, SEL, id, NSInteger, NSInteger))method_getImplementation(method);
+      method_setImplementation(method, imp_implementationWithBlock(^id(id self, UITextPosition *p, NSInteger unit, NSInteger way) {
+        walk_depth++;
+        UITextPosition *said = to(self, goes, p, unit, way);
+        walk_depth--;
+        note_step(^{ return [NSString stringWithFormat:@"%@'s end from %@ %ld: %@", name_of(unit), number(p), (long)way, number(said)]; });
+        return said;
+      }));
+      for (NSString *name in @[ @"isPosition:atBoundary:inDirection:", @"isPosition:withinTextUnit:inDirection:" ]) {
+          SEL selector = NSSelectorFromString(name);
+          Method asks = own(tokens, selector);
+          BOOL (*old)(id, SEL, id, NSInteger, NSInteger) = (BOOL (*)(id, SEL, id, NSInteger, NSInteger))method_getImplementation(asks);
+          method_setImplementation(asks, imp_implementationWithBlock(^BOOL(id self, UITextPosition *p, NSInteger unit, NSInteger way) {
+            walk_depth++;
+            BOOL said = old(self, selector, p, unit, way);
+            walk_depth--;
+            note_step(^{ return [NSString stringWithFormat:@"%@ %@ %@ %ld: %d", number(p), [name containsString:@"within"] ? @"within" : @"at the end of", name_of(unit), (long)way, said]; });
+            return said;
+          }));
+      }
+      for (NSString *name in @[ @"comparePosition:toPosition:", @"offsetFromPosition:toPosition:" ]) {
+          SEL selector = NSSelectorFromString(name);
+          Method asks = own(class, selector);
+          NSInteger (*old)(id, SEL, id, id) = (NSInteger (*)(id, SEL, id, id))method_getImplementation(asks);
+          method_setImplementation(asks, imp_implementationWithBlock(^NSInteger(id self, UITextPosition *a, UITextPosition *b) {
+            NSInteger said = old(self, selector, a, b);
+            note_step(^{ return [NSString stringWithFormat:@"%@ to %@ %@: %ld", number(a), number(b), [name hasPrefix:@"c"] ? @"compared" : @"offset", (long)said]; });
+            return said;
+          }));
+      }
+      SEL moves = @selector(positionFromPosition:offset:);
+      method = own(class, moves);
+      id (*moved_by)(id, SEL, id, NSInteger) = (id (*)(id, SEL, id, NSInteger))method_getImplementation(method);
+      method_setImplementation(method, imp_implementationWithBlock(^id(id self, UITextPosition *p, NSInteger by) {
+        UITextPosition *said = moved_by(self, moves, p, by);
+        note_step(^{ return [NSString stringWithFormat:@"%@ by %ld: %@", number(p), (long)by, number(said)]; });
+        return said;
+      }));
+      SEL makes = @selector(textRangeFromPosition:toPosition:);
+      method = own(class, makes);
+      id (*range)(id, SEL, id, id) = (id (*)(id, SEL, id, id))method_getImplementation(method);
+      method_setImplementation(method, imp_implementationWithBlock(^id(id self, UITextPosition *a, UITextPosition *b) {
+        UITextRange *said = range(self, makes, a, b);
+        note_step(^{ return [NSString stringWithFormat:@"range %@", numbers(said)]; });
+        return said;
+      }));
+      SEL first = @selector(firstRectForRange:);
+      method = own(class, first);
+      CGRect (*rect)(id, SEL, id) = (CGRect (*)(id, SEL, id))method_getImplementation(method);
+      method_setImplementation(method, imp_implementationWithBlock(^CGRect(id self, UITextRange *r) {
+        CGRect said = rect(self, first, r);
+        note_step(^{ return [NSString stringWithFormat:@"first rect of %@: %@", numbers(r), NSStringFromCGRect(said)]; });
+        return said;
+      }));
+      SEL selector = @selector(_underlineRectsByDocumentLineForSelectionRange:);
+      Method lines = class_getInstanceMethod(UIResponder.class, selector);
+      if (!lines) return say(@"walk", @"NO underlines by lines here");
+      say(@"walk", [NSString stringWithFormat:@"%s, UITextView has %@, UITextField has %@, ours has %@", method_getTypeEncoding(lines),
+                       class_getInstanceMethod(UITextView.class, selector) == lines ? @"the same" : @"its own",
+                       class_getInstanceMethod(UITextField.class, selector) == lines ? @"the same" : @"its own",
+                       class_getInstanceMethod(class, selector) == lines ? @"the same" : @"its own"]);
+      id (*underlines)(id, SEL, id) = (id (*)(id, SEL, id))method_getImplementation(lines);
+      method_setImplementation(lines, imp_implementationWithBlock(^id(id self, UITextRange *r) {
+        if (walks || [self class] != class) return underlines(self, selector, r);
+        walked = self;
+        walk_steps = [NSMutableArray arrayWithObject:[@"UIKit underlines " stringByAppendingString:numbers(r)]];
+        walk_asked = walk_depth = 0;
+        walk_is_endless = NO;
+        walks = YES;
+        id rects = @[];
+        @try {
+            rects = underlines(self, selector, r);
+        } @catch (NSException *_) {
+        }
+        walks = NO;
+        if (env(@"EDITS").length) tell([NSString stringWithFormat:@"%@%@ -> %@", walk_is_endless ? @"ENDLESS: " : @"", [walk_steps componentsJoinedByString:@"; "], [[rects description] stringByReplacingOccurrencesOfString:@"\n" withString:@""]]);
+        return rects;
+      }));
+    });
+}
+/// Every range of a text, by each of the rules.
+static void walk_all(NSArray<NSString *> *texts) {
+    if (texts.count == 0) return say(@"asked", @"done");
+    typing_set_text(texts.firstObject.UTF8String);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      UIView<UITextInput> *ours = (UIView<UITextInput> *)responder();
+      if (![ours conformsToProtocol:@protocol(UITextInput)]) return say(@"walk", @"NO text view");
+      listen_to_lines(ours);
+      if (![ours respondsToSelector:@selector(_underlineRectsByDocumentLineForSelectionRange:)]) return say(@"asked", @"done");
+      UITextView *theirs = [[UITextView alloc] initWithFrame:CGRectMake(20, 270, ours.bounds.size.width - 40, 100)];
+      theirs.font = [UIFont systemFontOfSize:17];
+      theirs.textContainerInset = UIEdgeInsetsZero;
+      theirs.textContainer.lineFragmentPadding = 0;
+      theirs.text = texts.firstObject;
+      [ours.window insertSubview:theirs atIndex:0];
+      [theirs layoutIfNeeded];
+      NSInteger length = place(ours, ours.endOfDocument), step = MAX(1, length / 24);
+      UITextRange *(^between)(id<UITextInput>, NSInteger, NSInteger) = ^(id<UITextInput> view, NSInteger a, NSInteger b) {
+        return [view textRangeFromPosition:[view positionFromPosition:view.beginningOfDocument offset:a] toPosition:[view positionFromPosition:view.beginningOfDocument offset:b]];
+      };
+      NSString *(^flat)(id) = ^(id some) { return [[some description] stringByReplacingOccurrencesOfString:@"\n" withString:@""]; };
+      say(@"walk", [NSString stringWithFormat:@"== \"%@\"", texts.firstObject]);
+      for (walk_rule = 0; walk_rule < 4; walk_rule++) {
+          NSMutableArray *endless = [NSMutableArray array];
+          NSInteger all = 0, most = 0;
+          for (NSInteger a = 0; a <= length; a += step)
+              for (NSInteger b = a; b <= length; b += step) {
+                  id rects = [ours _underlineRectsByDocumentLineForSelectionRange:between(ours, a, b)];
+                  all++;
+                  if (walk_is_endless) [endless addObject:[NSString stringWithFormat:@"%ld..%ld", (long)a, (long)b]];
+                  else most = MAX(most, walk_asked);
+                  // A few of them with everything that UIKit asks, at both ends of the text and over a break.
+                  if ((a == 0 || b == length || a == 4 * step) && (b - a == 3 * step || b == length)) {
+                      say(@"walk", [NSString stringWithFormat:@"   %@: %@%@ -> %@", rules[walk_rule], walk_is_endless ? @"ENDLESS " : @"", [walk_steps componentsJoinedByString:@"; "], flat(rects)]);
+                      if (walk_rule == 0) say(@"walk", [NSString stringWithFormat:@"   UITextView underlines %ld..%ld -> %@", (long)a, (long)b, flat([theirs _underlineRectsByDocumentLineForSelectionRange:between(theirs, a, b)])]);
+                  }
+              }
+          say(@"walk", [NSString stringWithFormat:@"%@: %lu of %ld ranges are endless, the others take up to %ld questions: %@", rules[walk_rule], (unsigned long)endless.count, (long)all, (long)most, [endless componentsJoinedByString:@" "]]);
+      }
+      walk_rule = 0;
+      [theirs removeFromSuperview];
+      walk_all([texts subarrayWithRange:NSMakeRange(1, texts.count - 1)]);
+    });
+}
+
+static void ask_next(NSArray<NSString *> *texts) {
+    if (texts.count == 0) return edit_both(edits());
+    typing_set_text(texts.firstObject.UTF8String);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      UIView *view = responder();
+      say(@"asked", [NSString stringWithFormat:@"== \"%@\" in a %@", texts.firstObject, view.class]);
+      if ([view conformsToProtocol:@protocol(UITextInput)]) {
+          UIView<UITextInput> *ours = (UIView<UITextInput> *)view;
+          UITextView *theirs = [[UITextView alloc] initWithFrame:CGRectMake(20, 270, view.bounds.size.width - 40, 100)];
+          theirs.font = [UIFont systemFontOfSize:17];
+          theirs.text = texts.firstObject;
+          [view.window insertSubview:theirs atIndex:0];
+          [theirs layoutIfNeeded];
+          NSDictionary *a = answers(ours), *b = answers(theirs);
+          NSUInteger same = 0;
+          for (NSString *question in [b.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+              if ([a[question] isEqual:b[question]]) same++;
+              else say(@"asked", [NSString stringWithFormat:@"%@: ours %@, UIKit's %@", question, a[question], b[question]]);
+          }
+          say(@"asked", [NSString stringWithFormat:@"%lu answers are the same", (unsigned long)same]);
+          for (NSInteger n = 0; n <= place(ours, ours.endOfDocument); n++) {
+              UITextPosition *here = [ours positionFromPosition:ours.beginningOfDocument offset:n];
+              CGRect caret = [ours caretRectForPosition:here], other = [theirs caretRectForPosition:[theirs positionFromPosition:theirs.beginningOfDocument offset:n]];
+              NSInteger back = place(ours, [ours closestPositionToPoint:CGPointMake(CGRectGetMidX(caret), CGRectGetMidY(caret))]);
+              NSInteger up = place(ours, [ours positionFromPosition:here inDirection:UITextLayoutDirectionUp offset:1]);
+              NSInteger down = place(ours, [ours positionFromPosition:here inDirection:UITextLayoutDirectionDown offset:1]);
+              say(@"asked", [NSString stringWithFormat:@"%02ld caret %@, found again %ld, up %ld, down %ld, UIKit's %@", (long)n, NSStringFromCGRect(caret), (long)back, (long)up, (long)down, NSStringFromCGRect(CGRectOffset(other, 20, 270))]);
+          }
+          [theirs removeFromSuperview];
+      }
+      ask_next([texts subarrayWithRange:NSMakeRange(1, texts.count - 1)]);
+    });
+}
+
+void typing_prepare(void) {
+    last_finger = CFAbsoluteTimeGetCurrent();
+    learn_nothing();
+    after_the_keyboard();
+    if (env(@"KEYBOARD").length) use_keyboard(env(@"KEYBOARD"));
+    watch();
+    BOOL menu = [env(@"PAGE") isEqualToString:@"menu"];
+    if (menu) {
+        if ([env(@"PASTE") isEqualToString:@"0"]) UIPasteboard.generalPasteboard.items = @[];
+        else if (env(@"RICH").length) UIPasteboard.generalPasteboard.items = @[ @{@"public.html" : [@"<b>bold</b> <a href=\"https://example.com\">link</a>" dataUsingEncoding:NSUTF8StringEncoding], @"public.utf8-plain-text" : @"bold link"} ];
+        else UIPasteboard.generalPasteboard.string = @"copied";
+        method_exchangeImplementations(class_getInstanceMethod(UIApplication.class, @selector(sendEvent:)), class_getInstanceMethod(UIApplication.class, @selector(typing_sendEvent:)));
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      if (menu) return write_places(0);
+      for (UITextInputMode *mode in UITextInputMode.activeInputModes)
+          say(@"modes", [NSString stringWithFormat:@"%@ %@", mode.primaryLanguage, [mode valueForKey:@"identifier"]]);
+      if (env(@"WALK").length)
+          return walk_all(@[ @"one two\nsix\n\nend", @"one\n", @"", @"seven", @"The first line of this text is so long that it goes on in the next one, and in one more than that." ]);
+      if (env(@"ASK").length)
+          ask_next(@[ @"one two. Three four\nfive", @"", @"a", @"😀 e\u0301 👨‍👩‍👧 z", @"שלום עולם", @"abc אבג def", @"今日は良い天気です。", @"one\n\n two\n", @"สวัสดีครับ" ]);
+    });
+}
+
+@interface TypingFields : UIViewController
+@end
+@implementation TypingFields {
+    NSMutableArray<UIView *> *_fields;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.whiteColor;
+    _fields = [NSMutableArray array];
+    for (int n = 0; n < 5; n++) {
+        UITextField *field = [UITextField new];
+        field.font = [UIFont systemFontOfSize:17];
+        field.inlinePredictionType = UITextInlinePredictionTypeNo;
+        if (n == 1) field.secureTextEntry = env(@"SECRET").length > 0;
+        if (n == 2) field.keyboardType = UIKeyboardTypeASCIICapableNumberPad;
+        if (n == 4) field.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        if (n >= 1) {
+            field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            field.autocorrectionType = UITextAutocorrectionTypeNo;
+            field.spellCheckingType = UITextSpellCheckingTypeNo;
+            field.smartQuotesType = UITextSmartQuotesTypeNo;
+            field.smartDashesType = UITextSmartDashesTypeNo;
+            field.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+        }
+        [_fields addObject:field];
+    }
+    UITextView *area = [UITextView new];
+    area.font = [UIFont systemFontOfSize:17];
+    area.textContainerInset = UIEdgeInsetsZero;
+    area.inlinePredictionType = UITextInlinePredictionTypeNo;
+    [_fields addObject:area];
+    for (UIView *field in _fields) {
+        field.backgroundColor = [UIColor colorWithRed:0.91 green:0.93 blue:0.97 alpha:1];
+        [self.view addSubview:field];
+    }
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    for (NSUInteger n = 0; n < _fields.count; n++)
+        _fields[n].frame = CGRectMake(20, 70 + 40 * n, self.view.bounds.size.width - 40, n == 5 ? 100 : 34);
+}
+@end
+
+/// The manifest names it for both kinds. Slint only needs the class to be there.
+@interface TypingSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@end
+@implementation TypingSceneDelegate {
+    UIWindow *_native;
+}
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    if (!is_native()) return;
+    _native = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    _native.rootViewController = [TypingFields new];
+    [_native makeKeyAndVisible];
+}
+@end
+
+@interface TypingDelegate : UIResponder <UIApplicationDelegate>
+@end
+@implementation TypingDelegate
+@end
+
+void typing_native(void) {
+    @autoreleasepool {
+        UIApplicationMain(0, NULL, nil, NSStringFromClass(TypingDelegate.class));
+    }
+}
+
+int main(void) {
+    typing_main();
+    return 0;
+}

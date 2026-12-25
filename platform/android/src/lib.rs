@@ -152,6 +152,9 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Err(error) = motion::install(&app) {
         tracing::warn!(%error, "the system's reduce motion setting is unavailable");
     }
+    if let Err(error) = clipboard::install(&app) {
+        tracing::warn!(%error, "copying and pasting with formatting is unavailable");
+    }
     if let Err(error) = magnifier::install(&app) {
         tracing::warn!(%error, "the native selection magnifier is unavailable");
     }
@@ -190,6 +193,8 @@ fn android_main(app: slint::android::AndroidApp) {
     notifications.set_activity(None);
     flectar_mail::window_ended();
 }
+#[cfg(target_os = "android")]
+mod clipboard;
 #[cfg(target_os = "android")]
 mod credentials;
 #[cfg(target_os = "android")]

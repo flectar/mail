@@ -1,0 +1,305 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+//! The menu that iOS offers at a text, with Cut, Copy and Paste:
+//! <https://developer.apple.com/documentation/uikit/uieditmenuinteraction>
+//!
+//! UIKit asks the view of the text for what can be done, and does it through that. When the menu
+//! comes and goes is decided here, by the rules in [`super::touches`].
+
+use objc2::sel;
+use objc2_foundation::ns_string;
+use objc2_ui_kit::{UICommand, UIPasteboard};
+
+use super::*;
+
+/// How often to look whether a text that still moves has come to rest.
+const WHILE_IT_MOVES: Duration = Duration::from_millis(100);
+
+impl TextInputView {
+    pub(super) fn selected(&self) -> Selected<ItemWeak> {
+        self.read_text_input();
+        let range = self.document().selection();
+        Selected { input: self.ivars().client.clone(), range }
+    }
+
+    /// Moves the cursor that a tap has put into a word to the end of that, or from its first letter
+    /// to its start. In the word where it was before, it stays there. That is what UIKit's own text
+    /// fields do, and WebKit has the same rule in `wordBoundaryForPositionWithoutCrossingLine`:
+    /// <https://github.com/WebKit/WebKit/blob/main/Source/WebCore/editing/VisibleUnits.cpp>
+    pub(super) fn go_beside_word(&self) {
+        self.read_text_input();
+        let document = self.document();
+        let at = document.cursor;
+        if document.anchor != at || document.marked.is_some() || self.is_password() {
+            return;
+        }
+        let Some(word) = self.word_at(at).filter(|word| word.start < at && at < word.end) else {
+            return;
+        };
+        // A word that is longer than its line goes on in the next one.
+        if self
+            .line_at(at, TextCursorAffinity::PreviousCharacter)
+            .is_some_and(|line| line.end == at)
+        {
+            return;
+        }
+        let before = self.ivars().touches.borrow().cursor_before(&self.ivars().client);
+        let to = match before {
+            Some(before) if (word.start..=word.end).contains(&before) => before,
+            _ if at <= document.letters_from(word.start, 1) => word.start,
+            _ => word.end,
+        };
+        // Where a line goes on in the next one without a space, such a place is in both, and the
+        // cursor could show in the other one.
+        let line = self.cursor_rect().origin.y;
+        let is_here = |beside| self.caret(to, beside).origin.y == line;
+        let after_space = document.text_before(to).ends_with(char::is_whitespace);
+        if is_here(TextCursorAffinity::NextCharacter)
+            && (after_space || is_here(TextCursorAffinity::PreviousCharacter))
+        {
+            self.change(false, || self.select(to..to));
+        }
+    }
+
+    /// The word that ends or goes on at a place, or else the one that begins there.
+    fn word_at(&self, offset: usize) -> Option<Range<usize>> {
+        let position = TextPosition::at(offset, self.mtm());
+        let tokenizer = self.ivars().tokenizer.get_or_init(|| Tokenizer::new(self));
+        let tokenizer: &ProtocolObject<dyn UITextInputTokenizer> =
+            ProtocolObject::from_ref(&**tokenizer);
+        [UITextStorageDirection::Backward, UITextStorageDirection::Forward].into_iter().find_map(
+            |direction| {
+                let word = tokenizer.rangeEnclosingPosition_withGranularity_inDirection(
+                    &position,
+                    UITextGranularity::Word,
+                    direction.0,
+                )?;
+                offsets_of(&word).filter(|word| !word.is_empty())
+            },
+        )
+    }
+
+    /// The part of the selection, or of the cursor, that shows.
+    fn menu_target(&self) -> Option<NSRect> {
+        let clip = self.visible_part()?;
+        let (left, top) = (clip.origin.x, clip.origin.y);
+        let (right, bottom) = (left + clip.size.width, top + clip.size.height);
+        let selection = self.document().selection();
+        let [start, end] = match selection.is_empty() {
+            true => [self.cursor_rect(); 2],
+            false => [
+                self.caret(selection.start, TextCursorAffinity::NextCharacter),
+                self.caret(selection.end, TextCursorAffinity::PreviousCharacter),
+            ],
+        };
+        // More than one line goes from side to side.
+        let is_line = start.origin.y == end.origin.y;
+        let (x, to_x) = match is_line {
+            true => (start.origin.x.min(end.origin.x), start.origin.x.max(end.origin.x)),
+            false => (left, right),
+        };
+        let (x, to_x) = (x.max(left), to_x.min(right));
+        let y = start.origin.y.max(top);
+        let to_y = (end.origin.y + end.size.height).min(bottom);
+        (x <= to_x && y < to_y)
+            .then(|| NSRect::new(NSPoint::new(x, y), NSSize::new((to_x - x).max(1.), to_y - y)))
+    }
+
+    /// Shows the menu after a while, or once the text rests that a finger or the keyboard moves.
+    pub(super) fn show_menu_in(&self, delay: Duration) {
+        let place = self.menu_target();
+        let this = WeakId::new(self);
+        self.ivars().menu_due.start(TimerMode::SingleShot, delay, move || {
+            let Some(this) = this.load() else { return };
+            match this.menu_target() {
+                None => {}
+                target if target == place => this.show_menu(),
+                _ => this.show_menu_in(WHILE_IT_MOVES),
+            }
+        });
+    }
+
+    fn show_menu(&self) {
+        let Some(target) = self.menu_target() else { return };
+        self.ivars().menu_target.set(Some(target));
+        let middle = NSPoint::new(
+            target.origin.x + target.size.width / 2.,
+            target.origin.y + target.size.height / 2.,
+        );
+        let configuration = unsafe {
+            UIEditMenuConfiguration::configurationWithIdentifier_sourcePoint(
+                None,
+                middle,
+                self.mtm(),
+            )
+        };
+        self.menu().presentEditMenuWithConfiguration(&configuration);
+    }
+
+    pub(super) fn hide_menu(&self) {
+        self.ivars().menu_due.stop();
+        if self.ivars().menu_target.take().is_some() {
+            self.menu().dismissMenu();
+        }
+    }
+
+    fn menu(&self) -> &UIEditMenuInteraction {
+        self.ivars().menu.get_or_init(|| {
+            let delegate = ProtocolObject::from_ref(self);
+            let menu = UIEditMenuInteraction::initWithDelegate(
+                UIEditMenuInteraction::alloc(self.mtm()),
+                Some(delegate),
+            );
+            self.addInteraction(ProtocolObject::from_ref(&*menu));
+            menu
+        })
+    }
+
+    /// UIKit's menu with an entry behind Paste that leaves the formatting out. UIKit has the
+    /// action for it and gives it a title, but offers it only in a menu that asks for it. None is
+    /// UIKit's menu as it is, for a text without formatting or while there is none to paste.
+    pub(super) fn menu_with_plain_paste(
+        &self,
+        suggested: &NSArray<UIMenuElement>,
+    ) -> Option<Retained<UIMenu>> {
+        let formatted = NSArray::from_slice(&[ns_string!("public.html")]);
+        if !self.pastes_formatting()
+            || !UIPasteboard::generalPasteboard().containsPasteboardTypes(&formatted)
+        {
+            return None;
+        }
+        let is_paste = |entry: &Retained<UIMenuElement>| {
+            let command = entry.downcast_ref::<UICommand>();
+            command.is_some_and(|command| unsafe { command.action() } == sel!(paste:))
+        };
+        let plain = unsafe {
+            UICommand::commandWithTitle_image_action_propertyList(
+                ns_string!("Paste and Match Style"),
+                None,
+                sel!(pasteAndMatchStyle:),
+                None,
+                self.mtm(),
+            )
+        };
+        let mut groups = suggested.to_vec();
+        groups.iter_mut().find_map(|group| {
+            let menu = group.downcast_ref::<UIMenu>()?;
+            let mut entries = menu.children().to_vec();
+            let paste = entries.iter().position(is_paste)?;
+            entries.insert(paste + 1, plain.clone().into_super());
+            let menu = menu.menuByReplacingChildren(&NSArray::from_retained_slice(&entries));
+            *group = menu.into_super();
+            Some(())
+        })?;
+        Some(UIMenu::menuWithChildren(&NSArray::from_retained_slice(&groups), self.mtm()))
+    }
+
+    /// Keeps the menu at the text.
+    pub(super) fn follow_menu(&self) {
+        let last = self.ivars().menu_target.get();
+        if last.is_none() {
+            return;
+        }
+        match self.menu_target() {
+            None => self.hide_menu(),
+            target if target != last => {
+                self.ivars().menu_target.set(target);
+                self.menu().updateVisibleMenuPositionAnimated(false);
+            }
+            _ => {}
+        }
+    }
+
+    /// Where the menu points to.
+    pub(super) fn shown_menu_target(&self) -> NSRect {
+        self.menu_target().or(self.ivars().menu_target.get()).unwrap_or(NSRect::ZERO)
+    }
+
+    pub(super) fn menu_comes(&self) {
+        self.ivars().menu_target.set(self.menu_target());
+        self.ivars().touches.borrow_mut().menu_came();
+    }
+
+    pub(super) fn menu_goes(&self) {
+        self.ivars().menu_target.set(None);
+        self.ivars().touches.borrow_mut().menu_goes(Instant::now());
+    }
+
+    fn is_password(&self) -> bool {
+        self.ivars().input_type.get() == InputType::Password
+    }
+
+    fn pastes_formatting(&self) -> bool {
+        self.with_text_input(|input, _, _| input.pastes_formatting()) == Some(true)
+    }
+
+    /// Whether the text input can do now what a menu or a hardware keyboard may ask for, if that
+    /// is one of its actions.
+    pub(super) fn can_perform(&self, action: Sel) -> Option<bool> {
+        let document = self.document();
+        let selection = document.selection();
+        let clipboard = UIPasteboard::generalPasteboard;
+        let can = if action == sel!(cut:) || action == sel!(copy:) {
+            !selection.is_empty() && !self.is_password()
+        } else if action == sel!(paste:) {
+            // These ask only what kind of content there is, which the user isn't told of.
+            unsafe {
+                clipboard().hasStrings() || (self.pastes_formatting() && clipboard().hasImages())
+            }
+        } else if action == sel!(pasteAndMatchStyle:) {
+            self.pastes_formatting() && unsafe { clipboard().hasStrings() }
+        } else if action == sel!(select:) {
+            selection.is_empty() && document.len() > 0 && !self.is_password()
+        } else if action == sel!(selectAll:) {
+            selection.len() < document.len()
+        } else {
+            return None;
+        };
+        Some(can && self.with_text_input(|_, _, _| ()).is_some())
+    }
+
+    /// Selects the word at the cursor, and offers what can be done with that.
+    pub(super) fn select_word(&self) {
+        let cursor = self.document().cursor;
+        let word = self.word_at(cursor).or_else(|| {
+            let before = self.document().text_before(cursor).trim_end().encode_utf16().count();
+            self.word_at(before)
+        });
+        if let Some(word) = word {
+            self.change(false, || self.select(word));
+            self.show_menu_in(Duration::ZERO);
+        }
+    }
+
+    pub(super) fn select_everything(&self) {
+        // The menu goes for this, while a hardware keyboard selects without one.
+        let with_menu = self.ivars().touches.borrow().menu_just_went(Instant::now());
+        self.press_with_control("a", false);
+        if with_menu {
+            self.show_menu_in(Duration::ZERO);
+        }
+    }
+
+    /// Presses a key together with Control, which stands for Command. The text input or the
+    /// application does with it what it does for a hardware keyboard. For Paste that is to read
+    /// the clipboard at once, which iOS leaves to an app without asking the user only while the
+    /// menu has it paste: <https://developer.apple.com/documentation/uikit/uipasteboard>
+    pub(super) fn press_with_control(&self, letter: &str, shift: bool) {
+        self.change(matches!(letter, "x" | "v"), || {
+            // Else the selection, or what is pasted, would replace a text being composed.
+            self.commit_marked(&self.document());
+            self.read_text_input();
+            let modifiers =
+                [Some(key_codes::Control), shift.then_some(key_codes::Shift)].into_iter().flatten();
+            let modifiers: Vec<String> = modifiers.map(|key| key.to_string()).collect();
+            for modifier in &modifiers {
+                self.key(modifier, KeyEventType::KeyPressed);
+            }
+            self.press(letter);
+            for modifier in modifiers.iter().rev() {
+                self.key(modifier, KeyEventType::KeyReleased);
+            }
+        });
+    }
+}

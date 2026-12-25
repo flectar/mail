@@ -180,11 +180,11 @@ component CopiesFields inherits GridLayout {
     spacing: 8px;
     Row {
         Text { horizontal-stretch: 0; text: @tr("Cc"); color: AppTheme.secondary; vertical-alignment: center; }
-        LineEdit { text <=> root.cc; input-label: @tr("Cc"); placeholder-text: @tr("Addresses that get a copy (optional)"); enabled: root.enabled; }
+        LineEdit { text <=> root.cc; text-kind: verbatim; input-label: @tr("Cc"); placeholder-text: @tr("Addresses that get a copy (optional)"); enabled: root.enabled; }
     }
     Row {
         Text { horizontal-stretch: 0; text: @tr("Bcc"); color: AppTheme.secondary; vertical-alignment: center; }
-        LineEdit { text <=> root.bcc; input-label: @tr("Bcc"); placeholder-text: @tr("Addresses that get a hidden copy (optional)"); enabled: root.enabled; }
+        LineEdit { text <=> root.bcc; text-kind: verbatim; input-label: @tr("Bcc"); placeholder-text: @tr("Addresses that get a hidden copy (optional)"); enabled: root.enabled; }
     }
 }
 
@@ -313,6 +313,7 @@ export component AccountMailSection inherits VerticalLayout {
                 if AccountMailPreferences.sender-identity-status != "" : Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.sender-identity-status; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                 if AccountMailPreferences.sender-identity-count > 10 : LineEdit {
                     text <=> AccountMailPreferences.sender-identity-query;
+                    text-kind: search;
                     placeholder-text: @tr("Search sender addresses");
                     input-label: @tr("Search sender addresses");
                     show-leading-icon: true;
@@ -360,16 +361,17 @@ export component AccountMailSection inherits VerticalLayout {
                             ? @tr("Your server lets you send from any address at the domains shown as wildcards. Add the addresses you want to choose from.")
                             : @tr("Add an alias or another address your mail server lets you send from. The server decides when you send; Flectar Mail shows whether it accepted the last message.");
                     }
-                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-email; input-label: @tr("Email address"); placeholder-text: @tr("alias@example.com"); read-only: AccountMailPreferences.sender-form-editing; enabled: !AccountMailPreferences.busy; }
+                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-email; text-kind: verbatim; input-label: @tr("Email address"); placeholder-text: @tr("alias@example.com"); read-only: AccountMailPreferences.sender-form-editing; enabled: !AccountMailPreferences.busy; }
                     if !AccountMailPreferences.sender-form-provider : LineEdit {
                         text <=> AccountMailPreferences.sender-form-name;
+                        text-kind: name;
                         input-label: @tr("Sender name");
                         // The sign-in address shows the name it goes out with when this is empty.
                         placeholder-text: AccountMailPreferences.sender-form-sign-in && AccountMailPreferences.sender-form-default-name != ""
                             ? AccountMailPreferences.sender-form-default-name : @tr("Name shown to recipients (optional)");
                         enabled: !AccountMailPreferences.busy;
                     }
-                    if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
+                    if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; text-kind: verbatim; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
                     CopiesFields { cc <=> AccountMailPreferences.sender-form-cc; bcc <=> AccountMailPreferences.sender-form-bcc; enabled: !AccountMailPreferences.busy; }
                     HorizontalLayout {
                         spacing: 8px;
@@ -530,12 +532,12 @@ export component AccountMailSection inherits VerticalLayout {
                     VerticalLayout {
                         spacing: 4px;
                         Text { text: @tr("FIRST DAY (OPTIONAL)"); color: root.description-color; font-size: TypeScale.caption; font-weight: 700; overflow: elide; }
-                        LineEdit { text <=> AccountMailPreferences.auto-reply-first-day; input-label: @tr("First day"); placeholder-text: @tr("YYYY-MM-DD"); enabled: !AccountMailPreferences.auto-reply-saving; }
+                        LineEdit { text <=> AccountMailPreferences.auto-reply-first-day; text-kind: verbatim; input-label: @tr("First day"); placeholder-text: @tr("YYYY-MM-DD"); enabled: !AccountMailPreferences.auto-reply-saving; }
                     }
                     VerticalLayout {
                         spacing: 4px;
                         Text { text: @tr("LAST DAY (OPTIONAL)"); color: root.description-color; font-size: TypeScale.caption; font-weight: 700; overflow: elide; }
-                        LineEdit { text <=> AccountMailPreferences.auto-reply-last-day; input-label: @tr("Last day"); placeholder-text: @tr("YYYY-MM-DD"); enabled: !AccountMailPreferences.auto-reply-saving; }
+                        LineEdit { text <=> AccountMailPreferences.auto-reply-last-day; text-kind: verbatim; input-label: @tr("Last day"); placeholder-text: @tr("YYYY-MM-DD"); enabled: !AccountMailPreferences.auto-reply-saving; }
                     }
                 }
                 if AccountMailPreferences.auto-reply-subject-available : VerticalLayout {
@@ -596,7 +598,7 @@ export component AccountMailSection inherits VerticalLayout {
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.desktop-supported ? @tr("Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered in GnuPG's unlock dialog.") : @tr("OpenPGP is unavailable on this mobile build. Protected accounts cannot send without a supported encryption engine."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
                 ActionButton { compact: root.compact; text: @tr("Create a new key"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; clicked => { AccountMailPreferences.key-action("generate"); } }
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("New keys expire in two years. GnuPG asks you to protect the private key with a passphrase."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                LineEdit { text <=> AccountMailPreferences.fingerprint; input-label: @tr("Your full OpenPGP fingerprint"); placeholder-text: @tr("Your full OpenPGP key fingerprint"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; }
+                LineEdit { text <=> AccountMailPreferences.fingerprint; text-kind: verbatim; input-label: @tr("Your full OpenPGP fingerprint"); placeholder-text: @tr("Your full OpenPGP key fingerprint"); enabled: !AccountMailPreferences.busy && AccountMailPreferences.desktop-supported; }
             }
         }
         SettingsSwitchRow {
@@ -614,7 +616,7 @@ export component AccountMailSection inherits VerticalLayout {
                 spacing: 10px;
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Verified recipient keys"); color: root.title-color; font-weight: 600; }
                 Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Compare fingerprints with recipients through a separate trusted channel, then enter one email=fingerprint per line. Importing a key alone does not verify it."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                TextEdit { height: 130px; text <=> AccountMailPreferences.recipient-keys; input-label: @tr("Verified recipient keys"); placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
+                TextEdit { height: 130px; text <=> AccountMailPreferences.recipient-keys; text-kind: verbatim; input-label: @tr("Verified recipient keys"); placeholder-text: @tr("person@example.org=FULL_FINGERPRINT"); enabled: !AccountMailPreferences.busy; }
                 ActionButton { compact: root.compact; text: @tr("Save OpenPGP settings"); primary: true; enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-security(); } }
                 if !root.compact : HorizontalLayout {
                     spacing: 8px;

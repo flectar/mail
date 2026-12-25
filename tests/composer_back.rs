@@ -31,6 +31,7 @@ slint::slint! {
     import { InstalledFonts } from "../ui/components/font-picker.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+    export { PageTop } from "../ui/components/back-to-top.slint";
     export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
     export { TemplateForm } from "../ui/template-form.slint";
     export { UnsavedChanges, UnsavedForm } from "../ui/unsaved-changes.slint";
@@ -404,6 +405,53 @@ fn back_steps_out_of_the_templates_one_step_at_a_time() {
     ui.invoke_back();
     draw();
     assert_eq!(ui.get_closings(), 1, "and then the empty message");
+}
+
+/// On a phone they are a page over the message, which a tap on an iPhone's
+/// status bar takes back to its top. Under a question it stays as it is.
+#[test]
+fn a_tap_takes_the_templates_back_to_their_top() {
+    const FIRST: &str = "Insert template Thanks 0";
+    let (ui, draw) = composer();
+    let templates = (0..40).map(|id| EmailTemplateRow {
+        id,
+        name: format!("Thanks {id}").into(),
+        ..Default::default()
+    });
+    ui.set_templates(ModelRc::new(VecModel::from_iter(templates)));
+    draw();
+    scroll_toolbar(&ui, &draw);
+    tap_label(&ui, &draw, "Insert");
+    choose_in_menu(&ui, &draw, "Email template…");
+    assert!(shown(&ui, FIRST).is_some(), "the templates open");
+    let scroll_away = || {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(200.0, 400.0),
+            delta_x: 0.0,
+            delta_y: -600.0,
+        });
+        draw();
+        assert!(shown(&ui, FIRST).is_none(), "the list scrolls");
+    };
+    // As the app asks the composer.
+    let tap_status_bar = || {
+        let top = ui.global::<PageTop>();
+        top.set_page("composer".into());
+        top.set_requests(top.get_requests() + 1);
+        for _ in 0..3 {
+            draw();
+        }
+    };
+
+    scroll_away();
+    tap_status_bar();
+    assert!(shown(&ui, FIRST).is_some(), "the first one shows again");
+
+    scroll_away();
+    tap_label(&ui, &draw, "Delete template");
+    assert!(shown(&ui, "Delete email template?").is_some());
+    tap_status_bar();
+    assert!(shown(&ui, FIRST).is_none(), "the page under a question");
 }
 
 /// A template with something written asks before Back closes it, and one

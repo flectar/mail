@@ -129,7 +129,14 @@ button of an open menu closes it. The profile switcher is one
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 Screen readers call them by their `input-label`, or else by their placeholder,
-so each one has at least one of the two.
+so each one has at least one of the two. Each also says what it takes with its
+`text-kind`, which a phone's keyboard goes by. Prose, the default, starts with
+a capital and is corrected. A `title`, which is what a folder, a label or a file
+is called, starts with one too and stays as it is typed, and a name has a capital
+for each word. An address, a name to sign in with, a code, a link or a date is
+`verbatim`, and Android's keyboards don't learn from it. A number brings up
+number keys, and in a search the Return key says Search and puts the keyboard
+away.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
@@ -447,6 +454,16 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 - A list below something else scrolls with it on a phone held sideways, such as
   the chosen day's events below the calendar's month. The bars above slide away
   as they do over a list alone.
+- A page goes back to its top when its tab is tapped again, as a
+  [navigation bar](https://m3.material.io/components/navigation-bar/guidelines)
+  does, and when an iPhone's or iPad's
+  [status bar](https://developer.apple.com/documentation/uikit/uiscrollview/scrollstotop)
+  is tapped. A page that is all in one scroll view is a `PageScroll` with its name,
+  which is the view's or the one `back-step` in `ui/app.slint` has for a page over
+  it. A list hears of it through a `BackToTop` and seeks its first row. In the wide
+  layout every part of a view has the view's name, and the tap means the part
+  below it. A `PickerCard` sees to it by itself. Something that is there but
+  doesn't show has no name.
 - A list that a computer opens beside its button is a page of its own on a phone,
   such as an open message's labels. Its search field waits for a tap, since the
   keyboard would cover the choices (`PickerCard`). No row is marked for Return
@@ -458,6 +475,13 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   as for a message's text, Rust calls `input_method::text_pressed` once the press
   has moved the cursor and `input_method::show_keyboard_again` when the finger
   lifts.
+- What a finger holds answers after the phone's own time, which people can choose
+  on Android. Ask `TouchFeedback.left-to-hold` for the rest of it as a press comes
+  and call `TouchFeedback.held` as the thing answers, so that the finger feels it.
+  A swipe or a pull that acts once it has gone far enough calls `begun` and
+  `armed`. Nothing else is felt, since
+  [too much of it](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
+  tells people nothing.
 
 ## Looks
 

@@ -1189,6 +1189,7 @@ export component RedeemCodeDialog inherits SyncModal {
         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
         placeholder-text: "XXXX-XXXX-XXXX-XXXX";
         input-label: @tr("Code");
+        text-kind: verbatim;
         text <=> root.code;
         edited => { SyncUi.redeem-stage = ""; }
         accepted => {
@@ -1562,6 +1563,7 @@ export component JoinDeviceDialog inherits SyncModal {
         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
         placeholder-text: "1234 5678";
         input-label: @tr("Code");
+        text-kind: verbatim;
         text <=> root.code;
         accepted => {
             if !SyncUi.busy && root.code != "" {
@@ -1579,6 +1581,7 @@ export component JoinDeviceDialog inherits SyncModal {
         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
         placeholder-text: @tr("24 words, separated by spaces");
         input-label: @tr("Recovery code");
+        text-kind: verbatim;
         text <=> root.words;
         accepted => {
             if !SyncUi.busy && root.words != "" {

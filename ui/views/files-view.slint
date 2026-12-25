@@ -21,6 +21,7 @@ import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { BackToTop, PageScroll } from "../components/back-to-top.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { FormCard } from "../components/form-card.slint";
 import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
@@ -159,7 +160,8 @@ component FilesNavigation inherits Rectangle {
                     vertical-stretch: 1;
                     // It reaches into the sidebar's margins, where a finger beside
                     // the rows scrolls them too and the scroll bar goes.
-                    ScrollView {
+                    PageScroll {
+                        page: root.touch ? "files-navigation" : "files";
                         x: -LayoutMetrics.sidebar-inset; width: parent.width + 2 * LayoutMetrics.sidebar-inset; height: parent.height;
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;
@@ -534,6 +536,14 @@ export component FilesView inherits Rectangle {
             max-width: !root.list-visible ? 0px : root.single-surface ? root.available-width : root.effective-list-pane-width;
             horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
 
+            BackToTop {
+                page: "files";
+                requested => {
+                    bars-scroll.show();
+                    file-list.ensure-row-visible(0, ScrollBehavior.smooth);
+                }
+            }
+
             // Ahead of the list, so that they're read first.
             SlidingBars {
                 x: 0px;
@@ -904,13 +914,14 @@ export component FilesView inherits Rectangle {
                 if FilesUi.preview-open && FilesUi.busy : Text { vertical-stretch: 0; text: FilesUi.transfer-status != "" ? FilesUi.transfer-status : @tr("Loading preview…"); color: AppTheme.secondary; wrap: word-wrap; }
                 if FilesUi.preview-open && FilesUi.activity-open : Button { vertical-stretch: 0; text: @tr("Clear displayed activity"); enabled: !FilesUi.busy; clicked => { FilesUi.command("clear-notifications", "", ""); } }
                 if FilesUi.preview-open && FilesUi.preview-is-image : DocumentPreview {
+                    shown-on: root.compact ? "files-preview" : "files";
                     compact: root.compact; busy: FilesUi.busy; source: FilesUi.preview-image;
                     page: FilesUi.pdf-page; pages: FilesUi.pdf-pages;
                     raster-zoom: FilesUi.pdf-pages > 0 ? 2 : 1;
                     document-revision: FilesUi.selected;
                     render-page(page, zoom) => { FilesUi.command("pdf-page", "" + page, "200"); }
                 }
-                if FilesUi.preview-open && !FilesUi.preview-is-image : TextPreview { compact: root.compact; text: FilesUi.preview-text; }
+                if FilesUi.preview-open && !FilesUi.preview-is-image : TextPreview { shown-on: root.compact ? "files-preview" : "files"; compact: root.compact; text: FilesUi.preview-text; }
                 if root.single-surface && FilesUi.preview-open && FilesUi.status != "" : Text { vertical-stretch: 0; text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; }
             }
         }
@@ -1006,8 +1017,8 @@ export component FilesView inherits Rectangle {
                     Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Kind");model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
                     Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Filter and sort files");model:[@tr("Name"),@tr("Size"),@tr("Kind")];current-index <=> FilesUi.file-sort;}
                     CheckBox {text:@tr("Descending order");checked <=> FilesUi.descending;}
-                    if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Minimum bytes");placeholder-text:@tr("Minimum bytes (optional)");text <=> FilesUi.min-size;}
-                    if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Maximum bytes");placeholder-text:@tr("Maximum bytes (optional)");text <=> FilesUi.max-size;}
+                    if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Minimum bytes");placeholder-text:@tr("Minimum bytes (optional)");text <=> FilesUi.min-size; text-kind: number;}
+                    if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Maximum bytes");placeholder-text:@tr("Maximum bytes (optional)");text <=> FilesUi.max-size; text-kind: number;}
                     Button {text:@tr("Reset filters");clicked=>{FilesUi.file-kind=0;FilesUi.file-sort=0;FilesUi.descending=false;FilesUi.min-size="";FilesUi.max-size="";}}
                 }
                 if FilesUi.dialog == "manage" : VerticalBox {
@@ -1024,17 +1035,17 @@ export component FilesView inherits Rectangle {
                     if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
                     Button { text: @tr("Delete…"); destructive: true; enabled: root.selected-row.deletable; clicked => { FilesUi.dialog = "delete"; } }
                 }
-                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
+                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; text-kind: title; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
                     Text { text: @tr("Destination folder path (for example /Documents). Leave empty for the current folder, or the root of another storage space."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
-                    LineEdit { text <=> root.destination; input-label: @tr("Destination folder"); placeholder-text: "/Documents"; }
+                    LineEdit { text <=> root.destination; text-kind: verbatim; input-label: @tr("Destination folder"); placeholder-text: "/Documents"; }
                 }
                 if FilesUi.dialog == "share" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     Text { text: FilesUi.onedrive ? @tr("Enter an email address to invite someone. Without one, you get a link that anyone can open without signing in until you remove it.") : FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
-                    LineEdit { text <=> root.value; input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
+                    LineEdit { text <=> root.value; input-label: @tr("Recipient"); text-kind: verbatim; placeholder-text: @tr("Recipient"); }
                     CheckBox { text: FilesUi.webdav || FilesUi.onedrive ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
                     if !FilesUi.onedrive : VerticalBox {
                         padding: 0px; spacing: 4px;
@@ -1063,17 +1074,17 @@ export component FilesView inherits Rectangle {
                     padding: 0px; spacing: 8px;
                     if FilesUi.webdav : VerticalBox {
                         padding:0px;spacing:8px;
-                        LineEdit {text <=> root.property-namespace;input-label:@tr("Property namespace");}
-                        LineEdit {text <=> root.property-name;input-label:@tr("Property name");}
-                        LineEdit {text <=> root.value;input-label:@tr("Value");}
+                        LineEdit {text <=> root.property-namespace; text-kind: verbatim;input-label:@tr("Property namespace");}
+                        LineEdit {text <=> root.property-name; text-kind: verbatim;input-label:@tr("Property name");}
+                        LineEdit {text <=> root.value;input-label:@tr("Value"); text-kind: verbatim;}
                         Button {text:@tr("Remove property");clicked=>{FilesUi.command("remove-property","",root.property-namespace+"|"+root.property-name);FilesUi.dialog="";}}
                     }
                     if !FilesUi.webdav : VerticalBox {
                         padding: 0px; spacing: 8px;
                         Text { text: @tr("Dates use UTC, for example 2026-09-09T12:00:00Z."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
-                        LineEdit { text <=> root.created; input-label: @tr("Created"); placeholder-text: @tr("Created"); }
-                        LineEdit { text <=> root.modified; input-label: @tr("Modified"); placeholder-text: @tr("Modified"); }
-                        LineEdit { text <=> root.accessed; input-label: @tr("Accessed"); placeholder-text: @tr("Accessed"); }
+                        LineEdit { text <=> root.created; text-kind: verbatim; input-label: @tr("Created"); placeholder-text: @tr("Created"); }
+                        LineEdit { text <=> root.modified; text-kind: verbatim; input-label: @tr("Modified"); placeholder-text: @tr("Modified"); }
+                        LineEdit { text <=> root.accessed; text-kind: verbatim; input-label: @tr("Accessed"); placeholder-text: @tr("Accessed"); }
                         if !root.selected-row.directory : CheckBox { text: @tr("Executable"); checked <=> root.executable; }
                         Text {text:@tr("Subscription changes are unavailable on this server version.");wrap:word-wrap;color:AppTheme.secondary;}
                     }
@@ -1155,7 +1166,7 @@ export component FilesView inherits Rectangle {
                 if !FilesUi.account-is-microsoft : VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
                     Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Server storage"); model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
-                    LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
+                    LineEdit { text <=> FilesUi.endpoint; text-kind: verbatim; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
                 }
             }
                 }

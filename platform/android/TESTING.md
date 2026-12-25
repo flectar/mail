@@ -111,6 +111,8 @@ composition, nested batches, direct text commits and deletions, a word
 marked for corrections, a connection restart in the same field, a
 connection that Android asks for and drops, and switching to read-only
 text.
+`FormattedClipboardTest` copies formatted text and reads it back, and checks
+that a picture's address is only followed into another app.
 The host tests in `search_fields` and `composer_opening_focus` apply the
 Android edits to Slint fields and the message editor.
 
@@ -148,6 +150,29 @@ Keyboard where available, with suggestions enabled.
    event's description.
 10. Do the same with a word in Arabic or Hebrew. Both handles should hang
     outside the marked text, the one at its start on the right.
+11. On Android 9 or later, drag a handle once more. The letters it goes past
+    should show above the finger until it lifts.
+12. Tap Search. The keyboard should have a key for searching, which searches and
+    puts the keyboard away. In To, and in a server's name under Settings, it
+    should neither begin with a capital nor correct what is typed.
+13. Copy some text with a link and bold letters from a web page. Hold a finger
+    in a message until the menu shows and choose Paste. The link and the bold
+    letters should be there. Paste as plain text should bring the letters alone,
+    and the subject only takes those. Copy a picture in the browser and paste it
+    into the message. Then copy a few formatted words from the message into
+    another app that keeps formatting.
+
+## What a finger feels
+
+An emulator can't be felt, so this takes a phone. Hold a message in the list, an
+account in the sidebar and the sender's address in an open message. Each should
+answer with a short vibration, after the time chosen under **Touch & hold delay**
+in Android's accessibility settings. Hold a word in Search, which has no cursor
+yet. The word should be marked and felt while the finger still rests, and the
+keyboard should come as it lifts. Swipe a message aside and pull the list down
+from its top. You should feel it once as letting go would act, and once more if
+the finger goes back. With **Touch feedback** turned off in Android's settings
+nothing vibrates.
 
 ## Sign-in acceptance check
 

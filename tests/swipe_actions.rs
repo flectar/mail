@@ -32,6 +32,7 @@ slint::slint! {
     export { MovePickerUi } from "../ui/dialogs/move-dialog.slint";
     export { SnoozeUi } from "../ui/dialogs/when-dialog.slint";
     export { SwipeSettings } from "../ui/swipe-settings.slint";
+    export { TouchFeedback } from "../ui/touch-feedback.slint";
 
     // One row by itself.
     export component RowHarness inherits Window {
@@ -327,6 +328,14 @@ impl Log {
     }
 }
 
+/// Logs what a finger feels as well.
+fn feel(feedback: TouchFeedback, log: &Log) {
+    let (held, begun, armed) = (log.clone(), log.clone(), log.clone());
+    feedback.on_held(move || held.push("held"));
+    feedback.on_begun(move || begun.push("begun"));
+    feedback.on_armed(move |on| armed.push(if on { "armed" } else { "disarmed" }));
+}
+
 fn row() -> (Screen, RowHarness, Log) {
     let screen = Screen::new();
     let ui = RowHarness::new().unwrap();
@@ -362,6 +371,31 @@ fn a_swipe_acts_once_the_row_let_go_has_come_far_enough() {
     assert_eq!(log.take(), ["mark_read"], "and the other way");
     screen.finger(&[(80.0, 40.0), (84.0, 40.0)]);
     assert_eq!(log.take(), ["tap"], "a touch that barely moves is a tap");
+}
+
+#[test]
+fn a_finger_feels_whether_letting_go_of_the_row_acts() {
+    let (screen, ui, log) = row();
+    feel(ui.global::<TouchFeedback>(), &log);
+    screen.finger(&[(80.0, 40.0), (84.0, 40.0)]);
+    assert_eq!(log.take(), ["tap"]);
+    screen.finger(&[(300.0, 40.0), (290.0, 40.0), (237.0, 40.0)]);
+    assert_eq!(log.take(), ["begun"], "not far enough");
+
+    screen.touch((300.0, 40.0), TouchPhase::Started);
+    for x in [236.0, 150.0, 240.0, 290.0, 200.0, 20.0] {
+        screen.touch((x, 40.0), TouchPhase::Moved);
+    }
+    assert_eq!(log.take(), ["begun", "armed", "disarmed", "armed"]);
+    screen.touch((20.0, 40.0), TouchPhase::Ended);
+    assert_eq!(log.take(), ["archive"]);
+
+    screen.touch((300.0, 40.0), TouchPhase::Started);
+    screen.touch((200.0, 40.0), TouchPhase::Moved);
+    screen.touch((200.0, 40.0), TouchPhase::Cancelled);
+    assert_eq!(log.take(), ["begun", "armed"]);
+    screen.finger(&[(80.0, 40.0), (90.0, 40.0), (140.0, 40.0)]);
+    assert_eq!(log.take(), ["begun"], "each swipe starts anew");
 }
 
 #[test]
@@ -714,6 +748,53 @@ fn swipes_act_on_the_message_they_cross() {
         screen.drag((80.0, y), (120.0, 0.0), 80);
         assert_eq!(log.take(), [format!("mark_unread {id}")]);
     }
+}
+
+/// Slint holds a finger's press back for 100 ms, which count as well.
+#[test]
+fn a_held_message_is_ticked_after_the_phones_own_time() {
+    let (screen, ui, log) = list(|_| {});
+    let at = (200.0, 400.0);
+    screen.finger(&[at, at]);
+    let opened = log.take().pop().unwrap();
+    let id = opened.strip_prefix("open ").unwrap();
+    let feedback = ui.global::<TouchFeedback>();
+    let weak = ui.as_weak();
+    feedback.on_since_press(move || {
+        let time = WindowInner::from_pub(weak.unwrap().window()).time_since_press();
+        time.as_millis() as i64
+    });
+    feel(feedback, &log);
+    for time in [500, 1500] {
+        ui.global::<TouchFeedback>().set_hold_time(time);
+        screen.touch(at, TouchPhase::Started);
+        for _ in 0..time / 16 - 2 {
+            screen.advance(16);
+        }
+        assert_eq!(log.take(), [""; 0], "before {time} ms");
+        for _ in 0..4 {
+            screen.advance(16);
+        }
+        assert_eq!(log.take(), ["held", &format!("tick {id}")]);
+        screen.touch(at, TouchPhase::Ended);
+        assert_eq!(log.take(), [""; 0], "lifting the finger opens nothing");
+    }
+}
+
+#[test]
+fn a_mouse_that_clicks_slowly_still_opens_the_message() {
+    let (screen, _ui, log) = list(|_| {});
+    let at = (200.0, 400.0);
+    screen.pointer(press(0, at));
+    for _ in 0..50 {
+        screen.advance(16);
+    }
+    screen.pointer(release(0, at));
+    let done = log.take();
+    assert!(
+        done.len() == 1 && done[0].starts_with("open "),
+        "after 0.8 s: {done:?}"
+    );
 }
 
 /// The rows stand in from the screen's sides, 12px at its start and 24px at

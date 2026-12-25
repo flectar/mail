@@ -16,6 +16,7 @@ import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
+import { BackToTop } from "back-to-top.slint";
 import { TextPressArea } from "text-press-area.slint";
 import { Icons } from "../look.slint";
 
@@ -639,6 +640,13 @@ export component EmailComposer inherits Rectangle {
     function scroll-rows(y: length) {
         // An assignment to `content-y` would let a movement that is already running go on.
         rows.scroll-to({ x: 0px, y: y }, ScrollBehavior.instant);
+    }
+    BackToTop {
+        page: root.asks ? "" : "composer";
+        requested => {
+            rows.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+            body-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+        }
     }
 
     background: root.background-color;

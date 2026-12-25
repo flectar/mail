@@ -94,6 +94,40 @@ the event loop (`entering_event_loop` in `src/system_look.rs`), so a process
 that iOS ends there is no start that failed, and the guard is back on the
 loop's first turn.
 
+## Text input
+
+What is typed reaches Slint's text fields through a view that answers UIKit's
+[`UITextInput`](https://developer.apple.com/documentation/uikit/uitextinput)
+for the field with the cursor. winit's own view only takes single characters,
+which leaves out every keyboard that composes them, corrections and dictation.
+The view lies over the field, draws none of its text and lets every finger
+through. It shows iOS's own menu, handles and magnifying glass, by the rules
+that Apple's text fields have. It is in
+`crates/i-slint-backend-winit/ios/text_input.rs`, with its rules in
+`ios/text_input/touches.rs`, which `tests/ios_text_menu.rs` runs on any
+computer.
+
+Simulators have the keyboards of all languages but few of their words, so
+corrections and what a keyboard suggests take a device. Record the app version,
+the device, its iOS version and the keyboard.
+
+1. In Subject and in a message, type a sentence with a mistake and accept the
+   correction. Slide a finger on the space bar and type where the cursor lands.
+   Hold Delete.
+2. Misspell a word and tap another one twice right away. The correction should
+   go to the first word, and the second one should be marked. Then tap into the
+   middle of a word in another field, which should add nothing to it.
+3. Repeat the first step with a Chinese, a Japanese and a Korean keyboard, and
+   dictate a sentence.
+4. Tap where the cursor is. The menu should show, and go with the next tap. Tap
+   a word twice, then three times. Hold a finger on the text and move it, which
+   should show the magnifying glass and take the cursor along.
+5. Drag the handles of a selection over a few lines and scroll the message. They
+   should stay at the letters and go with them.
+6. Copy text with a link and bold letters from Safari and paste it into a
+   message, once more with **Paste and Match Style**, then a picture. iOS
+   shouldn't ask whether the app may paste.
+
 ## Accounts and sign-in
 
 Account secrets live in the Keychain, readable once the device has been
