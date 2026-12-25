@@ -6,6 +6,7 @@
 //! or go to it, as the user has it in the system, and take room of their own
 //! where the system always shows them. The bar over a list is driven in the
 //! default look too, and so is a list that a finger stops.
+use i_slint_core::animations::Instant;
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{AutoBool, Flickable};
@@ -735,6 +736,52 @@ a_finger_stops_a_gliding_list!(
     a_finger_stops_a_gliding_list_on_windows: overlaid_windows,
     a_finger_stops_a_gliding_list_on_android: overlaid_material
 );
+
+/// A swipe that a busy app gets to a second later still scrolls, also when the
+/// row under the finger has its press already. When the finger moved is what
+/// counts.
+#[test]
+fn a_swipe_scrolls_when_a_busy_app_gets_to_it() {
+    let screen = Screen::new();
+    let ui = overlaid_material::Overlaid::new().unwrap();
+    screen.show(&ui);
+    // Where the list goes with a finger that rests on a row before it swipes,
+    // while the app is busy for as long as `late` says.
+    let swipe = |rest: u64, late: u64| {
+        let came = screen.clock.get();
+        let touch = |ms, y, phase| {
+            screen.touch(100.0, y, phase, Some(came + Duration::from_millis(ms)));
+        };
+        touch(0, 300.0, TouchPhase::Started);
+        for _ in 0..rest / 16 {
+            screen.advance(16);
+        }
+        // As on a phone, what the finger did meanwhile comes before the timers.
+        let now = screen.clock.get() + Duration::from_millis(late);
+        screen.clock.set(now);
+        i_slint_core::animations::update_animations(Instant::from_millis(now.as_millis() as u64));
+        touch(rest + 16, 280.0, TouchPhase::Moved);
+        touch(rest + 32, 250.0, TouchPhase::Moved);
+        touch(rest + 48, 200.0, TouchPhase::Moved);
+        touch(rest + 56, 200.0, TouchPhase::Ended);
+        let place = ui.get_place();
+        // Its glide ends before it is back at its top.
+        for _ in 0..200 {
+            screen.advance(16);
+        }
+        ui.set_place(0.0);
+        screen.advance(16);
+        place
+    };
+    let place = swipe(400, 1000);
+    assert!(place < -80.0, "the list went along, to {place}");
+    near(
+        swipe(608, 0),
+        0.0,
+        "the row has kept a finger held that long",
+    );
+    assert_eq!(ui.get_clicks(), 0);
+}
 
 /// An iPhone's page goes past its top and springs back. A tap counts by then, as
 /// in its own apps.

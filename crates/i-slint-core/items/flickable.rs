@@ -1400,8 +1400,9 @@ impl FlickableData {
                 // A finger that stops the content presses nothing in it
                 let stops_a_glide = inner.is_stopped_by(event, flick, flick_rc);
                 let drawn = inner.drawn_gliding.take();
-                inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
-                inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
+                let landed = event_time.unwrap_or_else(crate::animations::current_tick);
+                inner.pressed_mouse_state = Some((landed, *position));
+                inner.track_press(landed);
                 inner.capture_momentum();
                 inner.running_animation = None;
                 let content_x = (Flickable::FIELD_OFFSETS.content_x()).apply_pin(flick);
@@ -1429,14 +1430,16 @@ impl FlickableData {
                     InputEventFilterResult::ForwardEvent
                 }
             }
-            MouseEvent::Moved { position, .. } => {
+            MouseEvent::Moved { position, event_time, .. } => {
                 if inner.capture_events.is_some() {
                     return InputEventFilterResult::Intercept;
                 }
                 let Some((pressed_time, pressed_mouse_position)) = inner.pressed_mouse_state else {
                     return InputEventFilterResult::ForwardEvent;
                 };
-                if crate::animations::current_tick() - pressed_time > DURATION_THRESHOLD {
+                // A busy application can get to a swipe long after the finger made it
+                let moved_time = event_time.unwrap_or_else(crate::animations::current_tick);
+                if moved_time - pressed_time > DURATION_THRESHOLD {
                     InputEventFilterResult::ForwardAndInterceptGrab
                 } else {
                     self.filter_drag(*position - pressed_mouse_position, flick, flick_rc)
