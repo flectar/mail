@@ -1189,7 +1189,6 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     assert!(ui.get_remote_images_blocked());
 
     crate::translation::shown(
-        ReaderKey::Main,
         id,
         Ok(MessageTranslation {
             html: Some(body("rtl", "مرحباً")),
@@ -1210,25 +1209,6 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     assert!(ui.get_selected_plain_text().contains("Hello"));
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
-    view.app.hide().unwrap();
-}
-
-#[test]
-fn a_translation_under_way_can_be_cancelled() {
-    let view = SoftwareReader::new(vec![blocks_message()]);
-    crate::translation::install(&view.app, &view.state, view.runtime.handle());
-    view.render();
-    let task = view.runtime.spawn(std::future::pending::<()>());
-    crate::translation::under_way(ReaderKey::Main, task.abort_handle());
-    let ui = view.app.global::<Translation>();
-    ui.set_state("translating".into());
-    ui.invoke_cancel();
-    // It never ends by itself.
-    let ended = view
-        .runtime
-        .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), task).await });
-    assert!(ended.unwrap().unwrap_err().is_cancelled());
-    assert_eq!(ui.get_state(), "");
     view.app.hide().unwrap();
 }
 

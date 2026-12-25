@@ -643,6 +643,19 @@ async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
     assert_eq!(sizes, [10, 5, 5]);
 }
 
+/// Two readers may translate the same message at once.
+#[tokio::test]
+async fn two_translations_of_the_same_ask_for_each_text_once() {
+    let (origin, requests) =
+        server(|_, request| says(&shouted(&model_answers(request)).to_string())).await;
+    let service = small_model(origin);
+    let (texts, progress) = (hundred(), Progress::default());
+    let translate = || service.translate_rest(&texts, "en", "English", "", &progress);
+    let (one, other) = tokio::join!(translate(), translate());
+    assert_eq!(one.unwrap().texts, other.unwrap().texts);
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
 /// DeepL bills every text it is sent.
 #[tokio::test]
 async fn deepl_is_asked_only_for_the_rest_after_an_error() {

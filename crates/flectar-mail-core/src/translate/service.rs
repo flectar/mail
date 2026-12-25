@@ -95,7 +95,12 @@ pub(crate) struct Translated {
 /// What a translation has so far. One that ends early leaves it to the next
 /// try, which asks only for the rest.
 #[derive(Debug)]
-pub(crate) struct Progress(Mutex<SoFar>);
+pub(crate) struct Progress {
+    so_far: Mutex<SoFar>,
+    /// Held while a service is asked, so that nobody asks for the same text
+    /// meanwhile.
+    asking: tokio::sync::Mutex<()>,
+}
 
 #[derive(Debug)]
 struct SoFar {
@@ -114,19 +119,23 @@ struct SoFar {
 
 impl Default for Progress {
     fn default() -> Self {
-        Self(Mutex::new(SoFar {
+        let so_far = SoFar {
             done: HashMap::new(),
             source: None,
             plain: false,
             model_bytes: MODEL_BYTES,
             since: Instant::now(),
-        }))
+        };
+        Self {
+            so_far: Mutex::new(so_far),
+            asking: tokio::sync::Mutex::default(),
+        }
     }
 }
 
 impl Progress {
     fn so_far(&self) -> MutexGuard<'_, SoFar> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.so_far.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A new try begins.
@@ -192,6 +201,7 @@ impl Service {
         context: &str,
         progress: &Progress,
     ) -> Result<Translated, TranslationError> {
+        let _asking = progress.asking.lock().await;
         let (most, limit, measure) = match self {
             Service::DeepL { .. } => (DEEPL_TEXTS, DEEPL_BYTES, Measure::Bytes),
             // The server limits each text, not the request.
