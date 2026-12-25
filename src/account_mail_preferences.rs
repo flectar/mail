@@ -7,7 +7,10 @@ use flectar_mail_core::{
         AccountConfig, AccountSettings, AutomaticCopies, MessageFormat, SenderIdentity,
         SenderIdentitySource, Settings, Signature, SignatureDefaults,
     },
-    sender_identities::{ManualIdentityPolicy, manual_identity_policy, sender_name_choosable},
+    sender_identities::{
+        MAX_DISPLAY_NAME_CHARS, ManualIdentityPolicy, manual_identity_policy,
+        sender_name_choosable, sender_name_fits,
+    },
 };
 use slint::SharedString;
 use std::{cell::Cell, future::Future};
@@ -317,9 +320,24 @@ fn policy_name(config: &AccountConfig) -> &'static str {
     }
 }
 
+/// What is wrong with a sender name as typed, or nothing.
+fn sender_name_error(app: &AppWindow, name: &str) -> SharedString {
+    if sender_name_fits(name) {
+        return SharedString::new();
+    }
+    translated(
+        app,
+        &UiMessage::detail(
+            "This name is too long. Use up to {} characters.",
+            MAX_DISPLAY_NAME_CHARS,
+        ),
+    )
+}
+
 fn clear_sender_form(ui: &AccountMailPreferences<'_>) {
     ui.set_sender_form_email("".into());
     ui.set_sender_form_name("".into());
+    ui.set_sender_form_name_error("".into());
     ui.set_sender_form_reply_to("".into());
     ui.set_sender_form_cc("".into());
     ui.set_sender_form_bcc("".into());
@@ -808,6 +826,15 @@ pub(super) fn register(
         if ui.get_busy() || ui.get_account_id() <= 0 {
             return;
         }
+        // The provider's name for an address isn't saved.
+        if !ui.get_sender_form_provider() {
+            let error = sender_name_error(&app, &ui.get_sender_form_name());
+            let too_long = !error.is_empty();
+            ui.set_sender_form_name_error(error);
+            if too_long {
+                return;
+            }
+        }
         let account_id = i64::from(ui.get_account_id());
         let Some(core) = core(&state_save_sender) else {
             return;
@@ -923,6 +950,7 @@ pub(super) fn register(
         ui.set_sender_form_provider(!row.manual && !named);
         ui.set_sender_form_email(row.email);
         ui.set_sender_form_name(name.into());
+        ui.set_sender_form_name_error("".into());
         ui.set_sender_form_default_name(default_name.into());
         ui.set_sender_form_reply_to(row.reply_to);
         ui.set_sender_form_cc(row.cc);
@@ -1794,6 +1822,101 @@ mod tests {
             let add = starting(&app, "Add a sender address");
             assert_eq!(add.is_some(), form, "{protocol:?}");
         }
+    }
+
+    /// A name too long to be saved is an error under its own field, which goes
+    /// once the name is edited (#1520).
+    #[test]
+    fn a_sender_name_that_is_too_long_is_marked_at_its_field() {
+        use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+        use i_slint_core::item_tree::ItemRc;
+        use i_slint_core::items::AccessibleRole;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::ops::ControlFlow;
+
+        fn part(app: &AppWindow, role: AccessibleRole, label: &str) -> Option<ItemRc> {
+            slint::platform::update_timers_and_animations();
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            ItemRc::new_root(window.component()).visit_descendants(|item| {
+                let named = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == role && named.as_deref() == Some(label) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        }
+        // The message under the field, and what screen readers say of it.
+        fn marked(app: &AppWindow) -> (bool, bool) {
+            const TOO_LONG: &str = "This name is too long. Use up to 256 characters.";
+            let field = part(app, AccessibleRole::TextInput, "Sender name").unwrap();
+            let described = field.accessible_string_property(AccessibleStringProperty::Description);
+            let shown = part(app, AccessibleRole::Text, TOO_LONG).is_some();
+            (shown, described.as_deref() == Some(TOO_LONG))
+        }
+        fn type_name(app: &AppWindow, name: &str) {
+            part(app, AccessibleRole::TextInput, "Sender name")
+                .unwrap()
+                .accessible_action(&AccessibilityAction::SetValue(name.into()));
+        }
+        fn press_add(app: &AppWindow) {
+            part(app, AccessibleRole::Button, "Add sender address")
+                .unwrap()
+                .accessible_action(&AccessibilityAction::Default);
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let platform = crate::mail_window_tests::Headless(window);
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 2400));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            ..Default::default()
+        }])));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        );
+        register(&app, &Rc::new(RefCell::new(state)), runtime.handle());
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+        app.set_settings_open_account(1);
+        app.show().unwrap();
+        part(&app, AccessibleRole::Tab, "Signatures")
+            .unwrap()
+            .accessible_action(&AccessibilityAction::Default);
+        let ui = app.global::<AccountMailPreferences>();
+        ui.set_account_id(1);
+        ui.set_busy(false);
+        let mut config = crate::account_controller::gmail_imap_config("person@example.com");
+        config.id = 1;
+        project_identities(&app, &config, &[], None, None);
+        ui.set_status("".into());
+        ui.set_sender_form_email("alias@example.com".into());
+
+        type_name(&app, &"é".repeat(MAX_DISPLAY_NAME_CHARS + 1));
+        assert_eq!(marked(&app), (false, false));
+        press_add(&app);
+        assert_eq!(marked(&app), (true, true));
+        assert_eq!(ui.get_status(), "");
+
+        type_name(&app, &"é".repeat(MAX_DISPLAY_NAME_CHARS));
+        assert_eq!(marked(&app), (false, false));
+        press_add(&app);
+        assert_eq!(marked(&app), (false, false));
     }
 
     /// An account's page starts with the signature new messages use, else the

@@ -59,6 +59,8 @@ export global AccountMailPreferences {
     in-out property <bool> gmail-sender-identities: false;
     in-out property <string> sender-form-email;
     in-out property <string> sender-form-name;
+    // Shown under the name, or "" while nothing is wrong with it.
+    in-out property <string> sender-form-name-error;
     in-out property <string> sender-form-reply-to;
     in-out property <bool> sender-form-editing: false;
     // The address's own copies (#252). An address the provider gives keeps
@@ -370,6 +372,17 @@ export component AccountMailSection inherits VerticalLayout {
                         placeholder-text: AccountMailPreferences.sender-form-sign-in && AccountMailPreferences.sender-form-default-name != ""
                             ? AccountMailPreferences.sender-form-default-name : @tr("Name shown to recipients (optional)");
                         enabled: !AccountMailPreferences.busy;
+                        invalid: AccountMailPreferences.sender-form-name-error != "";
+                        input-description: AccountMailPreferences.sender-form-name-error;
+                        edited => { AccountMailPreferences.sender-form-name-error = ""; }
+                    }
+                    if !AccountMailPreferences.sender-form-provider && AccountMailPreferences.sender-form-name-error != "" : Text {
+                        min-height: self.preferred-height; vertical-stretch: 0;
+                        text: AccountMailPreferences.sender-form-name-error;
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
                     }
                     if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
                     CopiesFields { cc <=> AccountMailPreferences.sender-form-cc; bcc <=> AccountMailPreferences.sender-form-bcc; enabled: !AccountMailPreferences.busy; }

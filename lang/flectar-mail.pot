@@ -2367,6 +2367,10 @@ msgid "Could not save the message: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "This name is too long. Use up to {} characters."
+msgstr ""
+
+#: ui/app.slint
 msgid "Copies saved."
 msgstr ""
 
