@@ -289,11 +289,12 @@ const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
     )
     RETURNING file_path";
 /// The accounts that own rows of the calendar store. Launch waits for it, and
-/// each part is read from an index that holds the account. A calendar is of
-/// its connection's account.
+/// each part is read from an index that holds the account, but the offers,
+/// of which a JMAP account has one. A calendar is of its connection's account.
 const CALENDAR_ROW_ACCOUNTS_SQL: &str = "
     SELECT account_id FROM calendar_events WHERE account_id != 0
     UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
+    UNION SELECT account_id FROM jmap_calendar_offers
     UNION SELECT account_id FROM pending_actions WHERE account_id != 0
     UNION SELECT account_id FROM message_calendars WHERE account_id != 0";
 /// The messages that rows of the calendar store name, some of them twice.
@@ -4336,8 +4337,10 @@ impl Core {
             )));
         }
 
-        // Who an edited account was to its server until now.
+        // Who an edited account was to its server until now, and where that
+        // was with JMAP.
         let mut before = None;
+        let mut jmap_server = String::new();
         // An edit keeps the account's own proxy, which the Network page of
         // Settings sets and the form doesn't show, and checks the servers
         // through it.
@@ -4350,6 +4353,7 @@ impl Core {
                     .await?
                 {
                     before = Some((config.username, config.jmap_account_id));
+                    jmap_server = config.jmap_url;
                     args.connection.proxy = config.settings.connection.proxy;
                     // So does its server timeout, set on its card (#252).
                     args.connection.server_timeout_secs =
@@ -4538,6 +4542,7 @@ impl Core {
                     Ok(true) => {
                         self.refresh_cal_task(id).await;
                         self.bus.emit(CoreEvent::CalendarUpdated { account_id: id });
+                        self.find_shared_calendars(&[jmap_server]).await;
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -5925,6 +5930,7 @@ impl Core {
                                 "SELECT account_id FROM calendar_events
                                  UNION SELECT account_id FROM calendars
                                  UNION SELECT account_id FROM calendar_connections
+                                 UNION SELECT account_id FROM jmap_calendar_offers
                                  UNION SELECT account_id FROM pending_actions
                                  UNION SELECT account_id FROM message_calendars",
                             )?;
@@ -6355,6 +6361,15 @@ impl Core {
             .map(|mailbox| mailbox.id)
             .collect();
         going.push(account_id);
+        // Where the calendars that go with it came from.
+        let mut servers: Vec<String> = self
+            .calendar_db
+            .read(move |conn| repo::caldav::account_connections(conn, account_id))
+            .await?
+            .into_iter()
+            .map(|connection| connection.base_url)
+            .collect();
+        servers.extend(config.map(|config| config.jmap_url));
         self.note_removals(going.clone()).await?;
         self.queue_scheduled_changes(going.clone()).await?;
         for &account_id in &going {
@@ -6362,6 +6377,7 @@ impl Core {
         }
         // Told before the keyring is asked, which may wait for the user.
         self.bus.emit(CoreEvent::SendPermissionsChanged);
+        self.find_shared_calendars(&servers).await;
         // The accounts are gone from here on. An error says that something
         // is left of them, which the next launch deletes.
         let mut finished = Ok(());
@@ -6369,6 +6385,32 @@ impl Core {
             finished = finished.and(self.finish_removal(account_id).await);
         }
         finished
+    }
+
+    /// Has the mail of the accounts whose JMAP server is on the site of one
+    /// of `servers` look for calendars that others share with them: this
+    /// device has those of someone there another way from now on, or had them
+    /// until now, with an account of theirs, a shared mailbox or a CalDAV
+    /// server (see [`jmap::calendars::offer_others`]).
+    async fn find_shared_calendars(&self, servers: &[String]) {
+        let offers = self
+            .calendar_db
+            .read(|conn| repo::jmap_calendars::offers(conn))
+            .await;
+        let offers = match offers {
+            Ok(offers) => offers,
+            Err(error) => {
+                tracing::warn!(%error, "shared calendars wait for the next mail check");
+                return;
+            }
+        };
+        for offer in offers {
+            let on_site = |server: &String| jmap::calendars::same_site(&offer.base_url, server);
+            if servers.iter().any(on_site) {
+                self.nudge(Some(offer.account_id), || SyncCmd::RunActions)
+                    .await;
+            }
+        }
     }
 
     /// The stores whose files SQLite has called damaged since the app
@@ -15382,6 +15424,8 @@ impl Core {
         }
 
         self.still_there(account_id).await?;
+        let mut servers = vec![url.clone()];
+        servers.extend(existing.as_ref().map(|before| before.base_url.clone()));
         let mut connection = repo::caldav::ConnectionConfig {
             id: editing.unwrap_or_default(),
             account_id,
@@ -15473,6 +15517,7 @@ impl Core {
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        self.find_shared_calendars(&servers).await;
         self.check_opened_mailboxes(account_id).await?;
         self.calendar_connection(connection_id).await
     }
@@ -16037,15 +16082,10 @@ impl Core {
         drop(cleanup);
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
-        // A JMAP account's server syncs its calendars again once no CalDAV
-        // server on its site does, which its mail finds out in a pass.
-        let jmap = self
-            .db
-            .read(move |conn| repo::accounts::get_config(conn, account_id))
-            .await?
-            .is_some_and(|config| config.mail_protocol == MailProtocol::Jmap);
-        if connection.kind == CalendarConnectionKind::Generic && jmap {
-            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        // The JMAP servers on its site sync the calendars it had again, the
+        // account's own or someone else's, which mail finds out in a pass.
+        if connection.kind == CalendarConnectionKind::Generic {
+            self.find_shared_calendars(&[connection.base_url]).await;
         }
         self.check_opened_mailboxes(account_id).await
     }
@@ -28399,6 +28439,11 @@ mod local_data_reset_tests {
                      VALUES (1, 1, 'BEGIN:VCALENDAR'), (2, 98, 'BEGIN:VCALENDAR')",
                     [],
                 )?;
+                conn.execute(
+                    "INSERT INTO jmap_calendar_offers (account_id, base_url, remote_account_id)
+                     VALUES (1, 'https://jmap.test/', 'a'), (97, 'https://jmap.test/', 'b')",
+                    [],
+                )?;
                 Ok(())
             })
             .await
@@ -28423,19 +28468,20 @@ mod local_data_reset_tests {
             })
             .await
             .unwrap();
-        let calendar_events = core
+        let calendar_rows = core
             .calendar_db
             .read(|conn| {
                 Ok(conn.query_row(
                     "SELECT (SELECT COUNT(*) FROM calendar_events)
-                          + (SELECT COUNT(*) FROM message_calendars)",
+                          + (SELECT COUNT(*) FROM message_calendars)
+                          + (SELECT COUNT(*) FROM jmap_calendar_offers)",
                     [],
                     |row| row.get::<_, i64>(0),
                 )?)
             })
             .await
             .unwrap();
-        assert_eq!((accounts, operations, calendar_events), (0, 0, 0));
+        assert_eq!((accounts, operations, calendar_rows), (0, 0, 0));
         assert!(!paths.mail_dir(1).exists());
         assert!(!paths.attachments_dir(1).exists());
     }
@@ -29002,10 +29048,12 @@ mod local_data_reset_tests {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
                 .join("\n");
-            // No table is read row by row, with the text of each row.
+            // No table is read row by row, with the text of each row, but
+            // the one with a row for each JMAP account.
             let reads = plan
                 .lines()
                 .filter(|step| step.starts_with("SCAN") || step.starts_with("SEARCH"))
+                .filter(|step| *step != "SCAN jmap_calendar_offers")
                 .collect::<Vec<_>>();
             assert!(!reads.is_empty(), "{plan}");
             assert!(
@@ -29530,6 +29578,23 @@ mod calendar_connection_tests {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths::for_tests(temp.path());
         let core = start_test_core(&paths).await;
+        // The mail of an account whose JMAP server is on the same site looks
+        // for calendars that others share there, whenever one comes or goes.
+        let (commands, mut asked) = tokio::sync::mpsc::channel(16);
+        core.handles
+            .write()
+            .await
+            .insert(2, AccountHandle::for_test(2, commands));
+        let jmap = server.clone();
+        core.calendar_db
+            .write(move |conn| repo::jmap_calendars::stand_by(conn, 2, &jmap, "a2"))
+            .await
+            .unwrap();
+        let mut looks = || {
+            std::iter::from_fn(|| asked.try_recv().ok())
+                .filter(|command| matches!(command, SyncCmd::RunActions))
+                .count()
+        };
 
         let own = core
             .connect_caldav(caldav(
@@ -29552,6 +29617,7 @@ mod calendar_connection_tests {
             (vec!["Me".to_owned()], vec!["Team".to_owned()])
         );
         assert_eq!(shared.username, "me");
+        assert_eq!(looks(), 2);
         assert!(own.enabled && shared.enabled);
         assert!(core.cal_tasks.is_running(1).await);
 
@@ -29587,6 +29653,7 @@ mod calendar_connection_tests {
             .await
             .unwrap();
         assert_eq!(changed.id, shared.id);
+        assert_eq!(looks(), 1);
         // Moving it to another server needs the password again; the new
         // server never sees the saved one.
         let (moved, elsewhere) =
@@ -29664,6 +29731,7 @@ mod calendar_connection_tests {
         assert_eq!(own_state.last_error, None);
 
         core.remove_calendar_connection(own.id).await.unwrap();
+        assert_eq!(looks(), 1);
         let calendars = core.list_calendars(Some(1)).await.unwrap();
         assert_eq!(calendars.len(), 1);
         assert!(calendars[0].is_default, "the account keeps a default");
@@ -29691,6 +29759,7 @@ mod calendar_connection_tests {
         // Removing the account takes the connection passwords along, which
         // the system keyring could not list by itself.
         core.remove_account(1).await.unwrap();
+        assert_eq!(looks(), 1);
         assert!(core.list_calendar_connections().await.unwrap().is_empty());
         assert!(
             credentials::load_async(core.credentials.clone(), 1, Slot::CaldavPassword(shared.id))

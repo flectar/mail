@@ -55,10 +55,33 @@ pub struct JmapConnection {
 }
 
 impl JmapConnection {
+    /// Whoever shares its calendars, if they are someone else's.
+    pub fn sharer(&self) -> Option<Sharer> {
+        Some(Sharer {
+            remote_account_id: self.remote_account_id.clone(),
+            owner: self.owner.clone()?,
+        })
+    }
+
     /// Whether it is to the account `remote_account_id` on the server at
     /// `base_url`.
     fn is_to(&self, base_url: &str, remote_account_id: &str) -> bool {
         self.base_url == base_url && self.remote_account_id == remote_account_id
+    }
+
+    /// The connection as those to every kind of server are kept.
+    pub fn config(&self) -> caldav::ConnectionConfig {
+        caldav::ConnectionConfig {
+            id: self.id,
+            account_id: self.account_id,
+            kind: CalendarConnectionKind::Jmap,
+            base_url: self.base_url.clone(),
+            username: String::new(),
+            principal_url: None,
+            home_set_url: None,
+            enabled: self.enabled,
+            last_error: None,
+        }
     }
 }
 
@@ -107,6 +130,56 @@ pub fn others(conn: &Connection, account_id: i64) -> Result<Vec<JmapConnection>>
         .query_map([account_id], connection_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(connections)
+}
+
+/// The account's connection to the calendars that the owner of the account
+/// `remote_account_id` on its server shares with it, if they sync here so.
+pub fn other(
+    conn: &Connection,
+    account_id: i64,
+    remote_account_id: &str,
+) -> Result<Option<JmapConnection>> {
+    Ok(conn
+        .query_row(
+            connection_select!(
+                "account_id = ?1 AND remote_account_id = ?2 AND owner_name IS NOT NULL"
+            ),
+            params![account_id, remote_account_id],
+            connection_row,
+        )
+        .optional()?)
+}
+
+/// The connections of the accounts here but `account_id` to the calendars
+/// that the owner of the account `remote_account_id` on the server at
+/// `base_url` shares with them.
+pub fn others_to(
+    conn: &Connection,
+    account_id: i64,
+    base_url: &str,
+    remote_account_id: &str,
+) -> Result<Vec<JmapConnection>> {
+    let mut statement = conn.prepare(connection_select!(
+        "account_id != ?1 AND remote_account_id = ?2 AND owner_name IS NOT NULL ORDER BY id"
+    ))?;
+    let mut connections = statement
+        .query_map(params![account_id, remote_account_id], connection_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    connections.retain(|theirs| crate::same_origin(&theirs.base_url, base_url));
+    Ok(connections)
+}
+
+/// The accounts on the server at `base_url` whose calendars come with
+/// another account here than `account_id`: with the user's own one there,
+/// or with a shared mailbox. Also while those sync over CalDAV instead.
+pub fn present(conn: &Connection, account_id: i64, base_url: &str) -> Result<HashSet<String>> {
+    Ok(offers(conn)?
+        .into_iter()
+        .filter(|offer| {
+            offer.account_id != account_id && crate::same_origin(&offer.base_url, base_url)
+        })
+        .map(|offer| offer.remote_account_id)
+        .collect())
 }
 
 /// Someone who shares calendars with the user, by the account that holds
@@ -181,10 +254,17 @@ pub fn get(conn: &Connection, connection_id: i64) -> Result<Option<JmapConnectio
         .optional()?)
 }
 
-/// Whether the account's JMAP calendars sync, so that pushes of their
-/// changes are worth asking the server for.
-pub fn syncs(conn: &Connection, account_id: i64) -> Result<bool> {
-    Ok(of_account(conn, account_id)?.is_some_and(|connection| connection.enabled))
+/// The accounts on the account's server whose calendars sync here, its own
+/// and those of others, so that pushes of their changes are worth hearing.
+pub fn synced_accounts(conn: &Connection, account_id: i64) -> Result<Vec<String>> {
+    let mut statement = conn.prepare(
+        "SELECT remote_account_id FROM calendar_connections
+         WHERE kind = 'jmap' AND account_id = ?1 AND enabled = 1 ORDER BY id",
+    )?;
+    let accounts = statement
+        .query_map([account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(accounts)
 }
 
 /// Whether the account's JMAP calendars sync but last failed to sign in.
@@ -698,17 +778,7 @@ pub fn put_calendars(
     }
 
     // The calendars here, as the server describes them now.
-    let config = caldav::ConnectionConfig {
-        id: connection_id,
-        account_id: connection.account_id,
-        kind: CalendarConnectionKind::Jmap,
-        base_url: connection.base_url.clone(),
-        username: String::new(),
-        principal_url: None,
-        home_set_url: None,
-        enabled: connection.enabled,
-        last_error: None,
-    };
+    let config = connection.config();
     let here: HashMap<String, Calendar> = caldav::connection_calendars(conn, connection_id)?
         .into_iter()
         .map(|calendar| (calendar.url.clone(), calendar))
@@ -871,7 +941,7 @@ fn keep_a_default(
 
 /// Whether the user subscribed to a calendar. Servers without
 /// subscriptions show every calendar.
-fn subscribed(calendar: &Value) -> bool {
+pub fn subscribed(calendar: &Value) -> bool {
     calendar["isSubscribed"].as_bool() != Some(false)
 }
 
@@ -1973,13 +2043,14 @@ mod tests {
         assert!(!offered(&conn, 1, URL, "u1").unwrap());
         assert_eq!(offer(&conn, 1, URL, "u1").unwrap(), Offered::Added);
         let connection = of_account(&conn, 1).unwrap().unwrap();
-        assert!(connection.enabled && syncs(&conn, 1).unwrap());
+        assert!(connection.enabled);
+        assert_eq!(synced_accounts(&conn, 1).unwrap(), ["u1"]);
         assert!(offered(&conn, 1, URL, "u1").unwrap());
         assert_eq!(offer(&conn, 1, URL, "u1").unwrap(), Offered::Kept);
         // A connection the user paused stays paused.
         caldav::set_connection_enabled(&conn, connection.id, false).unwrap();
         assert_eq!(offer(&conn, 1, URL, "u1").unwrap(), Offered::Kept);
-        assert!(!syncs(&conn, 1).unwrap());
+        assert!(synced_accounts(&conn, 1).unwrap().is_empty());
 
         // Calendars in another account of the server are other calendars,
         // so what the device had of the first ones goes.
@@ -2120,6 +2191,43 @@ mod tests {
         assert!(keep_others(&conn, 1, std::slice::from_ref(&team)).unwrap());
         assert!(give_way(&conn, 1).unwrap());
         assert!(of_account(&conn, 1).unwrap().is_none() && sharing(&conn).is_empty());
+    }
+
+    /// Someone's calendars are with whichever account here is theirs, or has
+    /// their mailbox, and no connection to them is taken for another's.
+    #[test]
+    fn someones_calendars_are_told_by_their_account_and_its_server() {
+        let conn = testutil::calendar_conn();
+        connected(&conn);
+        let ann = sharer("u2", "Ann");
+        keep_others(&conn, 1, std::slice::from_ref(&ann)).unwrap();
+        let anns = others(&conn, 1).unwrap().remove(0);
+        let elsewhere = "https://elsewhere.example.com";
+        for (url, remote, found) in [
+            (URL, "u2", Some(&anns)),
+            (URL, "u1", None),
+            (elsewhere, "u2", None),
+        ] {
+            assert_eq!(open(&conn, anns.id, url, remote).unwrap().as_ref(), found);
+        }
+        assert_eq!(others(&conn, 1).unwrap(), std::slice::from_ref(&anns));
+
+        let on_the_server = format!("{URL}/jmap/session");
+        for (account_id, url, remote, found) in [
+            (2, on_the_server.as_str(), "u2", true),
+            (1, on_the_server.as_str(), "u2", false),
+            (2, on_the_server.as_str(), "u3", false),
+            (2, elsewhere, "u2", false),
+        ] {
+            let theirs = others_to(&conn, account_id, url, remote).unwrap();
+            assert_eq!(theirs.first(), found.then_some(&anns));
+        }
+        let here = |account_id, url: &str| present(&conn, account_id, url).unwrap();
+        assert_eq!(here(2, &on_the_server), HashSet::from(["u1".to_owned()]));
+        assert!(here(1, URL).is_empty() && here(2, elsewhere).is_empty());
+        // Also those a CalDAV server syncs in place of the JMAP server.
+        stand_by(&conn, 3, URL, "u3").unwrap();
+        assert_eq!(here(1, URL), HashSet::from(["u3".to_owned()]));
     }
 
     #[test]

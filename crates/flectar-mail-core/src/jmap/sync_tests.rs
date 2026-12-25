@@ -161,9 +161,9 @@ struct MockJmap {
     max_objects_in_set: Option<usize>,
     /// The `maxConcurrentRequests` it says it takes.
     takes_at_once: usize,
-    /// It refuses a request while it answers another one, whatever it says it
-    /// takes.
-    one_at_a_time: bool,
+    /// The requests it takes at once, whatever it says. Like Stalwart, it
+    /// refuses any over that. A test may change it while the server runs.
+    at_once: Arc<AtomicUsize>,
     /// It refuses the first request after one that cancels a submission.
     full_after_cancel: AtomicBool,
     /// The requests it is answering.
@@ -305,6 +305,30 @@ struct MockJmap {
     session_state: Arc<std::sync::Mutex<&'static str>>,
     /// How the server tells who owns the shared account, if it does.
     owner: Option<Owner>,
+    /// Who else shares something with the user, each by the account of
+    /// theirs that the Session lists. A test may change it while the server
+    /// runs.
+    sharing: Sharing,
+}
+
+type Sharing = Arc<std::sync::Mutex<std::collections::BTreeMap<String, Someone>>>;
+
+/// Someone who shares something with the user, in an account of theirs.
+#[derive(Default)]
+struct Someone {
+    /// The account as the Session lists it.
+    account: Value,
+    /// Their principal, which the server has in the user's own account.
+    principal: Option<Value>,
+    /// The calendars they share. None when it's something else.
+    calendars: Option<MockCalendars>,
+    /// While set, the server can't say anything of their account.
+    down: bool,
+    /// While set, the server refuses requests for their account or their
+    /// principal, as if too many came at once.
+    limited: bool,
+    /// While set, the connection breaks on those.
+    lost: bool,
 }
 
 /// Whose an account is, by the address their calendars schedule for.
@@ -356,7 +380,7 @@ impl Default for MockJmap {
             max_objects_in_get: 1,
             max_objects_in_set: None,
             takes_at_once: 4,
-            one_at_a_time: false,
+            at_once: Arc::new(AtomicUsize::new(usize::MAX)),
             full_after_cancel: AtomicBool::new(false),
             answering: Arc::default(),
             delay: None,
@@ -412,6 +436,7 @@ impl Default for MockJmap {
             data_down: Arc::default(),
             session_state: Arc::new(std::sync::Mutex::new("session-0")),
             owner: None,
+            sharing: Sharing::default(),
         }
     }
 }
@@ -526,8 +551,10 @@ impl MockJmap {
             }
             account = client::SessionAccount::Shared("mail-account");
         }
-        if let Some(owner) = self.owner {
+        if self.owner.is_some() || !self.sharing.lock().unwrap().is_empty() {
             session["capabilities"][PRINCIPALS] = json!({});
+        }
+        if let Some(owner) = self.owner {
             let shared = &mut session["accounts"]["mail-account"]["accountCapabilities"];
             shared["urn:ietf:params:jmap:principals:owner"] = json!({
                 "accountIdForPrincipal": "own-account", "principalId": "p-owner"
@@ -637,12 +664,19 @@ impl MockJmap {
             let mut status = "200 OK";
             let mut hold = Duration::ZERO;
             let request = !get && !upload;
-            let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
+            let too_many = request
+                && self.answering.fetch_add(1, Ordering::SeqCst)
+                    >= self.at_once.load(Ordering::SeqCst);
             let cancelled = calls.lock().unwrap().last().is_some_and(|(method, args)| {
                 method == "EmailSubmission/set" && !args["update"].is_null()
             });
             let full = request && cancelled && self.full_after_cancel.swap(false, Ordering::SeqCst);
-            let refused = full || (beside && self.one_at_a_time);
+            if request && self.is_for(&body, |someone| someone.lost) {
+                self.answering.fetch_sub(1, Ordering::SeqCst);
+                return;
+            }
+            let limited = request && self.is_for(&body, |someone| someone.limited);
+            let refused = full || too_many || limited;
             let response = if refused {
                 let refused = ("refused request".to_owned(), Value::Null);
                 calls.lock().unwrap().push(refused);
@@ -671,6 +705,14 @@ impl MockJmap {
                     for (id, account) in self.shared_accounts.lock().unwrap().iter() {
                         session["accounts"][id] = account.clone();
                     }
+                    for (id, someone) in self.sharing.lock().unwrap().iter() {
+                        session["accounts"][id] = someone.account.clone();
+                    }
+                    // Each reading of the Session is recorded as a call.
+                    calls
+                        .lock()
+                        .unwrap()
+                        .push(("session".to_owned(), Value::Null));
                     if self.session_withholds {
                         let shared = &mut session["accounts"]["mail-account"];
                         let listed = shared["accountCapabilities"].as_object_mut().unwrap();
@@ -814,6 +856,25 @@ impl MockJmap {
         }
     }
 
+    /// Whether a request is for the account or the principal of someone who
+    /// is `so`.
+    fn is_for(&self, request: &[u8], so: fn(&Someone) -> bool) -> bool {
+        let request: Value = serde_json::from_slice(request).unwrap();
+        let calls = request["methodCalls"].as_array().unwrap();
+        let asked_for = |account: &String, someone: &Someone| {
+            let principal = someone.principal.as_ref().map(|theirs| &theirs["id"]);
+            calls.iter().any(|call| {
+                let ids = call[1]["ids"].as_array();
+                call[1]["accountId"] == *account
+                    || ids.is_some_and(|ids| ids.iter().any(|id| Some(id) == principal))
+            })
+        };
+        let sharing = self.sharing.lock().unwrap();
+        sharing
+            .iter()
+            .any(|(account, someone)| so(someone) && asked_for(account, someone))
+    }
+
     fn answer(&self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
         let has = |data| {
             if self.data_down.load(Ordering::SeqCst) {
@@ -833,6 +894,19 @@ impl MockJmap {
             || method.starts_with("CalendarEvent/")
             || method.starts_with("ParticipantIdentity/")
         {
+            let account = args["accountId"].as_str().unwrap();
+            if let Some(someone) = self.sharing.lock().unwrap().get_mut(account) {
+                if someone.down {
+                    return Err(json!({"type": "serverFail"}));
+                }
+                return match &mut someone.calendars {
+                    Some(calendars) => calendars.answer(method, args),
+                    None => Err(json!({"type": "accountNotSupportedByMethod"})),
+                };
+            }
+            if !["mail-account", "own-account"].contains(&account) {
+                return Err(json!({"type": "accountNotFound"}));
+            }
             has("calendars")?;
             let calendars = self
                 .calendars
@@ -1184,19 +1258,50 @@ impl MockJmap {
                 })
             }
             "Principal/get" => {
-                assert_eq!(args["accountId"], "own-account");
-                assert_eq!(args["ids"], json!(["p-owner"]));
-                let list = match self.owner {
-                    Some(Owner::Principal(address)) => json!([{
+                let own = if self.shared {
+                    "own-account"
+                } else {
+                    "mail-account"
+                };
+                assert_eq!(args["accountId"], own);
+                if self.data_down.load(Ordering::SeqCst) {
+                    return Err(json!({"type": "serverFail"}));
+                }
+                let owner = match self.owner {
+                    Some(Owner::Principal(address)) => Some(json!({
                         "id": "p-owner", "capabilities": {
                             CALENDARS: {"accountId": "mail-account", "calendarAddress": address}
                         }
-                    }]),
-                    _ => json!([]),
+                    })),
+                    _ => None,
                 };
+                let sharing = self.sharing.lock().unwrap();
+                // Like Cyrus, where others have no principals.
+                if sharing.values().any(|someone| someone.principal.is_none())
+                    && args["properties"]
+                        .as_array()
+                        .is_some_and(|properties| properties.contains(&json!("capabilities")))
+                {
+                    return Err(json!({"type": "invalidArguments"}));
+                }
+                let principals = sharing
+                    .values()
+                    .filter_map(|someone| someone.principal.clone())
+                    .chain(owner)
+                    .collect::<Vec<_>>();
+                let (found, missing) = args["ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .partition::<Vec<_>, _>(|id| {
+                        principals.iter().any(|known| known["id"] == **id)
+                    });
                 json!({
-                    "accountId": "own-account", "state": "principals-0",
-                    "list": list, "notFound": []
+                    "accountId": own, "state": "principals-0", "notFound": missing,
+                    "list": principals
+                        .iter()
+                        .filter(|known| found.contains(&&known["id"]))
+                        .collect::<Vec<_>>()
                 })
             }
             "Identity/get" => json!({
@@ -8471,7 +8576,7 @@ async fn servers_without_contacts_are_left_alone() {
         None
     );
     super::super::contacts::sync(&ctx, 1, &mock.connected).await;
-    assert!(mock.calls.lock().unwrap().is_empty());
+    assert!(mock.calls("request").is_empty());
     assert!(saved_contacts(&ctx).await.is_empty());
 }
 
@@ -9883,13 +9988,14 @@ async fn wakes_tell_whether_contacts_sync() {
     let deadline = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(deadline);
     let (hub, mut listener) = super::super::push::stand_in();
-    // The worker of account "a" follows its mail, contacts and calendars.
-    // "b" is another account of the same sign-in, such as a shared
-    // mailbox, which has a worker of its own.
+    // The worker of account "a" follows its mail, contacts and calendars,
+    // and the calendars that "c" shares with it. "b" is another account of
+    // the same sign-in, such as a shared mailbox, which has a worker of its
+    // own.
     let interest = Interest {
         mail: Some("a".into()),
         contacts: Some("a".into()),
-        calendars: Some("a".into()),
+        calendars: vec!["a".into(), "c".into()],
     };
     let pass_started = tokio::time::Instant::now();
     let changed = |changed: Value| {
@@ -9946,6 +10052,10 @@ async fn wakes_tell_whether_contacts_sync() {
     nudged.try_recv().unwrap_err();
     changed(json!({"a": {"CalendarEvent": "s15", "ContactCard": "s16"}}));
     assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
+    nudged.try_recv().unwrap();
+    changed(json!({"c": {"CalendarEvent": "s17", "ContactCard": "s18", "Email": "s19"}}));
+    changed(json!({"a": {"Email": "s20"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
     nudged.try_recv().unwrap();
     // A connection opened before the pass began told of everything since.
     // One opened later may have left changes of all kinds untold, and so
@@ -10057,7 +10167,7 @@ async fn caldav_connection(ctx: &SyncCtx, base_url: &str, username: &str) -> i64
         kind: crate::models::CalendarConnectionKind::Generic,
         base_url: base_url.to_owned(),
         username: username.to_owned(),
-        principal_url: None,
+        principal_url: Some(format!("{base_url}principals/{username}/")),
         home_set_url: None,
         enabled: true,
         last_error: None,
@@ -12984,6 +13094,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "mute_tests.rs"]
 mod mute_tests;
+#[path = "others_calendars_tests.rs"]
+mod others_calendars_tests;
 #[path = "refused_tests.rs"]
 mod refused_tests;
 #[path = "rights_tests.rs"]

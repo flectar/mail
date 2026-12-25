@@ -222,6 +222,19 @@ pub fn account_connections(conn: &Connection, account_id: i64) -> Result<Vec<Con
     Ok(rows)
 }
 
+/// The CalDAV servers whose calendars of a user sync here, each by its
+/// address and the name it is signed in to with. One calendar's own address
+/// brings none of the user's others, and names no principal.
+pub fn caldav_sign_ins(conn: &Connection) -> Result<Vec<(String, String)>> {
+    Ok(conn
+        .prepare(
+            "SELECT base_url, username FROM calendar_connections
+             WHERE kind = 'generic' AND principal_url IS NOT NULL ORDER BY id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// Whether the account syncs with a calendar server, which a subscription's
 /// file isn't.
 pub fn account_has_connections(conn: &Connection, account_id: i64) -> Result<bool> {

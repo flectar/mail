@@ -545,6 +545,8 @@ impl Core {
             .emit(crate::events::CoreEvent::CalendarUpdated { account_id });
         self.bus
             .emit(crate::events::CoreEvent::ContactsUpdated { account_id });
+        self.find_shared_calendars(std::slice::from_ref(&mailbox.jmap_url))
+            .await;
         if let Err(error) = self.finish_removal(account_id).await {
             tracing::warn!(account_id, %error, "something of an unshared mailbox stays for now");
         }
@@ -2413,6 +2415,65 @@ mod tests {
         assert!(!checks());
     }
 
+    /// What someone shares comes to this device with their mailbox while that
+    /// is open here. Once it goes, as they stop sharing it or as the user
+    /// removes it, the account they share with looks for their calendars.
+    #[tokio::test]
+    async fn calendars_are_looked_for_once_their_mailbox_goes() {
+        use crate::sync::engine::{AccountHandle, SyncCmd};
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let (tx, mut commands) = tokio::sync::mpsc::channel(16);
+        core.handles
+            .write()
+            .await
+            .insert(owner, AccountHandle::for_test(owner, tx));
+        let mut looks = || {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, SyncCmd::RunActions))
+                .count()
+        };
+        let offers = async |account_id: i64, base_url: &str, account: &'static str| {
+            let base_url = base_url.to_owned();
+            core.calendar_db
+                .write(move |conn| {
+                    repo::jmap_calendars::stand_by(conn, account_id, &base_url, account)
+                })
+                .await
+                .unwrap();
+        };
+        let present = async || {
+            let origin = origin.clone();
+            core.calendar_db
+                .read(move |conn| repo::jmap_calendars::present(conn, owner, &origin))
+                .await
+                .unwrap()
+                .len()
+        };
+        for (server, removes, looked) in [
+            // It offers no calendars, or the account is on another one.
+            (None, false, 0),
+            (Some("https://elsewhere.example.test"), false, 0),
+            (Some(origin.as_str()), false, 1),
+            (Some(origin.as_str()), true, 1),
+        ] {
+            if let Some(server) = server {
+                offers(owner, server, "a1").await;
+            }
+            let mailbox = team_mailbox(&core, owner).await;
+            core.stop_actor(mailbox).await;
+            offers(mailbox, &origin, "t1").await;
+            assert_eq!((present().await, looks()), (1, 0), "{server:?}");
+            if removes {
+                core.remove_account(mailbox).await.unwrap();
+            } else {
+                core.follow_jmap_shared_accounts(owner, &[]).await.unwrap();
+            }
+            assert_eq!((present().await, looks()), (0, looked), "{server:?}");
+        }
+    }
+
     /// The form of me@example.test, edited to sign in as `username` to the
     /// JMAP server at `jmap_url`.
     fn sign_in_at(jmap_url: &str, username: &str) -> AddPasswordAccountArgs {
@@ -2434,6 +2495,68 @@ mod tests {
                 ConnectionSecurity::Tls,
             ),
         }
+    }
+
+    /// So they are once an account on the same server reads its mail another
+    /// way: what its owner shares came with it until then.
+    #[tokio::test]
+    async fn calendars_are_looked_for_once_an_account_leaves_jmap() {
+        use crate::sync::engine::{AccountHandle, SyncCmd};
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let other = owner + 1;
+        let (tx, mut commands) = tokio::sync::mpsc::channel(16);
+        core.handles
+            .write()
+            .await
+            .insert(other, AccountHandle::for_test(other, tx));
+        core.calendar_db
+            .write(move |conn| {
+                repo::jmap_calendars::offer(conn, owner, &origin, "a1")?;
+                repo::jmap_calendars::stand_by(conn, other, &origin, "a2")
+            })
+            .await
+            .unwrap();
+
+        // An IMAP server without any mail.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let imap = tokio::spawn(async move {
+            while let Ok((connection, _)) = listener.accept().await {
+                let mut stream = BufReader::new(connection);
+                let mut answer = "* OK ready\r\n".to_owned();
+                while stream.write_all(answer.as_bytes()).await.is_ok() {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let tag = line.split_whitespace().next().unwrap_or_default();
+                    let told = match line.contains("CAPABILITY") {
+                        true => "* CAPABILITY IMAP4rev1\r\n",
+                        false => "",
+                    };
+                    answer = format!("{told}{tag} OK done\r\n");
+                }
+            }
+        });
+        core.add_account_password(AddPasswordAccountArgs {
+            mail_protocol: MailProtocol::Imap,
+            incoming_host: "127.0.0.1".into(),
+            incoming_port: port,
+            connection: MailConnectionSettings::new(
+                ConnectionSecurity::None,
+                ConnectionSecurity::None,
+            ),
+            ..sign_in_at("", "me@example.test")
+        })
+        .await
+        .unwrap();
+        let looks = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter(|command| matches!(command, SyncCmd::RunActions));
+        assert_eq!(looks.count(), 1);
+        core.remove_account(owner).await.unwrap();
+        imap.abort();
     }
 
     /// Another user of a mailbox's server may see other calendars of it,
