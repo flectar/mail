@@ -372,19 +372,22 @@ impl GpuEmailRenderer {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissingImageCounts {
+    pub failed: i32,
+    pub limited: i32,
+}
+
 impl GpuEmailRenderer {
-    fn count_missing_images(
-        &self,
-        predicate: impl Fn(Option<&crate::remote::ResourceState>) -> bool,
-    ) -> i32 {
+    pub fn missing_image_counts(&self) -> MissingImageCounts {
         let Some(email) = &self.email else {
-            return 0;
+            return MissingImageCounts::default();
         };
         let ledger = self
             .resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut count = 0;
+        let mut counts = MissingImageCounts::default();
         email.document.visit(|id, node| {
             let Some(element) = node.element_data() else {
                 return;
@@ -400,28 +403,15 @@ impl GpuEmailRenderer {
                 return;
             }
             let source = node.data.attr(local_name!("src")).unwrap_or("");
-            if predicate(ledger.get(&crate::remote::resource_key(email.document.id(), source))) {
-                count += 1;
+            match ledger.get(&crate::remote::resource_key(email.document.id(), source)) {
+                Some(
+                    crate::remote::ResourceState::Loading | crate::remote::ResourceState::Blocked,
+                ) => {}
+                Some(crate::remote::ResourceState::Limited) => counts.limited += 1,
+                _ => counts.failed += 1,
             }
         });
-        count
-    }
-    pub fn failed_images(&self) -> i32 {
-        self.count_missing_images(|state| {
-            !matches!(
-                state,
-                Some(
-                    crate::remote::ResourceState::Loading
-                        | crate::remote::ResourceState::Blocked
-                        | crate::remote::ResourceState::Limited
-                )
-            )
-        })
-    }
-    pub fn limited_images(&self) -> i32 {
-        self.count_missing_images(|state| {
-            matches!(state, Some(crate::remote::ResourceState::Limited))
-        })
+        counts
     }
     pub fn image_placeholders(&self) -> Vec<crate::ReaderImage> {
         let Some(email) = &self.email else {
