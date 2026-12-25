@@ -2495,8 +2495,7 @@ export component AppWindow inherits Window {
         // The damaged database dialog lies over whatever it shows on. The
         // window's close button leaves it for the next time the window shows.
         if navigating && root.store-damage-shown { return "store-damage"; }
-        // The import dialog covers everything; accounts being written cannot
-        // be abandoned, so back waits for that step to finish.
+        // The import dialog covers everything.
         if AccountImport.open { return "import"; }
         if MailAttachments.open { return "attachments"; }
         if root.active_view == "files" {
@@ -2545,7 +2544,7 @@ export component AppWindow inherits Window {
         if step == "store-damage" {
             StoreDamage.back-presses += 1;
         } else if step == "import" {
-            if AccountImport.stage != "importing" { AccountImport.close(); }
+            AccountImport.leave();
         } else if step == "attachments" {
             MailAttachments.command("close", "");
         } else if step == "files-transfers" {

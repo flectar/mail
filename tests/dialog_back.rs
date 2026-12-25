@@ -5,10 +5,10 @@
 //! (#1525).
 
 use flectar_mail::{
-    AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
-    CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
-    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
-    SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    AccountImport, AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender,
+    CalendarEditorForm, CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup,
+    FilesUi, LinkWarning, MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow,
+    ReaderUi, RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -376,6 +376,16 @@ fn back_waits_for_a_dialog_at_work() {
     draw();
     assert_eq!(import.get_stage(), "working");
     import.set_stage("".into());
+
+    // One of accounts and mail goes on behind the mail, as Escape has it.
+    let import = app.global::<AccountImport>();
+    import.set_stage("importing".into());
+    import.set_open(true);
+    draw();
+    assert!(app.invoke_navigate_back());
+    assert!(!import.get_open() && import.get_in_background());
+    import.set_in_background(false);
+    import.set_stage("choose".into());
     draw();
     assert!(!app.invoke_navigate_back());
     app.hide().unwrap();

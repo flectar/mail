@@ -127,6 +127,15 @@ export global AccountImport {
     callback show-mail();
     callback back();
     callback close();
+    // An import that is writing goes on in the background instead.
+    public function leave() {
+        if root.stage == "importing" {
+            root.in-background = true;
+            root.open = false;
+        } else {
+            root.close();
+        }
+    }
 }
 
 // Wording for codes produced by the core migration planner and reader.
@@ -370,7 +379,7 @@ export component ImportDialog inherits Rectangle {
     // 0 leaves, 1 is the other way and 2 goes on.
     function answer(answer: int) {
         if answer == 0 {
-            root.close();
+            AccountImport.leave();
         } else if answer == 1 {
             if root.stage == "choose" {
                 AccountImport.choose-folder();
@@ -394,16 +403,6 @@ export component ImportDialog inherits Rectangle {
         }
     }
 
-    // An import that is writing goes on in the background instead.
-    function close() {
-        if AccountImport.stage == "importing" {
-            AccountImport.in-background = true;
-            AccountImport.open = false;
-        } else {
-            AccountImport.close();
-        }
-    }
-
     // Each step replaces the controls, and with them any focused one, as does
     // switching between the phone and desktop footers; focus returns to the
     // dialog so Escape and Tab keep working.
@@ -413,7 +412,7 @@ export component ImportDialog inherits Rectangle {
 
     card := FormSurface {
         name: @tr("Import accounts and mail");
-        leave => { root.close(); }
+        leave => { AccountImport.leave(); }
         width: root.compact ? parent.width : min(600px, parent.width - 32px);
         height: root.compact ? parent.height : min(640px, parent.height - 48px);
         x: (parent.width - self.width) / 2;
