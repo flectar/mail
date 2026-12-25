@@ -952,6 +952,44 @@ fn a_conversation_from_scheduled_opens_on_its_soonest_send() {
     );
 }
 
+/// While a conversation loads, its row stands for its soonest send. Cancel
+/// send opens the draft of the send it cancels, not the newest one.
+#[test]
+fn cancel_send_opens_the_draft_it_cancels_while_the_conversation_loads() {
+    let (inbox, events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    schedule(&inbox, 3, 2);
+    schedule(&inbox, 4, 5);
+    let accounts = inbox
+        .runtime
+        .block_on(inbox.core.file_core().list_accounts());
+    inbox.state.borrow_mut().connected_accounts = accounts.unwrap();
+    let composers = crate::composer::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+        inbox._dir.path().into(),
+        false,
+    );
+    let row = list(&inbox, Scope::Scheduled);
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.selected_id = Some(row.id);
+        state.preview_closed = false;
+        state.conversation_owner_id = None;
+    }
+    inbox.app.invoke_compose_message_action("edit_draft".into());
+    until(&inbox, &events, || !inbox.state.borrow().changing_send);
+    let sends = inbox
+        .runtime
+        .block_on(inbox.core.file_core().scheduled_sends())
+        .unwrap();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].draft_id, 4);
+    assert!(composers.edits_draft(3) && !composers.edits_draft(4));
+}
+
 /// A send that was tried changes no mail, yet a window that shows its draft
 /// tells how it went, and so does the main window, whichever list it shows.
 #[test]
