@@ -761,16 +761,10 @@ pub(super) fn render_current(
 
     let (selection_changed, checked_ids) = {
         let mut state = state.borrow_mut();
-        // The conversation the reader shows opens anew when another list
-        // shows it for another message, as Drafts does.
-        let listed = selected_id
-            .and_then(|id| state.messages.iter().find(|row| row.id == id))
-            .map(|row| (state.scope, row.listed_for()));
-        let other_message = state
-            .rendered_from
-            .zip(listed)
-            .is_some_and(|(before, now)| before.0 != now.0 && before.1 != now.1);
-        state.rendered_from = listed;
+        let row = selected_id.and_then(|id| state.messages.iter().find(|row| row.id == id));
+        let other_message = row.is_some_and(|row| opens_anew(&state, row));
+        let searched = !state.query.trim().is_empty();
+        state.rendered_from = row.map(|row| (state.scope, searched, row.listed_for()));
         let selection_changed = state.rendered_id != selected_id || other_message;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
@@ -1293,6 +1287,18 @@ fn show_selected(
         refresh_thread_rows(app, &state);
     }
     applied
+}
+
+/// Whether the conversation the reader shows opens anew from `row`: another
+/// list, or a search in the same mailbox, shows it for another message, as
+/// Drafts does.
+pub(super) fn opens_anew(state: &InboxState, row: &MailMessage) -> bool {
+    let searched = !state.query.trim().is_empty();
+    state
+        .rendered_from
+        .is_some_and(|(scope, search, listed_for)| {
+            (scope, search) != (state.scope, searched) && listed_for != row.listed_for()
+        })
 }
 
 /// Keeps the conversation that was loaded for row `id`, the selected one. It

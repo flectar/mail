@@ -886,8 +886,9 @@ struct InboxState {
     /// selected (#710).
     whole_list: whole_list::WholeList,
     rendered_id: Option<i32>,
-    /// The mailbox whose list named that conversation, and what for.
-    rendered_from: Option<(Scope, mail::ListedFor)>,
+    /// The mailbox whose list named that conversation, whether the list was a
+    /// search there, and what it named it for.
+    rendered_from: Option<(Scope, bool, mail::ListedFor)>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
     favicon_icons: HashMap<String, FaviconImages>,

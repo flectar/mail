@@ -1441,9 +1441,18 @@ impl CoreMailSource {
                 let (threads, next_cursor) = self
                     .load_thread_rows(resolved, profile_accounts, query, cursor, limit, order)
                     .await?;
+                // Drafts lists a conversation for its draft. A search there
+                // finds mail of every folder.
+                let for_draft = title == StandardMailbox::Drafts.label() && query.trim().is_empty();
                 let rows = threads
                     .into_iter()
                     .filter_map(|thread| summary_to_message(thread, accounts, title))
+                    .map(|mut row| {
+                        if for_draft {
+                            row.label = "DRAFT".to_owned();
+                        }
+                        row
+                    })
                     .collect();
                 (rows, next_cursor)
             }
@@ -1801,12 +1810,15 @@ impl CoreMailSource {
                 .and_then(|thread| summary_to_message(thread, accounts, &row.folder)),
             (None, None) => None,
         };
-        Ok(current.map(|current| MailMessage {
+        Ok(current.map(|mut current| {
             // Only its list says these: when it comes back, and that the list
-            // is about its scheduled draft.
-            snoozed_until: row.snoozed_until,
-            send_at: row.send_at,
-            ..current
+            // is about its draft, scheduled or not.
+            current.snoozed_until = row.snoozed_until;
+            current.send_at = row.send_at;
+            if row.message_id.is_none() && row.listed_for() == ListedFor::Draft {
+                current.label.clone_from(&row.label);
+            }
+            current
         }))
     }
 
@@ -5430,9 +5442,7 @@ fn summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
-        label: if folder == StandardMailbox::Drafts.label() {
-            "DRAFT".to_owned()
-        } else if thread.unread_count > 0 {
+        label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
             "MAIL".to_owned()

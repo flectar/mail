@@ -878,6 +878,14 @@ fn a_conversation_from_drafts_opens_on_its_draft() {
         [last.clone(), last.clone(), last.clone()]
     );
 
+    // A search made in Drafts finds mail of every folder.
+    inbox.state.borrow_mut().query = "quarterly".into();
+    assert_eq!(
+        opened_from(&inbox, drafts),
+        [last.clone(), last.clone(), last.clone()]
+    );
+    inbox.state.borrow_mut().query.clear();
+
     // What was read ahead for one list isn't opened from another.
     let row = list(&inbox, Scope::UNIFIED_INBOX);
     let ahead = inbox
@@ -927,6 +935,18 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         let row = inbox.state.borrow().messages[0].clone();
         assert_eq!(row.thread_id, Some(1));
         assert_eq!(inbox.state.borrow().rendered_id, Some(row.id));
+        open_in_main(&inbox, &row);
+        assert_eq!(opened(&inbox, &main).0, shown);
+    }
+
+    // So it does when a search in Drafts finds it, and once that is over.
+    list(&inbox, Scope::Unified(StandardMailbox::Drafts));
+    for (query, shown) in [("", 3), ("quarterly", 5), ("", 3)] {
+        inbox.state.borrow_mut().query = query.into();
+        mail_view_model::search(&inbox.app, &inbox.state, inbox.runtime.handle()).unwrap();
+        settle(&inbox.app, &inbox.runtime, &inbox.state);
+        let row = inbox.state.borrow().messages[0].clone();
+        assert_eq!(row.thread_id, Some(1));
         open_in_main(&inbox, &row);
         assert_eq!(opened(&inbox, &main).0, shown);
     }
