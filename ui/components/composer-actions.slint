@@ -2070,77 +2070,93 @@ export component TranslateEditor inherits Rectangle {
     z: 6000;
     InputShield { }
 
-    DialogSurface {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: root.compact ? min(380px, parent.width - 32px) : 420px;
-        height: translate-answers.y + translate-answers.height + 20px;
-        foot: translate-answers.foot;
-        edge: root.frame-border-color;
-        corner: LayoutMetrics.container-radius;
-        flat: true;
+    changed open => { if root.open { keys.focus(); } }
 
-        translate-heading := FormTitle {
-            x: 20px;
-            y: 18px;
-            width: parent.width - 40px;
-            height: max(24px, self.preferred-height);
-            text: root.selection ? @tr("Translate the selection") : @tr("Translate the message");
-            color: root.title-color;
-            size: TypeScale.heading-small;
-            wrap: word-wrap;
+    // Takes the keyboard when it opens, so Escape closes it and nothing is
+    // typed under it.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            reject
         }
 
-        translate-note := Text {
-            x: 20px;
-            y: translate-heading.y + translate-heading.height + 6px;
-            width: parent.width - 40px;
-            height: max(20px, self.preferred-height);
-            text: root.selection
-                ? @tr("The translation takes the place of the selected text. Undo brings the original back.")
-                : @tr("The translation takes the place of what you wrote. Undo brings the original back.");
-            color: root.muted-color;
-            font-size: TypeScale.secondary;
-            wrap: word-wrap;
-        }
+        DialogSurface {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.compact ? min(380px, parent.width - 32px) : 420px;
+            height: translate-answers.y + translate-answers.height + 20px;
+            foot: translate-answers.foot;
+            edge: root.frame-border-color;
+            corner: LayoutMetrics.container-radius;
+            flat: true;
 
-        translate-into := SettingsSelect {
-            x: 20px;
-            y: translate-note.y + translate-note.height + 12px;
-            width: parent.width - 40px;
-            height: LayoutMetrics.medium-control-height;
-            choices: root.choices;
-            selected-index <=> root.choice-index;
-            enabled: !root.busy && root.choices.length > 0;
-            accessible-label: @tr("Translate into");
-        }
+            translate-heading := FormTitle {
+                x: 20px;
+                y: 18px;
+                width: parent.width - 40px;
+                height: max(24px, self.preferred-height);
+                text: root.selection ? @tr("Translate the selection") : @tr("Translate the message");
+                color: root.title-color;
+                size: TypeScale.heading-small;
+                wrap: word-wrap;
+            }
 
-        translate-error := Text {
-            x: 20px;
-            y: translate-into.y + translate-into.height + 8px;
-            width: parent.width - 40px;
-            height: root.error == "" ? 0px : max(18px, self.preferred-height);
-            visible: root.error != "";
-            text: root.error;
-            color: root.error-color;
-            font-size: TypeScale.caption;
-            wrap: word-wrap;
-        }
+            translate-note := Text {
+                x: 20px;
+                y: translate-heading.y + translate-heading.height + 6px;
+                width: parent.width - 40px;
+                height: max(20px, self.preferred-height);
+                text: root.selection
+                    ? @tr("The translation takes the place of the selected text. Undo brings the original back.")
+                    : @tr("The translation takes the place of what you wrote. Undo brings the original back.");
+                color: root.muted-color;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+            }
 
-        translate-answers := FormAnswers {
-            x: 20px;
-            y: translate-error.y + translate-error.height + self.above;
-            width: parent.width - 40px;
-            height: self.preferred-height;
-            above: 16px;
-            below: 20px;
-            cancel-label: @tr("Cancel");
-            cancel-room: 78px;
-            confirm-label: root.busy ? @tr("Translating…") : @tr("Translate");
-            confirm-room: 96px;
-            can-confirm: !root.busy && root.choices.length > 0;
-            cancelled => { root.cancel(); }
-            confirmed => { root.apply(root.choice-index); }
+            translate-into := SettingsSelect {
+                x: 20px;
+                y: translate-note.y + translate-note.height + 12px;
+                width: parent.width - 40px;
+                height: LayoutMetrics.medium-control-height;
+                choices: root.choices;
+                selected-index <=> root.choice-index;
+                enabled: !root.busy && root.choices.length > 0;
+                accessible-label: @tr("Translate into");
+            }
+
+            translate-error := Text {
+                x: 20px;
+                y: translate-into.y + translate-into.height + 8px;
+                width: parent.width - 40px;
+                height: root.error == "" ? 0px : max(18px, self.preferred-height);
+                visible: root.error != "";
+                text: root.error;
+                color: root.error-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+
+            translate-answers := FormAnswers {
+                x: 20px;
+                y: translate-error.y + translate-error.height + self.above;
+                width: parent.width - 40px;
+                height: self.preferred-height;
+                above: 16px;
+                below: 20px;
+                cancel-label: @tr("Cancel");
+                cancel-room: 78px;
+                confirm-label: root.busy ? @tr("Translating…") : @tr("Translate");
+                confirm-room: 96px;
+                can-confirm: !root.busy && root.choices.length > 0;
+                cancelled => { root.cancel(); }
+                confirmed => { root.apply(root.choice-index); }
+            }
         }
     }
 }

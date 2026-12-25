@@ -48,6 +48,7 @@ slint::slint! {
         in-out property <bool> send-check-open;
         out property <string> send-check-answer;
         in-out property <bool> translate-open;
+        out property <int> translate-cancels;
         out property <int> closings;
         in property <int> openings;
         in property <string> mode: "new";
@@ -73,6 +74,7 @@ slint::slint! {
             send-check-open <=> root.send-check-open;
             answer-send-check(answer) => { root.send-check-answer = answer; }
             translate-open <=> root.translate-open;
+            translate-cancelled => { root.translate-cancels += 1; }
             close => { root.closings += 1; }
         }
 
@@ -496,6 +498,15 @@ fn back_closes_the_translate_editor_and_the_pickers() {
     ui.invoke_back();
     draw();
     assert!(!ui.get_translate_open(), "Back closes the translate editor");
+    assert_eq!(ui.get_translate_cancels(), 1, "which ends its work");
+
+    ui.set_translate_open(true);
+    draw();
+    let key = slint::SharedString::from(Key::Escape);
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: key });
+    draw();
+    assert!(!ui.get_translate_open(), "Escape closes it as well");
+    assert_eq!(ui.get_translate_cancels(), 2);
 
     let preferences = ui.global::<AccountMailPreferences>();
     preferences.set_composer_sender_picker_open(true);
