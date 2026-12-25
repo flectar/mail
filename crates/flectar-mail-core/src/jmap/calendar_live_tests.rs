@@ -1415,6 +1415,7 @@ mod switch {
             caldav_id,
             &me,
             &[],
+            None,
         )
         .await
         .unwrap();
