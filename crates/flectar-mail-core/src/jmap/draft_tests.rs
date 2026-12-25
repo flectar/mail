@@ -1487,3 +1487,40 @@ async fn a_draft_scheduled_in_another_app_is_not_sent_as_well() {
         mock.task.abort();
     }
 }
+
+/// A copy that differs only in its Bcc, or in how many files it has, stays
+/// without being downloaded at each save.
+#[tokio::test]
+async fn a_copy_with_another_bcc_or_file_is_not_downloaded() {
+    let bcc = "UPDATE messages SET bcc_json = '[]' WHERE id = ?1";
+    let listed = "UPDATE messages SET jmap_attachments_blob_id = jmap_blob_id WHERE id = ?1";
+    let file = "INSERT INTO attachments (message_id, part_id, filename, mime_type, size)
+                VALUES (?1, '2', 'plan.pdf', 'application/pdf', 9)";
+    let cases: [(&[&'static str], bool, usize); 4] = [
+        (&[bcc], false, 0),
+        (&[listed, file], false, 0),
+        (&[listed], true, 1),
+        // Which files it has isn't known yet.
+        (&[file], true, 1),
+    ];
+    for (changes, joins, downloads) in cases {
+        let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+        for change in changes {
+            run_sql(&ctx, change, copy).await;
+        }
+        let save = save(&ctx, draft).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, save).await.0, "done", "{changes:?}");
+        let left: &[&str] = match joins {
+            true => &["E-uploaded-1"],
+            false => &["E-uploaded-1", "E1"],
+        };
+        assert_eq!(here(&ctx).await, emails(left), "{changes:?}");
+        assert_eq!(
+            mock.downloads.lock().unwrap().len(),
+            downloads,
+            "{changes:?}"
+        );
+        mock.task.abort();
+    }
+}

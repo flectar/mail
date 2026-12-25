@@ -253,12 +253,25 @@ async fn is_same(
         let shown = ctx.db.read(move |conn| {
             let row = repo::messages::get_row(conn, id)?;
             let blob = row.and_then(|row| row.jmap_blob_id);
-            Ok((blob, repo::messages::detail(conn, id)?))
+            // The files only once the server listed those of this version.
+            let (bcc, files): (String, Option<i64>) = conn.query_row(
+                "SELECT bcc_json, IIF(jmap_attachments_blob_id IS jmap_blob_id,
+                                      (SELECT COUNT(*) FROM attachments
+                                       WHERE message_id = ?1 AND parent_id IS NULL), NULL)
+                 FROM messages WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let bcc = serde_json::from_str::<Vec<Address>>(&bcc)?;
+            Ok((blob, repo::messages::detail(conn, id)?, bcc, files))
         });
-        let (Some(blob), shown) = shown.await? else {
+        let (Some(blob), shown, bcc, files) = shown.await? else {
             return Ok(false);
         };
-        if !ours.shows_as(&shown) {
+        if !ours.shows_as(&shown)
+            || ours.recipients[2] != bcc
+            || files.is_some_and(|files| usize::try_from(files) != Ok(ours.files.len()))
+        {
             return Ok(false);
         }
         download_message_bounded(c, &blob).await?
