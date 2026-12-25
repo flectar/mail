@@ -581,7 +581,8 @@ fn may_change(
 ///
 /// They have no organizer, unlike one made here, as the user didn't make
 /// them. A message about occurrences alone stays as it is, as it has no
-/// whole event for a server to keep.
+/// whole event for a server to keep. One that is on this device alone
+/// already isn't added a second time.
 pub fn keep_added(
     conn: &Connection,
     account_id: i64,
@@ -612,6 +613,10 @@ pub fn keep_added(
             || event.rsvp_status.is_some()
             || event.status.as_deref() == Some("CANCELLED")
         {
+            continue;
+        }
+        if on_device(conn, uid)?.is_some() {
+            hard_delete(conn, event.id)?;
             continue;
         }
         let raw = row.ical_raw.take().unwrap_or_default();
@@ -1170,7 +1175,9 @@ pub fn message_link_of_remote(
 /// server's copy: a change that outlived its calendar (see
 /// [`super::caldav::forget_calendar`]) becomes a conflict copy once another
 /// calendar has the event. Until then it keeps its UID, by which its guests
-/// answer. It is no account's, and an edit of it waits for no server.
+/// answer. It is no account's, and an edit of it waits for no server. So the
+/// first account whose server has the event makes it a copy, even if it was
+/// another's.
 pub(super) fn set_kept_apart(conn: &Connection, account_id: i64, uid: &str) -> Result<()> {
     let kept = conn
         .prepare_cached(
@@ -2240,12 +2247,35 @@ pub struct CalendarVersion {
     pub ical_raw: Option<String>,
 }
 
-/// The calendar's version of `uid` in the account, if it has one.
+/// The calendar's version of `uid` in the account, or on this device alone,
+/// if it has one.
 pub fn version(conn: &Connection, account_id: i64, uid: &str) -> Result<Option<CalendarVersion>> {
-    match preferred_mail_row(conn, account_id, uid)? {
-        Some(id) => version_of_row(conn, id),
-        None => Ok(None),
+    let version = match preferred_mail_row(conn, account_id, uid)? {
+        Some(id) => version_of_row(conn, id)?,
+        None => None,
+    };
+    if version.as_ref().is_none_or(|version| version.deleted)
+        && let Some(id) = on_device(conn, uid)?
+    {
+        return version_of_row(conn, id);
     }
+    Ok(version)
+}
+
+/// The event `uid` that is on this device alone, such as one that outlived
+/// its calendar (see [`super::caldav::forget_calendar`]). It is no account's
+/// and no message's any more.
+fn on_device(conn: &Connection, uid: &str) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT id FROM calendar_events
+         WHERE account_id = 0 AND ical_uid = ?1 AND calendar_id IS NULL
+           AND is_local = 1 AND deleted = 0
+         ORDER BY id LIMIT 1",
+        [uid],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
 }
 
 /// The calendar's version of what a message is about: the event `uid`, or
@@ -2286,12 +2316,13 @@ fn version_of_row(conn: &Connection, id: i64) -> Result<Option<CalendarVersion>>
     }))
 }
 
-/// The rows that are the meeting `uid` in the account: its own, and the
-/// occurrences Exchange keeps of it (see [`set_series_master`]).
+/// The rows that are the meeting `uid` in the account: its own, one on this
+/// device alone, and the occurrences Exchange keeps of it (see [`set_series_master`]).
 pub fn meeting_rows(conn: &Connection, account_id: i64, uid: &str) -> Result<Vec<i64>> {
     let mut statement = conn.prepare(
         "SELECT id FROM calendar_events
-         WHERE account_id = ?1 AND (ical_uid = ?2 OR series_uid = ?2)",
+         WHERE (account_id = ?1 AND (ical_uid = ?2 OR series_uid = ?2))
+            OR (account_id = 0 AND ical_uid = ?2)",
     )?;
     let rows = statement
         .query_map(params![account_id, uid], |row| row.get(0))?
