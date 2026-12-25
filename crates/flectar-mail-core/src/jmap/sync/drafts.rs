@@ -14,15 +14,18 @@ pub(super) struct NewVersion {
     pub(super) id: String,
     pub(super) blob: Option<String>,
     pub(super) thread: Option<String>,
+    /// It is the draft as it is here now, so no earlier save matters any more.
+    pub(super) current: bool,
 }
 
 impl NewVersion {
-    /// One found on the server, by its id alone.
+    /// One found on the server, by its id alone. It may be older than the draft.
     pub(super) fn found(id: String) -> Self {
         Self {
             id,
             blob: None,
             thread: None,
+            current: false,
         }
     }
 }
@@ -36,6 +39,8 @@ pub(super) struct Upload<'a> {
     /// The state of the server's mail in which it may take the message, after
     /// an import that stopped and that the server may still work on.
     pub(super) if_in_state: Option<String>,
+    /// The dates of the versions that such imports make.
+    pub(super) earlier: Vec<i64>,
 }
 
 /// What became of the version before the one just saved.
@@ -88,37 +93,36 @@ pub(super) async fn delete(
         remove_version(ctx, account_id, c, known, &drafts).await?;
     }
     if let Some(message_id) = message_id {
-        let found = listed_in_drafts(c, &drafts, message_id).await?;
-        let mut left = ctx
-            .db
-            .read(move |conn| {
-                let mut left = Vec::new();
-                for id in found {
-                    if repo::messages::by_jmap_id(conn, account_id, &id)?.is_none() {
-                        left.push(id);
-                    }
-                }
-                Ok(left)
-            })
-            .await?;
-        // Which of several the save left isn't known, and another may be a
-        // text that nobody here has seen.
-        if left.len() == 1
-            && let Some(version) = left.pop()
-        {
-            remove_version(ctx, account_id, c, &version, &drafts).await?;
+        let imported = action.payload["imported"].as_array();
+        let imported = imported.into_iter().flatten().filter_map(Value::as_i64);
+        let imported = imported.collect::<Vec<_>>();
+        for version in made_at(&imported, listed_in_drafts(c, &drafts, message_id).await?) {
+            let id = version.clone();
+            let shown = ctx
+                .db
+                .read(move |conn| repo::messages::by_jmap_id(conn, account_id, &id));
+            if shown.await?.is_none() {
+                remove_version(ctx, account_id, c, &version, &drafts).await?;
+            }
         }
     }
     Ok(())
 }
 
-/// The Emails in Drafts with this Message-ID, from what each says itself: a
-/// server's search may not know a new Email yet.
+/// Those of the Emails that saves here made, by their `dates`.
+fn made_at(dates: &[i64], emails: Vec<(String, Option<i64>)>) -> Vec<String> {
+    let made = |date: Option<i64>| date.is_some_and(|date| dates.contains(&date));
+    let ours = emails.into_iter().filter(|(_, date)| made(*date));
+    ours.map(|(id, _)| id).collect()
+}
+
+/// The Emails in Drafts with this Message-ID and when each was received, from
+/// what each says itself: a server's search may not know a new Email yet.
 async fn listed_in_drafts(
     c: &ConnectedClient,
     drafts: &str,
     message_id: &str,
-) -> Result<Vec<String>> {
+) -> Result<Vec<(String, Option<i64>)>> {
     let limit = max_objects_in_get(c);
     let mut found = Vec::new();
     let mut position = 0;
@@ -147,7 +151,11 @@ async fn listed_in_drafts(
             .get_email()
             .account_id(&c.account_id)
             .ids(ids)
-            .properties([EmailProperty::Id, EmailProperty::MessageId]);
+            .properties([
+                EmailProperty::Id,
+                EmailProperty::MessageId,
+                EmailProperty::ReceivedAt,
+            ]);
         let mut emails: EmailGetResponse =
             c.send_single(request).await.map_err(client::map_error)?;
         for email in emails.take_list() {
@@ -155,9 +163,9 @@ async fn listed_in_drafts(
             let of_the_draft = ids.iter().any(|id| id == message_id);
             // Mail that arrives between two pages shows an Email on both.
             if let Some(id) = email.id().filter(|_| of_the_draft)
-                && !found.iter().any(|known| known == id)
+                && !found.iter().any(|(known, _)| known == id)
             {
-                found.push(id.to_owned());
+                found.push((id.to_owned(), email.received_at()));
             }
         }
         if ended {
@@ -306,10 +314,11 @@ impl Content {
     }
 }
 
-/// The versions of the draft on the server that this device doesn't know: ones
-/// that another app saved, or an earlier upload whose answer was lost. `known`
-/// is the one the draft is linked to. While the server has that, another one
-/// is only of interest after an `interrupted` save.
+/// The versions of the draft on the server that this device doesn't know:
+/// those that saves made whose answer was lost, by the dates that they
+/// `noted`, and for the draft of an agent (`any`) also one that another app
+/// saved. `known` is the one the draft is linked to. While the server has
+/// that, another one is only of interest after an interrupted save.
 pub(super) async fn unknown_versions(
     ctx: &SyncCtx,
     (account_id, draft_id): (i64, i64),
@@ -317,11 +326,16 @@ pub(super) async fn unknown_versions(
     drafts: &str,
     message_id: &str,
     known: Option<&str>,
-    interrupted: bool,
+    (noted, any): (&[i64], bool),
 ) -> Result<Vec<String>> {
+    let interrupted = !noted.is_empty();
     // An ordinary save doesn't go through all of Drafts.
     let found = if interrupted {
-        listed_in_drafts(c, drafts, message_id).await?
+        let listed = listed_in_drafts(c, drafts, message_id).await?;
+        match any {
+            true => listed.into_iter().map(|(id, _)| id).collect(),
+            false => made_at(noted, listed),
+        }
     } else {
         in_drafts_with(c, drafts, message_id).await?
     };
@@ -349,11 +363,12 @@ pub(super) async fn unknown_versions(
     Ok(unknown)
 }
 
-/// Add the uploaded message to Drafts, only in the state `if_in_state` of the
-/// server's mail if there is one.
+/// Add the uploaded message to Drafts as received at `date`, only in the state
+/// `if_in_state` of the server's mail if there is one.
 async fn import(
     c: &ConnectedClient,
     upload: &Upload<'_>,
+    date: i64,
     if_in_state: Option<&str>,
 ) -> jmap_client::Result<NewVersion> {
     let mut request = c.request();
@@ -372,7 +387,7 @@ async fn import(
         } else {
             vec!["$draft", "$seen"]
         })
-        .received_at(now_ms() / 1000);
+        .received_at(date);
     let create_id = import.create_id();
     let email = c
         .send_single::<EmailImportResponse>(request)
@@ -385,6 +400,7 @@ async fn import(
             .to_owned(),
         blob: email.blob_id().map(str::to_owned),
         thread: email.thread_id().map(str::to_owned),
+        current: true,
     })
 }
 
@@ -399,16 +415,17 @@ pub(super) async fn add_version(
     upload: &Upload<'_>,
     replaces: Option<&str>,
 ) -> Result<Option<NewVersion>> {
+    let date = now_ms() / 1000;
     let noted = ctx
         .db
-        .write_durable(move |tx| draft_versions::note_import(tx, action_id));
+        .write_durable(move |tx| draft_versions::note_import(tx, action_id, date));
     if !noted.await? {
         return Ok(None);
     }
     let mut state = upload.if_in_state.clone();
     let mut tries = 0;
     let refused = loop {
-        match import(c, upload, state.as_deref()).await {
+        match import(c, upload, date, state.as_deref()).await {
             Ok(new) => return Ok(Some(new)),
             Err(jmap_client::Error::Set(refused)) => break refused,
             // Mail changed since the look at Drafts, maybe by the import that
@@ -422,7 +439,8 @@ pub(super) async fn add_version(
                 } else {
                     None
                 };
-                for late in listed_in_drafts(c, upload.drafts, upload.message_id).await? {
+                let listed = listed_in_drafts(c, upload.drafts, upload.message_id).await?;
+                for late in made_at(&upload.earlier, listed) {
                     let id = late.clone();
                     let anothers = ctx.db.read(move |conn| {
                         draft_versions::is_anothers(conn, account_id, draft_id, &id)
@@ -459,7 +477,7 @@ pub(super) async fn add_version(
         .write(move |conn| repo::messages::forget_jmap_remote(conn, draft_id))
         .await?;
     // Refused again, the note stays with the draft for the next try.
-    let new = import(c, upload, None).await;
+    let new = import(c, upload, date, None).await;
     new.map(Some).map_err(client::map_error)
 }
 

@@ -3,63 +3,70 @@
 //!
 //! While a new version is on its way, a note on the save (`jmapImporting`)
 //! says that the server may have it although this device doesn't know its id.
-//! Linking the draft to it takes the note away and queues the removal of the
-//! version before it, all in one transaction. So whatever stops a save, the
-//! draft shows once here, and the server ends up with one version.
+//! The note has the `receivedAt` that the import gives the Email, which never
+//! changes and by which it is known again. Any other Email with the draft's
+//! Message-ID is a text that nobody here has seen, such as one written on
+//! another device, and stays.
+//! Linking the draft to its new version takes the note away and queues the
+//! removal of the version before it, all in one transaction. So whatever stops
+//! a save, the draft shows once here, and the server ends up with one version.
 
 use super::actions;
 use crate::error::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Note that the server is about to get a new version of the draft from the
-/// save or send `action_id`. False when that was cancelled, as when the draft
-/// was deleted.
-pub fn note_import(conn: &Connection, action_id: i64) -> Result<bool> {
+/// save or send `action_id`, received at `date`, in seconds. False when that
+/// was cancelled, as when the draft was deleted.
+pub fn note_import(conn: &Connection, action_id: i64, date: i64) -> Result<bool> {
     Ok(conn.execute(
-        "UPDATE pending_actions SET payload = json_set(payload, '$.jmapImporting', json('true'))
+        "UPDATE pending_actions SET payload = json_insert(payload, '$.jmapImporting[#]', ?2)
          WHERE id = ?1 AND state = 'inflight'",
-        params![action_id],
+        params![action_id, date],
     )? != 0)
 }
 
-/// The last save or send of the draft that left a note, as it stopped before
-/// it knew how it went.
-pub fn interrupted_by(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
-    Ok(conn.query_row(
-        "SELECT MAX(id) FROM pending_actions
-         WHERE message_id = ?1 AND json_extract(payload, '$.jmapImporting') = 1",
-        params![draft_id],
-        |row| row.get(0),
-    )?)
+/// The dates of the versions that the server may have from saves and sends of
+/// the draft that stopped before they knew how it went.
+pub fn noted_imports(conn: &Connection, draft_id: i64) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT DISTINCT noted.value
+             FROM pending_actions a, json_each(a.payload, '$.jmapImporting') noted
+             WHERE a.message_id = ?1",
+        )?
+        .query_map(params![draft_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// The server has no version of the draft that this device doesn't know.
 pub fn forget_import(conn: &Connection, draft_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload = json_remove(payload, '$.jmapImporting')
-         WHERE message_id = ?1 AND json_extract(payload, '$.jmapImporting') = 1",
+         WHERE message_id = ?1 AND json_extract(payload, '$.jmapImporting') IS NOT NULL",
         params![draft_id],
     )?;
     Ok(())
 }
 
-/// The draft here whose save was interrupted and may have made the Email with
-/// this Message-ID, which no message here stands for.
+/// The draft here whose save was interrupted and made the Email with this
+/// Message-ID received at `date`, which no message here stands for.
 pub fn interrupted_draft(
     conn: &Connection,
     account_id: i64,
     message_id: &str,
+    date: i64,
 ) -> Result<Option<i64>> {
     Ok(conn
         .prepare_cached(
             "SELECT m.id FROM messages m
              WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.is_draft = 1
-               AND EXISTS (SELECT 1 FROM pending_actions a
-                           WHERE a.message_id = m.id
-                             AND json_extract(a.payload, '$.jmapImporting') = 1)
+               AND EXISTS (SELECT 1
+                           FROM pending_actions a, json_each(a.payload, '$.jmapImporting') noted
+                           WHERE a.message_id = m.id AND noted.value = ?3)
              LIMIT 1",
         )?
-        .query_row(params![account_id, message_id], |row| row.get(0))
+        .query_row(params![account_id, message_id, date], |row| row.get(0))
         .optional()?)
 }
 
@@ -101,7 +108,7 @@ pub fn copies_of(conn: &Connection, draft_id: i64) -> Result<Vec<Copy>> {
                                GROUP BY label_id HAVING COUNT(*) = 1)
                AND NOT EXISTS (SELECT 1 FROM pending_actions pa WHERE pa.message_id = o.id
                                AND ({WAITING_SEND}
-                                    OR json_extract(pa.payload, '$.jmapImporting') = 1))
+                                    OR json_extract(pa.payload, '$.jmapImporting') IS NOT NULL))
              ORDER BY o.id",
             WAITING_SEND = actions::WAITING_SEND
         ))?
@@ -190,7 +197,6 @@ pub fn link(
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     super::messages::set_jmap_remote(conn, draft_id, email_id, blob_id)?;
-    forget_import(conn, draft_id)?;
     let Some(before) = before.filter(|before| replaces && before != email_id) else {
         return Ok(None);
     };
@@ -198,21 +204,22 @@ pub fn link(
     Ok(Some((before, removal)))
 }
 
-/// Queue the removal of a draft's version `email_id`, and of every version
-/// with `message_id` in Drafts.
+/// Queue the removal of a draft's version `email_id`, and of those in Drafts
+/// that its saves may have left: its Message-ID and their dates.
 pub fn remove(
     conn: &Connection,
     account_id: i64,
     thread_id: Option<i64>,
     email_id: Option<&str>,
-    message_id: Option<&str>,
+    left: Option<(&str, &[i64])>,
 ) -> Result<i64> {
     let mut payload = serde_json::json!({});
     if let Some(email_id) = email_id {
         payload["jmapEmailId"] = email_id.into();
     }
-    if let Some(message_id) = message_id {
+    if let Some((message_id, dates)) = left {
         payload["messageId"] = message_id.into();
+        payload["imported"] = dates.into();
     }
     actions::enqueue(
         conn,
@@ -226,13 +233,14 @@ pub fn remove(
 }
 
 /// Whether the Email in Drafts, which no message here stands for, waits to be
-/// removed.
+/// removed, by its id or as `made` tells: its Message-ID and its date.
 pub fn is_leaving(
     conn: &Connection,
     account_id: i64,
     email_id: &str,
-    message_id: Option<&str>,
+    made: Option<(&str, i64)>,
 ) -> Result<bool> {
+    let (message_id, date) = made.unzip();
     Ok(conn
         .prepare_cached(
             "SELECT EXISTS (
@@ -240,7 +248,11 @@ pub fn is_leaving(
                WHERE account_id = ?1 AND state IN ('pending', 'inflight')
                  AND kind = 'delete_draft'
                  AND (json_extract(payload, '$.jmapEmailId') = ?2
-                      OR json_extract(payload, '$.messageId') = ?3))",
+                      OR json_extract(payload, '$.messageId') = ?3
+                         AND EXISTS (SELECT 1 FROM json_each(payload, '$.imported')
+                                     WHERE value = ?4)))",
         )?
-        .query_row(params![account_id, email_id, message_id], |row| row.get(0))?)
+        .query_row(params![account_id, email_id, message_id, date], |row| {
+            row.get(0)
+        })?)
 }

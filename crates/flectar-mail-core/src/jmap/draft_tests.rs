@@ -148,13 +148,14 @@ async fn a_draft_deleted_after_an_interrupted_save_stays_deleted() {
     run_due(&ctx, &config, &mock).await;
     // As `Core::delete_draft` does it.
     let deleted = ctx.db.write(move |conn| {
-        assert!(repo::draft_versions::interrupted_by(conn, draft)?.is_some());
+        let noted = repo::draft_versions::noted_imports(conn, draft)?;
+        assert_eq!(noted.len(), 1);
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled' WHERE state = 'pending'",
             [],
         )?;
-        let known = Some("plans@mail.example");
-        repo::draft_versions::remove(conn, 1, Some(40), Some("E1"), known)?;
+        let left = Some(("plans@mail.example", noted.as_slice()));
+        repo::draft_versions::remove(conn, 1, Some(40), Some("E1"), left)?;
         conn.execute("UPDATE jmap_sync_state SET email_state = 'state-0'", [])?;
         repo::messages::delete(conn, draft)
     });
@@ -288,8 +289,9 @@ async fn a_version_that_the_search_does_not_know_yet_is_found() {
         if deleted {
             let deleted = ctx.db.write(move |conn| {
                 repo::actions::set_state(conn, save, "cancelled", None)?;
-                let known = Some("plans@mail.example");
-                repo::draft_versions::remove(conn, 1, Some(40), Some("E1"), known)?;
+                let noted = repo::draft_versions::noted_imports(conn, draft)?;
+                let left = Some(("plans@mail.example", noted.as_slice()));
+                repo::draft_versions::remove(conn, 1, Some(40), Some("E1"), left)?;
                 repo::messages::delete(conn, draft)
             });
             deleted.await.unwrap();
@@ -916,41 +918,202 @@ async fn of_many_copies_the_equal_ones_become_one() {
     }
 }
 
-/// The server has several versions that no sync has told of, and a save that
-/// was interrupted may have made any of them. The draft goes up beside them,
-/// and they stay when it is deleted.
+/// A draft whose save was interrupted, and that was then written on with
+/// another device: the version `E-uploaded-1` that the save made is gone, as
+/// is `E1`, and the server has that device's, `E3`. With `sends` it was a send.
+async fn written_on_elsewhere(
+    server: MockJmap,
+    sends: bool,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64, i64) {
+    let places = draft_e1();
+    places.lock().unwrap().insert("E3".to_owned(), Value::Null);
+    let (dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1"), plans_draft("E3")],
+        places,
+        imported: Some(Arc::default()),
+        lose_import: Arc::new(AtomicBool::new(true)),
+        ..server
+    })
+    .await;
+    let stopped = queue(&ctx, sends, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock), ["E-uploaded-1", "E1"]);
+    put(&mock, "E1", Value::Null);
+    put(&mock, "E-uploaded-1", Value::Null);
+    put(&mock, "E3", draft_in("drafts-remote"));
+    (dir, ctx, config, mock, draft, stopped)
+}
+
+/// What another device wrote after an interrupted save stays, whether the next
+/// try or a sync finds it first. The draft here goes up beside it.
 #[tokio::test]
-async fn several_versions_nobody_here_has_seen_stay() {
-    for deletes in [false, true] {
+async fn a_text_written_elsewhere_after_an_interrupted_save_stays() {
+    for sends in [false, true] {
+        for synced in [false, true] {
+            let case = format!("sends: {sends}, synced: {synced}");
+            let new = json!({"created": ["E3"], "updated": [], "destroyed": []});
+            let server = MockJmap {
+                changes: synced.then_some(new),
+                ..MockJmap::default()
+            };
+            let (_dir, ctx, config, mock, _, stopped) = written_on_elsewhere(server, sends).await;
+            if synced {
+                sync_again(&ctx, &config, &mock).await;
+                let shown = here(&ctx).await;
+                assert_eq!(shown.len(), 2, "{case}");
+                assert_eq!(shown[1].as_deref(), Some("E3"), "{case}");
+            }
+            try_all_again(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, stopped).await.0, "done", "{case}");
+            assert_eq!(there(&mock), ["E-uploaded-2", "E3"], "{case}");
+            assert_eq!(
+                here(&ctx).await[0].as_deref(),
+                Some("E-uploaded-2"),
+                "{case}"
+            );
+            let sent: &[&str] = if sends { &["E-uploaded-2"] } else { &[] };
+            assert_eq!(submitted(&mock), sent, "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
+/// Run a sync that asks what changed since the mail that the server started
+/// with.
+async fn sync_again(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
+    let stands = ctx.db.write(|conn| {
+        let sql = "UPDATE jmap_sync_state SET email_state = 'state-0'";
+        Ok(conn.execute(sql, [])?)
+    });
+    stands.await.unwrap();
+    run_sync(ctx, config, &mock.connected).await.unwrap();
+}
+
+/// Another device saves the draft while the next try is on its way, which the
+/// server refuses then for the state it names. That device's text stays.
+#[tokio::test]
+async fn a_text_written_elsewhere_during_an_import_stays() {
+    let late = Arc::new(AtomicBool::new(false));
+    let (_dir, ctx, config, mock, _, save) = with_save(MockJmap {
+        lose_import: Arc::new(AtomicBool::new(true)),
+        late_import: Arc::clone(&late),
+        late_is_anothers: true,
+        ..MockJmap::default()
+    })
+    .await;
+    run_due(&ctx, &config, &mock).await;
+    late.store(true, Ordering::SeqCst);
+    try_all_again(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(there(&mock), ["E-late", "E-uploaded-2"]);
+    assert_eq!(here(&ctx).await, [Some("E-uploaded-2".to_owned())]);
+    mock.task.abort();
+}
+
+/// Queue the deletion of the draft as `Core::delete_draft` does it.
+async fn delete_here(ctx: &SyncCtx, draft: i64) {
+    let deleted = ctx.db.write(move |conn| {
+        conn.execute(
+            "UPDATE pending_actions SET state = 'cancelled' WHERE state = 'pending'",
+            [],
+        )?;
+        let noted = repo::draft_versions::noted_imports(conn, draft)?;
+        let email = repo::messages::get_row(conn, draft)?.unwrap().jmap_id;
+        let left = Some(("plans@mail.example", noted.as_slice()));
+        repo::draft_versions::remove(conn, 1, None, email.as_deref(), left)?;
+        repo::messages::delete(conn, draft)
+    });
+    deleted.await.unwrap();
+}
+
+/// Deleting the draft here leaves what another device wrote, and a sync shows
+/// that, also while the deletion waits.
+#[tokio::test]
+async fn a_text_written_elsewhere_stays_when_the_draft_is_deleted() {
+    for synced in [false, true] {
+        let new = json!({"created": ["E3"], "updated": [], "destroyed": []});
+        let server = MockJmap {
+            changes: Some(new),
+            ..MockJmap::default()
+        };
+        let (_dir, ctx, config, mock, draft, _) = written_on_elsewhere(server, false).await;
+        delete_here(&ctx, draft).await;
+        if synced {
+            sync_again(&ctx, &config, &mock).await;
+            assert_eq!(here(&ctx).await, [Some("E3".to_owned())]);
+        }
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(there(&mock), ["E3"], "synced: {synced}");
+        mock.task.abort();
+    }
+}
+
+/// Two saves were interrupted, and another device added a text of its own. The
+/// next save or send takes the place of both, and the deletion removes both.
+/// The other text stays.
+#[tokio::test]
+async fn only_what_interrupted_saves_left_goes() {
+    for next in ["save", "send", "delete"] {
+        let ours = |id: &str, at: &str| {
+            let mut email = plans_draft(id);
+            email["receivedAt"] = json!(at);
+            email
+        };
         let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap {
-            emails: vec![plans_draft("E2")],
+            emails: vec![
+                ours("E2", "2026-10-08T12:01:00Z"),
+                ours("E3", "2026-10-08T12:02:00Z"),
+            ],
             ..MockJmap::default()
         })
         .await;
         put(&mock, "E2", draft_in("drafts-remote"));
+        put(&mock, "E3", draft_in("drafts-remote"));
         run_sql(&ctx, "DELETE FROM messages WHERE id = ?1", copy).await;
-        let stopped = save(&ctx, draft).await;
-        let noted = ctx.db.write(move |conn| {
-            let note = json!({"draftId": draft, "jmapImporting": true});
-            repo::actions::set_payload(conn, stopped, &note)?;
-            repo::actions::set_state(conn, stopped, "cancelled", None)?;
-            if deletes {
-                let named = Some("plans@mail.example");
-                repo::draft_versions::remove(conn, 1, None, None, named)?;
-                repo::messages::delete(conn, draft)?;
-            }
-            Ok(())
-        });
-        noted.await.unwrap();
-        if !deletes {
-            save(&ctx, draft).await;
+        for minute in [1, 2] {
+            let stopped = save(&ctx, draft).await;
+            let noted = ctx.db.write(move |conn| {
+                assert!(repo::actions::try_claim(conn, stopped)?);
+                let noon = 1_791_460_800;
+                repo::draft_versions::note_import(conn, stopped, noon + minute * 60)?;
+                repo::actions::set_state(conn, stopped, "cancelled", None)
+            });
+            noted.await.unwrap();
+        }
+        if next == "delete" {
+            delete_here(&ctx, draft).await;
+        } else {
+            queue(&ctx, next == "send", draft).await;
         }
         run_due(&ctx, &config, &mock).await;
-        let left: &[&str] = match deletes {
-            true => &["E1", "E2"],
-            false => &["E-uploaded-1", "E1", "E2"],
+        let left: &[&str] = match next {
+            "delete" => &["E1"],
+            _ => &["E-uploaded-1", "E1"],
         };
-        assert_eq!(there(&mock), left);
+        assert_eq!(there(&mock), left, "{next}");
         mock.task.abort();
     }
+}
+
+/// Another device sent the version that an interrupted send here had left.
+/// The next try doesn't send it again.
+#[tokio::test]
+async fn what_an_interrupted_send_left_is_not_sent_twice() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        imported: Some(Arc::default()),
+        lose_import: Arc::new(AtomicBool::new(true)),
+        ..MockJmap::default()
+    })
+    .await;
+    let send = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    put(&mock, "E-uploaded-1", sent);
+    try_all_again(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, send).await.0, "failed");
+    assert!(submitted(&mock).is_empty());
+    assert_eq!(there(&mock), ["E-uploaded-1", "E1"]);
+    mock.task.abort();
 }

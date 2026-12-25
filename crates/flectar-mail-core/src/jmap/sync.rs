@@ -2130,7 +2130,7 @@ async fn persist_emails(
                         &tx,
                         account_id,
                         &remote_id,
-                        message_id.as_deref(),
+                        message_id.as_deref().map(|id| (id, date / 1000)),
                     )?
                 {
                     continue;
@@ -2141,8 +2141,12 @@ async fn persist_emails(
                 if linked.is_none()
                     && in_drafts
                     && let Some(message_id) = message_id.as_deref()
-                    && let Some(draft_id) =
-                        repo::draft_versions::interrupted_draft(&tx, account_id, message_id)?
+                    && let Some(draft_id) = repo::draft_versions::interrupted_draft(
+                        &tx,
+                        account_id,
+                        message_id,
+                        date / 1000,
+                    )?
                 {
                     repo::draft_versions::link(&tx, draft_id, &remote_id, None, true)?;
                     if let Some(row) = repo::messages::get_row(&tx, draft_id)? {
@@ -4193,7 +4197,12 @@ async fn persist_remote_draft(
     removes_before: bool,
     copies: Vec<repo::draft_versions::Copy>,
 ) -> Result<Vec<drafts::Replaced>> {
-    let NewVersion { id, blob, thread } = remote;
+    let NewVersion {
+        id,
+        blob,
+        thread,
+        current,
+    } = remote;
     let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, before, gone) = ctx
         .db
@@ -4231,6 +4240,9 @@ async fn persist_remote_draft(
             }
             let linked =
                 repo::draft_versions::link(&tx, draft_id, &id, blob.as_deref(), removes_before)?;
+            if current {
+                repo::draft_versions::forget_import(&tx, draft_id)?;
+            }
             before.extend(linked.map(|(email, removal)| drafts::Replaced {
                 email,
                 removal,
@@ -4478,28 +4490,28 @@ async fn save_draft_action(
     if !action_is_inflight(ctx, action.id).await? {
         return Ok(());
     }
-    let (mut existing_remote, interrupted) = ctx
+    let (mut existing_remote, noted) = ctx
         .db
         .read(move |conn| {
             let existing = repo::messages::get_row(conn, draft_id)?.and_then(|row| row.jmap_id);
             Ok((
                 existing,
-                repo::draft_versions::interrupted_by(conn, draft_id)?,
+                repo::draft_versions::noted_imports(conn, draft_id)?,
             ))
         })
         .await?;
     // Read before the look at Drafts below, so that what an interrupted
     // import still adds after it makes the server refuse this one.
-    let mut if_in_state = match interrupted {
-        Some(_) => current_email_state(c).await.ok(),
-        None => None,
+    let if_in_state = match noted.is_empty() {
+        false => current_email_state(c).await.ok(),
+        true => None,
     };
     let saving = action.kind == "save_draft";
     // What no note of ours tells of is another app's or device's, whose text
     // nobody here has seen. It stays, and a sync brings it as a draft of its
     // own, while this one goes up beside it. An agent's draft gives way.
     let agents = saving && agent_upload(ctx, draft_id).await?.is_some();
-    let mut unknown = if interrupted.is_some() || agents {
+    let mut unknown = if agents || !noted.is_empty() {
         drafts::unknown_versions(
             ctx,
             (config.id, draft_id),
@@ -4507,56 +4519,57 @@ async fn save_draft_action(
             &draft_mailbox,
             &message_id,
             existing_remote.as_deref(),
-            interrupted.is_some(),
+            (&noted, agents),
         )
         .await?
     } else {
         Vec::new()
     };
-    if unknown.len() > 1 {
-        if agents {
-            return Err(CoreError::Jmap(
-                "multiple remote drafts share this Message-ID; refusing to create another copy"
-                    .into(),
-            ));
-        }
-        // Which of them an earlier save left isn't known, so all stay, also
-        // when the server's mail changes while this one goes up.
-        unknown.clear();
-        if_in_state = None;
+    if agents && unknown.len() > 1 {
+        return Err(CoreError::Jmap(
+            "multiple remote drafts share this Message-ID; refusing to create another copy".into(),
+        ));
     }
-    if let Some(discovered) = unknown.pop() {
+    if !unknown.is_empty() {
+        // What cancelled this looks after what earlier saves left.
         if !action_is_inflight(ctx, action.id).await? {
-            destroy_email_if_present(c, &discovered).await?;
             return Ok(());
         }
-        // The version this send left when it stopped isn't needed if another
-        // of the user's devices sent the one before it.
-        if !saving
-            && let Some(existing) = &existing_remote
-            && super::held::standing(ctx, config.id, c, existing, &draft_mailbox).await?
-                == Standing::Sent
-        {
-            destroy_email_if_present(c, &discovered).await?;
+        // The versions this send left when it stopped aren't needed if another
+        // of the user's devices sent the one before them.
+        let sent = match &existing_remote {
+            Some(existing) if !saving => {
+                super::held::standing(ctx, config.id, c, existing, &draft_mailbox).await?
+                    == Standing::Sent
+            }
+            _ => false,
+        };
+        if sent {
+            for left in &unknown {
+                destroy_email_if_present(c, left).await?;
+            }
             ctx.db
                 .write(move |conn| repo::draft_versions::forget_import(conn, draft_id))
                 .await?;
             return Ok(());
         }
+    }
+    if agents && let Some(theirs) = unknown.pop() {
         // Another app saved the draft, or an earlier upload's answer was
-        // lost. Either way, the server's version stays, not an agent's.
-        let agents = saving && crate::sync::drop_agent_save(ctx, draft_id).await?;
-        // The user saved the draft here since, and that save goes up beside it.
-        if !agents && interrupted.is_none() {
-            return Ok(());
+        // lost. Either way, the server's version stays, not an agent's. A
+        // save of the user here since goes up beside it.
+        if crate::sync::drop_agent_save(ctx, draft_id).await? {
+            let theirs = NewVersion::found(theirs);
+            persist_remote_draft(ctx, draft_id, theirs, !noted.is_empty(), Vec::new()).await?;
         }
-        let theirs = NewVersion::found(discovered.clone());
-        persist_remote_draft(ctx, draft_id, theirs, interrupted.is_some(), Vec::new()).await?;
-        // What an earlier save left there may be older than the draft is here.
-        if agents {
-            return Ok(());
-        }
-        existing_remote = Some(discovered);
+        return Ok(());
+    }
+    // What earlier saves left there may be older than the draft is here. Each
+    // takes the place of the one before, and the new version that of the last.
+    for left in unknown {
+        let found = NewVersion::found(left.clone());
+        persist_remote_draft(ctx, draft_id, found, true, Vec::new()).await?;
+        existing_remote = Some(left);
     }
     // An agent changes only its own draft. Another app that changed it wrote
     // a new Email, and one that sent, discarded or moved it took it out of
@@ -4619,6 +4632,7 @@ async fn save_draft_action(
             drafts: &draft_mailbox,
             asks_receipt,
             if_in_state,
+            earlier: noted,
         },
         replaces,
     )
@@ -4861,21 +4875,22 @@ pub(super) async fn prepared_email(
 
 /// Refuse to send a draft whose message went out already as a copy of it, as
 /// after an upload whose answer was lost: a message here with its Message-ID
-/// is no draft, or the server has one. That is asked only for a draft that is
-/// linked to no Email though it was on its way up before.
+/// is no draft, or the server has one. That is asked only for a draft with an
+/// upload that this device knows no end of.
 async fn refuse_second_send(ctx: &SyncCtx, c: &ConnectedClient, draft_id: i64) -> Result<()> {
-    let (mut sent, unlinked) = ctx
+    let (mut sent, unsure) = ctx
         .db
         .read(move |conn| {
             let row = repo::messages::get_row(conn, draft_id)?;
-            let unlinked = row.filter(|row| row.jmap_id.is_none());
+            let noted = repo::draft_versions::noted_imports(conn, draft_id)?;
+            let unsure = row.filter(|row| row.jmap_id.is_none() || !noted.is_empty());
             Ok((
                 repo::draft_versions::went_out(conn, draft_id)?,
-                unlinked.and_then(|row| row.message_id),
+                unsure.and_then(|row| row.message_id),
             ))
         })
         .await?;
-    if !sent && let Some(message_id) = unlinked.filter(|id| !id.is_empty()) {
+    if !sent && let Some(message_id) = unsure.filter(|id| !id.is_empty()) {
         let filter = jmap_client::core::query::Filter::and([
             jmap_client::email::query::Filter::not_keyword("$draft"),
             jmap_client::email::query::Filter::header(
@@ -4935,7 +4950,7 @@ async fn uploaded_draft(
         .read(move |conn| {
             // Nor one that stopped and may have left another version there.
             if repo::actions::draft_upload_waiting(conn, draft_id)?
-                || repo::draft_versions::interrupted_by(conn, draft_id)?.is_some()
+                || !repo::draft_versions::noted_imports(conn, draft_id)?.is_empty()
             {
                 return Ok(None);
             }

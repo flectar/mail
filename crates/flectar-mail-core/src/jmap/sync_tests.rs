@@ -163,6 +163,9 @@ struct MockJmap {
     /// The server gets to an earlier Email/import, as Email `E-late`, only
     /// right before the next one.
     late_import: Arc<AtomicBool>,
+    /// That one is a save of another device, not the import whose answer was
+    /// lost.
+    late_is_anothers: bool,
     /// It got to that one, which changed the state of its mail.
     late_arrived: AtomicBool,
     /// Mail arrives before each Email/import that names a state.
@@ -289,6 +292,7 @@ impl Default for MockJmap {
             hides_existing: false,
             search_behind: false,
             late_import: Arc::default(),
+            late_is_anothers: false,
             late_arrived: AtomicBool::new(false),
             never_rests: false,
             pages_overlap: false,
@@ -804,7 +808,14 @@ impl MockJmap {
                 {
                     let mut places = self.places.lock().unwrap();
                     places.insert("E-late".to_owned(), draft_in("drafts-remote"));
-                    imported.lock().unwrap().push(plans_draft("E-late"));
+                    let mut imported = imported.lock().unwrap();
+                    let mut late = plans_draft("E-late");
+                    if !self.late_is_anothers
+                        && let Some(lost) = imported.last()
+                    {
+                        late["receivedAt"] = lost["receivedAt"].clone();
+                    }
+                    imported.push(late);
                     self.late_arrived.store(true, Ordering::SeqCst);
                 }
                 let state = self.mail_state();
@@ -839,7 +850,9 @@ impl MockJmap {
                         }
                         let id = format!("E-{blob}");
                         places.insert(id.clone(), draft_in("drafts-remote"));
-                        imported.lock().unwrap().push(plans_draft(&id));
+                        let mut email = plans_draft(&id);
+                        email["receivedAt"] = import["receivedAt"].clone();
+                        imported.lock().unwrap().push(email);
                     }
                     created.insert(
                         create_id.clone(),

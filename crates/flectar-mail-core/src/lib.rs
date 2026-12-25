@@ -10499,8 +10499,9 @@ impl Core {
                         )?;
                         // A save that stopped may have left a version on the
                         // server that isn't known here (#1493).
-                        let unknown = repo::draft_versions::interrupted_by(conn, draft_id)?
-                            .and(repo::messages::get_row(conn, draft_id)?)
+                        let imports = repo::draft_versions::noted_imports(conn, draft_id)?;
+                        let unknown = repo::messages::get_row(conn, draft_id)?
+                            .filter(|_| !imports.is_empty())
                             .and_then(|row| row.message_id);
                         if row.9.is_some() || unknown.is_some() {
                             repo::draft_versions::remove(
@@ -10508,7 +10509,7 @@ impl Core {
                                 row.0,
                                 row.1,
                                 row.9.as_deref(),
-                                unknown.as_deref(),
+                                unknown.as_deref().map(|id| (id, imports.as_slice())),
                             )?;
                             nudge_account = Some(row.0);
                         }
@@ -22767,7 +22768,7 @@ mod draft_staging_tests {
                     repo::actions::enqueue(conn, 1, "save_draft", of, None, &payload, None)?;
                 assert!(repo::actions::try_claim(conn, save)?);
                 if interrupted {
-                    assert!(repo::draft_versions::note_import(conn, save)?);
+                    assert!(repo::draft_versions::note_import(conn, save, 1_000)?);
                 }
                 Ok(draft)
             });
@@ -22785,6 +22786,7 @@ mod draft_staging_tests {
             let mut expected = serde_json::json!({"jmapEmailId": "E1"});
             if interrupted {
                 expected["messageId"] = "plans@test.dev".into();
+                expected["imported"] = serde_json::json!([1_000]);
             }
             assert_eq!(deletion, expected);
         }
@@ -23409,7 +23411,8 @@ mod read_receipt_answer_tests {
     #[tokio::test]
     async fn a_failed_send_queued_again_keeps_its_note() {
         let (_temp, core) = core_with_identity().await;
-        let (draft_id, note) = core
+        let noted = vec![1_000, 2_000];
+        let (draft_id, send) = core
             .db
             .write(|conn| {
                 conn.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])?;
@@ -23423,13 +23426,15 @@ mod read_receipt_answer_tests {
                 let send =
                     repo::actions::enqueue(conn, 1, "send", Some(draft), None, &payload, None)?;
                 assert!(repo::actions::try_claim(conn, send)?);
-                assert!(repo::draft_versions::note_import(conn, send)?);
+                assert!(repo::draft_versions::note_import(conn, send, 1_000)?);
+                repo::actions::set_state(conn, send, "pending", None)?;
+                assert!(repo::actions::try_claim(conn, send)?);
+                assert!(repo::draft_versions::note_import(conn, send, 2_000)?);
                 repo::actions::set_state(conn, send, "failed", Some("refused"))?;
-                Ok((draft, repo::draft_versions::interrupted_by(conn, draft)?))
+                Ok((draft, send))
             })
             .await
             .unwrap();
-        assert!(note.is_some());
         let queued = core
             .queue_send(QueueSendArgs {
                 draft_id,
@@ -23438,25 +23443,22 @@ mod read_receipt_answer_tests {
             })
             .await
             .unwrap();
-        assert_eq!(Some(queued.action_id), note);
+        assert_eq!(queued.action_id, send);
         let kept = core
             .db
-            .read(move |conn| repo::draft_versions::interrupted_by(conn, draft_id));
-        assert_eq!(kept.await.unwrap(), note);
+            .read(move |conn| repo::draft_versions::noted_imports(conn, draft_id));
+        assert_eq!(kept.await.unwrap(), noted);
 
         // Scheduled for any of the user's devices, it keeps it too.
         let shared = core.db.write(move |conn| {
-            repo::actions::set_state(conn, note.unwrap(), "failed", Some("refused"))?;
+            repo::actions::set_state(conn, send, "failed", Some("refused"))?;
             let draft = repo::messages::get_row(conn, draft_id)?.unwrap();
             let policy = crate::mail_security::MailSecurity::default();
             let at = now_ms() + 3_600_000;
-            let send = schedule_shared_send(conn, &draft, &policy, at, "this-device", true)?;
-            Ok((
-                Some(send),
-                repo::draft_versions::interrupted_by(conn, draft_id)?,
-            ))
+            let shared = schedule_shared_send(conn, &draft, &policy, at, "this-device", true)?;
+            Ok((shared, repo::draft_versions::noted_imports(conn, draft_id)?))
         });
-        assert_eq!(shared.await.unwrap(), (note, note));
+        assert_eq!(shared.await.unwrap(), (send, noted));
     }
 
     #[tokio::test]
