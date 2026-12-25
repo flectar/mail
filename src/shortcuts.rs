@@ -338,6 +338,11 @@ fn tab_number(chord: &Chord) -> bool {
         && ('1'..='9').contains(&chord.key.chars().next().unwrap_or_default())
 }
 
+/// 0 to 9 alone, which put labels on mail and take them off (label_keys.rs).
+fn label_number(chord: &Chord) -> bool {
+    chord.types_character() && chord.key.len() == 1 && chord.key.as_bytes()[0].is_ascii_digit()
+}
+
 /// Why a key can't be one of an action's keys, as Settings explains it, or
 /// `None` when it can. An action's own defaults are always allowed.
 fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static str> {
@@ -368,6 +373,9 @@ fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static s
     }
     if tab_number(chord) {
         return Some("tab-number");
+    }
+    if label_number(chord) {
+        return Some("label-number");
     }
     if defaults.iter().any(|default| default.overlaps(chord)) {
         return None;
@@ -1178,6 +1186,9 @@ mod tests {
                 Some("tab-number")
             );
         }
+        assert_eq!(refused("archive", &["Digit0"]), Some("label-number"));
+        assert_eq!(refused("archive", &["Digit9"]), Some("label-number"));
+        assert_eq!(refused("archive", &["Alt", "Digit9"]), None);
         if apple() {
             assert_eq!(refused("archive", &["Control", "Q"]), Some("system"));
             assert_eq!(refused("archive", &["Meta", "Space"]), Some("system"));

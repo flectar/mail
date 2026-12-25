@@ -18,6 +18,7 @@ import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
+import { LabelKeys } from "../label-keys.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
@@ -728,6 +729,20 @@ export component MailListPane inherits FocusScope {
         }
     }
 
+    // Which messages the label keys act on, as `mark-messages` picks them.
+    function label-messages(number: int) {
+        if root.selection-mode {
+            LabelKeys.press(number, -1);
+            return;
+        }
+        let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
+        if target.id < 0 { return; }
+        let at-cursor = list-keyboard.has-focus && target.id == root.keyboard-email-id;
+        if at-cursor || root.list_entries[target.entry_index].email.selected {
+            LabelKeys.press(number, target.id);
+        }
+    }
+
     // Does what a row's menu, or a swipe across the row, asks for.
     function act-on-row(id: int, action: string) {
         if action == "snooze" {
@@ -862,6 +877,11 @@ export component MailListPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
         activated => { root.mark-messages("toggle_star"); }
+    }
+    for digit[number] in LabelKeys.digits : KeyBinding {
+        keys: digit.keys;
+        enabled: root.mail-key(digit);
+        activated => { root.label-messages(number); }
     }
     for shortcut in Shortcuts.message-source : KeyBinding {
         keys: shortcut.keys;

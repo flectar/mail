@@ -24,6 +24,7 @@ slint::slint! {
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
     export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
+    export { LabelKeys } from "../ui/label-keys.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
     import { AppTheme } from "../ui/design-system.slint";
@@ -1361,6 +1362,66 @@ fn changed_keys_act_in_place_of_the_defaults() {
     key(ui.window(), "e");
     assert_eq!(searched.borrow().as_str(), "e");
     chord(ui.window(), Key::Alt, "e");
+    assert!(take().is_empty());
+}
+
+#[test]
+fn number_keys_label_what_has_focus() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(
+        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(
+        (1..=3).map(message).collect::<Vec<_>>(),
+    )));
+    // Each key pressed, with the row it is for: -1 for the checked rows and
+    // 0 for the open conversation.
+    let pressed = Rc::new(RefCell::new(Vec::<(i32, i32)>::new()));
+    let keys = ui.global::<LabelKeys>();
+    let log = pressed.clone();
+    keys.on_press(move |number, row| log.borrow_mut().push((number, row)));
+    let log = pressed.clone();
+    keys.on_press_shown(move |number| log.borrow_mut().push((number, 0)));
+    let searched = Rc::new(RefCell::new(String::new()));
+    let query = searched.clone();
+    ui.on_searched(move |text| *query.borrow_mut() = text.into());
+    let take = || std::mem::take(&mut *pressed.borrow_mut());
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+
+    key(ui.window(), "1");
+    key(ui.window(), Key::DownArrow);
+    key(ui.window(), "9");
+    key(ui.window(), "0");
+    assert_eq!(take(), [(1, 1), (9, 2), (0, 2)]);
+
+    ui.set_checked_count(2);
+    key(ui.window(), "3");
+    assert_eq!(take(), [(3, -1)]);
+    ui.set_checked_count(0);
+
+    // In the reader they are for its conversation.
+    key(ui.window(), Key::Return);
+    key(ui.window(), "2");
+    assert_eq!(take(), [(2, 0)]);
+
+    // They type a character, so they follow the Single-key switch and go to
+    // the search field while it has the keyboard.
+    ui.global::<Shortcuts>().set_single_keys(false);
+    key(ui.window(), "2");
+    assert!(take().is_empty());
+    ui.global::<Shortcuts>().set_single_keys(true);
+    ui.invoke_focus_list();
+    chord(ui.window(), Key::Control, "k");
+    key(ui.window(), "2");
+    assert_eq!(searched.borrow().as_str(), "2");
     assert!(take().is_empty());
 }
 
