@@ -6,6 +6,7 @@
 //! the system tells, and whether downloads wait on one (#253).
 
 use super::*;
+use flectar_mail_core::connectivity::Report;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::net::proxy::{
     AccountProxy, ManualProxy, ProxyError, ProxyKind, ProxyMode, ProxySettings,
@@ -528,37 +529,39 @@ fn save_pause_when_metered(pause: bool) {
     });
 }
 
-/// Watch whether the connection is metered, as the system tells, once the
-/// core is up (#253). The core asks before it downloads ahead of time, and
-/// is woken when the answer changes, as is the Network page.
-pub(super) fn watch_metered(
+/// Pass on what the system tells of the network and of waking from sleep,
+/// once the core is up: whether the connection is metered (#253), which holds
+/// back what downloads ahead of time and shows on the Network page, and that
+/// the network is back, so that every account looks for mail.
+pub(super) fn watch(
     core: Arc<Core>,
     app: slint::Weak<AppWindow>,
     runtime: &tokio::runtime::Handle,
 ) {
-    let metered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let current = Arc::clone(&metered);
-    let app_for_page = app.clone();
-    let wake = Arc::clone(&core);
-    let wake_runtime = runtime.clone();
-    let changed = move |now: bool| {
-        if current.swap(now, std::sync::atomic::Ordering::Relaxed) == now {
+    let metered = std::sync::atomic::AtomicBool::new(false);
+    let page = app.clone();
+    // The system may tell for longer than the window and its core last.
+    let core = Arc::downgrade(&core);
+    let awake = std::sync::Weak::clone(&core);
+    let reported = move |report: Report| {
+        let Some(core) = core.upgrade() else {
             return;
+        };
+        core.network_report(report);
+        let Some(now) = report.metered else {
+            return;
+        };
+        if metered.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
+            let _ = page.upgrade_in_event_loop(move |app| app.global::<Network>().set_metered(now));
         }
-        let core = Arc::clone(&wake);
-        wake_runtime.spawn(async move { core.metered_changed().await });
-        let _ = app.upgrade_in_event_loop(move |app| app.global::<Network>().set_metered(now));
     };
-    if crate::platform::metered::watch(changed, runtime) {
-        let _ = app_for_page
-            .upgrade_in_event_loop(|app| app.global::<Network>().set_metered_known(true));
-        let probe = Arc::clone(&metered);
-        runtime.spawn(async move {
-            core.set_metered_probe(Arc::new(move || {
-                probe.load(std::sync::atomic::Ordering::Relaxed)
-            }))
-            .await;
-        });
+    let woke = move || {
+        if let Some(core) = awake.upgrade() {
+            core.device_woke();
+        }
+    };
+    if crate::platform::metered::watch(reported, woke, runtime) {
+        let _ = app.upgrade_in_event_loop(|app| app.global::<Network>().set_metered_known(true));
     }
 }
 

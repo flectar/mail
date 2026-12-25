@@ -6079,7 +6079,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     auto_replies::core_ready(&app, &startup_runtime, core.file_core());
                     mail_rules::core_ready(&startup_runtime, core.file_core());
                     composer::tell_what_came_back(&app);
-                    network::watch_metered(core.file_core(), app.as_weak(), &startup_runtime);
+                    network::watch(core.file_core(), app.as_weak(), &startup_runtime);
                     translation::core_ready(core.file_core());
                     ai_features::core_ready();
                     if !startup_benchmark_disable_background {
