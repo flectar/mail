@@ -402,3 +402,74 @@ async fn a_version_found_by_a_sync_leaves_the_text_here() {
     assert_eq!(kept.await.unwrap(), "Newer plans");
     mock.task.abort();
 }
+
+/// Another message here, in a conversation of its own that is the server's
+/// `t-imported`: Email `email` in the folder with `role`. As a draft it has
+/// the Message-ID of the draft of [`with_draft`].
+async fn beside(ctx: &SyncCtx, role: &'static str, email: &'static str) -> i64 {
+    let added = ctx.db.write(move |conn| {
+        let folder = repo::folders::by_jmap_role(conn, 1, role)?.unwrap();
+        conn.execute(
+            "INSERT INTO threads (id, account_id, jmap_id, subject_norm, last_message_at)
+             VALUES (41, 1, 't-imported', 'plans', 1)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                                   from_addr, to_json, date, is_read, is_draft, jmap_id)
+             VALUES (41, 1, ?1, IIF(?2, 'plans', 'question') || '@mail.example', 'Plans',
+                     'reader@mail.example',
+                     '[{\"name\":\"Alice\",\"email\":\"alice@mail.example\"}]', 1, 1, ?2, ?3)",
+            params![folder.id, role == roles::DRAFTS, email],
+        )?;
+        Ok(conn.last_insert_rowid())
+    });
+    added.await.unwrap()
+}
+
+/// The messages here, each with its Email, its subject and the server's id of
+/// its conversation, and the number of conversations.
+type Shown = (Vec<(i64, Option<String>, String, Option<String>)>, i64);
+
+async fn shown(ctx: &SyncCtx) -> Shown {
+    let shown = ctx.db.read(|conn| {
+        let mut messages = conn.prepare(
+            "SELECT m.id, m.jmap_id, m.subject, t.jmap_id
+             FROM messages m JOIN threads t ON t.id = m.thread_id ORDER BY m.id",
+        )?;
+        let messages = messages.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        let messages = messages.collect::<rusqlite::Result<Vec<_>>>()?;
+        let threads = conn.query_row("SELECT COUNT(*) FROM threads", [], |row| row.get(0))?;
+        Ok((messages, threads))
+    });
+    shown.await.unwrap()
+}
+
+/// The server puts the draft into a conversation that is here already as
+/// another one. The draft joins that, and its own goes.
+#[tokio::test]
+async fn a_draft_joins_the_conversation_the_server_puts_it_in() {
+    for sends in [false, true] {
+        let (_dir, ctx, config, mock, draft, save) = with_save(MockJmap::default()).await;
+        let question = beside(&ctx, roles::INBOX, "E-question").await;
+        let queued = match sends {
+            true => send_of(&ctx, draft, json!({})).await,
+            false => save,
+        };
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, queued).await.0, "done", "sends: {sends}");
+        let (messages, threads) = shown(&ctx).await;
+        let joined = messages
+            .iter()
+            .map(|(id, _, _, thread)| (*id, thread.as_deref()))
+            .collect::<Vec<_>>();
+        let conversation = Some("t-imported");
+        let both = [(draft, conversation), (question, conversation)];
+        assert_eq!(joined, both, "sends: {sends}");
+        assert_eq!(threads, 1, "sends: {sends}");
+        assert_eq!(there(&mock).len(), 1, "sends: {sends}");
+        mock.task.abort();
+    }
+}

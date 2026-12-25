@@ -4192,7 +4192,7 @@ async fn persist_remote_draft(
     removes_before: bool,
 ) -> Result<Option<(String, i64)>> {
     let NewVersion { id, blob, thread } = remote;
-    let (thread_id, before) = ctx
+    let (thread_ids, before) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -4217,26 +4217,37 @@ async fn persist_remote_draft(
                 )?;
                 repo::gmail::set_message_folders(&tx, draft_id, &[draft_folder_id])?;
             }
+            let mut thread_ids =
+                Vec::from_iter(repo::messages::get_row(&tx, draft_id)?.and_then(|r| r.thread_id));
+            // The draft joins the conversation the server put it in, as in a
+            // sync, when that is here already.
             if let Some(thread) = thread {
-                tx.execute(
-                    "UPDATE threads SET jmap_id=COALESCE(jmap_id,?2)
-                     WHERE id=(SELECT thread_id FROM messages WHERE id=?1)",
-                    params![draft_id, thread],
-                )?;
+                match repo::threads::by_jmap_id(&tx, account_id, &thread)? {
+                    Some(joined) if !thread_ids.contains(&joined) => {
+                        tx.execute(
+                            "UPDATE messages SET thread_id=?2 WHERE id=?1",
+                            params![draft_id, joined],
+                        )?;
+                        thread_ids.push(joined);
+                    }
+                    Some(_) => {}
+                    None => {
+                        tx.execute(
+                            "UPDATE threads SET jmap_id=?2 WHERE jmap_id IS NULL
+                               AND id=(SELECT thread_id FROM messages WHERE id=?1)",
+                            params![draft_id, thread],
+                        )?;
+                    }
+                }
             }
-            let thread_id = repo::messages::get_row(&tx, draft_id)?.and_then(|row| row.thread_id);
-            if let Some(thread_id) = thread_id {
-                repo::threads::recompute(&tx, thread_id)?;
+            for thread_id in &thread_ids {
+                repo::threads::recompute(&tx, *thread_id)?;
             }
             tx.commit()?;
-            Ok((thread_id, before))
+            Ok((thread_ids, before))
         })
         .await?;
-    if let Some(thread_id) = thread_id {
-        ctx.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![thread_id],
-        });
-    }
+    publish_changes(ctx, thread_ids, Vec::new()).await;
     Ok(before)
 }
 
