@@ -166,7 +166,7 @@ fn settle(app: &AppWindow, runtime: &tokio::runtime::Runtime, state: &Rc<RefCell
 }
 
 /// The window of conversation window `id`.
-fn window(id: u64) -> ReaderWindow {
+pub(crate) fn window(id: u64) -> ReaderWindow {
     match reader_window::host(id).and_then(|host| host.upgrade()) {
         Some(ReaderRef::Window { window, .. }) => window,
         _ => panic!("window {id} is not open"),
@@ -176,7 +176,7 @@ fn window(id: u64) -> ReaderWindow {
 pub(crate) struct Inbox {
     pub(crate) app: AppWindow,
     pub(crate) state: Rc<RefCell<InboxState>>,
-    core: CoreMailSource,
+    pub(crate) core: CoreMailSource,
     pub(crate) runtime: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
 }
@@ -200,7 +200,7 @@ pub(crate) fn inbox() -> Inbox {
 
 /// The inbox, on whose windows the mail store's answers arrive as the test
 /// takes them from the channel.
-fn inbox_with_events() -> (Inbox, mpsc::Receiver<Event>) {
+pub(crate) fn inbox_with_events() -> (Inbox, mpsc::Receiver<Event>) {
     let (events, waiting) = mpsc::channel();
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
     runtime.worker_threads(2);
@@ -677,7 +677,7 @@ fn list(inbox: &Inbox, scope: Scope) -> MailMessage {
 }
 
 /// Lets the runtime work and runs what it hands back, until `done`.
-fn until(inbox: &Inbox, events: &mpsc::Receiver<Event>, done: impl Fn() -> bool) {
+pub(crate) fn until(inbox: &Inbox, events: &mpsc::Receiver<Event>, done: impl Fn() -> bool) {
     for _ in 0..1_000 {
         inbox
             .runtime

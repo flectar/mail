@@ -129,7 +129,6 @@ msgstr ""
 #: ui/dialogs/compose-dialog.slint
 #: ui/dialogs/import-dialog.slint
 #: ui/dialogs/move-dialog.slint
-#: ui/dialogs/opened-mail-dialog.slint
 #: ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
@@ -991,7 +990,6 @@ msgid "New message"
 msgstr ""
 
 #: ui/app.slint
-#: ui/dialogs/opened-mail-dialog.slint
 #: ui/reader-window.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -3556,7 +3554,15 @@ msgid "This file isn't a message."
 msgstr ""
 
 #: ui/app.slint
-msgid "This file is larger than 25 MB."
+msgid "This file is empty."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is larger than {} MB."
+msgstr ""
+
+#: ui/app.slint
+msgid "Reading the file took too long."
 msgstr ""
 
 #: ui/app.slint
@@ -3627,7 +3633,6 @@ msgid "Couldn't save the search: {}"
 msgstr ""
 
 #: ui/app.slint
-#: ui/dialogs/opened-mail-dialog.slint
 msgctxt "forwarded message header"
 msgid "From: {}"
 msgstr ""
@@ -3643,7 +3648,6 @@ msgid "Subject: {}"
 msgstr ""
 
 #: ui/app.slint
-#: ui/dialogs/opened-mail-dialog.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr ""
@@ -11464,14 +11468,6 @@ msgstr ""
 msgid "Save settings"
 msgstr ""
 
-#: ui/dialogs/opened-mail-dialog.slint
-msgid "Attachments: {}"
-msgstr ""
-
-#: ui/dialogs/opened-mail-dialog.slint
-msgid "This message has no text to show."
-msgstr ""
-
 #: ui/dialogs/rendering-info-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "About email rendering"
@@ -13631,11 +13627,8 @@ msgid "Export"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Read a message saved as an .eml file."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "The message shows as text and isn't added to your mail."
+msgid ""
+"Read a message saved as an .eml or .msg file. It isn't added to your mail."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -17253,6 +17246,10 @@ msgid "Summarize conversation"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "Import into a mailbox…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Create event…"
 msgstr ""
 
@@ -17322,6 +17319,18 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Close find"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Opened from a file. The sender isn't confirmed."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message is encrypted with S/MIME, which Flectar Mail can't open."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message is encrypted."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

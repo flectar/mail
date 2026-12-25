@@ -8,7 +8,7 @@ import { MailListPane } from "mail-list-pane.slint";
 import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { MenuCommands, Shortcuts } from "../shortcuts.slint";
-import { OpenedMail } from "../opened-mail.slint";
+import { MessageFile } from "../message-file.slint";
 import { MailLimitsUi } from "../mail-limits.slint";
 import { Notice } from "../notice.slint";
 import { LocalMailUi } from "../local-mail.slint";
@@ -325,7 +325,7 @@ export component MailView inherits FocusScope {
     for shortcut in Shortcuts.open-message-file : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { OpenedMail.choose(); }
+        activated => { MessageFile.choose(); }
     }
 
     init => {

@@ -2207,10 +2207,17 @@ Settings → Storage can export or delete. It can also go into a POP3 account's
 folders, or up to the server of an IMAP, JMAP or Gmail account, into a folder
 of its own there.
 
-To read one `.eml` file without importing it, choose **Open message file…** in
-Settings → Storage or in the Mac's File menu, or press **Ctrl+O**
-(**Command-O**) in mail. The message shows as plain text, with who wrote it,
-when, and the names of its attachments, and nothing of it is kept.
+To read one `.eml` or `.msg` file without importing it on a computer, choose
+**Open message file…** in Settings → Storage or in the Mac's File menu, or
+press **Ctrl+O** (**Command-O**) in mail. The message opens in a window of its
+own, with its formatting, pictures and attachments, and isn't added to your
+mail. You can print it, reply to it or forward it, from the account it was
+sent to if that's one of yours and else from your default one. **Import into a
+mailbox…** in its menu puts it in a folder. Nothing in a file proves who wrote
+it, so the window says that the sender isn't confirmed, offers no unsubscribing
+and no answer to an invitation, and loads pictures from the web only when you
+choose **Load images** there. A file can take up to 128 MB. Mail encrypted
+with OpenPGP can be decrypted there, and mail encrypted with S/MIME can't.
 
 ## HTML rendering
 

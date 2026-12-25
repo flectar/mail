@@ -440,3 +440,34 @@ fn edit_works_on_the_field_with_the_cursor_and_leaves_no_modifier_held() {
     run("undo");
     assert_ne!(app.get_search_query(), "c");
 }
+
+#[test]
+fn a_message_file_opens_without_an_account_and_stays_out_of_every_folder() {
+    let inbox = inbox();
+    let menus = Menus::new(&inbox.app);
+    assert!(!inbox.app.get_has_mail());
+    assert!(menus.command(None, "open-message-file").is_some());
+    assert!(menus.command(None, "view:mail").is_none());
+
+    // The menu's items for mail in a folder have nothing to do in the window
+    // of a file's message.
+    inbox.app.global::<ReaderWindows>().invoke_open(1);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    window.global::<LocalMailUi>().set_can_send(true);
+    window.global::<MessageFile>().set_shown(true);
+    let front = Rc::new(Front::Conversation(window));
+    for id in [
+        "toggle-read",
+        "toggle-star",
+        "move-to",
+        "copy-to",
+        "archive",
+        "spam",
+        "trash",
+    ] {
+        assert!(menus.command(Some(&front), id).is_none(), "{id}");
+    }
+    for id in ["reply", "forward", "print", "find", "message-source"] {
+        assert!(menus.command(Some(&front), id).is_some(), "{id}");
+    }
+}

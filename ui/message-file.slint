@@ -6,6 +6,8 @@ export global MessageFile {
     in property <bool> shown: false;
     // "openpgp" or "smime" when its text has to be decrypted first, else "".
     in property <string> encryption;
+    // Asks for a file and opens its message, from the main window.
+    callback choose();
     // Import the file into an account or this device's local mail.
     callback import-file();
 }

@@ -18,9 +18,6 @@ export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { MessageFile } from "message-file.slint";
-import { OpenedMail } from "opened-mail.slint";
-export { OpenedMail }
-import { OpenedMailDialog } from "dialogs/opened-mail-dialog.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { CalendarsUi, CalendarRow } from "calendars.slint";
@@ -1056,7 +1053,9 @@ export global I18n {
         if (key == "Open message file") { return @tr("Open message file"); }
         if (key == "Message files") { return @tr("Message files"); }
         if (key == "This file isn't a message.") { return @tr("This file isn't a message."); }
-        if (key == "This file is larger than 25 MB.") { return @tr("This file is larger than 25 MB."); }
+        if (key == "This file is empty.") { return @tr("This file is empty."); }
+        if (key == "This file is larger than {} MB.") { return @tr("This file is larger than {} MB.", argument); }
+        if (key == "Reading the file took too long.") { return @tr("Reading the file took too long."); }
         if (key == "Could not open the message file: {}") { return @tr("Could not open the message file: {}", argument); }
         if (key == "Could not discard the draft: {}") { return @tr("Could not discard the draft: {}", argument); }
         if (key == "Could not open draft: invalid account identifier") { return @tr("Could not open draft: invalid account identifier"); }
@@ -2224,7 +2223,6 @@ export component AppWindow inherits Window {
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
-        || OpenedMail.open
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
@@ -3785,15 +3783,6 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
-    if OpenedMail.open : OpenedMailDialog {
-        x: root.content-x;
-        y: root.content-y;
-        width: root.content-width;
-        height: root.content-height;
-        z: 16000;
-        compact: root.compact-layout;
-    }
-
     if RemoteImages.choosing : RemoteImageDialog {
         x: root.content-x;
         y: root.content-y;
@@ -4250,6 +4239,13 @@ export component AppWindow inherits Window {
         import-accounts => { root.import_accounts(); }
         privacy-policy-url: root.privacy-policy-url;
         open-link(url) => { root.open_email_link(url); }
+    }
+    // What became of a message file opened before there is any mail.
+    if root.startup_ready && !root.has-mail && Notice.shown : NoticeToast {
+        text: I18n.ui-message(Notice.message.key, Notice.message.argument, Notice.message.second_argument, Notice.message.third_argument);
+        width: min(root.content-width - 32px, min(560px, max(320px, self.preferred-width)));
+        x: root.content-x + (root.content-width - self.width) / 2;
+        y: root.content-y + root.content-height - self.height - 20px;
     }
     // Joining from the welcome screen.
     if root.welcome-join-shown : JoinDeviceDialog {

@@ -7,8 +7,8 @@
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
     CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
-    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, OpenedMail, ReaderUi,
-    RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
+    SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -99,7 +99,7 @@ fn close_from_rust(app: &AppWindow) {
 /// A question or a picker: its name, what opens it and whether it is open.
 type Dialog = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
 
-const DIALOGS: [Dialog; 12] = [
+const DIALOGS: [Dialog; 11] = [
     (
         "unsubscribe question",
         |app| app.global::<Unsubscribe>().set_stage("confirm".into()),
@@ -119,11 +119,6 @@ const DIALOGS: [Dialog; 12] = [
         "contact import",
         |app| app.global::<ContactImport>().set_stage("review".into()),
         |app| !app.global::<ContactImport>().get_stage().is_empty(),
-    ),
-    (
-        "opened message file",
-        |app| app.global::<OpenedMail>().set_open(true),
-        |app| app.global::<OpenedMail>().get_open(),
     ),
     (
         "saved search form",
