@@ -657,7 +657,7 @@ impl BaseDocument {
 
     /// Flush a CSS `content: url(...)` replacement image from style to the
     /// element's `content_image` slot, fetching it if not yet cached.
-    fn flush_content_image_from_style(&mut self, node_id: NodeId) {
+    pub(crate) fn flush_content_image_from_style(&mut self, node_id: NodeId) {
         let doc_id = self.id();
         let node = &self.nodes[node_id];
         let style = {
@@ -703,7 +703,7 @@ impl BaseDocument {
                     .insert(url_str.to_string(), vec![(node_id, ImageType::Content)]);
                 self.net_provider.fetch(
                     doc_id,
-                    crate::net::stamped_request((**new_url).clone(), self.abort_signal.as_ref()),
+                    crate::net::stamped_request((*new_url).clone(), self.abort_signal.as_ref()),
                     ResourceHandler::boxed(
                         self.tx.clone(),
                         doc_id,
@@ -716,9 +716,18 @@ impl BaseDocument {
             }
         });
 
-        let node = self.nodes.get_mut(node_id).unwrap();
-        node.data.downcast_element_mut().unwrap().content_image = new_image;
-        node.clear_layout_cache();
-        node.insert_damage(ALL_DAMAGE);
+        let (parent, layout_parent) = {
+            let node = self.nodes.get_mut(node_id).unwrap();
+            node.data.downcast_element_mut().unwrap().content_image = new_image;
+            node.clear_layout_cache();
+            node.insert_damage(ALL_DAMAGE);
+            (node.parent, node.layout_parent.get())
+        };
+        for ancestor_id in [parent, layout_parent].into_iter().flatten() {
+            if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
+                ancestor.clear_layout_cache();
+                ancestor.insert_damage(ALL_DAMAGE);
+            }
+        }
     }
 }

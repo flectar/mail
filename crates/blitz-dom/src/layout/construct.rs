@@ -246,7 +246,7 @@ fn holds_block_inline(node: &Node) -> bool {
     display.outside() == DisplayOutside::Inline
         && display.inside() == DisplayInside::Flow
         && !is_inline_box_element(&element.name.local)
-        && element.content_image.is_none()
+        && !element.has_loaded_content_image()
         && node.is_or_contains_block()
 }
 
@@ -722,6 +722,14 @@ fn collect_layout_children_with_wrap(
 
     flush_pseudo_elements(doc, container_node_id);
 
+    if doc.nodes[container_node_id]
+        .data
+        .downcast_element()
+        .is_some_and(crate::node::ElementData::has_loaded_content_image)
+    {
+        return;
+    }
+
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
@@ -1141,6 +1149,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
             node.insert_damage(ALL_DAMAGE);
 
             doc.pending_style_image_nodes.push(new_node_id);
+            doc.flush_content_image_from_style(new_node_id);
         }
 
         // Else: Update psuedo element
@@ -1193,6 +1202,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
                 *primary_styles = Some(pe_style);
                 node_styles.set_restyled();
                 doc.pending_style_image_nodes.push(pe_node_id);
+                doc.flush_content_image_from_style(pe_node_id);
             }
         }
     }
@@ -1446,7 +1456,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                     (DisplayOutside::Inline, DisplayInside::Flow) => {
                         let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(tag_name) || element_data.content_image.is_some() {
+                        if is_inline_box_element(tag_name)
+                            || element_data.has_loaded_content_image()
+                        {
                             layout_children.push(node_id);
                         } else if *tag_name == local_name!("br") {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -1721,7 +1733,9 @@ pub(crate) fn build_inline_layout_into(
                     (DisplayOutside::Inline, DisplayInside::Flow) => {
                         let tag_name = &element_data.name.local;
 
-                        if is_inline_box_element(tag_name) || element_data.content_image.is_some() {
+                        if is_inline_box_element(tag_name)
+                            || element_data.has_loaded_content_image()
+                        {
                             if box_kind == InlineBoxKind::InFlow {
                                 text_transformer.word_break(builder);
                                 edges.push_scopes(builder);

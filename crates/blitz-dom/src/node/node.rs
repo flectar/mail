@@ -1128,7 +1128,7 @@ impl Node {
         let mut flags = stylo_taffy::StyleFlags::empty();
         if let Some(el) = self.data.downcast_element() {
             if crate::layout::replaced::is_replaced_element(&el.name.local)
-                || el.content_image.is_some()
+                || el.has_loaded_content_image()
             {
                 flags |= stylo_taffy::StyleFlags::IS_REPLACED;
             }
@@ -1821,7 +1821,7 @@ impl Node {
         };
         if self.flags.is_inline_root()
             || crate::layout::replaced::is_inline_box_element(&element.name.local)
-            || element.content_image.is_some()
+            || element.has_loaded_content_image()
         {
             return false;
         }

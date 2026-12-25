@@ -481,7 +481,7 @@ impl LayoutPassState<'_> {
                 }
 
                 if is_replaced_element(&element_data.name.local)
-                    || element_data.content_image.is_some()
+                    || element_data.has_loaded_content_image()
                 {
                     // Width/height attributes are presentational hints mapped to the CSS
                     // width/height properties by

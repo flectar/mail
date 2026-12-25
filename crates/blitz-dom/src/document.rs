@@ -1591,11 +1591,14 @@ impl BaseDocument {
         self.mark_images_unavailable(&waiting);
         self.resource_updates.changed = true;
         for &(id, kind) in &waiting {
-            if matches!(kind, ImageType::Image | ImageType::Content)
-                && self
+            let needs_layout = match kind {
+                ImageType::Content => true,
+                ImageType::Image => self
                     .get_node(id)
-                    .is_some_and(|node| !image_has_fixed_size(self, node))
-            {
+                    .is_some_and(|node| !image_has_fixed_size(self, node)),
+                ImageType::Background(_) | ImageType::Mask(_) => false,
+            };
+            if needs_layout {
                 self.resource_updates.layout = true;
             }
             self.resource_updates.paint_nodes.push(id);
@@ -1605,6 +1608,7 @@ impl BaseDocument {
     pub(crate) fn mark_images_unavailable(&mut self, waiting: &[(NodeId, ImageType)]) {
         for &(id, kind) in waiting {
             if matches!(kind, ImageType::Content) {
+                let mut parents = None;
                 if let Some(node) = self.get_node_mut(id)
                     && let Some(content) = node
                         .element_data_mut()
@@ -1614,6 +1618,15 @@ impl BaseDocument {
                     content.status = Status::Error;
                     node.clear_layout_cache();
                     node.insert_damage(ALL_DAMAGE);
+                    parents = Some((node.parent, node.layout_parent.get()));
+                }
+                if let Some((parent, layout_parent)) = parents {
+                    for ancestor_id in [parent, layout_parent].into_iter().flatten() {
+                        if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
+                            ancestor.clear_layout_cache();
+                            ancestor.insert_damage(ALL_DAMAGE);
+                        }
+                    }
                 }
                 continue;
             }
@@ -1682,16 +1695,25 @@ impl BaseDocument {
                     }
                 }
                 ImageType::Content => {
+                    let mut parents = None;
                     if let Some(content) = node
                         .element_data_mut()
                         .and_then(|el| el.content_image.as_mut())
+                        && content.url.as_str() == url
                     {
                         content.status = Status::Ok;
                         content.image = image.clone();
-                    }
-                    if !fixed_size {
                         node.clear_layout_cache();
                         node.insert_damage(ALL_DAMAGE);
+                        parents = Some((node.parent, node.layout_parent.get()));
+                    }
+                    if let Some((parent, layout_parent)) = parents {
+                        for ancestor_id in [parent, layout_parent].into_iter().flatten() {
+                            if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
+                                ancestor.clear_layout_cache();
+                                ancestor.insert_damage(ALL_DAMAGE);
+                            }
+                        }
                     }
                 }
                 ImageType::Background(idx) | ImageType::Mask(idx) => {
@@ -3834,6 +3856,111 @@ mod hover_invalidation_tests {
             .as_ref()
             .map(|img| img.url.as_str().to_string());
         assert_eq!(url.as_deref(), Some("https://a.example/badge.png"));
+
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/badge.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                32,
+                24,
+                Arc::new(vec![255; 32 * 24 * 4]),
+            )),
+        });
+        doc.resolve(0.0);
+        let elem = doc.nodes[before].data.downcast_element().unwrap();
+        assert!(elem.has_loaded_content_image());
+        assert_eq!(
+            elem.raster_image_data().map(|r| (r.width, r.height)),
+            Some((32, 24))
+        );
+    }
+
+    #[test]
+    fn content_url_on_table_does_not_panic_and_non_empty_div_waits_for_load() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let sheet = UserAgentStylesheet::parse(
+            ".logo { content: url(\"https://a.example/logo.png\"); } \
+             table.pic { content: url(\"https://a.example/tbl.png\"); }",
+        );
+        doc.add_user_agent_stylesheet(sheet);
+        let root_id = doc.root_node().id;
+        let attr = |name: QualName, value: &str| Attribute {
+            name,
+            value: value.to_string(),
+        };
+
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(qual_name!("body"), vec![]);
+        let div = mutator.create_element(
+            qual_name!("div"),
+            vec![attr(qual_name!("class"), "logo")],
+        );
+        let text = mutator.create_text_node("Brand");
+        mutator.append_children(div, &[text]);
+        let table = mutator.create_element(
+            qual_name!("table"),
+            vec![attr(qual_name!("class"), "pic")],
+        );
+        mutator.append_children(body, &[div, table]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        // Must not panic while loading or after failure.
+        doc.resolve(0.0);
+        assert!(
+            !doc.nodes[div]
+                .data
+                .downcast_element()
+                .unwrap()
+                .has_loaded_content_image()
+        );
+        doc.fail_image("https://a.example/tbl.png");
+        doc.resolve(0.0);
+
+        // Late response for an old URL must not overwrite a newer content URL.
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/stale.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                10,
+                10,
+                Arc::new(vec![255; 10 * 10 * 4]),
+            )),
+        });
+        assert!(
+            !doc.nodes[div]
+                .data
+                .downcast_element()
+                .unwrap()
+                .has_loaded_content_image()
+        );
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/logo.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                120,
+                40,
+                Arc::new(vec![255; 120 * 40 * 4]),
+            )),
+        });
+        doc.resolve(0.0);
+        let div_el = doc.nodes[div].data.downcast_element().unwrap();
+        assert!(div_el.has_loaded_content_image());
+        assert_eq!(
+            div_el.raster_image_data().map(|r| (r.width, r.height)),
+            Some((120, 40))
+        );
     }
 }
 

@@ -543,6 +543,12 @@ impl ElementData {
         }
     }
 
+    pub fn has_loaded_content_image(&self) -> bool {
+        self.content_image
+            .as_ref()
+            .is_some_and(|data| data.status == Status::Ok)
+    }
+
     pub fn image_data(&self) -> Option<&ImageData> {
         if let Some(content) = self.content_image.as_ref()
             && content.status == Status::Ok
