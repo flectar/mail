@@ -118,14 +118,18 @@ applies the patches, and compares every file with the vendored crates. It also
 checks that the root, Android and OpenHarmony workspaces patch the crates and
 that their lockfiles resolve them locally.
 
-Slint 1.20 has all of these changes but the ones for literals, for fingers and
-for the last reference. The one for literals isn't worth the vendored crates by
-itself. The one for fingers keeps `i-slint-compiler` here until Slint's own bar
-leaves them to the content. The one for the last reference is in `vtable` alone
-and keeps that crate here until a release of it has the change. When Flectar
-Mail moves to a release that does, remove the vendored crates, this directory,
-`0011-translations-as-ranges.patch` of `patches/slint-core`, the three manifest
-patches, the root workspace exclusions, the `.gitignore` and `.gitattributes`
-entries, the verifier, its CI step, and its paragraph in
+Slint 1.20 has all of these changes but the ones for literals, for fingers, for
+the last reference, for filling components in place, for the smaller code around
+components and for bindings when they are first read. The one for literals isn't
+worth the vendored crates by itself. The one for fingers keeps
+`i-slint-compiler` here until Slint's own bar leaves them to the content. The
+one for the last reference is in `vtable` alone and keeps that crate here until
+a release of it has the change. The last three only save memory, and don't have
+to outlive the others. Once all are there, remove the vendored crates, this
+directory, `0011-translations-as-ranges.patch`,
+`0045-visit-items-without-cloning.patch`, `0050-bindings-through-one-call.patch`
+and `0052-bindings-when-first-read.patch` of `patches/slint-core`, the three
+manifest patches, the root workspace exclusions, the `.gitignore` and
+`.gitattributes` entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.
