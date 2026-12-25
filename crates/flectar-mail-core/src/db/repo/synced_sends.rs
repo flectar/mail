@@ -306,6 +306,17 @@ pub fn any(conn: &Connection) -> Result<bool> {
     )
 }
 
+/// Whether there is a shared send, or a file of one to remove from Flectar
+/// Mail Sync's storage.
+pub fn anything_left(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM synced_sends)
+             OR EXISTS (SELECT 1 FROM synced_send_files_gone)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Take on what another device says about a shared send. Which send this
 /// device holds for it, and whether it may send it, stay as they are.
 pub fn put_shared(conn: &Connection, sync_id: &str, shared: &Shared, now_ms: i64) -> Result<()> {
