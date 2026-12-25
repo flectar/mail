@@ -1,28 +1,48 @@
 //! Each system's look asks a question as that system does: which answer comes
 //! first, and which one Return gives before Tab has chosen another. A long
 //! label stays inside its button and its card, in a question and in a form,
-//! and a finger has the room each system asks for.
+//! and a finger has the room each system asks for. A list to choose from shows
+//! which row Return takes, and which one a finger is on.
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
-use std::{cell::Cell, ops::ControlFlow, rc::Rc};
+use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
+use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
-/// A question and a form's buttons as one look has them.
+/// A question, a form's buttons and a list to choose from as one look has them.
 macro_rules! look {
     // A `literal` would reach Slint's macro as a group, which it can't read.
-    ($look:ident, $folder:tt) => {
+    ($look:ident, $folder:tt $(, $global:ident)?) => {
         mod $look {
             slint::slint! {
                 #[edition = "1.19"]
                 #[library_path(look) = $folder]
+                import { Palette } from "std-widgets.slint";
                 import { ConfirmationDialog } from "../ui/components/confirmation-dialog.slint";
+                import { SearchPicker } from "../ui/components/search-picker.slint";
                 import { FormAnswers, ThreeAnswers } from "../ui/look-parts.slint";
+                $(export { $global } from "../ui/look-host.slint";)?
+
+                export component Picker inherits Window {
+                    in property <bool> dark;
+                    preferred-width: 800px;
+                    preferred-height: 480px;
+                    changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+                    init => { Palette.color-scheme = ColorScheme.light; }
+
+                    SearchPicker {
+                        title: "Fonts";
+                        rows: [{ index: 0, label: "First" }, { index: 1, label: "Second" }, { index: 2, label: "Third" }];
+                    }
+                }
 
                 export component Question inherits Window {
                     in-out property <bool> open;
@@ -78,7 +98,7 @@ macro_rules! look {
 }
 
 look!(flectar, "ui/looks/flectar");
-look!(windows, "ui/looks/windows");
+look!(windows, "ui/looks/windows", WindowsContrast);
 look!(apple, "ui/looks/apple");
 look!(material, "ui/looks/material");
 
@@ -109,9 +129,17 @@ mod asked_by_the_system {
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
+thread_local! {
+    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        CLOCK.get()
     }
 }
 
@@ -158,11 +186,12 @@ macro_rules! show {
         ui.window().set_size(slint::PhysicalSize::new($width, 480));
         let draw = move || {
             slint::platform::update_timers_and_animations();
-            let mut pixels = vec![slint::Rgb8Pixel::default(); $width as usize * 480];
+            let mut pixels = vec![Rgb8Pixel::default(); $width as usize * 480];
             window.request_redraw();
             window.draw_if_needed(|renderer| {
                 renderer.render(&mut pixels, $width as usize);
             });
+            pixels
         };
         (ui, draw)
     }};
@@ -299,6 +328,118 @@ fn assert_inside(shown: &[Shown], left: f32, right: f32) {
             "{pair:?} are clear of each other"
         );
     }
+}
+
+/// WCAG's contrast of two colors (https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio).
+fn contrast(one: Rgb8Pixel, other: Rgb8Pixel) -> f32 {
+    let brightness = |color: Rgb8Pixel| {
+        let part = |value: u8| {
+            let value = value as f32 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b) + 0.05
+    };
+    let (one, other) = (brightness(one), brightness(other));
+    one.max(other) / one.min(other)
+}
+
+/// The row that Return takes has a fill the others don't have, on which its
+/// text is readable, and so has a row while a finger is on it.
+macro_rules! shows_its_rows {
+    ($look:ident, $prepare:expr) => {{
+        let (ui, draw) = show!($look::Picker, 800);
+        let prepare: fn(&$look::Picker) = $prepare;
+        prepare(&ui);
+        for dark in [false, true] {
+            ui.set_dark(dark);
+            draw();
+            let pixels = draw();
+            let shown = buttons(ui.window());
+            let row = |label: &str| shown.iter().find(|row| row.label == label).unwrap();
+            let at = |pixels: &[Rgb8Pixel], x: f32, y: f32| pixels[y as usize * 800 + x as usize];
+            let fill = |pixels: &[Rgb8Pixel], label: &str| {
+                let row = row(label);
+                at(pixels, row.left + 5.0, (row.top + row.bottom) / 2.0)
+            };
+            let differ = |one: Rgb8Pixel, other: Rgb8Pixel| {
+                one.r
+                    .abs_diff(other.r)
+                    .max(one.g.abs_diff(other.g))
+                    .max(one.b.abs_diff(other.b))
+                    >= 4
+            };
+            let (marked, plain) = (fill(&pixels, "First"), fill(&pixels, "Second"));
+            assert!(
+                differ(marked, plain),
+                "{marked:?} on {plain:?}, dark: {dark}"
+            );
+            let first = row("First");
+            let text = (first.top as usize..first.bottom as usize)
+                .flat_map(|y| {
+                    (first.left as usize + 10..first.left as usize + 40).map(move |x| (x, y))
+                })
+                .map(|(x, y)| contrast(at(&pixels, x as f32, y as f32), marked))
+                .fold(1.0, f32::max);
+            // The edges of thin letters are paler than their color.
+            assert!(text > 3.0, "the text on it has {text}:1, dark: {dark}");
+
+            let third = row("Third");
+            let place = LogicalPoint::new(third.left + 60.0, (third.top + third.bottom) / 2.0);
+            let touch = |phase| {
+                let event = InternalEvent::Touch {
+                    id: 0,
+                    position: place,
+                    phase,
+                    event_time: None,
+                    history: Default::default(),
+                };
+                send(ui.window(), WindowEvent::internal(event));
+                // A list waits a moment, as the finger may scroll it.
+                CLOCK.set(CLOCK.get() + Duration::from_millis(200));
+            };
+            touch(TouchPhase::Started);
+            let pixels = draw();
+            let (pressed, plain) = (fill(&pixels, "Third"), fill(&pixels, "Second"));
+            assert!(
+                differ(pressed, plain),
+                "{pressed:?} on {plain:?}, dark: {dark}"
+            );
+            touch(TouchPhase::Cancelled);
+        }
+    }};
+}
+
+#[test]
+fn a_list_to_choose_from_in_the_default_look() {
+    shows_its_rows!(flectar, |_| {});
+}
+
+#[test]
+fn a_list_to_choose_from_in_the_windows_look() {
+    shows_its_rows!(windows, |_| {});
+}
+
+/// A contrast theme's buttons have the window's own color, so only its color
+/// for what is chosen shows the row.
+#[test]
+fn a_list_to_choose_from_in_a_contrast_theme() {
+    shows_its_rows!(windows, |ui| ui
+        .global::<windows::WindowsContrast>()
+        .set_on(true));
+}
+
+#[test]
+fn a_list_to_choose_from_in_the_apple_look() {
+    shows_its_rows!(apple, |_| {});
+}
+
+#[test]
+fn a_list_to_choose_from_in_the_material_look() {
+    shows_its_rows!(material, |_| {});
 }
 
 /// A label as long as a site's name is no wider than a phone's question, and
