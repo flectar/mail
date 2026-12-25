@@ -111,6 +111,12 @@ impl Server {
         }
         let file_type = self.file_type();
         for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            let mut moved = self.storage(account).nodes[id].clone();
+            moved.extend(patch.as_object().unwrap().clone());
+            if !self.claim(account, &moved, args, Some(id)) {
+                answer["notUpdated"][id] = json!({"type": "alreadyExists"});
+                continue;
+            }
             let node = self.storage(account).nodes.get_mut(id).unwrap();
             for (key, value) in patch.as_object().unwrap() {
                 if !["name", "parentId", "blobId", "modified", file_type].contains(&key.as_str()) {
@@ -127,13 +133,31 @@ impl Server {
         answer
     }
 
-    fn put(&mut self, account: &str, node: Map<String, Value>, args: &Value) -> Option<String> {
+    /// Makes room for the node, which is there already as `own`, or says that
+    /// its name is taken.
+    fn claim(
+        &mut self,
+        account: &str,
+        node: &Map<String, Value>,
+        args: &Value,
+        own: Option<&str>,
+    ) -> bool {
+        let same = |one: &Value, other: &Value| {
+            // A server folds the case, which is more than small letters.
+            let folded = |name: &Value| {
+                let name = name.as_str().unwrap().to_lowercase();
+                name.replace('\u{df}', "ss")
+            };
+            one == other || args["compareCaseInsensitively"] == true && folded(one) == folded(other)
+        };
         let storage = self.storage(account);
         let taken = storage
             .nodes
             .iter()
-            .find(|(_, other)| {
-                other["parentId"] == node["parentId"] && other["name"] == node["name"]
+            .find(|(id, other)| {
+                own != Some(id.as_str())
+                    && other["parentId"] == node["parentId"]
+                    && same(&other["name"], &node["name"])
             })
             .map(|(id, other)| (id.clone(), other["modified"].clone()));
         if let Some((id, modified)) = taken {
@@ -143,10 +167,18 @@ impl Server {
                 _ => false,
             };
             if !replaced {
-                return None;
+                return false;
             }
             storage.nodes.remove(&id);
         }
+        true
+    }
+
+    fn put(&mut self, account: &str, node: Map<String, Value>, args: &Value) -> Option<String> {
+        if !self.claim(account, &node, args, None) {
+            return None;
+        }
+        let storage = self.storage(account);
         storage.state += 1;
         let id = format!("n{}", storage.state);
         storage.nodes.insert(id.clone(), node);
@@ -519,34 +551,91 @@ async fn filters_ask_in_the_words_of_the_server() {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Copied,
+    Moved,
+    FromAnotherStorage,
+}
+
+/// Brings Docs/`name` to the top level, where `there` is from the year `year`.
+/// Gives what the top level holds afterwards, if the server took the change.
+async fn brought(
+    server: Server,
+    way: Way,
+    name: &str,
+    there: &str,
+    year: u32,
+) -> (bool, Vec<String>) {
+    let (server, mut client) = connected(server).await;
+    let docs = folder(&mut client, None, "Docs").await;
+    upload(&mut client, Some(&docs), name, "mine", None)
+        .await
+        .unwrap();
+    let source = listed(&mut client, Some(&docs)).await.remove(0).id;
+    let state = client.list(None, "", 0).await.unwrap().state;
+    let account = match way {
+        Way::FromAnotherStorage => "team",
+        _ => "mine",
+    };
+    client.select_account(account).unwrap();
+    client.list(None, "", 0).await.unwrap();
+    let theirs = upload(&mut client, None, there, "theirs", None)
+        .await
+        .unwrap();
+    {
+        let mut server = server.lock().unwrap();
+        let node = server.storage(account).nodes.get_mut(&theirs).unwrap();
+        node["modified"] = json!(format!("{year}-01-01T00:00:00Z"));
+    }
+    client.collision = CollisionPolicy::Newest;
+    client.compare_case_insensitively = true;
+    let result = match way {
+        Way::Copied => client.copy(&source, None, name).await,
+        Way::Moved => {
+            let place = json!({"name": name, "parentId": null});
+            client.update(&source, place).await
+        }
+        Way::FromAnotherStorage => {
+            client
+                .copy_from_account("mine", &state, &source, None, name)
+                .await
+        }
+    };
+    let mut tree = server.lock().unwrap().tree(account);
+    tree.retain(|path| !path.starts_with("Docs"));
+    (result.is_ok(), tree)
+}
+
 #[tokio::test]
 async fn keep_newest_replaces_only_an_older_file() {
-    for server in servers() {
-        let (server, mut client) = connected(server).await;
-        let docs = folder(&mut client, None, "Docs").await;
-        upload(&mut client, Some(&docs), "a.txt", "mine", None)
-            .await
-            .unwrap();
-        let there = upload(&mut client, None, "a.txt", "theirs", None)
-            .await
-            .unwrap();
-        let source = listed(&mut client, Some(&docs)).await.remove(0).id;
-        let date = |date: &str| {
-            let mut server = server.lock().unwrap();
-            server.mine.nodes.get_mut(&there).unwrap()["modified"] = json!(date);
-        };
-        client.collision = CollisionPolicy::Newest;
+    for way in [Way::Copied, Way::Moved, Way::FromAnotherStorage] {
+        for server in servers() {
+            let (done, tree) = brought(server, way, "a.txt", "a.txt", 2100).await;
+            assert!(!done, "{way:?}");
+            assert_eq!(tree, ["a.txt=theirs"], "{way:?}");
+        }
+        for server in servers() {
+            let (done, tree) = brought(server, way, "a.txt", "a.txt", 2020).await;
+            assert!(done, "{way:?}");
+            assert_eq!(tree, ["a.txt=mine"], "{way:?}");
+        }
+        for server in servers() {
+            let (done, tree) = brought(server, way, "a.txt", "b.txt", 2100).await;
+            assert!(done, "{way:?}");
+            assert_eq!(tree, ["a.txt=mine", "b.txt=theirs"], "{way:?}");
+        }
+    }
+}
 
-        date("2100-01-01T00:00:00Z");
-        assert!(client.copy(&source, None, "a.txt").await.is_err());
-        let tree = server.lock().unwrap().tree("mine");
-        assert_eq!(tree, ["Docs", "Docs/a.txt=mine", "a.txt=theirs"]);
-
-        date("2020-01-01T00:00:00Z");
-        client.list(None, "", 0).await.unwrap();
-        client.copy(&source, None, "a.txt").await.unwrap();
-        let tree = server.lock().unwrap().tree("mine");
-        assert_eq!(tree, ["Docs", "Docs/a.txt=mine", "a.txt=mine"]);
+#[tokio::test]
+async fn keep_newest_keeps_a_name_that_only_the_server_takes_for_the_same() {
+    for way in [Way::Copied, Way::Moved, Way::FromAnotherStorage] {
+        for server in servers() {
+            let (done, tree) = brought(server, way, "Stra\u{df}e.txt", "STRASSE.txt", 2100).await;
+            assert!(!done, "{way:?}");
+            assert_eq!(tree, ["STRASSE.txt=theirs"], "{way:?}");
+        }
     }
 }
 

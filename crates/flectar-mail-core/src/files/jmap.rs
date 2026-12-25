@@ -715,7 +715,9 @@ impl FileClient {
     }
     /// What the server shall do when a name is taken. Version 19 of the draft
     /// took "newest" out, along with the list of forbidden names, so a server
-    /// without that list is told to replace a file only if it is older.
+    /// without that list is told to replace a file only if an older one was
+    /// found. It can take two names for the same that the app doesn't, and then
+    /// it refuses the change.
     async fn on_exists(&self, args: &Value) -> Result<Value> {
         if matches!(self.collision, CollisionPolicy::Reject) {
             return Ok(Value::Null);
@@ -726,6 +728,7 @@ impl FileClient {
         {
             return Ok(json!(self.collision));
         }
+        let mut policy = Value::Null;
         let created = args["create"].as_object().into_iter().flatten();
         let updated = args["update"].as_object().into_iter().flatten();
         for (id, new, exists) in created
@@ -773,15 +776,16 @@ impl FileClient {
             {
                 let taken = node["name"].as_str().unwrap_or_default();
                 let same = taken == name || any_case && taken.to_lowercase() == name.to_lowercase();
-                if same
-                    && !(exists && node["id"] == **id)
-                    && date(node).is_none_or(|theirs| theirs >= ours)
-                {
+                if !same || exists && node["id"] == **id {
+                    continue;
+                }
+                if date(node).is_none_or(|theirs| theirs >= ours) {
                     return Ok(Value::Null);
                 }
+                policy = json!(CollisionPolicy::Replace);
             }
         }
-        Ok(json!(CollisionPolicy::Replace))
+        Ok(policy)
     }
     /// Goes on from the state a change left the storage in.
     fn moved(&mut self, result: &Value) {
@@ -942,6 +946,12 @@ impl FileClient {
         // Gather and validate the source before changing the destination.
         while index < nodes.len() {
             self.name(&nodes[index].name)?;
+            if matches!(self.collision, CollisionPolicy::Newest) && nodes[index].modified.is_none()
+            {
+                return Err(err(
+                    "Source modification time is unavailable for Keep newest.",
+                ));
+            }
             if nodes[index].is_directory() {
                 let mut position = 0;
                 loop {
