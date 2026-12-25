@@ -120,6 +120,8 @@ const PHRASES: &[&str] = &[
     "certificate is issued for",
     "certificate changed since you trusted it",
     "offers only older encryption (DHE key exchange)",
+    "with parameters Flectar Mail can't check",
+    "now uses parameters Flectar Mail can't check",
     // Sign-in, in the words of mail servers.
     "invalid credentials",
     "invalid login",
@@ -670,6 +672,14 @@ mod tests {
             (
                 encryption(KeyExchangeFailure::DheAvailable),
                 "tls, offers only older encryption (DHE key exchange)",
+            ),
+            (
+                encryption(KeyExchangeFailure::DheUnchecked),
+                "tls, with parameters Flectar Mail can't check",
+            ),
+            (
+                encryption(KeyExchangeFailure::DheChanged),
+                "tls, now uses parameters Flectar Mail can't check",
             ),
             (
                 encryption(KeyExchangeFailure::NoneInCommon),
