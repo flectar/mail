@@ -1131,6 +1131,23 @@ fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
 }
 
 #[test]
+fn css_images_in_view_load_first() {
+    let html = "<style>#top{content:url(https://example.com/top.png)}#badge::before{content:url(https://example.com/badge.png)}#far{content:url(https://example.com/far.png)}</style><body style='margin:0'><div id='top'>Top</div><p id='badge'>Badge</p><div style='height:9000px'></div><div id='far'>Far</div></body>";
+    let (mut r, _) = deferred(html, 520, 1.0);
+    r.set_visible_region(0.0, 400.0);
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    r.update_image_priorities();
+    let id = r.email.as_ref().unwrap().document.id();
+    let first = r.resource_priorities.lock().unwrap();
+    let is_first = |name: &str| {
+        let url = format!("https://example.com/{name}.png");
+        first.contains(&crate::remote::resource_key(id, &url))
+    };
+    assert!(is_first("top") && is_first("badge"));
+    assert!(!is_first("far"));
+}
+
+#[test]
 fn fixed_image_delivery_retains_intrinsic_size_for_later_responsive_layout() {
     let provider = Arc::new(DeferredImages::default());
     let html = "<style>#image{width:60px;height:30px}@media(max-width:400px){#image{width:auto;height:auto}}</style><body style='margin:0'><img id='image' src='https://example.com/responsive.png'></body>";
