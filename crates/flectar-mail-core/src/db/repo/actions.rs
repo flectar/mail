@@ -183,6 +183,20 @@ pub fn enqueue(
     Ok(conn.last_insert_rowid())
 }
 
+/// Notes that the app queued the actions `ids` by itself, such as the mark on
+/// a message that was opened or what a rule does with new mail. The user isn't
+/// told when one fails.
+pub fn note_automatic(conn: &Connection, ids: &[i64]) -> Result<()> {
+    let mut stmt = conn.prepare_cached(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.automatic', json('true'))
+         WHERE id = ?1",
+    )?;
+    for id in ids {
+        stmt.execute(params![id])?;
+    }
+    Ok(())
+}
+
 /// Queue emptying `account_id`'s Trash. One that still waits makes way, as it
 /// goes before what was thrown away since.
 pub fn enqueue_empty_trash(conn: &Connection, account_id: i64, folder_id: i64) -> Result<i64> {
@@ -514,26 +528,27 @@ pub fn cancel_draft_send(conn: &Connection, draft_id: i64, now_ms: i64) -> Resul
     Ok(action)
 }
 
-/// Whether a timed mail action came due after `after`, up to `until`.
-pub fn mail_due_between(conn: &Connection, after: i64, until: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pending_actions
-           WHERE state = 'pending' AND not_before > ?1 AND not_before <= ?2
-             AND kind NOT LIKE 'cal!_%' ESCAPE '!')",
-        params![after, until],
-        |row| row.get(0),
-    )?)
+/// The accounts of which a timed mail action came due after `after`, up to
+/// `until`.
+pub fn mail_due_between(conn: &Connection, after: i64, until: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT account_id FROM pending_actions
+         WHERE state = 'pending' AND not_before > ?1 AND not_before <= ?2
+           AND kind NOT LIKE 'cal!_%' ESCAPE '!'",
+    )?;
+    let accounts = stmt.query_map(params![after, until], |row| row.get(0))?;
+    Ok(accounts.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Whether a timed action of the calendar store came due after `after`, up
-/// to `until`.
-pub fn due_between(conn: &Connection, after: i64, until: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pending_actions
-           WHERE state = 'pending' AND not_before > ?1 AND not_before <= ?2)",
-        params![after, until],
-        |row| row.get(0),
-    )?)
+/// The accounts of which a timed action of the calendar store came due after
+/// `after`, up to `until`.
+pub fn due_between(conn: &Connection, after: i64, until: i64) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT account_id FROM pending_actions
+         WHERE state = 'pending' AND not_before > ?1 AND not_before <= ?2",
+    )?;
+    let accounts = stmt.query_map(params![after, until], |row| row.get(0))?;
+    Ok(accounts.collect::<rusqlite::Result<_>>()?)
 }
 
 /// When the next timed action after `now` comes due. One that is [`HELD`]
@@ -1761,10 +1776,10 @@ mod tests {
         // Due long ago, on an account that cannot run it.
         enqueue(&conn, 1, "mark_read", None, None, &empty, Some(100)).unwrap();
         enqueue(&conn, 1, "send", None, None, &empty, Some(5_000)).unwrap();
-        assert!(mail_due_between(&conn, 0, 200).unwrap());
+        assert_eq!(mail_due_between(&conn, 0, 200).unwrap(), [1]);
         // Nudged for it already: nothing new until the send comes due.
-        assert!(!mail_due_between(&conn, 200, 4_000).unwrap());
-        assert!(mail_due_between(&conn, 4_000, 6_000).unwrap());
+        assert!(mail_due_between(&conn, 200, 4_000).unwrap().is_empty());
+        assert_eq!(mail_due_between(&conn, 4_000, 6_000).unwrap(), [1]);
     }
 
     #[test]
