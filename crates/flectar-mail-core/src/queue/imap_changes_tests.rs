@@ -1219,3 +1219,58 @@ async fn undo_of_a_mark_reaches_the_server_after_a_lost_answer() {
     let plain = [1, 2].map(|uid| stored(uid, &name(uid), &[]));
     assert_eq!(world.server.mailbox("INBOX"), plain);
 }
+
+/// Undo of labels changes just what they changed: mail that had one keeps
+/// it, and so does mail that got another one since. One that was deleted
+/// since stays off, and the rest comes back.
+#[tokio::test]
+async fn undo_of_labels_gives_each_message_what_it_had() {
+    let mut world = World::new(1..=3, Ways::default()).await;
+    let labels = world.core.db.write(|conn| {
+        let save = |name| -> Result<i64> {
+            Ok(repo::labels::save(conn, None, name, "#123456", 0, Some(1))?.id)
+        };
+        Ok([save("Work")?, save("Trip")?, save("Later")?])
+    });
+    let [work, trip, later] = labels.await.unwrap();
+    let label = |id| ActionParams {
+        label_id: Some(id),
+        ..Default::default()
+    };
+    let (add, remove) = (ActionKind::AddLabel, ActionKind::RemoveLabel);
+    let on_server = |world: &World| {
+        let inbox = world.server.mailbox("INBOX");
+        inbox.into_iter().map(|mail| mail.flags).collect::<Vec<_>>()
+    };
+    world.perform_with(add, [2], label(work)).await;
+    world.perform_with(add, [3], label(trip)).await;
+    world.run().await;
+
+    let added = world.perform_with(add, 1..=3, label(work)).await;
+    assert_eq!(added.len(), 2);
+    world.run().await;
+    world.perform_with(add, [1], label(later)).await;
+    assert!(world.core.undo_actions(added).await.unwrap());
+    world.run().await;
+    assert_eq!(
+        on_server(&world),
+        [vec!["later"], vec!["work"], vec!["trip"]]
+    );
+
+    let mut removed = world.perform_with(remove, 1..=3, label(work)).await;
+    removed.extend(world.perform_with(remove, 1..=3, label(trip)).await);
+    assert_eq!(removed.len(), 2);
+    world.run().await;
+    let deleted = world
+        .core
+        .db
+        .write(move |conn| repo::labels::delete(conn, trip));
+    deleted.await.unwrap();
+    let undone = world.core.undo_actions(removed).await;
+    assert!(
+        matches!(&undone, Err(CoreError::NotFound(why)) if why == repo::labels::GONE),
+        "{undone:?}"
+    );
+    world.run().await;
+    assert_eq!(on_server(&world), [vec!["later"], vec!["work"], vec![]]);
+}

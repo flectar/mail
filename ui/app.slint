@@ -1028,6 +1028,11 @@ export global I18n {
         if (key == "The other account had {} messages already.") { return @tr("The other account had that message already." | "The other account had those {0} messages already." % round(argument.to-float()), argument); }
         if (key == "Could not move or copy {} messages: {}") { return @tr("Could not move or copy one message: {1}" | "Could not move or copy {0} messages: {1}" % round(argument.to-float()), argument, second-argument); }
         if (key == "Could not update label: {}") { return @tr("Could not update label: {}", argument); }
+        if (key == "Label added: {}") { return @tr("Label added: {}", argument); }
+        if (key == "Labels added: {}") { return @tr("Labels added: {}", argument); }
+        if (key == "Label removed: {}") { return @tr("Label removed: {}", argument); }
+        if (key == "Labels removed: {}") { return @tr("Labels removed: {}", argument); }
+        if (key == "A label was deleted in the meantime and can't be put back.") { return @tr("A label was deleted in the meantime and can't be put back."); }
         if (key == "Could not save label: {}") { return @tr("Could not save label: {}", argument); }
         if (key == "Could not delete label: {}") { return @tr("Could not delete label: {}", argument); }
         if (key == "Folder created.") { return @tr("Folder created."); }

@@ -719,8 +719,7 @@ fn inbox_facts(
 
 /// What came of a rule's action on a message.
 enum Taken {
-    /// It queued these actions, none where there was nothing to change or
-    /// where the server doesn't hear of it.
+    /// It left these actions, none where there was nothing to change.
     Done(Vec<i64>),
     /// A folder the message is in, or was to go to, doesn't allow it.
     NotAllowed,
@@ -1012,9 +1011,7 @@ pub(crate) fn run_on(tx: &Transaction, rule: &MailRule, message_ids: &[i64]) -> 
             }
             match apply(tx, thread_id, message_id, action)? {
                 Taken::Done(ids) => {
-                    // Only this device has some labels, so no action is
-                    // queued for them.
-                    changed |= !ids.is_empty() || matches!(action, RuleAction::Label { .. });
+                    changed |= !ids.is_empty();
                     run.action_ids.extend(ids);
                 }
                 Taken::NotAllowed => refused = true,
