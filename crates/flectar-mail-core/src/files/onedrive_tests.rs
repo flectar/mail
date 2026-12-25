@@ -88,7 +88,10 @@ struct Item {
     parent: String,
     name: String,
     content: Option<Vec<u8>>,
+    /// Raised with every change, for the eTag.
     version: u32,
+    /// Raised with the content alone, for the cTag.
+    content_version: u32,
     extra: Value,
 }
 
@@ -147,6 +150,7 @@ impl Drive {
                 name: name.into(),
                 content: content.map(<[u8]>::to_vec),
                 version: 1,
+                content_version: 1,
                 extra,
             },
         );
@@ -197,7 +201,7 @@ impl Drive {
             Some(content) => {
                 value["file"] = json!({"mimeType": "text/plain"});
                 value["size"] = json!(content.len());
-                value["cTag"] = json!(format!("c{}", item.version));
+                value["cTag"] = json!(format!("c{}", item.content_version));
             }
             None => value["folder"] = json!({"childCount": 0}),
         }
@@ -225,10 +229,12 @@ impl Drive {
             name: name.into(),
             content: None,
             version: 0,
+            content_version: 0,
             extra: json!({}),
         });
         item.content = Some(content);
         item.version += 1;
+        item.content_version += 1;
         reply(201, self.json(&id))
     }
 
@@ -313,10 +319,10 @@ impl Drive {
                 return refusal(404, "itemNotFound");
             };
             assert_eq!(own, item.drive == OWN, "the wrong drive for {request:?}");
-            let version = item.version;
+            let (whole, content) = (item.version, item.content_version);
             if request
                 .header("if-match")
-                .is_some_and(|tag| tag != format!("c{version}") && tag != format!("e{version}"))
+                .is_some_and(|tag| tag != format!("c{content}") && tag != format!("e{whole}"))
             {
                 return refusal(412, "resourceModified");
             }
@@ -648,6 +654,7 @@ async fn nothing_is_done_to_an_item_that_changed_in_the_meantime() {
         let item = drive.items.get_mut("a").unwrap();
         item.content = Some(b"newer".to_vec());
         item.version += 1;
+        item.content_version += 1;
     }
     let (_directory, path) = local(b"mine");
     let (_other, empty) = local(b"");
@@ -844,12 +851,40 @@ async fn what_is_gone_from_a_shared_folder_is_not_called_deleted() {
         ..Default::default()
     };
     client.delete(&node("note")).await.unwrap();
+    assert!(client.still_fits("delete", &node("note")).await.unwrap());
+    let foreign = node("drive:other-drive:note");
+    assert!(!client.still_fits("delete", &foreign).await.unwrap());
     let error = client
         .delete(&node("drive:other-drive:note"))
         .await
         .unwrap_err()
         .to_string();
     assert!(error.contains("no longer shared"), "{error}");
+}
+
+#[tokio::test]
+async fn a_shared_file_keeps_its_place_when_a_zero_is_left_out() {
+    let drive = drive(|drive| {
+        drive.script(
+            "GET /drives/other-drive/items/note",
+            reply(
+                200,
+                json!({
+                    "id": "note", "name": "note.txt", "file": {},
+                    "parentReference": {"driveId": OTHER, "id": "24470056F5C3E43!s9"},
+                }),
+            ),
+        );
+    })
+    .await;
+    let client = client(&drive).await;
+    let node = FileNode {
+        id: "drive:other-drive:note".into(),
+        name: "note.txt".into(),
+        parent_id: Some("drive:other-drive:024470056F5C3E43!s9".into()),
+        ..Default::default()
+    };
+    assert!(client.still_fits("rename", &node).await.unwrap());
 }
 
 /// More than one piece of an upload.
@@ -1373,6 +1408,46 @@ impl Profile {
             .await
             .unwrap();
         files
+    }
+
+    /// Makes a change of the file or folder `name` that waits for a connection.
+    async fn queue(
+        &self,
+        files: &mut FilesService,
+        action: &str,
+        name: &str,
+        (a, b): (&str, &str),
+    ) -> i64 {
+        let row = names(files).iter().position(|listed| *listed == name);
+        let chosen = files.selection(row.unwrap());
+        files.offline = true;
+        let queued = files
+            .execute(&self.core, action, a, b, chosen.as_ref(), None, None)
+            .await;
+        let Ok(Output::Status(Status::Queued(id))) = queued else {
+            panic!("not queued");
+        };
+        id
+    }
+
+    async fn resume(&self, files: &mut FilesService, id: i64) -> Result<Output, String> {
+        let id = id.to_string();
+        files
+            .execute(&self.core, "retry-operation", &id, "", None, None, None)
+            .await
+    }
+
+    /// It was made for something else by now, and stays waiting.
+    async fn assert_refused(&self, files: &mut FilesService, id: i64) {
+        let error = self.resume(files, id).await.err().unwrap();
+        assert!(error.contains("Storage changed"), "{error}");
+        assert_eq!(self.state(id).await, "queued");
+    }
+
+    async fn state(&self, id: i64) -> String {
+        let listed = store::operations(&self.core.files_db, self.account).await;
+        let mut listed = listed.unwrap().into_iter();
+        listed.find(|operation| operation.id == id).unwrap().state
     }
 
     async fn cached(&self, files: &FilesService, parent: Option<&str>) -> Vec<String> {
@@ -2120,4 +2195,70 @@ async fn a_resumed_upload_replaces_nothing() {
         b"theirs"
     );
     assert!(matches!(files.client, Some(FileClient::OneDrive(_))));
+}
+
+#[tokio::test]
+async fn a_waiting_change_never_undoes_a_later_name_or_place() {
+    let later: [(&str, fn(&mut Drive)); 3] = [
+        ("nothing", |_| {}),
+        ("a name", |drive| {
+            let item = drive.items.get_mut("a").unwrap();
+            item.name = "newer.txt".into();
+            item.version += 1;
+        }),
+        ("a place", |drive| {
+            let item = drive.items.get_mut("a").unwrap();
+            item.parent = "newer".into();
+            item.version += 1;
+        }),
+    ];
+    for (action, target) in [
+        ("rename", ("other.txt", "")),
+        ("move", ("plan.txt", "/Older")),
+        ("delete", ("", "")),
+    ] {
+        for (what, change) in later {
+            let drive = drive(|drive| {
+                drive.add("a", "root", "plan.txt", Some(b"plan"));
+                drive.add("older", "root", "Older", None);
+                drive.add("newer", "root", "Newer", None);
+            })
+            .await;
+            let profile = profile(&drive).await;
+            let mut files = profile.connected().await;
+            let waited = profile.queue(&mut files, action, "plan.txt", target).await;
+            change(&mut drive.lock().unwrap());
+            if what == "nothing" {
+                profile.resume(&mut files, waited).await.unwrap();
+                assert_eq!(profile.state(waited).await, "completed", "{action}");
+                continue;
+            }
+            profile.assert_refused(&mut files, waited).await;
+            let drive = drive.lock().unwrap();
+            let (parent, name) = match what {
+                "a name" => ("root", "newer.txt"),
+                _ => ("newer", "plan.txt"),
+            };
+            let kept = drive.content(parent, name);
+            assert_eq!(kept.as_deref(), Some(&b"plan"[..]), "{action} after {what}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_deletion_of_what_is_gone_is_done() {
+    for (action, name) in [("rename", "other.txt"), ("delete", "")] {
+        let drive = drive(|drive| drive.add("a", "root", "plan.txt", Some(b"plan"))).await;
+        let profile = profile(&drive).await;
+        let mut files = profile.connected().await;
+        let waited = profile
+            .queue(&mut files, action, "plan.txt", (name, ""))
+            .await;
+        drive.lock().unwrap().items.remove("a");
+        if action == "delete" {
+            profile.resume(&mut files, waited).await.unwrap();
+        } else {
+            profile.assert_refused(&mut files, waited).await;
+        }
+    }
 }

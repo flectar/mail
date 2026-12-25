@@ -602,20 +602,37 @@ impl OneDriveClient {
     }
 
     async fn read(&self, node: &FileNode) -> Result<Value> {
+        self.look(node)
+            .await?
+            .map_err(|(status, body)| graph_error(status, &body))
+    }
+
+    async fn look(&self, node: &FileNode) -> Result<Answer> {
         let mut url = self.item_url(&node.id, &[])?;
         url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
-        self.json(self.http.get(url)).await
+        self.call(self.http.get(url)).await
     }
 
     /// `node` with the tags it has now, or nothing when Graph doesn't give it.
     /// A token that is refused says nothing of the file.
     pub(super) async fn tagged(&self, node: &FileNode) -> Result<Option<FileNode>> {
-        let mut url = self.item_url(&node.id, &[])?;
-        url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
-        match self.call(self.http.get(url)).await? {
+        match self.look(node).await? {
             Ok(now) => Ok(self.node(&now)),
             Err((status @ (401 | 500..), body)) => Err(graph_error(status, &body)),
             Err(_) => Ok(None),
+        }
+    }
+
+    /// Whether `action`, which waited, can still be done to `node` as it was
+    /// kept. The tag a file is changed with is that of its content, so Graph
+    /// itself doesn't mind that the file has another name or place by now.
+    pub(super) async fn still_fits(&self, action: &str, node: &FileNode) -> Result<bool> {
+        match self.look(node).await? {
+            Ok(now) => Ok(self.node(&now).is_some_and(|now| same_place(&now, node))),
+            // Then a deletion has nothing left to do. In someone else's folder
+            // this can also mean that access ended.
+            Err((404, _)) => Ok(action == "delete" && !node.is_foreign()),
+            Err((status, body)) => Err(graph_error(status, &body)),
         }
     }
 
@@ -824,9 +841,7 @@ impl OneDriveClient {
         // One that still has its name and place gets the change after all.
         let now = self.item(node).await?;
         match tag(&now) {
-            Some(tag) if (&now.name, &now.parent_id) == (&node.name, &node.parent_id) => {
-                self.call(unchanged(request(), Some(tag))).await
-            }
+            Some(tag) if same_place(&now, node) => self.call(unchanged(request(), Some(tag))).await,
             _ => Ok(first),
         }
     }
@@ -1189,7 +1204,16 @@ fn same_id(one: &str, other: &str) -> bool {
         true => id.trim_start_matches('0').to_owned(),
         false => id.to_owned(),
     };
-    bare(one) == bare(other)
+    let ((drive, one), (other_drive, other)) = (split_id(one), split_id(other));
+    drive == other_drive && bare(one) == bare(other)
+}
+
+fn same_place(one: &FileNode, other: &FileNode) -> bool {
+    one.name == other.name
+        && match (&one.parent_id, &other.parent_id) {
+            (Some(one), Some(other)) => same_id(one, other),
+            (one, other) => one == other,
+        }
 }
 
 /// What tells whether `node` is as it was listed: a file's content, or a

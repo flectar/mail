@@ -416,6 +416,19 @@ impl FilesService {
                             return Err(CHANGED_SINCE.into());
                         }
                     }
+                    if let Some(FileClient::OneDrive(client)) = &pending.client
+                        && matches!(kind.as_str(), "rename" | "move" | "delete")
+                    {
+                        let node = serde_json::from_value(payload["node"].clone())
+                            .map_err(|e| e.to_string())?;
+                        if !client
+                            .still_fits(&kind, &node)
+                            .await
+                            .map_err(|e| e.to_string())?
+                        {
+                            return Err(CHANGED_SINCE.into());
+                        }
+                    }
                     pending.history = serde_json::from_value(payload["history"].clone())
                         .map_err(|e| e.to_string())?;
                     pending.cached_space = space;
