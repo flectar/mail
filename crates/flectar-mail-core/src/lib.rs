@@ -3544,6 +3544,17 @@ impl Core {
     }
 
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
+        self.add_account_password_named(args, None).await
+    }
+
+    /// As [`Self::add_account_password`], where a new account sends with the
+    /// name `sender_name` (#1483). An account that is edited keeps its own.
+    pub async fn add_account_password_named(
+        &self,
+        args: AddPasswordAccountArgs,
+        sender_name: Option<String>,
+    ) -> Result<Account> {
+        let sender_name = sender_identities::chosen_sender_name(sender_name)?;
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
         net::tls::validate_exceptions(&args.connection.certificate_exceptions)?;
         net::tls::validate_dhe_servers(&args.connection.dhe_servers)?;
@@ -3985,7 +3996,10 @@ impl Core {
                             smtp_host: &a.smtp_host,
                             smtp_port: a.smtp_port,
                         },
-                        &AccountSettings::new(a.connection.clone()),
+                        &AccountSettings {
+                            sender_name,
+                            ..AccountSettings::new(a.connection.clone())
+                        },
                         repo::accounts::CREDENTIAL_SETUP_STATE,
                     )?;
                     if let Some(probe) = pop3_probe {

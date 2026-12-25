@@ -7,10 +7,7 @@ use flectar_mail_core::{
         AccountConfig, AccountSettings, AutomaticCopies, MessageFormat, SenderIdentity,
         SenderIdentitySource, Settings, Signature, SignatureDefaults,
     },
-    sender_identities::{
-        MAX_DISPLAY_NAME_CHARS, ManualIdentityPolicy, manual_identity_policy,
-        sender_name_choosable, sender_name_fits,
-    },
+    sender_identities::{ManualIdentityPolicy, manual_identity_policy, sender_name_choosable},
 };
 use slint::SharedString;
 use std::{cell::Cell, future::Future};
@@ -318,20 +315,6 @@ fn policy_name(config: &AccountConfig) -> &'static str {
         ManualIdentityPolicy::WithinWildcard => "wildcard",
         ManualIdentityPolicy::Never => "never",
     }
-}
-
-/// What is wrong with a sender name as typed, or nothing.
-fn sender_name_error(app: &AppWindow, name: &str) -> SharedString {
-    if sender_name_fits(name) {
-        return SharedString::new();
-    }
-    translated(
-        app,
-        &UiMessage::detail(
-            "This name is too long. Use up to {} characters.",
-            MAX_DISPLAY_NAME_CHARS,
-        ),
-    )
 }
 
 fn clear_sender_form(ui: &AccountMailPreferences<'_>) {
@@ -828,7 +811,7 @@ pub(super) fn register(
         }
         // The provider's name for an address isn't saved.
         if !ui.get_sender_form_provider() {
-            let error = sender_name_error(&app, &ui.get_sender_form_name());
+            let error = sender_name::error(&app, &ui.get_sender_form_name());
             let too_long = !error.is_empty();
             ui.set_sender_form_name_error(error);
             if too_long {
@@ -1828,6 +1811,7 @@ mod tests {
     /// once the name is edited (#1520).
     #[test]
     fn a_sender_name_that_is_too_long_is_marked_at_its_field() {
+        use flectar_mail_core::sender_identities::MAX_DISPLAY_NAME_CHARS;
         use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
         use i_slint_core::item_tree::ItemRc;
         use i_slint_core::items::AccessibleRole;

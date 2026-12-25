@@ -4010,12 +4010,16 @@ impl CoreMailSource {
     }
 
     /// Adds or edits a password account. The error stays whole, so that a
-    /// certificate issued for other names can be shown (#891).
+    /// certificate issued for other names can be shown (#891). A new one
+    /// sends with `sender_name`.
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
+        sender_name: Option<String>,
     ) -> Result<Account, flectar_mail_core::error::CoreError> {
-        self.core.add_account_password(args).await
+        self.core
+            .add_account_password_named(args, sender_name)
+            .await
     }
 
     /// Add an Exchange account that signs in through its organization's
