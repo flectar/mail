@@ -55,6 +55,13 @@ impl Opened {
         }
     }
 
+    /// Whether one of them is still open.
+    fn any(&self) -> bool {
+        self.0
+            .iter()
+            .any(|form| form.upgrade().is_some_and(|item| shown(&item)))
+    }
+
     /// Whether the control is in one of them.
     fn hold(&self, item: &ItemRc) -> bool {
         let mut around = Some(item.clone());
@@ -69,6 +76,12 @@ impl Opened {
             around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
         }
         false
+    }
+
+    /// Whether the focus is over the page, in one of them. A step of a form
+    /// can take the control that had it away.
+    fn covers(&self, focused: Option<&ItemRc>) -> bool {
+        focused.map_or_else(|| self.any(), |item| self.hold(item))
     }
 }
 
@@ -110,12 +123,8 @@ where
         let (left, opened, opener) = (left.clone(), opened.clone(), opener.clone());
         move || {
             let item = weak.upgrade().and_then(|window| focused(window.window()));
-            // It is over the page itself, so no form is open whose opener
-            // still counts.
-            if item
-                .as_ref()
-                .is_some_and(|item| !opened.borrow().hold(item))
-            {
+            // Over the page itself, no form is open whose opener still counts.
+            if !opened.borrow().covers(item.as_ref()) {
                 opener.take();
             }
             let mut left = left.borrow_mut();
@@ -128,59 +137,46 @@ where
             left.len() as i32 - 1
         }
     });
-    // The control a question gave the focus back to.
-    let back = Rc::new(RefCell::new(ItemWeak::default()));
     let weak = window.as_weak();
-    forms.on_question_closed({
-        let back = back.clone();
-        move |place, give_back| {
-            // With it go those over it that closed without a word.
-            let item = {
-                let mut left = left.borrow_mut();
-                let place =
-                    usize::try_from(place).map_or(left.len(), |place| place.min(left.len()));
-                left.drain(place..).next()
-            };
-            if give_back
-                && let Some(window) = weak.upgrade()
-                && let Some(item) = item.and_then(|item| item.upgrade())
-                && shown(&item)
-            {
-                return_to(window.window(), &item);
-                back.replace(item.downgrade());
-            } else {
-                back.take();
-            }
+    forms.on_question_closed(move |place, give_back| {
+        // With it go those over it that closed without a word.
+        let item = {
+            let mut left = left.borrow_mut();
+            let place = usize::try_from(place).map_or(left.len(), |place| place.min(left.len()));
+            left.drain(place..).next()
+        };
+        if give_back
+            && let Some(window) = weak.upgrade()
+            && let Some(item) = item.and_then(|item| item.upgrade())
+            && shown(&item)
+        {
+            return_to(window.window(), &item);
         }
     });
     let weak = window.as_weak();
     forms.on_form_opened({
         let (opened, opener) = (opened.clone(), opener.clone());
         move || {
-            if let Some(item) = weak.upgrade().and_then(|window| focused(window.window()))
-                && !opened.borrow().hold(&item)
-            {
-                opener.replace(item.downgrade());
+            let item = weak.upgrade().and_then(|window| focused(window.window()));
+            if !opened.borrow().covers(item.as_ref()) {
+                opener.replace(item.map(|item| item.downgrade()).unwrap_or_default());
             }
         }
     });
     let weak = window.as_weak();
     forms.on_page_returned(move |to_opener| {
-        let (opener, back) = (opener.take(), back.take());
+        let opener = opener.take();
         let Some(window) = weak.upgrade() else {
             return false;
         };
         let phone = window.global::<crate::FormFocus>().get_on_screen_keyboard();
         let window = window.window();
-        // A question over the page gave the focus back by itself. One over a
-        // form gave it to a field that goes with the form.
-        if back.upgrade().is_some_and(|item| {
-            shown(&item) && !opened.borrow().hold(&item) && focused(window) == Some(item)
-        }) {
+        // A question over the page gave the focus back by itself, and one that
+        // the system asks never took it. A form that goes away is still there
+        // with its focus until the window is laid out again.
+        if focused(window).is_some_and(|item| shown(&item) && !opened.borrow().hold(&item)) {
             return true;
         }
-        // A form that goes away is still there with its focus until the window
-        // is laid out again, so the focus alone doesn't say that it came back.
         if let Some(item) = opener.upgrade().filter(shown) {
             // A phone's keyboard doesn't come up again for a field that was
             // typed in before the form.

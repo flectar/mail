@@ -18,7 +18,7 @@ use flectar_mail::{
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
-use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+use i_slint_core::input::{FocusReason, InternalKeyEvent, KeyEventType};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{AccessibleRole, Clip, TextInput};
 use i_slint_core::window::WindowInner;
@@ -1412,6 +1412,32 @@ fn an_earlier_form_leaves_nothing_behind() {
     app.settle();
     assert_eq!(app.focused_form().as_deref(), Some("Save search"));
     app.key(Key::Escape);
+
+    // As after a question that the system asks, which leaves the focus alone.
+    app.settings("Data");
+    app.tab_to("Delete everything");
+    let button = app.focused();
+    assert!(app.app.global::<FormFocus>().invoke_page_returned(true));
+    assert!(app.focused() == button, "the page keeps the focus");
+    app.reset();
+
+    // Nothing has the focus as a form opens.
+    app.tab_to("Calendar");
+    let rail = app.focused().unwrap();
+    search.set_stage("save".into());
+    app.settle();
+    app.key(Key::Escape);
+    app.account(2);
+    let window = WindowInner::from_pub(app.app.window());
+    window.set_focus_item(&app.focused().unwrap(), false, FocusReason::Programmatic);
+    assert!(app.focused().is_none());
+    app.press("Address books").unwrap();
+    assert!(app.shows_form("Address books of sam@example.net"));
+    app.key(Key::Escape);
+    assert!(app.focused().is_some_and(|item| item != rail));
+    app.key(Key::Escape);
+    assert_ne!(app.app.get_active_view(), "settings", "Escape still works");
+    app.reset();
 
     app.settings("Data");
     opens_and_closes("Delete everything", "Delete all local data?");
