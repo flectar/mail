@@ -174,6 +174,13 @@ takes each pixel apart and puts it together again, which the compiler vectorizes
 only with many extra steps. That took a fifth of the UI thread's time while
 switching between mail and Settings in CPU mode.
 
+## Opaque pictures in a window
+
+A picture without transparency goes into the window as it is, but its three
+bytes a pixel become four on the way. x86-64 processors have an instruction for
+that since SSSE3, which the compiler may not count on, so the row was copied a
+byte at a time.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
@@ -426,6 +433,12 @@ The reader's rich-text copy and primary selection still go through arboard
 Windows as patch 0016 does. Where arboard has no backend, rich copy falls back
 to plain text through Slint.
 
+`0040-copy-opaque-rows-with-vector-instructions.patch` gives the window's pixel
+type its own copy of a row of RGB pixels, which patch 0040 of
+`patches/slint-renderer-software` calls. It copies four pixels at a time where
+the processor has SSSE3, which it asks for at run time, and one at a time
+elsewhere. The pixels are the same.
+
 ## Verification and removal
 
 ```sh
@@ -487,5 +500,6 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 `tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
-`tests/wheel_step.rs` and one in `tests/kde_settings.rs`.
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0040 goes with
+patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
 Remove the vendored crate when none is left.

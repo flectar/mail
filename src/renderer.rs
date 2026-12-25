@@ -11,6 +11,7 @@ mod layout_block;
 mod regression;
 mod semantics;
 mod text;
+mod without_alpha;
 use crate::email_document::ScannedHtml;
 use crate::message_appearance::{AppearanceDocument, EmailAppearance};
 #[cfg(test)]
@@ -2451,9 +2452,10 @@ fn opaque_pixels(
     height: u32,
 ) -> slint::SharedPixelBuffer<slint::Rgb8Pixel> {
     let mut rgb = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
-    for (out, &[r, g, b, _]) in rgb.make_mut_slice().iter_mut().zip(rgba.as_chunks::<4>().0) {
-        *out = slint::Rgb8Pixel { r, g, b };
-    }
+    without_alpha::copy(
+        rgb.make_mut_bytes().as_chunks_mut::<3>().0,
+        rgba.as_chunks::<4>().0,
+    );
     rgb
 }
 
