@@ -192,13 +192,15 @@ async fn in_drafts_with(
 
 /// The other drafts here that are the same as this one: uploads whose answer
 /// was lost left them, and nobody changed any since. The version about to be
-/// added takes the place of all of them.
+/// added takes the place of all of them. When one went out already, from
+/// another of the user's devices, a send ends here, and a save leaves it.
 pub(super) async fn same_drafts(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
     draft_id: i64,
     raw: &[u8],
+    (drafts, saving): (&str, bool),
 ) -> Result<Vec<draft_versions::Copy>> {
     let found = ctx
         .db
@@ -208,58 +210,57 @@ pub(super) async fn same_drafts(
         if ctx.open_drafts.is_open(copy.id) {
             continue;
         }
-        let theirs = match written(ctx, config, c, &copy).await {
-            Ok(theirs) => theirs,
-            // Such as when a file of it is gone.
+        match is_same(ctx, config, c, raw, &copy).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            // Such as when a file of it is gone. It must not stop the save.
             Err(error) => {
                 tracing::warn!(account_id = config.id, %error, "a copy of a draft can't be compared, and stays");
-                None
+                continue;
             }
-        };
-        if let Some(theirs) = theirs
-            && Content::of(raw)? == Content::of(&theirs)?
-        {
-            same.push(copy);
         }
+        if let Some(email) = &copy.email {
+            match super::super::held::standing(ctx, config.id, c, email, drafts).await? {
+                Standing::Sent if !saving => return Err(second_send(ctx, draft_id).await?),
+                Standing::Sent | Standing::Scheduled => continue,
+                Standing::Draft | Standing::Gone => {}
+            }
+        }
+        same.push(copy);
     }
     Ok(same)
 }
 
-/// The whole message of a copy of a draft: made from what is here when it was
-/// saved here, and as the server had it otherwise. None when that isn't on
-/// this device, or isn't what shows here.
-async fn written(
+/// Whether the copy is the same as the draft, whose message is `raw`: read
+/// from what is here when it was saved here, and as the server has it
+/// otherwise. What shows here of that one is compared first, so that a copy
+/// that differs isn't downloaded at each save.
+async fn is_same(
     ctx: &SyncCtx,
     config: &AccountConfig,
     c: &ConnectedClient,
+    raw: &[u8],
     copy: &draft_versions::Copy,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<bool> {
+    let ours = Content::of(raw)?;
     let id = copy.id;
-    if copy.written_here {
-        let (_, raw) = build_draft_message(ctx, config, c, id).await?;
-        return Ok(Some(raw));
-    }
-    let shown = ctx.db.read(move |conn| {
-        let row = repo::messages::get_row(conn, id)?;
-        let detail = repo::messages::detail(conn, id)?;
-        Ok((row.and_then(|row| row.raw_path), detail))
-    });
-    let (Some(path), shown) = shown.await? else {
-        return Ok(None);
+    let theirs = if copy.written_here {
+        build_draft_message(ctx, config, c, id).await?.1
+    } else {
+        let shown = ctx.db.read(move |conn| {
+            let row = repo::messages::get_row(conn, id)?;
+            let blob = row.and_then(|row| row.jmap_blob_id);
+            Ok((blob, repo::messages::detail(conn, id)?))
+        });
+        let (Some(blob), shown) = shown.await? else {
+            return Ok(false);
+        };
+        if !ours.shows_as(&shown) {
+            return Ok(false);
+        }
+        download_message_bounded(c, &blob).await?
     };
-    let raw = crate::file_io::read(
-        std::path::PathBuf::from(path),
-        MAX_JMAP_MESSAGE_BYTES,
-        "JMAP message cache",
-    )
-    .await?;
-    let parsed = crate::mime::parse_message(&raw)?;
-    let as_shown = parsed.text == shown.text_body
-        && parsed.html == shown.html_body
-        && parsed.headers.subject == shown.subject
-        && parsed.headers.to == shown.to
-        && parsed.headers.cc == shown.cc;
-    Ok(as_shown.then_some(raw))
+    Ok(ours == Content::of(&theirs)?)
 }
 
 /// All that someone writes in a message, read the same way from either copy.
@@ -272,8 +273,8 @@ struct Content {
     receipt_to: Vec<Address>,
     importance: Importance,
     answers: Vec<String>,
-    text: Option<String>,
-    html: Option<String>,
+    text: String,
+    html: String,
     files: Vec<File>,
 }
 
@@ -285,19 +286,30 @@ struct File {
     bytes: Vec<u8>,
 }
 
+/// A text with the line ends that servers may change made alike.
+fn lines(text: Option<&str>) -> String {
+    let text = text.unwrap_or_default().replace("\r\n", "\n");
+    text.trim_end().to_owned()
+}
+
 impl Content {
     fn of(raw: &[u8]) -> Result<Self> {
         let parsed = crate::mime::parse_message(raw)?;
-        let files = parsed.attachments.into_iter().map(|file| {
+        let mut html = lines(parsed.html.as_deref());
+        let mut files = Vec::new();
+        for (place, file) in parsed.attachments.into_iter().enumerate() {
+            // Each upload names the pictures in the text anew.
+            if let Some(name) = &file.content_id {
+                html = html.replace(&format!("cid:{name}"), &format!("cid:{place}"));
+            }
             let (bytes, _) = crate::mime::extract_attachment(raw, &file.part_id)?;
-            Ok(File {
+            files.push(File {
                 name: file.filename,
                 mime_type: file.mime_type,
                 inline: file.is_inline,
                 bytes,
-            })
-        });
-        let files = files.collect::<Result<Vec<_>>>()?;
+            });
+        }
         let headers = parsed.headers;
         Ok(Self {
             subject: headers.subject,
@@ -307,10 +319,27 @@ impl Content {
             receipt_to: headers.receipt_to,
             importance: headers.importance,
             answers: headers.reference_chain,
-            text: parsed.text,
-            html: parsed.html,
+            text: lines(parsed.text.as_deref()),
+            html,
             files,
         })
+    }
+
+    /// Whether a copy shows the same here, as far as that is stored: its text
+    /// came on its own, and names the pictures as that upload did.
+    fn shows_as(&self, shown: &crate::models::MessageDetail) -> bool {
+        let without_names = |html: &str| {
+            let mut parts = html.split("cid:");
+            let mut kept = parts.next().unwrap_or_default().to_owned();
+            for part in parts {
+                kept.push_str(part.trim_start_matches(|c| c != '"' && c != '\''));
+            }
+            kept
+        };
+        self.subject == shown.subject
+            && self.recipients[..2] == [shown.to.clone(), shown.cc.clone()]
+            && self.text == lines(shown.text_body.as_deref())
+            && without_names(&self.html) == without_names(&lines(shown.html_body.as_deref()))
     }
 }
 
@@ -490,17 +519,10 @@ pub(super) struct Replaced {
     pub(super) copy: bool,
 }
 
-/// What became of the Emails that a new version took the place of.
-pub(super) struct Removal {
-    /// The one the draft was linked to, if there was one, or why one of them
-    /// is still there: its removal stays queued then.
-    pub(super) before: Result<Option<Before>>,
-    /// A copy had been sent from another of the user's devices.
-    pub(super) copy_went_out: bool,
-}
-
 /// Link the draft to the version just added, and remove the one before it and
-/// those of the `copies` that it takes the place of too.
+/// those of the `copies` that it takes the place of too. Returns what became
+/// of the one before, or why it is still there: its removal stays queued then,
+/// as that of a copy does.
 pub(super) async fn replace_version(
     ctx: &SyncCtx,
     account_id: i64,
@@ -509,7 +531,7 @@ pub(super) async fn replace_version(
     new: NewVersion,
     copies: Vec<draft_versions::Copy>,
     drafts: &str,
-) -> Result<Removal> {
+) -> Result<Result<Option<Before>>> {
     let id = new.id.clone();
     let replaced = match persist_remote_draft(ctx, draft_id, new, true, copies).await {
         Ok(replaced) => replaced,
@@ -526,27 +548,22 @@ pub(super) async fn replace_version(
             return Err(error);
         }
     };
-    let mut removal = Removal {
-        before: Ok(None),
-        copy_went_out: false,
-    };
+    let mut before = Ok(None);
     for one in replaced {
-        match remove_version(ctx, account_id, c, &one.email, drafts).await {
-            Ok(removed) => {
-                let action = one.removal;
-                ctx.db
-                    .write(move |conn| repo::actions::set_state(conn, action, "done", None))
-                    .await?;
-                if one.copy {
-                    removal.copy_went_out |= removed == Before::Sent;
-                } else if removal.before.is_ok() {
-                    removal.before = Ok(Some(removed));
-                }
-            }
-            Err(error) => removal.before = Err(error),
+        let removed = remove_version(ctx, account_id, c, &one.email, drafts).await;
+        if removed.is_ok() {
+            let action = one.removal;
+            ctx.db
+                .write(move |conn| repo::actions::set_state(conn, action, "done", None))
+                .await?;
+        }
+        if !one.copy {
+            before = removed.map(Some);
+        } else if let Err(error) = removed {
+            tracing::warn!(account_id, %error, "a copy of a draft stays on the server for now");
         }
     }
-    Ok(removal)
+    Ok(before)
 }
 
 /// Take back the version just added, as the one before it, `before`, is what

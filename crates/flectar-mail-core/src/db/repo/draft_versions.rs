@@ -20,7 +20,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// was cancelled, as when the draft was deleted.
 pub fn note_import(conn: &Connection, action_id: i64, date: i64) -> Result<bool> {
     Ok(conn.execute(
-        "UPDATE pending_actions SET payload = json_insert(payload, '$.jmapImporting[#]', ?2)
+        "UPDATE pending_actions
+         SET payload = json_insert(
+               IIF(json_type(payload, '$.jmapImporting') IS 'array', payload,
+                   json_set(payload, '$.jmapImporting', json('[]'))),
+               '$.jmapImporting[#]', ?2)
          WHERE id = ?1 AND state = 'inflight'",
         params![action_id, date],
     )? != 0)

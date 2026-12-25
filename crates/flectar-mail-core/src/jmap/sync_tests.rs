@@ -184,6 +184,9 @@ struct MockJmap {
     /// of each, as Email/get reports them and Email/set changes them. Null
     /// once destroyed.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    /// The messages of its Emails by their blobs, which a test may add to.
+    /// They go before `blobs`.
+    originals: Arc<std::sync::Mutex<HashMap<String, String>>>,
     /// Each change to these, for a server that keeps track of them: what
     /// Email/changes tells then, in place of `changes`.
     mail_log: Option<MailLog>,
@@ -300,6 +303,7 @@ impl Default for MockJmap {
             ignore_holds: false,
             gone: Vec::new(),
             places: Arc::default(),
+            originals: Arc::default(),
             mail_log: None,
             filed_meanwhile: None,
             submitted_meanwhile: Arc::default(),
@@ -335,6 +339,7 @@ struct Mock {
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
     /// Where the server keeps the Emails it tracks, and what changed there.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    originals: Arc<std::sync::Mutex<HashMap<String, String>>>,
     mail_log: Option<MailLog>,
 }
 
@@ -444,6 +449,7 @@ impl MockJmap {
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
         let places = self.places.clone();
+        let originals = self.originals.clone();
         let mail_log = self.mail_log.clone();
         let server = Arc::new((self, session));
         let task = tokio::spawn({
@@ -482,6 +488,7 @@ impl MockJmap {
             submissions,
             downloads,
             places,
+            originals,
             mail_log,
         }
     }
@@ -534,11 +541,14 @@ impl MockJmap {
             let mut hold = Duration::ZERO;
             let response = if download {
                 downloads.lock().unwrap().push(blob.clone());
-                match self.blobs.iter().find(|(id, _)| *id == blob) {
-                    Some((_, content)) => (*content).to_owned(),
-                    None => "From: sender@mail.example\r\nSubject: Conversation\r\n\r\nBody\r\n"
-                        .to_owned(),
-                }
+                let original = self.originals.lock().unwrap().get(&blob).cloned();
+                let listed = self.blobs.iter().find(|(id, _)| *id == blob);
+                original
+                    .or(listed.map(|(_, content)| (*content).to_owned()))
+                    .unwrap_or_else(|| {
+                        "From: sender@mail.example\r\nSubject: Conversation\r\n\r\nBody\r\n"
+                            .to_owned()
+                    })
             } else if get {
                 if self.session_down.load(Ordering::SeqCst) {
                     status = "500 Internal Server Error";

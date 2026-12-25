@@ -4586,7 +4586,8 @@ async fn save_draft_action(
         return Ok(());
     }
 
-    let copies = drafts::same_drafts(ctx, config, c, draft_id, &raw).await?;
+    let place = (draft_mailbox.as_str(), saving);
+    let copies = drafts::same_drafts(ctx, config, c, draft_id, &raw, place).await?;
     let mut uploaded = c
         .upload(raw, "message/rfc822")
         .await
@@ -4645,19 +4646,8 @@ async fn save_draft_action(
         destroy_email_if_present(c, &remote).await?;
         return Ok(());
     }
-    let drafts::Removal {
-        before,
-        copy_went_out,
-    } = drafts::replace_version(ctx, config.id, c, draft_id, new, copies, &draft_mailbox).await?;
-    // A copy that this send takes the place of went out from another of the
-    // user's devices since the look for that.
-    if copy_went_out && !saving {
-        ctx.db
-            .write(move |conn| repo::messages::forget_jmap_remote(conn, draft_id))
-            .await?;
-        destroy_email_if_present(c, &remote).await?;
-        return Err(second_send(ctx, draft_id).await?);
-    }
+    let before =
+        drafts::replace_version(ctx, config.id, c, draft_id, new, copies, &draft_mailbox).await?;
     let changed_elsewhere = match before {
         Ok(Some(drafts::Before::Sent)) => !saving || agents.is_some(),
         Ok(Some(drafts::Before::Gone)) => agents.is_some(),
