@@ -1061,8 +1061,9 @@ change, wherever you are.
 Weeks start on the day your region starts them on, in the calendar, the date
 pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
-of week** in Settings → General → System. A line across today shows the
-current time in the week view.
+of week** in Settings → General → System.
+
+In the week view, a line across today shows the current time.
 
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
