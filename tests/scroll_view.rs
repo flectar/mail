@@ -736,6 +736,40 @@ a_finger_stops_a_gliding_list!(
     a_finger_stops_a_gliding_list_on_android: overlaid_material
 );
 
+/// A swipe that a busy app gets to a second later still scrolls. When the finger
+/// moved is what counts.
+#[test]
+fn a_swipe_scrolls_when_a_busy_app_gets_to_it() {
+    let screen = Screen::new();
+    let ui = overlaid_material::Overlaid::new().unwrap();
+    screen.show(&ui);
+    let came = screen.clock.get();
+    let swipe = |ms, y, phase| {
+        screen.touch(100.0, y, phase, Some(came + Duration::from_millis(ms)));
+    };
+    swipe(0, 300.0, TouchPhase::Started);
+    screen.clock.set(came + Duration::from_secs(1));
+    swipe(16, 280.0, TouchPhase::Moved);
+    swipe(32, 250.0, TouchPhase::Moved);
+    swipe(48, 200.0, TouchPhase::Moved);
+    swipe(56, 200.0, TouchPhase::Ended);
+    let place = ui.get_place();
+    assert!(place < -80.0, "the list went along, to {place}");
+    assert_eq!(ui.get_clicks(), 0);
+
+    // One that rested on a row for that long leaves the list alone.
+    ui.set_place(0.0);
+    screen.advance(1000);
+    let came = screen.clock.get();
+    screen.touch(100.0, 300.0, TouchPhase::Started, Some(came));
+    screen.advance(600);
+    let after = |ms| Some(came + Duration::from_millis(ms));
+    screen.touch(100.0, 250.0, TouchPhase::Moved, after(600));
+    screen.touch(100.0, 200.0, TouchPhase::Moved, after(616));
+    screen.touch(100.0, 200.0, TouchPhase::Ended, after(624));
+    near(ui.get_place(), 0.0, "it was held");
+}
+
 /// An iPhone's page goes past its top and springs back. A tap counts by then, as
 /// in its own apps.
 #[test]
