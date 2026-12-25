@@ -15,14 +15,14 @@
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
-    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
-    ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind,
-    ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
-    ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
-    MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow,
+    CalendarEventRow, CalendarFiles, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay,
+    ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow,
+    ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
+    MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
+    MessageDetails, MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -795,6 +795,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
+    app.global::<CalendarFiles>().set_stage("".into());
     app.global::<ReaderUi>().set_rendering_info_open(false);
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
@@ -1103,6 +1104,15 @@ fn states() -> Vec<State> {
         state("calendar agenda", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
+        }),
+        state("calendar import", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec![
+                "Work · alex.morgan@example.com".into(),
+                "Local calendar".into(),
+            ]));
+            files.set_stage("import".into());
         }),
         state("calendar event editor", |app| {
             app.set_active_view("calendar".into());

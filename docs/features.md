@@ -1063,6 +1063,13 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
+**Import events…** in the calendar's **⋯** menu takes in the events of a
+calendar file (`.ics`), as other calendars export them, up to 32 MB. Choose the
+calendar they go to, or keep them on this device. Events the calendar already
+has stay as they are, and guests are left out, so no server invites anyone.
+**Export a calendar…** saves the events of one calendar, or those only on this
+device, to such a file.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the

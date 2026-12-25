@@ -1,0 +1,14 @@
+// Importing events from a calendar file and exporting a calendar to one
+// (src/calendar_files.rs).
+export global CalendarFiles {
+    // Where it is: "" (none), "import" (asks where the events of the picked
+    // file go), "export" (asks which calendar) or "working".
+    in property <string> stage;
+    // The calendars to choose from.
+    in property <[string]> calendars;
+    callback start-import();
+    callback start-export();
+    // With the place of the chosen calendar in the list.
+    callback confirm(int);
+    callback close();
+}
