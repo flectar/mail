@@ -885,7 +885,8 @@ fn mail_beside_a_draft_opens_as_mail() {
     assert_eq!(drafts, [(1, false), (3, true), (4, true)]);
 }
 
-/// Someone's answer in conversation 1, newer than its drafts.
+/// Someone's answer in conversation 1, newer than its drafts, which a search
+/// for its subject finds.
 fn add_answer(inbox: &Inbox) {
     write(
         inbox,
@@ -893,6 +894,16 @@ fn add_answer(inbox: &Inbox) {
          VALUES (5,1,1,1,5,'Re: Quarterly plan','sender@example.test',5,1,'cached');
          UPDATE threads SET message_count=message_count+1, last_message_at=5 WHERE id=1;",
     );
+    inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .file_core()
+                .db
+                .write(|conn| flectar_mail_core::db::repo::search::index_message(conn, 5)),
+        )
+        .unwrap();
 }
 
 /// Opens `row` in the main window, as a click on it does, and lets it load.
