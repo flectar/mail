@@ -70,11 +70,20 @@ const ERRORS: &[&str] = &["error", "other", "reason", "reply", "sqlite", "why"];
 
 static LOG: OnceLock<Arc<Mutex<Log>>> = OnceLock::new();
 
+/// What `RUST_LOG` asks for. An empty one asks for nothing, though it parses as
+/// errors alone.
+fn levels_from(levels: &str) -> Option<Targets> {
+    if levels.trim().is_empty() {
+        return None;
+    }
+    levels.parse().ok()
+}
+
 /// Log to the terminal from here on, and to a file once [`keep`] says where.
 pub(crate) fn install() {
     let levels = std::env::var("RUST_LOG")
         .ok()
-        .and_then(|levels| levels.parse::<Targets>().ok());
+        .and_then(|levels| levels_from(&levels));
     let log = Arc::new(Mutex::new(Log::default()));
     let layer = LogLayer::new(
         Arc::clone(&log),
@@ -808,6 +817,8 @@ pub(crate) mod tests {
         assert_eq!(sentences(&file), ["ours"]);
         let (terminal, file) = logged(Some("h2=trace,flectar_mail=error"), false, events);
         assert_eq!((terminal.as_str(), file.as_str()), ("", ""));
+        assert!(levels_from("").is_none() && levels_from(" ").is_none());
+        assert!(levels_from("debug").is_some());
     }
 
     #[test]
