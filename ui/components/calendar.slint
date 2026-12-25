@@ -480,6 +480,10 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <[CalendarBar]> week-bars: [];
     in property <int> week-lanes: 0;
     in property <[CalendarTimedBlock]> timed-blocks: [];
+    // Current time in the week on screen. Hidden when today is not one of
+    // those days, or when minutes is the -1 sentinel.
+    in property <bool> now-in-week: false;
+    in property <int> now-minutes: -1;
     // Every event on the selected date, for the phone's list under its month.
     in property <[CalendarEventRow]> selected-day-events: [];
     in property <[CalendarAgendaRow]> agenda-rows: [];
@@ -762,6 +766,8 @@ export component FunctionalCalendarView inherits Rectangle {
     // Ten hours fill the window, as with one lane of all-day events; the
     // rest of the day scrolls.
     private property <length> hour-height: max(36px, (root.height - root.grid-top) / 10);
+    private property <bool> now-shown: root.now-in-week && root.now-minutes >= 0;
+    private property <length> now-y: root.now-minutes / 60 * root.hour-height;
     // The all-day strip stacks up to three lanes. A busier week shows two
     // and "+N more" on the days with others.
     private property <length> strip-bar-height: root.all-day-height - 6px;
@@ -1028,6 +1034,34 @@ export component FunctionalCalendarView inherits Rectangle {
                     title-color: root.title-color;
                     detail-color: root.secondary-color;
                     clicked => { root.show-event(block.event); }
+                }
+                // Current time: a dotted rule across the whole week grid, in
+                // the look's accent, with a dot on the hour ruler.
+                if root.now-shown : now-line := Path {
+                    private property <float> w: self.width / 1px;
+                    x: 0px;
+                    y: root.now-y - 1.5px;
+                    width: parent.width;
+                    height: 3px;
+                    viewbox-width: max(1, self.w);
+                    viewbox-height: 3;
+                    fit: preserve;
+                    stroke: root.accent-color;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    stroke-dash-array: [1.5px, 4px];
+                    accessible-role: none;
+                    MoveTo { x: 0; y: 1.5; }
+                    LineTo { x: max(1, now-line.w); y: 1.5; }
+                }
+                if root.now-shown : Rectangle {
+                    x: root.time-gutter - 3.5px;
+                    y: root.now-y - 3.5px;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: self.height / 2;
+                    background: root.accent-color;
+                    accessible-role: none;
                 }
             }
         }

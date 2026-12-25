@@ -1299,7 +1299,24 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     apply_hour_labels(app, &formats);
+    apply_week_now_line(app, state, today);
     app.set_calendar_view_mode(state.view_mode.clone().into());
+}
+
+/// The week view's current-time line. It shows only while today is one of
+/// the seven days on screen, at the local clock's minute of the day.
+pub(crate) fn apply_week_now_line(app: &AppWindow, state: &LocalCalendarState, today: NaiveDate) {
+    let formats = date_format::current();
+    let week_start = start_of_week(state.selected_date, formats.first_weekday());
+    let in_week = today >= week_start && today < week_start + ChronoDuration::days(7);
+    let minutes = if in_week {
+        let now = Local::now();
+        now.hour() as i32 * 60 + now.minute() as i32
+    } else {
+        -1
+    };
+    app.set_calendar_now_in_week(in_week);
+    app.set_calendar_now_minutes(minutes);
 }
 
 /// The week view's hour ruler. The model is replaced only when the labels
@@ -2291,6 +2308,65 @@ mod tests {
         window.draw_if_needed(|r| {
             r.render(&mut pixels, width as usize);
         });
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn week_now_line_follows_the_displayed_week() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                ..Default::default()
+            },
+        ])));
+        app.set_active_view("calendar".into());
+        let (width, height) = (1280u32, 800u32);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        app.show().unwrap();
+        let today = date(14);
+        let mut state = LocalCalendarState::new(today);
+        apply_calendar(&app, &state, today);
+        assert!(app.get_calendar_now_in_week());
+        let minutes = app.get_calendar_now_minutes();
+        assert!((0..24 * 60).contains(&minutes));
+        // Keep the painted line in the hours the week view opens on.
+        app.set_calendar_now_minutes(10 * 60);
+
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+        window.draw_if_needed(|r| {
+            r.render(&mut pixels, width as usize);
+        });
+        let accent = |pixel: slint::Rgb8Pixel| {
+            pixel.b > 160 && pixel.b > pixel.r.saturating_add(80) && pixel.g > pixel.r
+        };
+        let mut dotted_rows = 0;
+        for y in 0..height as usize {
+            let row = &pixels[y * width as usize..(y + 1) * width as usize];
+            let marks = row.iter().filter(|pixel| accent(**pixel)).count();
+            let gaps = row
+                .windows(2)
+                .filter(|pair| accent(pair[0]) != accent(pair[1]))
+                .count();
+            if marks > 20 && gaps > 20 {
+                dotted_rows += 1;
+            }
+        }
+        assert!(
+            dotted_rows > 0,
+            "the week view should paint a dotted current-time line in the look's accent"
+        );
+
+        state.navigate("period", 1);
+        apply_calendar(&app, &state, today);
+        assert!(!app.get_calendar_now_in_week());
+        assert_eq!(app.get_calendar_now_minutes(), -1);
         app.hide().unwrap();
     }
 }

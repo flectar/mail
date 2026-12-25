@@ -9783,15 +9783,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             } else if let Some(app) = date_refresh_app.upgrade()
                 && app.get_active_view() == "calendar"
-                && app.get_calendar_view_mode() == "agenda"
                 && !app.get_render_suspended()
             {
-                calendar::apply_agenda(
-                    &app,
-                    &date_refresh_calendar.borrow(),
-                    today,
-                    Local::now().time(),
-                );
+                let calendar = date_refresh_calendar.borrow();
+                if app.get_calendar_view_mode() == "agenda" {
+                    calendar::apply_agenda(&app, &calendar, today, Local::now().time());
+                } else if app.get_calendar_view_mode() == "week" {
+                    calendar::apply_week_now_line(&app, &calendar, today);
+                }
             }
         },
     );
