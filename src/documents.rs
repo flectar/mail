@@ -36,11 +36,15 @@ impl ImportedDocument {
     /// copies under names they generate instead of trusting the provider's,
     /// and pass the picker's name here. Slashes, backslashes and control
     /// characters, which some cloud providers allow in names, become
-    /// underscores; a name that is still not a valid file name is ignored.
+    /// underscores. The marks that turn the direction of text go, as they can
+    /// make a name show another ending than it has. A long name is cut before
+    /// its ending, and one that is still not a valid file name is ignored.
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
-        let name = name
-            .into()
-            .replace(|c: char| c.is_control() || matches!(c, '/' | '\\'), "_");
+        let name = shortened(
+            name.into()
+                .replace(turns_direction, "")
+                .replace(|c: char| c.is_control() || matches!(c, '/' | '\\'), "_"),
+        );
         if flectar_mail_core::files::validate_name(&name).is_ok() {
             self.picked_name = Some(name);
         }
@@ -58,6 +62,28 @@ impl ImportedDocument {
                 .map(|name| name.to_string_lossy().into_owned())
         })
     }
+}
+/// The marks of the Unicode bidirectional algorithm that show nothing themselves (UAX #9,
+/// section 2). The joiners, which emoji and some scripts need, aren't among them.
+fn turns_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+/// `name` in the 255 bytes a file name may have, with its ending if that is a short one.
+fn shortened(mut name: String) -> String {
+    const MOST: usize = 255;
+    const LONGEST_ENDING: usize = 16;
+    if name.len() > MOST {
+        let ending = match name.rfind('.') {
+            Some(at) if name.len() - at <= LONGEST_ENDING => name.split_off(at),
+            _ => String::new(),
+        };
+        name.truncate(name.floor_char_boundary(MOST - ending.len()));
+        name.push_str(&ending);
+    }
+    name
 }
 impl Drop for ImportedDocument {
     fn drop(&mut self) {
@@ -611,8 +637,7 @@ mod tests {
             let document = ImportedDocument::source(path.clone()).with_name(picked);
             assert_eq!(document.name().as_deref(), Some(kept), "{picked:?}");
         }
-        let long = "x".repeat(256);
-        for invalid in ["", ".", "..", long.as_str()] {
+        for invalid in ["", ".", ".."] {
             let document = ImportedDocument::source(path.clone()).with_name(invalid);
             assert_eq!(
                 document.name().as_deref(),
@@ -646,6 +671,34 @@ mod tests {
         drop(sender.send(imported(path.clone(), drops.clone())));
         assert!(!path.exists());
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn names_show_the_ending_they_have_and_fit_a_file_name() {
+        let named = |name: &str| {
+            ImportedDocument::source(PathBuf::from("/imports/copy"))
+                .with_name(name)
+                .name()
+                .unwrap()
+        };
+        assert_eq!(named("Plan\u{202E}fdp.exe"), "Planfdp.exe");
+        assert_eq!(named("\u{2067}\u{200F}Plan\u{2069}.pdf"), "Plan.pdf");
+        assert_eq!(named("\u{202E}"), "copy");
+        // The joiners in an emoji and a Persian word stay.
+        for name in [
+            "\u{1F469}\u{200D}\u{1F4BB}.png",
+            "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}.txt",
+        ] {
+            assert_eq!(named(name), name);
+        }
+
+        let longest = format!("{}.pdf", "a".repeat(251));
+        assert_eq!(named(&longest), longest);
+        assert_eq!(named(&format!("a{longest}")), longest);
+        // Cut between characters, not inside of one.
+        let cut = named(&format!("{}.pdf", "\u{6587}".repeat(100)));
+        assert_eq!(cut, format!("{}.pdf", "\u{6587}".repeat(83)));
+        assert_eq!(named(&"a".repeat(300)), "a".repeat(255));
     }
 
     #[tokio::test]
