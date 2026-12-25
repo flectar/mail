@@ -130,6 +130,7 @@ export component OnboardingView inherits Rectangle {
         return value != "" || root.composing-field == field;
     }
 
+    changed account-protocol => { root.composing-field = ""; }
     changed account-form-open => {
         root.composing-field = "";
         if !root.account-form-open && root.gmail-app-password {

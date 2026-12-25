@@ -941,7 +941,7 @@ export component FilesView inherits Rectangle {
                     if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
                     Button { text: @tr("Delete…"); destructive: true; enabled: root.selected-row.deletable; clicked => { FilesUi.dialog = "delete"; } }
                 }
-                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; changed composing => { file-form.composing = self.composing; } input-label: @tr("Name"); placeholder-text: @tr("Name"); }
+                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; init => { file-form.composing = false; } changed composing => { file-form.composing = self.composing; } input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     if FilesUi.dialog == "copy" && !FilesUi.webdav : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
@@ -951,7 +951,7 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog == "share" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     Text { text: FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
-                    LineEdit { text <=> root.value; changed composing => { file-form.composing = self.composing; } input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
+                    LineEdit { text <=> root.value; init => { file-form.composing = false; } changed composing => { file-form.composing = self.composing; } input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
                     CheckBox { text: FilesUi.webdav ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
                     VerticalBox {
                         padding: 0px; spacing: 4px;

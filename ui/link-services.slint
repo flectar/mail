@@ -70,6 +70,8 @@ export component LargeFilesCard inherits Rectangle {
     private property <string> app-password: "";
     // The field an input method is still at a word in, or "".
     private property <string> composing-field: "";
+    // Its fields go with the way to sign in.
+    changed with-password => { root.composing-field = ""; }
     private property <bool> can-connect: LinkServices.state == "idle" && root.filled(root.server, "server")
         && (!root.with-password || (root.filled(root.login-name, "name") && root.filled(root.app-password, "password")));
 

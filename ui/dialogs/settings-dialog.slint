@@ -1559,6 +1559,9 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> account_offers_device_sign_in: root.account_offers_organization_sign_in && ExchangeSetup.device-account != "";
     // The account form's field an input method is still at a word in, or "".
     private property <string> account_composing_field: "";
+    // The field may go with the form, or with another protocol.
+    private property <string> account_fields: root.account_form_open ? root.account_protocol : "";
+    changed account_fields => { root.account_composing_field = ""; }
     private property <bool> ready_without_password: root.filled(root.account_email, "address") && AccountDiscovery.ready;
     private property <bool> account_form_valid: root.filled(root.account_email, "address")
         && (root.filled(root.account_password, "password") || root.keeps_account_password)

@@ -1526,6 +1526,7 @@ export component JoinDeviceDialog inherits SyncModal {
         placeholder-text: "1234 5678";
         input-label: @tr("Code");
         text <=> root.code;
+        init => { root.composing = false; }
         changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.code != "" {
@@ -1544,6 +1545,7 @@ export component JoinDeviceDialog inherits SyncModal {
         placeholder-text: @tr("24 words, separated by spaces");
         input-label: @tr("Recovery code");
         text <=> root.words;
+        init => { root.composing = false; }
         changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.words != "" {
