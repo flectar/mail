@@ -148,6 +148,54 @@ fn open_more_menu(window: &slint::Window) {
     click(window, &more);
 }
 
+/// The header shows an international domain in its own letters, and both
+/// menus save and open the address the message has.
+#[test]
+fn a_sender_with_an_international_domain_is_saved_by_the_address_of_the_message() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@bücher.example".into());
+    reader.set_selected_details(MessageDetails {
+        from: MessagePerson {
+            name: "Ada Lovelace".into(),
+            address: "ada@xn--bcher-kva.example".into(),
+            text: "Ada Lovelace <ada@bücher.example>".into(),
+            offered: true,
+            saved: false,
+        },
+        ..Default::default()
+    });
+    let sender = ui.global::<SenderContact>();
+    sender.set_available(true);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&asked);
+    sender.on_add(move |_, address| list.borrow_mut().push(address.to_string()));
+    let list = Rc::clone(&asked);
+    sender.on_open(move |address| list.borrow_mut().push(address.to_string()));
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 1400));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+
+    for (more, entry) in [
+        ("Add sender to contacts", "Add to contacts"),
+        ("Open sender in contacts", "Open in contacts"),
+    ] {
+        open_more_menu(window);
+        click(window, &find(window, more).expect(more));
+        close_popups(window);
+        let name = find(window, "Actions for Ada Lovelace").unwrap();
+        click_at(window, &name, 4.0);
+        click(window, &find(window, entry).expect(entry));
+        assert_eq!(*asked.borrow(), ["ada@xn--bcher-kva.example"; 2], "{more}");
+        asked.borrow_mut().clear();
+        sender.set_saved(true);
+    }
+}
+
 #[test]
 fn the_sender_is_saved_and_then_opened_from_either_menu() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
@@ -158,6 +206,7 @@ fn the_sender_is_saved_and_then_opened_from_either_menu() {
     reader.set_selected_address("ada@lovelace.example".into());
     reader.set_selected_subject("Notes on the engine".into());
     reader.set_selected_to("me@home.example".into());
+    reader.set_selected_details(details());
     let sender = ui.global::<SenderContact>();
     sender.set_available(true);
     let added = Rc::new(Cell::new(0));

@@ -259,6 +259,9 @@ component MessageLoadingSkeleton inherits Rectangle {
 component PersonMenu {
     in property <string> name;
     in property <string> address;
+    // Their address in the message, where `address` is how the header shows
+    // it, such as with an international domain in its own letters.
+    in property <string> contact-address: root.address;
     // Whether it offers to save them, and whether a contact has them.
     in property <bool> offered;
     in property <bool> saved;
@@ -290,10 +293,10 @@ component PersonMenu {
         activated(id, index) => {
             if id == "contact" {
                 if root.saved {
-                    SenderContact.open(root.address);
+                    SenderContact.open(root.contact-address);
                     root.contact-opened();
                 } else {
-                    SenderContact.add(root.name, root.address);
+                    SenderContact.add(root.name, root.contact-address);
                 }
                 return;
             }
@@ -1057,6 +1060,7 @@ component ThreadMessageHeader inherits Rectangle {
     address-menu := PersonMenu {
         name: root.sender;
         address: root.address;
+        contact-address: root.details.from.address;
         // The open message's sender, whom SenderContact is about.
         offered: root.selected && SenderContact.available;
         saved: SenderContact.saved;
@@ -1941,9 +1945,9 @@ export component MailReadingPane inherits FocusScope {
                                     Unsubscribe.start();
                                 } else if action == "sender_contact" {
                                     if SenderContact.saved {
-                                        SenderContact.open(root.selected_address);
+                                        SenderContact.open(root.selected_details.from.address);
                                     } else {
-                                        SenderContact.add(root.selected_sender, root.selected_address);
+                                        SenderContact.add(root.selected_sender, root.selected_details.from.address);
                                     }
                                 } else if action == "block" {
                                     BlockSender.start();
