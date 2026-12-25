@@ -804,6 +804,10 @@ async fn model_translate(
         } else {
             missing
         };
+        if retry.len() == 1 {
+            queue.push(retry);
+            continue;
+        }
         let (first, second) = retry.split_at(retry.len() / 2);
         queue.push(second.to_vec());
         queue.push(first.to_vec());
