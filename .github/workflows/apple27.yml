@@ -1,0 +1,35 @@
+name: Mac photographs, Apple-style
+on:
+  push:
+    branches: [tmp/probe-mac-photo]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  photograph:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: mac-app-look-apple, path: package, run-id: 51704449046, github-token: "${{ github.token }}" }
+      - name: Unpack the app and start it once, which translates it for this Mac
+        run: |
+          mkdir -p app results; ditto -x -k "$(find package -name '*macos-x64.zip')" app
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          open --env FLECTAR_LOOK=apple "app/Flectar Mail.app"
+          for i in $(seq 100); do [ -f "$HOME/Library/Application Support/flectar-mail/flectar-mail.db" ] && break; sleep 3; done
+          sleep 5; osascript -e 'tell application id "com.flectar.mail" to quit'; sleep 5; echo "started after $i"
+      - name: Take the photographs
+        run: |
+          python -m pip install --quiet --require-hashes --only-binary :all: -r .probe/scripts/photographs/requirements-mac.txt
+          sed -i '' 's|^PICTURES = .*|PICTURES = {"apple": ["looks/apple"]}|' .probe/scripts/photographs/mac.py
+          python -u .probe/scripts/photographs/photograph.py "app/Flectar Mail.app" results 2>&1 | tee results/log.txt; exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: mac, path: results, retention-days: 5 }
