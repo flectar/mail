@@ -7,7 +7,8 @@
 //! task syncs it. A sync reads the calendars and their events, then uploads
 //! the changes made on this device as what they change of the server's
 //! events (see [`crate::jscalendar::changes`]), and reads back what the
-//! server made of them.
+//! server made of them. A shared mailbox has the calendars of its own
+//! account on the server, a team's or another person's.
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
@@ -91,18 +92,10 @@ const JMAP_MEMBERS: [&str; 11] = [
     "debugBlobId",
 ];
 
-/// The session account that holds the user's calendars, when the server
-/// offers them.
+/// The session account that holds the calendars of the user, or of the
+/// shared mailbox the connection is for, when the server offers them.
 pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
-    let session = connected.client.session();
-    if !session.has_capability(CAPABILITY) {
-        return None;
-    }
-    let (_, id) = session
-        .primary_accounts()
-        .find(|(capability, _)| capability.as_str() == CAPABILITY)?;
-    session.account(id)?.capability(CAPABILITY)?;
-    Some(id.clone())
+    connected.account_for(CAPABILITY)
 }
 
 /// What the server of a session said of its calendars: the account on it
@@ -112,16 +105,21 @@ pub(crate) type Offer = Option<String>;
 /// Keeps the account's calendar connection as its server says, after a
 /// pass of its mail: there while the server offers calendars, unless a
 /// CalDAV server on the same site syncs them for the same user, as every
-/// event would show twice (see [`syncs_the_same`]). `known` holds what the
-/// server said in this session, which is asked once. Mail syncs whatever
-/// happens here, and a server that can't say leaves the connection as it
-/// was. Calendars that could not sign in try again, as mail just did.
+/// event would show twice (see [`caldav_syncs`]). `known` holds what the
+/// server said in this session, which is asked once, and again when the
+/// server names another, as it does once someone shares their calendars or
+/// stops. Mail syncs whatever happens here, and a server that can't say
+/// leaves the connection as it was. Calendars that could not sign in try
+/// again, as mail just did.
 pub(crate) async fn offer(
     ctx: &SyncCtx,
     account_id: i64,
     c: &ConnectedClient,
     known: &mut Option<Offer>,
 ) {
+    if c.session_changed() {
+        *known = None;
+    }
     let outcome = async {
         let offer = match known.clone() {
             Some(offer) => offer,
@@ -131,14 +129,19 @@ pub(crate) async fn offer(
                 offer
             }
         };
-        let logins = ctx
+        let name = c.account_name();
+        let signs_in = ctx
             .db
             .read(move |conn| {
-                Ok(repo::accounts::get_config(conn, account_id)?.map(|config| logins(&config)))
+                let config = repo::accounts::get_config(conn, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                Ok(SignIn {
+                    logins: logins(&config),
+                    opened: Opened::of(conn, &config, name)?,
+                })
             })
-            .await?
-            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
-        keep(&ctx.calendar_db, account_id, &c.base_url, offer, logins).await
+            .await?;
+        keep(&ctx.calendar_db, account_id, &c.base_url, offer, signs_in).await
     }
     .await;
     match outcome {
@@ -178,7 +181,9 @@ async fn ask(c: &ConnectedClient) -> Result<Offer> {
 /// Whether the server's events are of the JSCalendar this app reads,
 /// version 2.0 (draft-ietf-calext-jscalendarbis), which has the `version`
 /// member. A server of the earlier drafts, such as Cyrus 3.12, refuses to
-/// be asked for it.
+/// be asked for it. So does one asked for those of an account that shares
+/// its mail with the user and no calendar: Stalwart's Session lists
+/// calendars for it all the same.
 async fn speaks_jscalendar(c: &ConnectedClient, remote: &str) -> Result<bool> {
     let get = json!({"accountId": remote, "ids": [], "properties": ["version"]});
     let answer = c
@@ -189,50 +194,41 @@ async fn speaks_jscalendar(c: &ConnectedClient, remote: &str) -> Result<bool> {
     match answer {
         Answer::Done(_) => Ok(true),
         Answer::Failed { kind, .. } if kind == "invalidArguments" => Ok(false),
+        answer if c.shared && answer.settles() => Ok(false),
         answer => Err(methods::failure(EVENTS.get, answer)),
     }
 }
 
 const IDENTITIES: &str = "ParticipantIdentity/get";
+/// The capabilities of JMAP Sharing (RFC 9670 section 1.5): who the
+/// server's users and groups are, and which of them owns an account.
+const PRINCIPALS: &str = "urn:ietf:params:jmap:principals";
+const OWNER: &str = "urn:ietf:params:jmap:principals:owner";
 
-/// How the server schedules for the user, as a CalDAV server tells it (see
+/// How the server schedules in the account, as a CalDAV server tells it (see
 /// [`crate::caldav::discovery::Scheduling`]): for the addresses of the
-/// user's participant identities in the account (draft section 3), the
-/// mailto: ones, as this app's events name people by email. It sends the
-/// scheduling messages of a change it is asked to (section 5.9.2), which it
-/// can only do for those. A server that keeps no identities schedules for
-/// no one.
+/// user's participant identities in it (draft section 3), and in a shared
+/// account, for whoever owns it (see [`owner_address`]). The mailto: ones,
+/// as this app's events name people by email. It sends the scheduling
+/// messages of a change it is asked to (section 5.9.2), which it can only do
+/// for those. A server that names none schedules for no one.
 pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<Scheduling> {
     let remote = remote_account(c).ok_or_else(not_offered)?;
-    let get = json!({"accountId": remote, "ids": null, "properties": ["calendarAddress"]});
-    let answer = c
-        .calls(&USING, vec![(IDENTITIES, get)])
-        .await
-        .map_err(client::map_error)?
-        .remove(0);
-    let identities = match answer {
-        Answer::Done(response) => list(response),
-        Answer::Failed { kind, .. }
-            if matches!(
-                kind.as_str(),
-                "unknownMethod" | "accountNotSupportedByMethod" | "forbidden"
-            ) =>
-        {
-            Vec::new()
-        }
-        answer => return Err(failure(IDENTITIES, answer)),
+    let mut addresses: Vec<String> = if c.shared {
+        owner_address(c, &remote).await?.into_iter().collect()
+    } else {
+        let get = json!({"accountId": remote, "ids": null, "properties": ["calendarAddress"]});
+        let answer = c
+            .calls(&USING, vec![(IDENTITIES, get)])
+            .await
+            .map_err(client::map_error)?
+            .remove(0);
+        answered(IDENTITIES, answer)?
+            .iter()
+            .filter_map(|identity| identity["calendarAddress"].as_str())
+            .filter_map(email_of)
+            .collect()
     };
-    let mut addresses: Vec<String> = identities
-        .iter()
-        .filter_map(|identity| identity["calendarAddress"].as_str())
-        .filter_map(|uri| {
-            let uri = uri.trim();
-            uri.get(..7)
-                .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
-                .map(|_| uri[7..].trim().to_ascii_lowercase())
-        })
-        .filter(|address| !address.is_empty())
-        .collect();
     addresses.sort();
     addresses.dedup();
     Ok(Scheduling {
@@ -241,18 +237,93 @@ pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<Scheduling> {
     })
 }
 
+/// The address of whoever owns the account `remote` that is shared with the
+/// user: they organize the meetings of its calendars, whoever makes one, and
+/// hear by it of other people's (draft section 2.1). It is asked of their
+/// principal, which the account names (RFC 9670 section 1.5.2), as the
+/// participant identities in the account may be the user's own. Cyrus has
+/// the address in the Session, and finds no principal by the name it gives.
+async fn owner_address(c: &ConnectedClient, remote: &str) -> Result<Option<String>> {
+    const PRINCIPAL_GET: &str = "Principal/get";
+    let capability = |name: &str| match c
+        .client
+        .session()
+        .account(remote)
+        .and_then(|account| account.capability(name))
+    {
+        Some(Capabilities::Other(capability)) => capability.clone(),
+        _ => Value::Null,
+    };
+    let address = |capabilities: &Value| {
+        capabilities[CAPABILITY]["calendarAddress"]
+            .as_str()
+            .and_then(email_of)
+    };
+    if let Some(address) = address(&capability(PRINCIPALS)) {
+        return Ok(Some(address));
+    }
+    let owner = capability(OWNER);
+    let (Some(kept_in), Some(principal)) = (
+        owner["accountIdForPrincipal"].as_str(),
+        owner["principalId"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    let get = json!({"accountId": kept_in, "ids": [principal], "properties": ["capabilities"]});
+    let answer = c
+        .calls(
+            &[CORE_CAPABILITY, PRINCIPALS, CAPABILITY],
+            vec![(PRINCIPAL_GET, get)],
+        )
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    Ok(answered(PRINCIPAL_GET, answer)?
+        .iter()
+        .find_map(|principal| address(&principal["capabilities"])))
+}
+
+/// The objects a /get of `method` answered with, none from a server that
+/// doesn't know the method, or has none of them for the user.
+fn answered(method: &str, answer: Answer) -> Result<Vec<Value>> {
+    match answer {
+        Answer::Done(response) => Ok(list(response)),
+        answer if answer.settles() => Ok(Vec::new()),
+        answer => Err(failure(method, answer)),
+    }
+}
+
+/// The email address of a mailto: URI, lowercase.
+fn email_of(uri: &str) -> Option<String> {
+    let uri = uri.trim();
+    uri.get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+        .map(|_| uri[7..].trim().to_ascii_lowercase())
+        .filter(|address| !address.is_empty())
+}
+
+/// Who signs in to an account's JMAP server, to find the CalDAV servers that
+/// sync the same calendars (see [`caldav_syncs`]).
+#[derive(Debug, Clone)]
+struct SignIn {
+    /// The names the account signs in with (see [`logins`]).
+    logins: Vec<String>,
+    /// For a shared mailbox, how the account that opens it has it.
+    opened: Option<Opened>,
+}
+
 /// Keeps the account's calendar connection as `offer` says, for the
-/// account whose `logins` these are.
+/// account that `signs_in` so.
 async fn keep(
     db: &Db,
     account_id: i64,
     base_url: &str,
     offer: Offer,
-    logins: Vec<String>,
+    signs_in: SignIn,
 ) -> Result<Kept> {
-    let (url, wanted, names) = (base_url.to_owned(), offer.clone(), logins.clone());
+    let (url, wanted, same) = (base_url.to_owned(), offer.clone(), signs_in.clone());
     if let Some(kept) = db
-        .read(move |conn| kept(conn, account_id, &url, wanted.as_deref(), &names))
+        .read(move |conn| kept(conn, account_id, &url, wanted.as_deref(), &same))
         .await?
     {
         return Ok(kept);
@@ -261,7 +332,7 @@ async fn keep(
     db.write(move |conn| {
         let tx = conn.transaction()?;
         let changed = match offer.as_deref() {
-            Some(remote) if caldav_syncs(&tx, account_id, &base_url, &logins)? => {
+            Some(remote) if caldav_syncs(&tx, account_id, &base_url, &signs_in)? => {
                 repo::jmap_calendars::stand_by(&tx, account_id, &base_url, remote)?
             }
             Some(remote) => {
@@ -282,10 +353,10 @@ fn kept(
     account_id: i64,
     base_url: &str,
     offer: Option<&str>,
-    logins: &[String],
+    signs_in: &SignIn,
 ) -> Result<Option<Kept>> {
     let as_offered = match offer {
-        Some(remote) if caldav_syncs(conn, account_id, base_url, logins)? => {
+        Some(remote) if caldav_syncs(conn, account_id, base_url, signs_in)? => {
             repo::jmap_calendars::standing_by(conn, account_id, base_url, remote)?
         }
         Some(remote) => repo::jmap_calendars::offered(conn, account_id, base_url, remote)?,
@@ -307,10 +378,12 @@ fn kept(
 }
 
 /// The names an account signs in with: its login name and its address,
-/// which the CalDAV form fills in when the account has no login name.
+/// which the CalDAV form fills in when the account has no login name. For a
+/// shared mailbox, those of the account that opens it too.
 pub(crate) fn logins(config: &AccountConfig) -> Vec<String> {
-    [&config.username, &config.email]
+    [&*config.username, &*config.email]
         .into_iter()
+        .chain(config.shared_mailbox_owner())
         .map(|login| login.trim().to_owned())
         .filter(|login| !login.is_empty())
         .collect()
@@ -350,17 +423,69 @@ pub(crate) fn same_calendars(
         && logins.iter().any(|login| login.eq_ignore_ascii_case(user))
 }
 
+/// A shared mailbox, to find its calendars and address books on the CalDAV
+/// and CardDAV servers of the account that opens it: servers list those
+/// shared with a user among the user's own.
+#[derive(Debug, Clone)]
+pub(super) struct Opened {
+    /// The account that opens it.
+    pub by: i64,
+    /// What its JMAP server calls it, and its address.
+    names: Vec<String>,
+}
+
+impl Opened {
+    /// How the account of `config`, which its server calls `name`, opens, if
+    /// it is a shared mailbox.
+    pub fn of(
+        conn: &Connection,
+        config: &AccountConfig,
+        name: Option<String>,
+    ) -> Result<Option<Self>> {
+        let opener = repo::accounts::sign_in_owner(conn, config)?;
+        Ok(opener.map(|opener| Self {
+            by: opener.id,
+            names: name.into_iter().chain([config.email.clone()]).collect(),
+        }))
+    }
+
+    /// Whether the calendar or address book at `url` is the mailbox's.
+    pub fn has(&self, url: &str) -> bool {
+        crate::caldav::discovery::belongs_to(url, &self.names)
+    }
+}
+
 /// Whether a CalDAV server syncs the calendars that the JMAP server at
-/// `base_url` offers the account (see [`syncs_the_same`]).
+/// `base_url` offers the account (see [`syncs_the_same`]). For a shared
+/// mailbox, one of the account that opens it does too, on the same site and
+/// with a calendar of the mailbox's.
 fn caldav_syncs(
     conn: &Connection,
     account_id: i64,
     base_url: &str,
-    logins: &[String],
+    signs_in: &SignIn,
 ) -> Result<bool> {
-    Ok(repo::caldav::account_connections(conn, account_id)?
+    let own = repo::caldav::account_connections(conn, account_id)?;
+    if own
         .iter()
-        .any(|connection| syncs_the_same(connection, base_url, logins)))
+        .any(|connection| syncs_the_same(connection, base_url, &signs_in.logins))
+    {
+        return Ok(true);
+    }
+    let Some(mailbox) = &signs_in.opened else {
+        return Ok(false);
+    };
+    for connection in repo::caldav::account_connections(conn, mailbox.by)? {
+        if connection.kind == CalendarConnectionKind::Generic
+            && same_site(&connection.base_url, base_url)
+            && repo::caldav::connection_calendars(conn, connection.id)?
+                .iter()
+                .any(|calendar| mailbox.has(&calendar.url))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Stops syncing the account's JMAP calendars when the CalDAV `connection`
@@ -500,7 +625,17 @@ pub(crate) async fn sync(
         page: page_size(c),
         connection,
     };
-    let mut synced = source.pull().await?;
+    let mut synced = match source.pull().await {
+        Ok(synced) => synced,
+        // Whoever shared the last calendar of a shared mailbox stopped, and
+        // it goes once the mailbox next syncs (see [`offer`]).
+        Err(CoreError::Jmap(_) | CoreError::JmapRefused(_))
+            if c.shared && matches!(speaks_jscalendar(c, &remote).await, Ok(false)) =>
+        {
+            return Err(not_offered());
+        }
+        Err(error) => return Err(error),
+    };
     let mut tried = HashSet::new();
     let mut uploads = 0;
     while !pushes.is_empty() && source.reload().await? {
@@ -561,10 +696,24 @@ pub(crate) async fn calendars_to_manage(
     account_id: i64,
 ) -> Result<JmapCalendars> {
     let listed = listed(c).await?;
-    db.read(move |conn| {
-        repo::jmap_calendars::managed(conn, account_id, listed.may_create, &listed.calendars)
-    })
-    .await
+    let managed = db
+        .read(move |conn| {
+            repo::jmap_calendars::managed(conn, account_id, listed.may_create, &listed.calendars)
+        })
+        .await?;
+    Ok(with_owner(c, managed))
+}
+
+/// Tells of the calendars of a shared mailbox that others have access to
+/// them, whomever they are shared with: whoever the mailbox belongs to. Its
+/// default calendar is a team's to choose, whose members may create calendars
+/// there too, and another person's alone.
+fn with_owner(c: &ConnectedClient, mut managed: JmapCalendars) -> JmapCalendars {
+    for calendar in &mut managed.calendars {
+        calendar.shared |= c.shared;
+    }
+    managed.has_default &= !c.shared || managed.may_create;
+    managed
 }
 
 /// Makes `change` to the calendars of the account `account_id` on its
@@ -579,16 +728,22 @@ pub(crate) async fn change_calendars(
     change: CalendarChange,
 ) -> Result<(bool, JmapCalendars)> {
     let listed = set_calendars(c, &change).await?;
-    db.write(move |conn| {
-        let tx = conn.transaction()?;
-        let changed =
-            repo::jmap_calendars::chosen_here(&tx, account_id, &change, &listed.calendars)?;
-        let calendars =
-            repo::jmap_calendars::managed(&tx, account_id, listed.may_create, &listed.calendars)?;
-        tx.commit()?;
-        Ok((changed, calendars))
-    })
-    .await
+    let (changed, managed) = db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let changed =
+                repo::jmap_calendars::chosen_here(&tx, account_id, &change, &listed.calendars)?;
+            let managed = repo::jmap_calendars::managed(
+                &tx,
+                account_id,
+                listed.may_create,
+                &listed.calendars,
+            )?;
+            tx.commit()?;
+            Ok((changed, managed))
+        })
+        .await?;
+    Ok((changed, with_owner(c, managed)))
 }
 
 /// The calendars of the account on its server, as Calendar/get lists them.
@@ -790,14 +945,14 @@ pub(crate) async fn change_occurrence(
             }
             // A server that won't send the scheduling messages may take the
             // change without them.
-            Answer::Failed { kind, .. } if schedule && !kind.starts_with("server") => {
+            Answer::Failed { kind, .. } if schedule && mails(c) && !kind.starts_with("server") => {
                 (schedule, owed) = (false, true);
                 continue;
             }
             answer => return Err(failure(SET, answer)),
         };
         match response["notUpdated"].get(&remote_id) {
-            Some(error) if schedule && unscheduled_may_go(error) => {
+            Some(error) if schedule && mails(c) && unscheduled_may_go(error) => {
                 (schedule, owed) = (false, true);
             }
             Some(error) => {
@@ -978,14 +1133,14 @@ pub(crate) async fn answer(
             }
             // A server that won't send the scheduling messages may take the
             // answer without them.
-            Answer::Failed { kind, .. } if schedule && !kind.starts_with("server") => {
+            Answer::Failed { kind, .. } if schedule && mails(c) && !kind.starts_with("server") => {
                 (schedule, owed) = (false, true);
                 continue;
             }
             answer => return Err(failure(SET, answer)),
         };
         match response["notUpdated"].get(&remote_id) {
-            Some(error) if schedule && unscheduled_may_go(error) => {
+            Some(error) if schedule && mails(c) && unscheduled_may_go(error) => {
                 (schedule, owed) = (false, true);
             }
             Some(error) => {
@@ -1674,6 +1829,14 @@ fn refusal(sending: Sending, error: &Value) -> Outcome {
     }
 }
 
+/// Whether this app can tell a meeting's people by mail of a change made
+/// through `c`, when its server won't. Not in the name of a shared mailbox's
+/// owner where the user can't send from it: a change there that needs telling
+/// stays as the server refused it.
+fn mails(c: &ConnectedClient) -> bool {
+    !c.shared || c.supports_submission
+}
+
 /// Whether a change the server refused with SetError `error`, asked to send
 /// its scheduling messages, may go again without them: after any refusal
 /// but notFound, for an event the server no longer has. Not after an answer
@@ -1865,7 +2028,7 @@ impl Source<'_> {
                         if split && call.len() > 1 {
                             alone = true;
                             rest.extend(call.into_iter().rev());
-                        } else if call.iter().all(|item| item.schedule) {
+                        } else if mails(self.c) && call.iter().all(|item| item.schedule) {
                             // A server that won't send the scheduling
                             // messages may take the changes without them,
                             // and this app tells of them then.
@@ -1903,7 +2066,10 @@ impl Source<'_> {
                         // goes without them.
                         Err(error) => match adapted(&item.kind, &error) {
                             Some(kind) => again.push(Sending { kind, ..item }),
-                            None if item.schedule && unscheduled_may_go(&error) => {
+                            None if item.schedule
+                                && mails(self.c)
+                                && unscheduled_may_go(&error) =>
+                            {
                                 again.push(item.unscheduled());
                             }
                             None => outcomes.push(refusal(item, &error)),
@@ -2061,10 +2227,10 @@ impl Source<'_> {
         ) else {
             // The first sync, or one after a listing that didn't finish,
             // lists everything.
-            synced.changed = self
+            let (put, _) = self
                 .store_calendars(self.list_calendars().await?, true)
-                .await?
-                .changed;
+                .await?;
+            synced.changed = put.changed;
             let known = self.known_calendars().await?;
             synced.changed |= self.list_events(&known).await?;
             return Ok(synced);
@@ -2075,7 +2241,7 @@ impl Source<'_> {
         let mut answers = self.calls(calls).await?.into_iter();
         let calendars = read_changes(&CALENDARS, &mut answers)?;
         let events = read_changes(&EVENTS, &mut answers)?;
-        let put = match calendars {
+        let (put, widened) = match calendars {
             Some(calendars) if !calendars.more => self.store_calendars(calendars, false).await?,
             // Calendars are few, so any doubt lists them again.
             _ => {
@@ -2086,9 +2252,9 @@ impl Source<'_> {
         synced.changed = put.changed;
         let known = self.known_calendars().await?;
         let events = match events {
-            // Events of a calendar the user subscribed to again were left
-            // out, and no change of events tells of them.
-            Some(events) if !put.widened => events,
+            // No change of events tells of those of a calendar that came
+            // here with them (see `store_calendars`).
+            Some(events) if !widened => events,
             _ => {
                 synced.changed |= self.list_events(&known).await?;
                 return Ok(synced);
@@ -2121,20 +2287,30 @@ impl Source<'_> {
         Ok(Changes {
             state: text(&response, "state", CALENDARS.get)?,
             objects: list(response),
+            created: HashSet::new(),
             destroyed: Vec::new(),
             more: false,
         })
     }
 
     /// Stores changed calendars, or with `listed`, every one there is.
-    async fn store_calendars(&self, calendars: Changes, listed: bool) -> Result<CalendarsPut> {
+    /// Returns what that changed, and whether a calendar came here with
+    /// events that no change of events tells of: any but one just created,
+    /// such as one the user subscribed to again, or one shared with them.
+    async fn store_calendars(
+        &self,
+        calendars: Changes,
+        listed: bool,
+    ) -> Result<(CalendarsPut, bool)> {
         let Changes {
             objects,
+            created,
             destroyed,
             state,
             ..
         } = calendars;
         let connection = self.connection.clone();
+        let shared = self.c.shared;
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -2144,15 +2320,18 @@ impl Source<'_> {
                     Removed::Destroyed(&destroyed)
                 };
                 let put = repo::jmap_calendars::put_calendars(&tx, &connection, &objects, removed)?;
+                if shared {
+                    repo::jmap_calendars::mark_shared_in(&tx, connection.id)?;
+                }
                 repo::jmap_calendars::set_calendar_state(&tx, connection.id, &state)?;
-                // A listing finds the events of a calendar the user
-                // subscribed to again, and until one finishes, the syncs
-                // after list them again.
-                if put.widened {
+                // A listing finds those events, and until one finishes, the
+                // syncs after list them again.
+                let widened = !put.arrived.is_subset(&created);
+                if widened {
                     repo::jmap_calendars::set_event_state(&tx, connection.id, None)?;
                 }
                 tx.commit()?;
-                Ok(put)
+                Ok((put, widened))
             })
             .await
     }
@@ -2207,6 +2386,7 @@ impl Source<'_> {
                 destroyed,
                 state,
                 more,
+                ..
             } = changes;
             let settled = self
                 .store_events(
@@ -2916,5 +3096,58 @@ mod tests {
         assert!(
             repo::jmap_calendars::standing_by(&conn, 1, "https://jmap.example.com", "u1").unwrap()
         );
+    }
+
+    #[test]
+    fn an_address_on_a_dav_server_tells_whose_calendar_it_is() {
+        let mailbox = |names: &[&str]| Opened {
+            by: 2,
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        for (names, path, theirs) in [
+            // On Stalwart, which calls an account by its address.
+            (
+                &["ann@example.com"][..],
+                "cal/ann%40example.com/default/",
+                true,
+            ),
+            (
+                &["Ann@Example.com"],
+                "card/ann%40example.com/default/",
+                true,
+            ),
+            (
+                &["ann@example.com"],
+                "cal/bob%40example.com/default/",
+                false,
+            ),
+            // On Cyrus, by its user's login, which may have a dot too.
+            (
+                &["user1", "ann@example.com"],
+                "calendars/user/user2/user1.Default/",
+                true,
+            ),
+            (
+                &["jo.ann@example.com"],
+                "calendars/user/bob/jo.ann@example.com.Default/",
+                true,
+            ),
+            (
+                &["jo", "jo@example.com"],
+                "calendars/user/bob/jo.ann.Default/",
+                false,
+            ),
+            (&["user1"], "calendars/user/user2/Default/", false),
+            // By the address, where the server calls it something else.
+            (
+                &["Help desk", "help@example.com"],
+                "calendars/help@example.com/a/",
+                true,
+            ),
+        ] {
+            let url = format!("https://dav.example.com/dav/{path}");
+            assert_eq!(mailbox(names).has(&url), theirs, "{names:?} {path}");
+        }
+        assert!(!mailbox(&["ann@example.com"]).has("ann@example.com"));
     }
 }

@@ -11,6 +11,7 @@ use crate::imap::{self, Session};
 use crate::models::*;
 use crate::smtp;
 use crate::sync::engine::SyncCtx;
+use rusqlite::OptionalExtension;
 use tokio::time::{Duration, Instant};
 
 pub(crate) mod batch;
@@ -88,6 +89,10 @@ pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
             action_id,
             state: "failed".into(),
             error: Some(repo::actions::TRASH_GREW.into()),
+        });
+        bus.emit(CoreEvent::ChangeFailed {
+            action_id,
+            error: repo::actions::TRASH_GREW.into(),
         });
     }
 }
@@ -279,6 +284,12 @@ async fn execute_actions(
                     error: Some(message),
                 });
             }
+            // The server saw nothing of it, so it keeps its tries (see
+            // `batch::Turn::failed`).
+            Err(e @ CoreError::NotConnected(_)) if matches!(target, ActionTarget::Exchange(..)) => {
+                batch::wait_again(ctx, &[action_id]).await?;
+                return Err(e);
+            }
             Err(e) => {
                 let msg = e.to_string();
                 if action.kind == "send"
@@ -349,7 +360,9 @@ async fn execute_actions(
                         error: Some(msg.clone()),
                     });
                     // Connection-level errors: bail out, actor reconnects.
-                    if is_connection_failure(&msg) {
+                    let no_answer = matches!(target, ActionTarget::Exchange(..))
+                        && matches!(e, CoreError::Network(_));
+                    if no_answer || is_connection_failure(&msg) {
                         return Err(e);
                     }
                 }
@@ -457,9 +470,19 @@ fn takes_away(kind: &str) -> bool {
     is_move_kind(kind) || deletes(kind)
 }
 
+/// Whether an action of this kind changes mail in a way the user sees at once,
+/// unlike a send, which tells how it went itself, or a draft's upload.
+fn changes_mail(kind: &str) -> bool {
+    repo::actions::files_mail(kind)
+        || repo::actions::marks_mail(kind)
+        || deletes(kind)
+        || matches!(kind, "mark_folder_read" | "empty_trash")
+}
+
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
-/// visible location and must not be overwritten by an older failure.
+/// visible location and must not be overwritten by an older failure. So it is
+/// with a mark on Exchange (see [`put_mark_back`]).
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
@@ -480,8 +503,15 @@ pub(crate) async fn fail_action(
     ctx.bus.emit(CoreEvent::ActionState {
         action_id: action.id,
         state: "failed".into(),
-        error: Some(message),
+        error: Some(message.clone()),
     });
+    let automatic = action.payload["automatic"].as_bool() == Some(true);
+    if changes_mail(&action.kind) && !automatic {
+        ctx.bus.emit(CoreEvent::ChangeFailed {
+            action_id: action.id,
+            error: message,
+        });
+    }
     Ok(())
 }
 
@@ -524,8 +554,9 @@ fn mark_failed_and_rollback(
         return Ok(failed.thread_id);
     }
     if !is_move_kind(&failed.kind) {
+        let changed = put_mark_back(&tx, failed)?;
         tx.commit()?;
-        return Ok(None);
+        return Ok(changed);
     }
 
     let (Some(message_id), Some(source_folder), target_folder) = (
@@ -579,6 +610,67 @@ fn mark_failed_and_rollback(
     }
     tx.commit()?;
     Ok(failed.thread_id)
+}
+
+/// Puts the mark that `failed` gave a message on Exchange back to what the
+/// server has. Its sync reads only what changed there, so nothing else would.
+/// Returns the conversation if that changed it. A later mark of the message
+/// that still waits stays, and learns what the server has should it fail too.
+fn put_mark_back(
+    tx: &rusqlite::Transaction,
+    failed: &repo::actions::PendingAction,
+) -> Result<Option<i64>> {
+    let (marked, both) = match failed.kind.as_str() {
+        "mark_read" => (true, "('mark_read', 'mark_unread')"),
+        "mark_unread" => (false, "('mark_read', 'mark_unread')"),
+        "star" => (true, "('star', 'unstar')"),
+        "unstar" => (false, "('star', 'unstar')"),
+        _ => return Ok(None),
+    };
+    let (Some(message_id), Some(thread_id)) = (failed.message_id, failed.thread_id) else {
+        return Ok(None);
+    };
+    if !matches!(
+        repo::accounts::protocol(tx, failed.account_id)?,
+        Some(MailProtocol::Exchange | MailProtocol::Graph)
+    ) {
+        return Ok(None);
+    }
+    let noted = tx.query_row(
+        "SELECT json_extract(payload, '$.onServer') FROM pending_actions WHERE id = ?1",
+        [failed.id],
+        |row| row.get::<_, Option<bool>>(0),
+    )?;
+    let on_server = noted.unwrap_or(!marked);
+    let later = tx
+        .query_row(
+            &format!(
+                "SELECT id, state = 'done' FROM pending_actions
+                 WHERE message_id = ?1 AND id > ?2 AND kind IN {both}
+                   AND state IN ('pending', 'inflight', 'done')
+                 ORDER BY id LIMIT 1"
+            ),
+            [message_id, failed.id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    if let Some((later, done)) = later {
+        if !done {
+            tx.execute(
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.onServer', json(?2)) WHERE id = ?1",
+                rusqlite::params![later, on_server.to_string()],
+            )?;
+        }
+        return Ok(None);
+    }
+    if both.contains("star") {
+        repo::messages::set_starred(tx, message_id, on_server)?;
+    } else {
+        repo::messages::set_read(tx, message_id, on_server)?;
+    }
+    repo::threads::recompute(tx, thread_id)?;
+    Ok(Some(thread_id))
 }
 
 async fn execute_one(

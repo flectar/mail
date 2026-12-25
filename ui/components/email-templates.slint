@@ -3,7 +3,11 @@ import { ListView } from "../scroll-view.slint";
 import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
+import { DiscardQuestion } from "../dialogs/discard-question.slint";
+import { TemplateExit, TemplateForm } from "../template-form.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
+import { InputShield } from "input-shield.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
@@ -32,66 +36,82 @@ export component EmailTemplates inherits Rectangle {
     // `text` with the last string in place of the bytes between the two offsets.
     pure callback splice-text(string, int, int, string) -> string;
 
-    private property <bool> editing: false;
     private property <length> head-height: 56px;
-    private property <int> edit-id: -1;
-    private property <string> edit-name: "";
-    private property <string> edit-shortcut: "";
-    private property <string> edit-subject: "";
-    private property <string> edit-body: "";
     private property <bool> delete-open: false;
     // A question is open over the templates.
-    out property <bool> asks: root.delete-open;
+    out property <bool> asks: root.delete-open || TemplateForm.asking;
     private property <int> delete-id: -1;
     private property <string> delete-name: "";
 
+    // The composer waited for the template's changes to go, and closes too.
+    callback close-composer;
+
     function close-dialog() {
-        root.editing = false;
+        TemplateForm.editing = false;
         root.delete-open = false;
         root.open = false;
     }
 
-    // The app's Back, one step as Escape takes it: the delete question
-    // closes first, then the template being edited, then the list.
+    // Closes the template being written, with the rest that `exit` says, once
+    // its changes may go.
+    function leave(exit: TemplateExit) {
+        if TemplateForm.unsaved() {
+            TemplateForm.ask(exit);
+        } else {
+            root.go(exit);
+        }
+    }
+
+    function go(exit: TemplateExit) {
+        TemplateForm.editing = false;
+        if exit != TemplateExit.editor {
+            root.close-dialog();
+        }
+        if exit == TemplateExit.composer {
+            root.close-composer();
+        }
+    }
+
+    // The app's Back, one step as Escape takes it: a question closes first,
+    // then the template being edited, then the list.
     public function step-back() {
-        if root.delete-open {
+        if TemplateForm.asking {
+            TemplateForm.keep();
+        } else if root.delete-open {
             root.delete-open = false;
-        } else if root.editing {
-            root.editing = false;
+        } else if TemplateForm.editing {
+            root.leave(TemplateExit.editor);
         } else {
             root.close-dialog();
         }
     }
 
     function new-template() {
-        root.edit-id = -1;
-        root.edit-name = "";
-        root.edit-shortcut = "";
-        root.edit-subject = root.draft-subject;
-        root.edit-body = root.draft-body;
-        root.editing = true;
+        TemplateForm.start(-1, "", "", root.draft-subject, root.draft-body);
     }
 
     function edit-template(index: int) {
-        root.edit-id = root.templates[index].id;
-        root.edit-name = root.templates[index].name;
-        root.edit-shortcut = root.templates[index].shortcut;
-        root.edit-subject = root.templates[index].subject;
-        root.edit-body = root.templates[index].body_text;
-        root.editing = true;
+        let template = root.templates[index];
+        TemplateForm.start(template.id, template.name, template.shortcut, template.subject, template.body_text);
     }
 
+    // Nothing is left of one whose composer was taken away with it.
+    init => {
+        TemplateForm.editing = false;
+        TemplateForm.asking = false;
+    }
     changed open => {
+        TemplateForm.editing = false;
+        TemplateForm.asking = false;
+        root.delete-open = false;
         if root.open {
-            root.editing = false;
-            root.delete-open = false;
             root.refresh();
             template-focus.focus();
         }
     }
 
-    changed delete-open => {
-        if !root.delete-open && root.open {
+    changed asks => {
+        if !root.asks && root.open {
             template-focus.focus();
         }
     }
@@ -102,7 +122,7 @@ export component EmailTemplates inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: @tr("Email templates");
 
-    TouchArea { enabled: root.open; }
+    InputShield { enabled: root.open; }
 
     panel := DialogSurface {
         x: root.compact ? 0px : (parent.width - self.width) / 2;
@@ -110,7 +130,7 @@ export component EmailTemplates inherits Rectangle {
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
         height: root.compact ? parent.height : min(560px, parent.height - 32px);
         fills-window: root.compact;
-        foot: root.editing ? DialogMetrics.form-foot : 0px;
+        foot: TemplateForm.editing ? DialogMetrics.form-foot : 0px;
         edge: root.ui-border-color;
         flat: true;
         clip: true;
@@ -119,9 +139,9 @@ export component EmailTemplates inherits Rectangle {
             width: parent.width;
             height: parent.height;
             capture-key-pressed(event) => {
-                if event.text == Key.Escape && !root.delete-open {
-                    if root.editing {
-                        root.editing = false;
+                if event.text == Key.Escape && !root.asks {
+                    if TemplateForm.editing {
+                        root.leave(TemplateExit.editor);
                     } else {
                         root.close-dialog();
                     }
@@ -146,8 +166,8 @@ export component EmailTemplates inherits Rectangle {
                     x: 20px + parent.beyond;
                     width: parent.width - 76px;
                     height: parent.height;
-                    text: root.editing
-                        ? (root.edit-id < 0 ? @tr("New email template") : @tr("Edit email template"))
+                    text: TemplateForm.editing
+                        ? (TemplateForm.id < 0 ? @tr("New email template") : @tr("Edit email template"))
                         : @tr("Email templates");
                     color: root.title-color;
                     vertical-alignment: center;
@@ -163,11 +183,11 @@ export component EmailTemplates inherits Rectangle {
                     icon-color: root.muted-color;
                     hover-background: root.hover-color;
                     tooltip-text: @tr("Close");
-                    clicked => { root.close-dialog(); }
+                    clicked => { root.leave(TemplateExit.templates); }
                 }
             }
 
-            if !root.editing : Rectangle {
+            if !TemplateForm.editing : Rectangle {
                 x: 0px;
                 y: root.head-height;
                 width: parent.width;
@@ -308,7 +328,7 @@ export component EmailTemplates inherits Rectangle {
                 }
             }
 
-            if root.editing : VerticalBox {
+            if TemplateForm.editing : VerticalBox {
                 x: 18px;
                 y: root.head-height + 14px;
                 width: parent.width - 36px;
@@ -318,19 +338,19 @@ export component EmailTemplates inherits Rectangle {
 
                 LineEdit {
                     height: LayoutMetrics.medium-control-height;
-                    text <=> root.edit-name;
+                    text <=> TemplateForm.name;
                     input-label: @tr("Template name");
                     placeholder-text: @tr("Template name");
                 }
                 LineEdit {
                     height: LayoutMetrics.medium-control-height;
-                    text <=> root.edit-shortcut;
+                    text <=> TemplateForm.shortcut;
                     input-label: @tr("Shortcut (optional)");
                     placeholder-text: @tr("Shortcut (optional)");
                 }
                 LineEdit {
                     height: LayoutMetrics.medium-control-height;
-                    text <=> root.edit-subject;
+                    text <=> TemplateForm.subject;
                     input-label: @tr("Subject (optional)");
                     placeholder-text: @tr("Subject (optional)");
                 }
@@ -340,7 +360,7 @@ export component EmailTemplates inherits Rectangle {
                 function add-placeholder(placeholder: string) {
                     let start = min(body-edit.anchor-offset, body-edit.cursor-offset);
                     let end = max(body-edit.anchor-offset, body-edit.cursor-offset);
-                    root.edit-body = root.splice-text(root.edit-body, start, end, placeholder);
+                    TemplateForm.body = root.splice-text(TemplateForm.body, start, end, placeholder);
                     body-edit.set-selection(
                         start + placeholder.character-count,
                         start + placeholder.character-count,
@@ -384,7 +404,7 @@ export component EmailTemplates inherits Rectangle {
                 body-edit := TextEdit {
                     vertical-stretch: 1;
                     min-height: 70px;
-                    text <=> root.edit-body;
+                    text <=> TemplateForm.body;
                     placeholder-text: @tr("Template message");
                 }
 
@@ -403,17 +423,17 @@ export component EmailTemplates inherits Rectangle {
                     even: true;
                     cancel-label: @tr("Cancel");
                     confirm-label: @tr("Save template");
-                    can-confirm: root.edit-name != "" && (root.edit-subject != "" || root.edit-body != "");
-                    cancelled => { root.editing = false; }
+                    can-confirm: TemplateForm.name != "" && (TemplateForm.subject != "" || TemplateForm.body != "");
+                    cancelled => { root.leave(TemplateExit.editor); }
                     confirmed => {
                         if root.save-template(
-                            root.edit-id,
-                            root.edit-name,
-                            root.edit-shortcut,
-                            root.edit-subject,
-                            root.edit-body,
+                            TemplateForm.id,
+                            TemplateForm.name,
+                            TemplateForm.shortcut,
+                            TemplateForm.subject,
+                            TemplateForm.body,
                         ) {
-                            root.editing = false;
+                            TemplateForm.editing = false;
                         }
                     }
                 }
@@ -438,5 +458,19 @@ export component EmailTemplates inherits Rectangle {
         body-color: root.body-color;
         muted-color: root.muted-color;
         confirmed => { root.delete-template(root.delete-id); }
+    }
+
+    if TemplateForm.asking : DiscardQuestion {
+        z: 1000;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        open <=> TemplateForm.asking;
+        form: UnsavedForm.template;
+        confirmed => {
+            UnsavedChanges.answered(UnsavedForm.template, true);
+            root.go(TemplateForm.exit);
+        }
     }
 }

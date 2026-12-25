@@ -4,7 +4,7 @@
 //! ride the account's OAuth tokens.
 
 use crate::error::Result;
-use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind};
+use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, now_ms};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
 
@@ -23,7 +23,11 @@ macro_rules! calendar_select {
         concat!(
             "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, ",
             "c.display_name, c.color, c.read_only, c.shared_in, c.enabled, c.is_default, ",
-            "c.last_synced_at FROM calendars c ",
+            "c.last_synced_at, c.shared_in AND EXISTS (SELECT 1 FROM jmap_calendars j ",
+            "WHERE j.connection_id = c.connection_id AND j.remote_id = c.url ",
+            "AND json_extract(j.object, '$.myRights.mayWriteOwn') = 1 ",
+            "AND json_extract(j.object, '$.myRights.mayWriteAll') IS NOT 1) ",
+            "AS plain_events_only FROM calendars c ",
             "JOIN calendar_connections k ON k.id = c.connection_id ",
             $tail
         )
@@ -70,6 +74,7 @@ fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
         color: row.get("color")?,
         read_only: row.get::<_, i64>("read_only")? != 0,
         shared_in: row.get::<_, i64>("shared_in")? != 0,
+        plain_events_only: row.get("plain_events_only")?,
         enabled: row.get::<_, i64>("enabled")? != 0,
         is_default: row.get::<_, i64>("is_default")? != 0,
         last_synced_at: row.get("last_synced_at")?,
@@ -223,25 +228,50 @@ pub fn accounts_with_enabled_connections(conn: &Connection) -> Result<Vec<i64>> 
     Ok(rows)
 }
 
-/// Every connection for account settings, with its calendars' names.
-pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
-    // A successful pull clears the connection error, not a rejected change.
-    // Keep showing it until the occurrence is saved successfully or its
-    // series is removed. The queue retains the original payload and error.
-    let mut failures = conn.prepare(
-        "SELECT c.connection_id, a.last_error FROM pending_actions a
+/// Why a server turned down what goes up to it on its own, by connection. A
+/// successful pull clears the connection's own error, not a rejected change:
+/// that of an occurrence shows until it is saved successfully or its series
+/// is removed, and an answer to an invitation until one is taken or the event
+/// is over. The queue retains the original payload and error.
+fn rejected(conn: &Connection) -> Result<HashMap<i64, String>> {
+    let mut statement = conn.prepare(
+        "SELECT c.connection_id, a.last_error, a.kind = 'cal_answer', c.display_name
+         FROM pending_actions a
          JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
-         JOIN calendars c ON c.id = e.calendar_id
-         WHERE a.kind = 'cal_occurrence' AND a.state = 'failed' AND e.deleted = 0
-           AND a.last_error IS NOT NULL AND NOT EXISTS (
+         JOIN calendars c
+           ON c.id = COALESCE(e.calendar_id, json_extract(a.payload, '$.calendarId'))
+         WHERE e.deleted = 0 AND a.last_error IS NOT NULL
+           AND ((a.kind = 'cal_occurrence' AND a.state = 'failed')
+                OR (a.kind = 'cal_answer' AND a.state IN ('pending', 'failed') AND a.attempts > 0
+                    AND (e.rrule IS NOT NULL OR COALESCE(e.ends_at, e.starts_at) > ?1)))
+           AND NOT EXISTS (
                SELECT 1 FROM pending_actions newer
                WHERE newer.account_id = a.account_id AND newer.kind = a.kind
                  AND newer.id > a.id AND newer.state = 'done'
                  AND json_extract(newer.payload, '$.eventId') = e.id
-                 AND json_extract(newer.payload, '$.occurrence') = json_extract(a.payload, '$.occurrence'))
+                 AND json_extract(newer.payload, '$.occurrence') IS json_extract(a.payload, '$.occurrence'))
          ORDER BY a.id",
-    )?.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    )?;
+    let rows = statement
+        .query_map([now_ms()], |row| {
+            let (error, answer): (String, bool) = (row.get(1)?, row.get(2)?);
+            let calendar: Option<String> = row.get(3)?;
+            let error = match calendar.as_deref().map(str::trim) {
+                _ if !answer => error,
+                Some(name) if !name.is_empty() => {
+                    format!("Could not answer an invitation in {name} ({error})")
+                }
+                _ => format!("Could not answer an invitation ({error})"),
+            };
+            Ok((row.get(0)?, error))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// Every connection for account settings, with its calendars' names.
+pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
+    let mut rejected = rejected(conn)?;
     let mut names: HashMap<i64, Vec<String>> = HashMap::new();
     for calendar in list_calendars(conn, None)? {
         names
@@ -265,7 +295,7 @@ pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
             base_url: cfg.base_url,
             username: cfg.username,
             enabled: cfg.enabled,
-            last_error: cfg.last_error.or_else(|| failures.remove(&cfg.id)),
+            last_error: cfg.last_error.or_else(|| rejected.remove(&cfg.id)),
             switches_to_jmap: false,
         })
         .collect())
@@ -878,6 +908,86 @@ pub(crate) mod tests {
         assert_eq!(calendars.len(), 1);
         assert!(calendars[0].is_default);
         assert_eq!(calendars[0].connection_id, shared.id);
+    }
+
+    /// Why a server turned down an answer to an invitation shows until it
+    /// takes one or there is nothing left to answer.
+    #[test]
+    fn a_refused_answer_shows_until_one_is_taken_or_the_event_is_over() {
+        const HOUR: i64 = 3_600_000;
+        let c = testutil::calendar_conn();
+        let cfg = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let url = "https://dav.example.com/cal/planning/";
+        let calendar = upsert_calendar(&c, &cfg, url, Some("Planning"), None, false).unwrap();
+        let event = |uid: &str, start: i64, calendar: Option<i64>| {
+            crate::db::repo::calendar::insert_local(
+                &c,
+                1,
+                calendar,
+                uid,
+                "Meeting",
+                None,
+                None,
+                None,
+                None,
+                "ann@example.test",
+                &[],
+                start,
+                start + HOUR,
+                false,
+            )
+            .unwrap()
+        };
+        let now = now_ms();
+        let held = Some(calendar);
+        let coming = event("coming@example.test", now + HOUR, held);
+        let over = event("over@example.test", now - 2 * HOUR, held);
+        let series = event("series@example.test", now - 48 * HOUR, held);
+        let mailed = event("mailed@example.test", now + HOUR, None);
+        c.execute(
+            "UPDATE calendar_events SET rrule = 'FREQ=DAILY' WHERE id = ?1",
+            [series],
+        )
+        .unwrap();
+        let answer = |event: i64, occurrence: Option<i64>, state: &str, attempts: i64| {
+            // One known from its mail alone names a calendar with its series.
+            let answered_in = (event == mailed).then_some(calendar);
+            let payload = serde_json::json!({
+                "eventId": event, "occurrence": occurrence, "calendarId": answered_in,
+            });
+            let action =
+                crate::db::repo::actions::enqueue(&c, 1, "cal_answer", None, None, &payload, None)
+                    .unwrap();
+            c.execute(
+                "UPDATE pending_actions SET state = ?2, attempts = ?3, last_error = ?4
+                 WHERE id = ?1",
+                params![action, state, attempts, (state != "done").then_some("no")],
+            )
+            .unwrap();
+        };
+        let shown = || list_connections(&c).unwrap().remove(0).last_error;
+        let refused = Some("Could not answer an invitation in Planning (no)".to_owned());
+
+        // One the server couldn't be asked for yet, and one too late.
+        answer(coming, None, "pending", 0);
+        answer(over, None, "failed", 8);
+        assert_eq!(shown(), None);
+        for (event, state, attempts) in [
+            (coming, "pending", 1),
+            (coming, "failed", 8),
+            (mailed, "failed", 8),
+        ] {
+            answer(event, None, state, attempts);
+            assert_eq!(shown(), refused, "{state}");
+            answer(event, None, "done", 0);
+            assert_eq!(shown(), None, "{state}");
+        }
+        // The answer to a series isn't the one to an occurrence of it.
+        answer(series, Some(now + HOUR), "failed", 8);
+        answer(series, None, "done", 0);
+        assert_eq!(shown(), refused);
+        answer(series, Some(now + HOUR), "done", 0);
+        assert_eq!(shown(), None);
     }
 
     #[test]

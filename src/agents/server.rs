@@ -22,7 +22,7 @@ use flectar_mail_core::{
     error::CoreError,
     models::{
         ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentOutcome, AttachmentMeta,
-        FolderInfo, MailProtocol, MessageCursor, MessageDetail, MessageSearchCursor,
+        CalendarEvent, FolderInfo, MailProtocol, MessageCursor, MessageDetail, MessageSearchCursor,
         MessageSummary, PerformActionArgs, SaveDraftArgs, now_ms,
     },
 };
@@ -476,6 +476,13 @@ impl Scope {
     /// events on this device alone, account 0, always.
     fn shows_events_of(&self, account_id: i64) -> bool {
         account_id == 0 || self.account(account_id).is_some()
+    }
+
+    /// Whether the account is a mailbox shared with the user, whose events
+    /// are those of whoever it belongs to.
+    fn is_shared(&self, account_id: i64) -> bool {
+        self.account(account_id)
+            .is_some_and(|account| account.opener.is_some())
     }
 
     fn folder(&self, folder_id: i64) -> Option<&FolderInfo> {
@@ -1930,10 +1937,21 @@ async fn list_events(
     let lines = events
         .iter()
         .map(|event| {
+            // An event may be in someone else's calendar, such as a shared
+            // mailbox's. One only this device has is in no account.
+            let account = match event.account_id {
+                0 => String::new(),
+                account_id => format!(" in account {account_id}"),
+            };
+            let no_title = if event.private {
+                "(private)"
+            } else {
+                "(no title)"
+            };
             let mut lines = vec![format!(
-                "Event {}: {}",
+                "Event {}{account}: {}",
                 event.id,
-                clean_untrusted(event.summary.as_deref().unwrap_or("(no title)"))
+                clean_untrusted(event.summary.as_deref().unwrap_or(no_title))
             )];
             lines.push(match (event.all_day, event.ends_at) {
                 (true, _) => format!("When: {}, all day", date(event.starts_at)),
@@ -1987,28 +2005,41 @@ async fn list_events(
         items: events.len(),
         changes: Changes::NONE,
         structured: json!({
-            "events": events.iter().map(|event| json!({
-                "id": event.id,
-                "title": event.summary.as_deref().map(clean_untrusted),
-                "start": date(event.starts_at),
-                "end": event.ends_at.map(date),
-                "all_day": event.all_day,
-                "location": event.location.as_deref().map(clean_untrusted),
-                "organizer": event.organizer.as_deref().map(clean_untrusted),
-                "attendees": event.attendees.iter().map(|attendee| json!({
-                    "name": attendee.name,
-                    "address": attendee.email,
-                    "answer": attendee.partstat,
-                })).collect::<Vec<_>>(),
-                "status": event.status,
-                "your_answer": event.rsvp_status,
-                "description": event.description.as_deref().map(|description| {
-                    truncate_chars(&clean_untrusted(description.trim()), MAX_DESCRIPTION_CHARS).0
-                }),
-            })).collect::<Vec<_>>(),
+            "events": events
+                .iter()
+                .map(|event| event_json(event, scope))
+                .collect::<Vec<_>>(),
         }),
         account_id: None,
         folder_id: None,
+    })
+}
+
+fn event_json(event: &CalendarEvent, scope: &Scope) -> Value {
+    json!({
+        "id": event.id,
+        "account_id": (event.account_id != 0).then_some(event.account_id),
+        "title": event.summary.as_deref().map(clean_untrusted),
+        "private": event.private,
+        "start": date(event.starts_at),
+        "end": event.ends_at.map(date),
+        "all_day": event.all_day,
+        "location": event.location.as_deref().map(clean_untrusted),
+        "organizer": event.organizer.as_deref().map(clean_untrusted),
+        "attendees": event.attendees.iter().map(|attendee| json!({
+            "name": attendee.name,
+            "address": attendee.email,
+            "answer": attendee.partstat,
+        })).collect::<Vec<_>>(),
+        "status": event.status,
+        // In a shared mailbox it is its owner's, which the attendees have.
+        "your_answer": event
+            .rsvp_status
+            .as_deref()
+            .filter(|_| !scope.is_shared(event.account_id)),
+        "description": event.description.as_deref().map(|description| {
+            truncate_chars(&clean_untrusted(description.trim()), MAX_DESCRIPTION_CHARS).0
+        }),
     })
 }
 
@@ -2480,6 +2511,65 @@ mod tests {
             ..message("")
         };
         assert!(!scope.shows_message(&elsewhere, &[1]));
+    }
+
+    #[test]
+    fn events_tell_whose_calendar_they_are_in_and_the_users_own_answers() {
+        // The user's own account, and a mailbox shared with it.
+        let account = |id, opener| ScopeAccount {
+            id,
+            address: Some(format!("{id}@example.com")),
+            name: None,
+            provider: "generic",
+            protocol: MailProtocol::Jmap,
+            sends: true,
+            opener,
+        };
+        let scope = Scope {
+            every_account: true,
+            accounts: vec![account(1, None), account(2, Some(1))],
+            folders: Vec::new(),
+            own_folders: HashSet::new(),
+        };
+        let event = |account_id| CalendarEvent {
+            id: 7,
+            account_id,
+            message_id: None,
+            summary: None,
+            location: None,
+            organizer: Some("carol@example.com".into()),
+            description: None,
+            attendees: Vec::new(),
+            join_url: None,
+            url: None,
+            rsvp_status: Some("ACCEPTED".into()),
+            is_local: false,
+            editable: false,
+            calendar_id: None,
+            rrule: None,
+            starts_at: 1_000,
+            ends_at: None,
+            all_day: false,
+            status: None,
+            method: None,
+            invited: true,
+            answerable: false,
+            removable: false,
+            private: account_id == 2,
+            recurrence_id: None,
+        };
+        for (account_id, account, answer, private) in [
+            // One only on this device is in no account.
+            (0, Value::Null, json!("ACCEPTED"), false),
+            (1, json!(1), json!("ACCEPTED"), false),
+            // The answer in a shared mailbox is its owner's.
+            (2, json!(2), Value::Null, true),
+        ] {
+            let told = event_json(&event(account_id), &scope);
+            assert_eq!(told["account_id"], account);
+            assert_eq!(told["your_answer"], answer);
+            assert_eq!(told["private"], private);
+        }
     }
 
     #[test]

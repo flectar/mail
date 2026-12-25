@@ -328,6 +328,8 @@ libc = "0.2"
 
 # Cargo cannot evaluate build.rs aliases; this is `linux_desktop`.
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+# The app ends as it does with Quit when the session sends it SIGTERM.
+tokio = { version = "1", features = ["signal"] }
 # Portals use zbus's async-io backend, as Slint's tray already does. With
 # zbus 5's `tokio` feature on, the tray connection's driver thread starts
 # a Tokio runtime with one idle worker per CPU.

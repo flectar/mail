@@ -344,9 +344,17 @@ fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
             thread_id: 1
         }
     );
-    runtime
-        .block_on(core.perform_message_action(target, "mark_read"))
-        .unwrap();
+    runtime.block_on(core.mark_opened(target)).unwrap();
+    // The user isn't told should the server refuse it.
+    let automatic = runtime.block_on(core.file_core().db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT json_extract(payload, '$.automatic') FROM pending_actions
+             WHERE kind = 'mark_read' AND message_id = 3",
+            [],
+            |row| row.get::<_, Option<bool>>(0),
+        )?)
+    }));
+    assert_eq!(automatic.unwrap(), Some(true));
     assert!(row(1, 1, 1).unwrap().unread);
     assert!(!row(1, 1, 3).unwrap().unread);
     for id in 1..=3 {
@@ -433,9 +441,9 @@ fn the_star_above_a_message_does_not_wait_for_the_list() {
         let target = || MailTarget::of(row).unwrap();
         assert_eq!(shown(row), [(false, false); 2]);
 
-        let Ok(Acted::Done { action_ids, .. }) =
-            runtime.block_on(core.perform_message_action(target(), "star"))
-        else {
+        let star = flectar_mail_core::models::ActionKind::Star;
+        let starred = core.perform_on_each(star, vec![target()], None);
+        let Ok(Acted::Done { action_ids, .. }) = runtime.block_on(starred).remove(0) else {
             panic!("the star wasn't set");
         };
         assert_eq!(shown(row), [(true, false); 2]);

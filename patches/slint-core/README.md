@@ -265,6 +265,18 @@ surface, and FemtoVG when Wayland takes a hidden window away. Layouts measured
 before then missed every later change of that text, so an app that came back
 from the background cut a new label to the size of the old one.
 
+`0023-hover-after-scrolling.patch` looks again what is under the mouse once a
+wheel's or a touchpad's scrolling has come to rest. Slint looks right after the
+event, but the content then moves for a while, and a list makes its new rows
+after that. So a row stayed lit up that the mouse was no longer over. Slint's
+main branch still does this.
+
+`0024-keep-a-step-of-the-wheel-in-view.patch` scrolls no further with one step
+of a mouse wheel than what is in view, so that nothing is skipped in a small
+field or with a high number of lines. Where Windows is set to scroll one screen
+at a time, this makes it a page of the list. Slint's main branch has no such
+limit.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -288,8 +300,10 @@ application draws at the size it takes, lets the application choose its own
 motion preference, stops blinking the text cursor after a while, doesn't repaint
 an input of which nothing shows, gives a list's rows the swipes across them and
 a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
-leaves, lets the application ask for the keyboard and clicks nothing with two
-fingers, remove the vendored crate, this directory, the three manifest patches, the root workspace exclusion, the
-`.gitattributes` entry, the verifier, its CI step, and its paragraph in
+leaves, lets the application ask for the keyboard, clicks nothing with two
+fingers, gives the hover to what is under the mouse after scrolling and keeps a
+step of the wheel in view, remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

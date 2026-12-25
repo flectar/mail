@@ -2667,6 +2667,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-script",
  "unicode-security",
+ "unicode-segmentation",
  "unicode-width",
  "url",
  "webpki-roots",

@@ -20,7 +20,9 @@ pub fn is_shared(conn: &Connection, id: i64) -> Result<bool> {
         .prepare_cached(&format!(
             "SELECT {IS_SHARED} FROM accounts a WHERE a.id = ?1"
         ))?
-        .query_row(params![id], |row| row.get(0))?)
+        .query_row(params![id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
@@ -437,22 +439,29 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
         old_outgoing.1,
         old_outgoing.2.as_str(),
     ) != (a.smtp_host, a.smtp_port, a.username);
-    // The caller has stopped the account workers before this transaction. A
-    // submission that was interrupted at that instant is inherently
-    // uncertain and must never be replayed automatically. Other same-account
-    // operations are safe to release back to the durable queue.
-    conn.execute(
-        "UPDATE pending_actions
-         SET state='failed',finished_at=?2,
-             last_error='account connection changed during submission; check Sent before retrying'
-         WHERE account_id=?1 AND kind='send' AND state='inflight'",
-        params![id, now_ms()],
-    )?;
-    conn.execute(
-        "UPDATE pending_actions SET state='pending',not_before=?2
-         WHERE account_id=?1 AND kind<>'send' AND state='inflight'",
-        params![id, now_ms()],
-    )?;
+    let opened = match get_config(conn, id)? {
+        Some(config) => shared_mailboxes_of(conn, &config)?,
+        None => Vec::new(),
+    };
+    // The caller has stopped the account workers, and those of the shared
+    // mailboxes it opens, before this transaction. A submission that was
+    // interrupted at that instant is inherently uncertain and must never be
+    // replayed automatically. Other same-account operations are safe to
+    // release back to the durable queue.
+    for account_id in std::iter::once(id).chain(opened.iter().map(|mailbox| mailbox.id)) {
+        conn.execute(
+            "UPDATE pending_actions
+             SET state='failed',finished_at=?2,
+                 last_error='account connection changed during submission; check Sent before retrying'
+             WHERE account_id=?1 AND kind='send' AND state='inflight'",
+            params![account_id, now_ms()],
+        )?;
+        conn.execute(
+            "UPDATE pending_actions SET state='pending',not_before=?2
+             WHERE account_id=?1 AND kind<>'send' AND state='inflight'",
+            params![account_id, now_ms()],
+        )?;
+    }
     conn.execute(
         "UPDATE accounts SET email = ?2, display_name = COALESCE(?3, display_name),
                 avatar_url = ?4, provider = ?5,
@@ -553,41 +562,64 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
             params![id],
         )?;
     }
+    let stays_jmap = old_protocol == MailProtocol::Jmap && a.mail_protocol == MailProtocol::Jmap;
     if jmap_identity_changed {
-        conn.execute(
-            "UPDATE pending_actions
-             SET state='cancelled',finished_at=?2,
-                 last_error='remote mail account changed before this action completed'
-             WHERE account_id=?1 AND state IN ('pending','inflight')",
-            params![id, now_ms()],
-        )?;
-        conn.execute(
-            "DELETE FROM jmap_sync_state WHERE account_id=?1",
-            params![id],
-        )?;
-        conn.execute(
-            "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
-            params![id],
-        )?;
-        conn.execute(
-            "UPDATE messages SET jmap_id=NULL,jmap_blob_id=NULL WHERE account_id=?1",
-            params![id],
-        )?;
-        conn.execute(
-            "UPDATE threads SET jmap_id=NULL WHERE account_id=?1",
-            params![id],
-        )?;
-        if old_protocol == MailProtocol::Jmap && a.mail_protocol == MailProtocol::Jmap {
-            conn.execute(
-                &format!(
-                    "UPDATE folders SET {} WHERE account_id=?1",
-                    super::folders::OFF_SERVER
-                ),
-                params![id],
-            )?;
-        }
+        forget_jmap_server(conn, id, stays_jmap)?;
         // The old server's contacts stay on this device.
         super::jmap_contacts::keep_contacts(conn, id)?;
+    }
+    // The shared mailboxes it opens move to another server with it, but
+    // their contacts are someone else's.
+    if stays_jmap && old_jmap_url != a.jmap_url {
+        for mailbox in opened {
+            super::messages::await_relink(conn, mailbox.id, None)?;
+            forget_jmap_server(conn, mailbox.id, true)?;
+            super::jmap_contacts::forget(conn, mailbox.id)?;
+            super::jmap_contacts::set_available(conn, mailbox.id, false)?;
+        }
+    } else if stays_jmap && (jmap_identity_changed || old_outgoing.2 != a.username) {
+        for mailbox in opened {
+            super::jmap_contacts::list_again(conn, mailbox.id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Forgets what the JMAP server that account `id` read until now called its
+/// mail, and in its folders too when it reads another one, `stays_jmap`. The
+/// changes queued for the old server are dropped, and sync starts over.
+fn forget_jmap_server(conn: &Connection, id: i64, stays_jmap: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET state='cancelled',finished_at=?2,
+             last_error='remote mail account changed before this action completed'
+         WHERE account_id=?1 AND state IN ('pending','inflight')",
+        params![id, now_ms()],
+    )?;
+    conn.execute(
+        "DELETE FROM jmap_sync_state WHERE account_id=?1",
+        params![id],
+    )?;
+    conn.execute(
+        "DELETE FROM jmap_full_sync_stored WHERE account_id=?1",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE messages SET jmap_id=NULL,jmap_blob_id=NULL WHERE account_id=?1",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE threads SET jmap_id=NULL WHERE account_id=?1",
+        params![id],
+    )?;
+    if stays_jmap {
+        conn.execute(
+            &format!(
+                "UPDATE folders SET {} WHERE account_id=?1",
+                super::folders::OFF_SERVER
+            ),
+            params![id],
+        )?;
     }
     Ok(())
 }
@@ -709,11 +741,18 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
          WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?1)",
         params![id],
     )?;
-    // Its address books go with it, and their contacts stay on this device.
+    // Its address books go with it, and their contacts stay on this device,
+    // unless they are a shared mailbox's, which are someone else's. An account
+    // that doesn't read, as one a start over removes, isn't known to be one.
     super::carddav::note_kept_contacts(conn, id)?;
-    super::jmap_contacts::note_kept_contacts(conn, id)?;
+    if is_shared(conn, id).unwrap_or(false) {
+        super::jmap_contacts::forget(conn, id)?;
+    } else {
+        super::jmap_contacts::note_kept_contacts(conn, id)?;
+    }
     super::graph_sends::forget(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+    crate::open_messages::forget_parts_without_message(conn)?;
     Ok(())
 }
 
@@ -1879,6 +1918,129 @@ mod tests {
                 .unwrap()
                 .backfill_done
         );
+    }
+
+    #[test]
+    fn a_jmap_shared_mailbox_moves_to_another_server_with_its_account() {
+        let conn = crate::db::testutil::conn();
+        let account = NewAccount {
+            email: "me@test.dev",
+            display_name: None,
+            avatar_url: None,
+            provider: Provider::Generic,
+            auth_kind: AuthKind::Password,
+            mail_protocol: MailProtocol::Jmap,
+            username: "me@test.dev",
+            jmap_url: "https://old.test.dev",
+            jmap_account_id: Some("a1"),
+            ews_url: "",
+            incoming_host: "",
+            incoming_port: 993,
+            smtp_host: "",
+            smtp_port: 465,
+        };
+        let id = insert(&conn, &account, &settings()).unwrap();
+        let mut shared = settings();
+        shared.connection.oauth_login_email = Some(account.email.into());
+        let team = NewAccount {
+            email: "team@test.dev",
+            jmap_account_id: Some("t1"),
+            ..account
+        };
+        let team = insert(&conn, &team, &shared).unwrap();
+        let inbox =
+            super::super::folders::upsert_jmap(&conn, team, "m1", "Inbox", Some("inbox")).unwrap();
+        let received = seed_message(&conn, team, inbox, None, Some("e1"), false);
+        conn.execute(
+            "INSERT INTO jmap_sync_state (account_id, email_state) VALUES (?1, 's1')",
+            params![team],
+        )
+        .unwrap();
+        let actions = ["star", "send"].map(|kind| {
+            let payload = serde_json::json!({});
+            crate::db::repo::actions::enqueue(&conn, team, kind, None, None, &payload, None)
+                .unwrap()
+        });
+        conn.execute("UPDATE pending_actions SET state = 'inflight'", [])
+            .unwrap();
+        use super::super::jmap_contacts;
+        jmap_contacts::open(&conn, team, "t1").unwrap();
+        // What its contacts were last synced to, once they are.
+        let contacts = |conn: &Connection| {
+            let contacts = jmap_contacts::account(conn, team).unwrap().unwrap();
+            (contacts.book_state, contacts.card_state)
+        };
+        let sync_contacts = |conn: &Connection| {
+            jmap_contacts::set_book_state(conn, team, "b1").unwrap();
+            jmap_contacts::set_card_state(conn, team, Some("c1")).unwrap();
+        };
+        let mailbox = |conn: &Connection| {
+            let known: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM jmap_sync_state WHERE account_id = ?1)",
+                    params![team],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let folder = super::super::folders::get(conn, inbox).unwrap().unwrap();
+            let states = actions.map(|action| {
+                let action = crate::db::repo::actions::get(conn, action).unwrap();
+                action.unwrap().state
+            });
+            (known, folder.jmap_id, relink_state(conn, received), states)
+        };
+
+        // Another user of the same server may well see the same mailbox. What
+        // its worker was doing, stopped with the account's, waits again, but
+        // for mail that may have gone out.
+        let other_user = NewAccount {
+            username: "other@test.dev",
+            jmap_account_id: Some("a2"),
+            ..account
+        };
+        sync_contacts(&conn);
+        update_password(&conn, id, &other_user).unwrap();
+        assert_eq!(
+            mailbox(&conn),
+            (
+                true,
+                Some("m1".to_owned()),
+                (false, None),
+                ["pending".to_owned(), "failed".to_owned()]
+            )
+        );
+        // Which of its address books they see may differ, though. So may what
+        // someone sees whose name came from another device, but not what the
+        // same user does.
+        assert_eq!(contacts(&conn), (None, None));
+        sync_contacts(&conn);
+        update_password(&conn, id, &other_user).unwrap();
+        assert_eq!(contacts(&conn), (Some("b1".into()), Some("c1".into())));
+        conn.execute(
+            "UPDATE accounts SET jmap_account_id = 'a1' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        update_password(&conn, id, &other_user).unwrap();
+        assert_eq!(contacts(&conn), (None, None));
+
+        // Another server calls everything something else.
+        let moved = NewAccount {
+            jmap_url: "https://new.test.dev",
+            ..other_user
+        };
+        update_password(&conn, id, &moved).unwrap();
+        assert_eq!(
+            mailbox(&conn),
+            (
+                false,
+                None,
+                (true, None),
+                ["cancelled".to_owned(), "failed".to_owned()]
+            )
+        );
+        let config = get_config(&conn, team).unwrap().unwrap();
+        assert_eq!(config.jmap_account_id.as_deref(), Some("t1"));
     }
 
     /// An Outlook account and the shared mailboxes added from it, with the

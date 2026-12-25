@@ -10,6 +10,7 @@ import { SettingsCard } from "components/settings-components.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, TabStripMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
+import { InputShield } from "components/input-shield.slint";
 import { DialogBack } from "dialog-back.slint";
 import { DialogSurface, FormTitle, Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
@@ -976,7 +977,7 @@ component SyncModal inherits Rectangle {
         if root.open { root.dismissed(); }
     }
 
-    TouchArea { enabled: root.open; }
+    InputShield { enabled: root.open; }
 
     // Tab never leaves the dialog for the controls behind it: focus moving
     // back past the first control lands on the end marker, and focus moving

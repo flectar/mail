@@ -65,6 +65,20 @@ fn base_form(card: &Card) -> Result<Card, Error> {
     entry_form(&to_vcard(&card)?)
 }
 
+/// The vCard an entry shows `card` as, with the media of `document`, which
+/// holds the server's blobs as data.
+pub fn shown(card: &Card, document: &str) -> Result<String, Error> {
+    let mut card = card.clone();
+    for member in ACCOUNT_MEMBERS.iter().chain(&["media"]) {
+        card.remove(*member);
+    }
+    let media = media(document);
+    if !media.is_empty() {
+        card.insert("media".into(), Value::Object(media));
+    }
+    to_vcard(&card)
+}
+
 /// The card to create on a server for an entry holding `document`, before
 /// it names the address books that hold it (RFC 9610 section 3).
 pub fn creation(document: &str) -> Result<Card, Error> {
@@ -249,6 +263,52 @@ mod tests {
         assert!(apply(&mut uploaded, &patch));
         assert_eq!(uploaded["media"], base["media"]);
         assert!(edits(&uploaded, &document).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_edit_uploads_the_changed_part_in_its_place() {
+        let mut base = served();
+        base["name"]["components"][0]["phonetic"] = "eɪdə".into();
+        base["name"]["components"][1]["phonetic"] = "ˈlʌvleɪs".into();
+        base["name"]["phoneticSystem"] = "ipa".into();
+        let document = edited(&held(&base), |record| {
+            assert_eq!(record.name, "Ada Lovelace");
+            record.details.name_parts.as_mut().unwrap().surname = "King".into();
+            record.name = "Ada King".into();
+        });
+        let patch = edits(&base, &document).unwrap();
+        let mut uploaded = base.clone();
+        assert!(apply(&mut uploaded, &patch));
+        // The name is still what its parts make, so no full name is set.
+        assert!(uploaded["name"].get("full").is_none(), "{patch:?}");
+        assert_eq!(uploaded["name"]["isOrdered"], true);
+        assert_eq!(uploaded["name"]["phoneticSystem"], "ipa");
+        let values = uploaded["name"]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| {
+                (
+                    part["kind"].as_str(),
+                    part["value"].as_str(),
+                    part["phonetic"].as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            [
+                (Some("given"), Some("Ada"), Some("eɪdə")),
+                (Some("surname"), Some("King"), None)
+            ]
+        );
+
+        // A full name of its own leaves the parts alone.
+        let document = edited(&held(&base), |record| record.name = "The Countess".into());
+        assert_eq!(
+            Value::Object(edits(&base, &document).unwrap()),
+            json!({"name/full": "The Countess"})
+        );
     }
 
     #[test]
