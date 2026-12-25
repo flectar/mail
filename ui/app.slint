@@ -1229,6 +1229,7 @@ export global I18n {
         if (key == "Export cancelled; the cached file is still available.") { return @tr("Export cancelled; the cached file is still available."); }
         if (key == "File uploaded.") { return @tr("File uploaded."); }
         if (key == "File selection cancelled.") { return @tr("File selection cancelled."); }
+        if (key == "The change was made, but the list couldn't be read again. Refresh to see it.") { return @tr("The change was made, but the list couldn't be read again. Refresh to see it."); }
         if (key == "File copied to the selected storage space.") { return @tr("File copied to the selected storage space."); }
         if (key == "File updated.") { return @tr("File updated."); }
         if (key == "Cancelled. Refresh storage before retrying; a server change may have completed.") { return @tr("Cancelled. Refresh storage before retrying; a server change may have completed."); }
@@ -3202,6 +3203,11 @@ export component AppWindow inherits Window {
                 layout-mode: root.workspace_layout;
                 list-pane-width <=> root.workspace_list_pane_width;
                 account-model: root.connected_accounts;
+                oauth-authorization-url: root.oauth_authorization_url;
+                oauth-browser-error: root.oauth_browser_error;
+                retry-oauth-browser => { root.retry_oauth_browser(); }
+                copy-oauth-link => { root.copy_oauth_link(); }
+                submit-oauth-redirect(address) => { root.submit_oauth_redirect(address); }
                 list-pane-width-committed(width) => { root.save_workspace_list_pane_width(width); }
                 show-settings => { root.open-settings(); }
                 add-account => {

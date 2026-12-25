@@ -296,11 +296,41 @@ pub fn uses_bundled_credentials(provider: Provider) -> bool {
     resolve_credentials(provider).is_ok_and(|(client_id, _)| client_id == bundled)
 }
 
+/// An app registration at Microsoft for the test on this thread, until it is
+/// dropped. The configured ones count for the whole process, and every core that
+/// starts sets them.
+#[cfg(test)]
+pub(crate) struct TestRegistration;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REGISTRATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+impl TestRegistration {
+    pub(crate) fn new() -> Self {
+        TEST_REGISTRATION.set(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestRegistration {
+    fn drop(&mut self) {
+        TEST_REGISTRATION.set(false);
+    }
+}
+
 /// Resolve the OAuth registration used for a new authorization or token
 /// refresh. User-entered settings win, followed by credentials compiled into
 /// the application, followed by the documented Flectar Mail runtime variables.
 pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>)> {
     for_provider(provider).ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
+    #[cfg(test)]
+    if provider == Provider::Microsoft && TEST_REGISTRATION.get() {
+        return Ok(("22222222-3333-4444-8555-666666666666".into(), None));
+    }
     if let Some(entry) = configured()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

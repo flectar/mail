@@ -2943,6 +2943,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         &runtime,
         platform.documents.clone(),
         platform.paths.temp_dir(),
+        platform.external_urls.clone(),
     );
 
     attachment_controller::register(

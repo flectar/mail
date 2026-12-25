@@ -7,6 +7,59 @@ use crate::{
 use serde_json::json;
 
 #[tokio::test]
+async fn settings_saved_before_onedrive_are_not_a_new_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(root.path()))
+        .await
+        .unwrap();
+    let saved = r#"{"endpoint":"https://files.example.test","webdav":true}"#;
+    core.files_db
+        .write(move |c| {
+            c.execute(
+                "INSERT INTO connections(account_id,settings_json,selected_space,updated_at) VALUES(1,?1,'a',0)",
+                [saved],
+            )?;
+            c.execute_batch(
+                "INSERT INTO spaces(id,account_id,remote_id,name,protocol) VALUES(4,1,'a','A','dav');
+                 INSERT INTO operations(account_id,space_id,action,payload_json,state,created_at,updated_at) VALUES(1,4,'upload','{}','queued',0,0);
+                 INSERT INTO content_cache(space_id,remote_id,validator,relative_path,byte_size,accessed_at,pinned) VALUES(4,'n','v','p',3,0,1);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let kept = async || {
+        core.files_db
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT (SELECT count(*) FROM spaces),(SELECT count(*) FROM content_cache WHERE pinned=1),(SELECT count(*) FROM operations WHERE state='queued'),(SELECT count(*) FROM connections WHERE selected_space='a')",
+                    [],
+                    |r| Ok([r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+    let settings = ConnectionSettings {
+        endpoint: "https://files.example.test".into(),
+        webdav: true,
+        onedrive: false,
+    };
+    core.save_file_connection_settings(1, settings.clone())
+        .await
+        .unwrap();
+    assert_eq!(kept().await, [1, 1, 1, 1]);
+    assert_eq!(serde_json::to_string(&settings).unwrap(), saved);
+
+    let other = ConnectionSettings {
+        endpoint: "https://other.example.test".into(),
+        ..settings
+    };
+    core.save_file_connection_settings(1, other).await.unwrap();
+    assert_eq!(kept().await, [0, 0, 0, 0]);
+}
+
+#[tokio::test]
 async fn independent_store_migrates_legacy_settings_and_recovers_uncertain_jobs() {
     let root = tempfile::tempdir().unwrap();
     let core = Core::start_mail_ui(Paths::for_tests(root.path()))
@@ -174,6 +227,7 @@ async fn connection_changes_cancel_queued_writes_but_preserve_reconciliation_his
         ConnectionSettings {
             endpoint: "https://one.test".into(),
             webdav: false,
+            onedrive: false,
         },
     )
     .await
@@ -206,6 +260,7 @@ async fn connection_changes_cancel_queued_writes_but_preserve_reconciliation_his
         ConnectionSettings {
             endpoint: "https://two.test".into(),
             webdav: true,
+            onedrive: false,
         },
     )
     .await
@@ -330,7 +385,7 @@ async fn attachment_metadata_browsing_does_not_wait_for_remote_tree_sync() {
     };
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        service.execute(&core, "load", "", "", -1, None, None),
+        service.execute(&core, "load", "", "", None, None, None),
     )
     .await
     .expect("Mail attachments must not wait for the storage scan")
@@ -354,7 +409,7 @@ async fn sidebar_selects_account_by_identity_and_enters_attachment_scope() {
     let mut service = service::FilesService::default();
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        service.execute(&core, "account-id", "1", "attachments", -1, None, None),
+        service.execute(&core, "account-id", "1", "attachments", None, None, None),
     )
     .await
     .expect("Switching to mail attachments must not wait for file sync")
@@ -363,13 +418,13 @@ async fn sidebar_selects_account_by_identity_and_enters_attachment_scope() {
     assert_eq!(service.account_id(), Some(1));
     assert!(
         service
-            .execute(&core, "account-id", "9999", "attachments", -1, None, None)
+            .execute(&core, "account-id", "9999", "attachments", None, None, None)
             .await
             .is_err()
     );
     assert_eq!(service.account_id(), Some(1));
     service
-        .execute(&core, "account", "0", "attachments", -1, None, None)
+        .execute(&core, "account", "0", "attachments", None, None, None)
         .await
         .unwrap();
     assert!(service.account_id().is_none());
@@ -454,4 +509,66 @@ async fn folder_refresh_prunes_revoked_descendants_but_preserves_promoted_childr
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn onedrive_space_protocol_and_settings_roundtrip() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(root.path()))
+        .await
+        .unwrap();
+    core.db
+        .write(|c| {
+            testutil::seed_account(c);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let settings = ConnectionSettings {
+        endpoint: String::new(),
+        webdav: false,
+        onedrive: true,
+    };
+    core.save_file_connection_settings(1, settings.clone())
+        .await
+        .unwrap();
+    assert_eq!(core.file_connection_settings(1).await.unwrap(), settings);
+    // Legacy JSON without `onedrive` still deserializes cleanly.
+    let legacy: ConnectionSettings =
+        serde_json::from_str(r#"{"endpoint":"https://files.example","webdav":true}"#).unwrap();
+    assert!(legacy.webdav);
+    assert!(!legacy.onedrive);
+    // Migration 3 allows 'onedrive' in spaces.protocol.
+    let space = store::space(
+        &core.files_db,
+        1,
+        "drive-123".into(),
+        "OneDrive".into(),
+        "onedrive",
+    )
+    .await
+    .unwrap();
+    store::replace_collection(
+        &core.files_db,
+        space,
+        None,
+        vec![FileNode {
+            id: "od-1".into(),
+            name: "Specs.docx".into(),
+            media_type: Some(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into(),
+            ),
+            ..Default::default()
+        }],
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let cached = store::cached(&core.files_db, space, None, "specs".into())
+        .await
+        .unwrap();
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].id, "od-1");
 }

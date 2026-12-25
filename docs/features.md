@@ -1096,6 +1096,26 @@ files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
 **PNG image**, and the day it last changed.
 
+An Outlook.com or Microsoft 365 account can add its OneDrive. Choose
+**OneDrive** under the account in Files, then **Connect OneDrive**, and allow
+access when Microsoft asks in the browser. Nothing is asked of OneDrive before
+that, and an organization can require its administrator's approval. You can then
+browse, search, upload, download, rename, move, copy and share its files. A file
+that changed in OneDrive since it was listed isn't overwritten or deleted, an
+upload never replaces a file that has the same name, and what you delete in your
+own OneDrive goes to its recycle bin. An upload that loses its connection goes
+on where it stopped while the app stays open. Files go up and come down to 512
+MB. A link opens the file for anyone who has it, without signing in, unless your
+organization doesn't allow such links. **Connect storage** also disconnects
+OneDrive again, which removes what the app kept of it on this device and changes
+nothing in OneDrive. The permission itself stays at Microsoft until you remove
+it in your Microsoft account, or at work in My Apps. What an administrator
+allowed, only an administrator can remove.
+
+A shortcut to a folder someone shared with you opens like your own folders with
+an Outlook.com account. With a work or school account Microsoft may refuse it,
+since the permission the app asks for covers your own files there.
+
 A file you download from a message or from the Files view gets a name that works
 on every system. The characters `< > : " / \ | ? *` become `_`, so
 `FT 2026/00123.pdf` is offered as `FT 2026_00123.pdf`. A long gap becomes one
