@@ -137,6 +137,9 @@ struct MockJmap {
     /// Email/set refuses every update, naming a property of Email (RFC 8620
     /// section 5.3), which no other type has to know.
     refuse_updates: bool,
+    /// Email/set refuses every update for now, as too many came (RFC 8620
+    /// section 5.3).
+    updates_too_fast: bool,
     /// Email/set changes nothing, as the account is read-only (RFC 8620
     /// section 5.3).
     read_only: bool,
@@ -247,6 +250,7 @@ impl Default for MockJmap {
             blobs: Vec::new(),
             no_header_search: false,
             refuse_updates: false,
+            updates_too_fast: false,
             read_only: false,
             conflict: AtomicBool::new(false),
             refuse_imports: false,
@@ -983,6 +987,10 @@ impl MockJmap {
                     id.clone(),
                     json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
                 );
+                continue;
+            }
+            if self.updates_too_fast {
+                not_updated.insert(id.clone(), json!({"type": "rateLimit"}));
                 continue;
             }
             if self.conflict.swap(false, Ordering::SeqCst) {
@@ -8330,6 +8338,40 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
     .expect("the rest of the queue goes out");
     worker.abort();
     mock.task.abort();
+}
+
+#[tokio::test]
+async fn a_jmap_account_is_back_soon_after_its_server() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, mut config) = fixture().await;
+    credentials::store_async(
+        ctx.credentials.clone(),
+        config.id,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    config.jmap_url = format!("http://127.0.0.1:{}", server.port);
+    config.settings.push = false;
+    let (commands, rx) = mpsc::channel(8);
+    let (_contacts, contacts_rx) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(config.settings.clone());
+    let worker = tokio::spawn(actor(
+        ctx.clone(),
+        config,
+        rx,
+        settings,
+        FolderChecks::default(),
+        ContactRequests {
+            rx: contacts_rx,
+            waiting: Vec::new(),
+        },
+    ));
+    server
+        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    worker.abort();
 }
 
 #[tokio::test(start_paused = true)]

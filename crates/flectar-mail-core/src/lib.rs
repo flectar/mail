@@ -8692,7 +8692,13 @@ impl Core {
                 for (thread_id, messages) in &scopes {
                     let messages = messages.as_deref();
                     let change = by_itself(&tx, || {
-                        apply_thread_action_in(&tx, *thread_id, messages, kind, params.as_ref())
+                        let params = params.as_ref();
+                        let change =
+                            apply_thread_action_in(&tx, *thread_id, messages, kind, params)?;
+                        if params.is_some_and(|params| params.automatic) {
+                            repo::actions::note_automatic(&tx, &change.ids())?;
+                        }
+                        Ok(change)
                     })?;
                     applied.push(change.map(|change| {
                         accounts.extend(change.actions.iter().map(|(_, account_id)| *account_id));
@@ -16112,36 +16118,33 @@ impl Core {
         // so IMAP state, retries, and UI refreshes behave exactly like a click.
         for (thread_id, actions) in action_plans {
             for action in actions {
-                let (kind, params) = match action.kind.as_str() {
-                    "mark_read" => (Some(ActionKind::MarkRead), None),
-                    "star" => (Some(ActionKind::Star), None),
-                    "archive" => (Some(ActionKind::Archive), None),
-                    "trash" => (Some(ActionKind::Trash), None),
+                let mut params = ActionParams {
+                    automatic: true,
+                    ..Default::default()
+                };
+                let kind = match action.kind.as_str() {
+                    "mark_read" => ActionKind::MarkRead,
+                    "star" => ActionKind::Star,
+                    "archive" => ActionKind::Archive,
+                    "trash" => ActionKind::Trash,
                     "add_label" | "remove_label" => {
                         let Some(label_id) = action.value.parse::<i64>().ok() else {
                             continue;
                         };
-                        let kind = if action.kind == "add_label" {
+                        params.label_id = Some(label_id);
+                        if action.kind == "add_label" {
                             ActionKind::AddLabel
                         } else {
                             ActionKind::RemoveLabel
-                        };
-                        (
-                            Some(kind),
-                            Some(ActionParams {
-                                label_id: Some(label_id),
-                                ..Default::default()
-                            }),
-                        )
+                        }
                     }
-                    _ => (None, None),
+                    _ => continue,
                 };
-                let Some(kind) = kind else { continue };
                 if let Err(e) = self
                     .perform_action(PerformActionArgs {
                         kind,
                         target: ActionTarget::Threads(vec![thread_id]),
-                        params,
+                        params: Some(params),
                     })
                     .await
                 {
@@ -19021,9 +19024,10 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
     let moved = enqueue_move(
         tx, account_id, thread_id, message_id, folder_id, uid, spam.id, "spam", protocol, true,
     )?;
-    if moved.is_none() {
+    let Some(moved) = moved else {
         return Ok(false);
-    }
+    };
+    repo::actions::note_automatic(tx, &[moved])?;
     if !thread_in_inbox(tx, thread_id)? {
         repo::snoozes::clear(tx, thread_id)?;
     }
@@ -19093,6 +19097,14 @@ struct Applied {
 }
 
 impl Applied {
+    /// The actions it queued.
+    fn ids(&self) -> Vec<i64> {
+        self.actions
+            .iter()
+            .map(|(action_id, _)| *action_id)
+            .collect()
+    }
+
     /// Whether the folders allowed none of it, so nothing changed.
     fn nothing_allowed(&self) -> bool {
         self.actions.is_empty() && !self.refused.is_empty()
@@ -25058,6 +25070,64 @@ mod calendar_connection_tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         panic!("the calendar task never reached the expected state");
+    }
+
+    /// The user isn't told should the server refuse what an automation did.
+    #[tokio::test]
+    async fn what_an_automation_does_counts_as_the_app_s_own() {
+        let answer = r#"{"category":null,"automations":["news"]}"#;
+        let (url, _) = crate::auto_replies::tests::server(move |_| {
+            let message = serde_json::json!({ "message": { "content": answer } });
+            (200, serde_json::json!({ "choices": [message] }))
+        })
+        .await;
+        let temp = tempfile::tempdir().unwrap();
+        let core = start_test_core(&Paths::for_tests(temp.path())).await;
+        let label = core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path, role)
+                     VALUES (2, 1, 'Trash', 'trash');
+                     INSERT INTO labels (name, keyword, scope, owner_account_id)
+                     VALUES ('Letters', 'letters', 'account', 1);",
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+        let kinds = ["mark_read", "star", "add_label", "trash"];
+        core.update_settings(move |settings| {
+            settings.ai_categorize = true;
+            settings.ai.url = url;
+            settings.ai.model = "test".into();
+            settings.ai_automation_rules = vec![AiAutomationRule {
+                id: "news".into(),
+                name: "News".into(),
+                source_prompt: String::new(),
+                instruction: "It is a newsletter".into(),
+                enabled: true,
+                actions: kinds
+                    .map(|kind| AiAutomationAction {
+                        kind: kind.into(),
+                        value: label.to_string(),
+                    })
+                    .into(),
+            }];
+        })
+        .await
+        .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_message(conn, "news@example.com", "Digest", false);
+                conn.execute("UPDATE threads SET routed_tab = 'pending'", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.classify_pending(50).await.unwrap();
+        let queued = core.db.read(|conn| Ok(db::testutil::queued(conn))).await;
+        assert_eq!(queued.unwrap(), kinds.map(|kind| (kind.to_owned(), true)));
     }
 
     #[tokio::test]

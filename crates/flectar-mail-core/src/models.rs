@@ -3170,6 +3170,9 @@ pub struct ActionParams {
     /// several leaves. Without one, it leaves the folder it is at home in.
     pub source_folder_id: Option<i64>,
     pub label_id: Option<i64>,
+    /// The app does it by itself, as it marks a message read that was opened.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// A message to forward as an attachment, as the composer names it before its original is

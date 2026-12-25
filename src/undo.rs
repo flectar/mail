@@ -72,6 +72,8 @@ enum Shown {
     Permission(Request),
     /// An action on a lot of mail still runs.
     Working,
+    /// The server didn't make a change.
+    Failed,
     /// News with nothing to take back.
     Note,
 }
@@ -90,6 +92,10 @@ struct Undo {
     cancel_consent: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
     pending: RefCell<Vec<Pending>>,
     shown: RefCell<Option<Shown>>,
+    /// The changes that failed since a notice last went, and why the last did.
+    failed: RefCell<startup::FailedChanges>,
+    /// The notice of them waits until the one that shows is gone.
+    untold: Cell<bool>,
     /// Counts the notices shown, so that a timer hides only its own.
     serial: Cell<u64>,
     hide: slint::Timer,
@@ -126,6 +132,8 @@ pub(super) fn install(
             cancel_consent: RefCell::default(),
             pending: RefCell::default(),
             shown: RefCell::default(),
+            failed: RefCell::default(),
+            untold: Cell::new(false),
             serial: Cell::new(0),
             hide: slint::Timer::default(),
             working: slint::Timer::default(),
@@ -173,6 +181,7 @@ pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
 /// with Undo.
 pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatch) {
     with_undo(|undo| {
+        let failed = undo.some_failed(&action_ids);
         undo.show(
             app,
             Shown::Gesture { action_ids },
@@ -180,7 +189,7 @@ pub(super) fn gesture(app: &AppWindow, action_ids: Vec<i64>, batch: UndoableBatc
             "undo",
             Some(GESTURE_NOTICE_FOR),
         );
-        if batch.partly {
+        if batch.partly && !failed {
             app.global::<Notice>().set_note(partly_allowed_message());
         }
     });
@@ -248,6 +257,40 @@ fn partly_allowed_message() -> UiMessage {
 /// that covers the window closes.
 pub(super) fn warn(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", None));
+}
+
+/// The server didn't make changes: say why. A notice that told of them as
+/// done gives way, or says so in its second line while Undo still takes back
+/// the rest. One of something else stays until its time is over.
+pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
+    with_undo(|undo| {
+        {
+            let mut failed = undo.failed.borrow_mut();
+            failed.action_ids.extend(changes.action_ids);
+            failed.error = changes.error;
+        }
+        let shown = undo.shown.borrow().clone();
+        match shown {
+            None | Some(Shown::Failed) => undo.show_failure(app),
+            Some(Shown::Gesture { action_ids }) if undo.all_failed(&action_ids) => {
+                undo.show_failure(app)
+            }
+            Some(Shown::Gesture { action_ids } | Shown::Block { action_ids, .. })
+                if undo.some_failed(&action_ids) =>
+            {
+                undo.note_failure(app)
+            }
+            Some(_) => undo.untold.set(true),
+        }
+    });
+}
+
+/// Why changes failed, mostly in the server's own words, so without the
+/// characters that would change how the rest of the text reads.
+fn failure_message(error: &str) -> UiMessage {
+    let error = flectar_mail_core::mime::without_bidi_controls(error);
+    let error = error.replace(char::is_control, " ");
+    UiMessage::detail("Message action failed: {}", error)
 }
 
 /// An action on a lot of mail starts: the notice says so if it takes a while.
@@ -371,6 +414,20 @@ impl Undo {
         action: &str,
         hide_after: Option<Duration>,
     ) {
+        // The server can refuse a change before the notice of it shows.
+        let some_failed = match &shown {
+            Shown::Gesture { action_ids } if self.all_failed(action_ids) => {
+                return self.show_failure(app);
+            }
+            Shown::Gesture { action_ids } | Shown::Block { action_ids, .. } => {
+                self.some_failed(action_ids)
+            }
+            _ => false,
+        };
+        // A failure that the user hasn't closed comes back after this.
+        if shown != Shown::Failed && *self.shown.borrow() == Some(Shown::Failed) {
+            self.untold.set(true);
+        }
         let notice = app.global::<Notice>();
         notice.set_text(message);
         notice.set_note(UiMessage::EMPTY);
@@ -394,6 +451,35 @@ impl Undo {
             }
             None => self.hide.stop(),
         }
+        if some_failed {
+            self.note_failure(app);
+        }
+    }
+
+    fn some_failed(&self, action_ids: &[i64]) -> bool {
+        let failed = self.failed.borrow();
+        action_ids.iter().any(|id| failed.action_ids.contains(id))
+    }
+
+    fn all_failed(&self, action_ids: &[i64]) -> bool {
+        let failed = self.failed.borrow();
+        !action_ids.is_empty() && action_ids.iter().all(|id| failed.action_ids.contains(id))
+    }
+
+    /// Say why changes failed, in a notice of its own.
+    fn show_failure(self: &Rc<Self>, app: &AppWindow) {
+        let message = failure_message(&self.failed.borrow().error);
+        self.show(app, Shown::Failed, message, "", None);
+        self.untold.set(false);
+    }
+
+    /// Say it in the second line of the notice that shows, which then stays
+    /// until the user closes it.
+    fn note_failure(&self, app: &AppWindow) {
+        let message = failure_message(&self.failed.borrow().error);
+        app.global::<Notice>().set_note(message);
+        self.hide.stop();
+        self.untold.set(false);
     }
 
     fn hide_notice(self: &Rc<Self>) {
@@ -401,7 +487,12 @@ impl Undo {
         *self.shown.borrow_mut() = None;
         if let Some(app) = self.app.upgrade() {
             app.global::<Notice>().set_shown(false);
-            self.ask_again(&app);
+            if self.untold.get() {
+                self.show_failure(&app);
+            } else {
+                self.failed.borrow_mut().action_ids.clear();
+                self.ask_again(&app);
+            }
         }
     }
 

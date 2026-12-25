@@ -36,9 +36,10 @@ pub enum CoreError {
     ImapParse(String),
     #[error("jmap error: {0}")]
     Jmap(String),
-    /// The server doesn't let this account make the change (RFC 8620
-    /// section 5.3, `forbidden`). Asking again mostly gets the same answer,
-    /// though Stalwart also gives it to a change that meets another one.
+    /// The server doesn't let this account make the change, or can't take it
+    /// as it is (RFC 8620 section 5.3, such as `forbidden` and `overQuota`).
+    /// Asking again mostly gets the same answer, though Stalwart also gives
+    /// it to a change that meets another one.
     #[error("jmap error: {0}")]
     JmapRefused(String),
     #[error("pop3 error: {0}")]
