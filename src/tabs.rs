@@ -2994,6 +2994,44 @@ mod tests {
         assert!(tabs.reader_restore.get().is_none());
     }
 
+    /// A hidden window lets go of the mail view and comes back to it, although
+    /// mail stays the view that is chosen.
+    #[test]
+    fn a_hidden_window_comes_back_to_where_mail_was() {
+        let (app, context, _dir, _) = headless();
+        let state = Rc::clone(&context.state);
+        let tabs = Tabs::new(&app, context);
+        let ui = app.global::<TabsUi>();
+        app.set_active_view("mail".into());
+        {
+            let mut state = state.borrow_mut();
+            state.selected_id = Some(7);
+            state.preview_closed = false;
+        }
+        ui.set_list_offset(640.0);
+        app.global::<ReaderUi>().set_email_scroll_y(-300.0);
+        // A tab that was just shown had mail on it already.
+        *tabs.restored_view.borrow_mut() = Some("mail".into());
+
+        app.set_view_released(true);
+        tabs.mail_released();
+        app.global::<ReaderUi>().set_email_scroll_y(0.0);
+        ui.set_list_offset(0.0);
+        let scroll = Scroll {
+            list: 640.0,
+            reader: 300.0,
+        };
+        // What is saved while the window is hidden, as when the app ends.
+        let (place, ..) = tabs.live(&app, false);
+        assert_eq!((place.conversation(), place.scroll), (Some(7), scroll));
+
+        app.set_view_released(false);
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 640.0);
+        let reader = tabs.reader_restore.get().expect("the reader scrolls back");
+        assert_eq!((reader.conversation, reader.offset), (7, 300.0));
+    }
+
     /// A tab shown with Settings open goes back to its own mail place when
     /// Settings closes, not to where the tab shown before it had mail.
     #[test]
