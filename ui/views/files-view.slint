@@ -376,6 +376,10 @@ export component FilesView inherits Rectangle {
     private property <length> status-height: status-layout.preferred-height;
     private property <length> list-bottom-room: root.bars-overlay ? root.navigation-height + root.status-height : 0px;
     private property <length> list-bottom-cover: root.bars-overlay ? root.end-cover + root.status-height : 0px;
+    // Nothing to list, which a page says instead. It scrolls on a phone held
+    // sideways, which has less room than the page takes.
+    private property <bool> lists-nothing: FilesUi.rows.length == 0 && !FilesUi.list-loading;
+    private property <length> empty-page-y;
     changed active => { if !root.active { root.search-pending = false; FilesUi.command("release-preview", "", ""); FilesUi.preview-open = false; } }
     public function close-navigation() -> bool {
         if root.setup { root.setup = false; return true; }
@@ -651,7 +655,7 @@ export component FilesView inherits Rectangle {
                 background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
                 // On phones, pulling the list down from its top refreshes it.
                 enabled: root.bars-overlay && !FilesUi.busy && !root.search-pending;
-                at-top: file-list.content-y >= -1px;
+                at-top: (root.lists-nothing ? root.empty-page-y : file-list.content-y) >= -1px;
                 refreshing: FilesUi.busy;
                 refresh => { FilesUi.command("refresh", "", ""); }
 
@@ -675,8 +679,7 @@ export component FilesView inherits Rectangle {
                         highlight-color: AppTheme.surface;
                     }
                 }
-                // A phone held sideways has less room than this takes.
-                if FilesUi.rows.length == 0 && !FilesUi.list-loading : ScrollView {
+                if root.lists-nothing : ScrollView {
                     y: root.bars-room;
                     width: parent.width;
                     height: max(0px, parent.height - root.bars-room - root.list-bottom-room);
@@ -684,6 +687,8 @@ export component FilesView inherits Rectangle {
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
                     content-height: empty-page.height;
+                    init => { root.empty-page-y = self.content-y; }
+                    changed content-y => { root.empty-page-y = self.content-y; }
 
                     empty-page := VerticalBox {
                         width: parent.visible-width;
