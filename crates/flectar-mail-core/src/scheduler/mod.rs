@@ -1,13 +1,16 @@
 //! Wakes snoozed threads, brings back conversations nobody replied to in
 //! time, and nudges account actors when timed actions
 //! (send-later, undo-send windows) come due. Timers are app-local: anything
-//! past due fires at the next look or at launch.
+//! past due fires at the next look or at launch. The stores are looked at
+//! when the next of their times comes and after they changed, and otherwise
+//! not at all, so that an app at rest lets the processor sleep.
 
 use crate::db::Db;
 use crate::db::repo;
 use crate::error::Result;
 use crate::events::{CoreEvent, EventBus};
 use crate::models::now_ms;
+use crate::wall_clock;
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,11 +25,9 @@ use crate::sync::engine::{AccountHandle, SyncCmd};
 /// between two looks. While mail comes in, they change all the time, and
 /// changes a server turned down come due again milliseconds apart.
 const AFTER_CHANGE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5_000 });
-/// How often reply reminders are checked, and the longest time between two
-/// looks. Until something changes, the next look is when the next of the
-/// stores' times comes. But a timer stands still while the computer sleeps,
-/// and knows nothing of a clock that is set.
-const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// The shortest time between two checks of the reply reminders, and how long
+/// what couldn't be read or written waits for the next look.
+const TRY_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 30_000 });
 /// A reply reminder whose message never arrived on this device is
 /// forgotten this long after its time: long enough that a device that never
 /// gets the message, such as one without a POP3 account's Sent copy,
@@ -45,24 +46,78 @@ struct Found {
     reminders: bool,
     /// The accounts of which a timed action came due.
     due: Vec<i64>,
-    /// When the next snooze ends or the next action comes due.
+    /// When the next snooze ends, or the next reminder or action comes due.
     next: Option<i64>,
+    /// Something couldn't be read.
+    incomplete: bool,
+}
+
+/// When to look at the stores again, besides after a change to one.
+#[derive(Clone, Copy)]
+struct NextLook {
+    /// The next of the stores' own times.
+    at: Option<i64>,
+    /// For what the last look left undone.
+    again: Option<Instant>,
+    /// Not before this.
+    earliest: Instant,
+}
+
+impl NextLook {
+    async fn comes(self) {
+        let at = async {
+            match self.at {
+                Some(at) => wall_clock::until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        let again = async {
+            match self.again {
+                Some(again) => tokio::time::sleep_until(again).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = at => {}
+            () = again => {}
+        }
+        tokio::time::sleep_until(self.earliest).await;
+    }
 }
 
 /// Look for everything at once, as each read of a store wakes its thread and
 /// then the caller. What can't be read is left for the next look.
 fn look(conn: &Connection, now: i64, nudged_until: i64, check_reminders: bool) -> Found {
-    let woken = repo::snoozes::woken(conn, now).unwrap_or_default();
+    let mut incomplete = false;
+    let woken = read(repo::snoozes::woken(conn, now), &mut incomplete);
+    let expired = woken.is_empty() && read(repo::snoozes::any_expired(conn, now), &mut incomplete);
+    let reminders = check_reminders && read(reminders_due(conn, now), &mut incomplete);
     let due = repo::actions::mail_due_between(conn, nudged_until, now);
-    let snoozes = repo::snoozes::next_wake_after(conn, now);
-    let actions = repo::actions::next_due_after(conn, now);
+    let due = read(due, &mut incomplete);
+    let next = [
+        repo::snoozes::next_wake_after(conn, now),
+        repo::reply_reminders::next_after(conn, now),
+        repo::actions::next_due_after(conn, now),
+    ];
     Found {
-        expired: woken.is_empty() && repo::snoozes::any_expired(conn, now).unwrap_or(false),
         woken,
-        reminders: check_reminders && reminders_due(conn, now).unwrap_or(false),
-        due: due.unwrap_or_default(),
-        next: earliest(snoozes.unwrap_or(None), actions.unwrap_or(None)),
+        expired,
+        reminders,
+        due,
+        next: next
+            .into_iter()
+            .filter_map(|next| read(next, &mut incomplete))
+            .min(),
+        incomplete,
     }
+}
+
+/// What was read, or nothing, which `incomplete` then says.
+fn read<T: Default>(result: Result<T>, incomplete: &mut bool) -> T {
+    result.unwrap_or_else(|_| {
+        *incomplete = true;
+        T::default()
+    })
 }
 
 /// Whether the time of a reply reminder has passed. Only then are they looked
@@ -72,28 +127,26 @@ fn reminders_due(conn: &Connection, now: i64) -> Result<bool> {
     Ok(next.is_some_and(|at| at <= now) || repo::reply_reminders::any_due(conn)?)
 }
 
-fn earliest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
-    a.into_iter().chain(b).min()
-}
-
-/// Wait until it is time for a look: at `next_look`, or sooner after a change
-/// to a store, which can bring times of its own. A phone that brings the app
-/// back to the front looks at once, as its timers can have stood still.
+/// Wait until it is time for a look: as `next_look` comes, or sooner after a
+/// change to a store, which can bring times of its own. A phone that brings
+/// the app back to the front looks at once, as its timers can have stood
+/// still.
 async fn wait_for_look(
-    db: &Db,
-    calendar_db: &Db,
+    mail: &mut watch::Receiver<u64>,
+    calendar: &mut watch::Receiver<u64>,
     in_front: &mut watch::Receiver<bool>,
-    next_look: Instant,
+    next_look: NextLook,
 ) {
+    let mut comes = std::pin::pin!(next_look.comes());
     tokio::select! {
-        () = tokio::time::sleep_until(next_look) => return,
+        () = &mut comes => return,
         Ok(()) = in_front.changed() => return,
-        () = db.written() => {}
-        () = calendar_db.written() => {}
+        Ok(()) = mail.changed() => {}
+        Ok(()) = calendar.changed() => {}
     }
-    let soon = next_look.min(Instant::now() + AFTER_CHANGE);
     tokio::select! {
-        () = tokio::time::sleep_until(soon) => {}
+        () = comes => {}
+        () = tokio::time::sleep(AFTER_CHANGE) => {}
         Ok(()) = in_front.changed() => {}
     }
 }
@@ -107,6 +160,8 @@ pub fn spawn(
     mut in_front: watch::Receiver<bool>,
     has_existing_work: bool,
 ) -> tokio::task::JoinHandle<()> {
+    let mut mail = db.writes();
+    let mut calendar = calendar_db.writes();
     tokio::spawn(async move {
         // The window reads its first list before it hears of changes. What
         // ends in between would neither show there nor be announced.
@@ -114,10 +169,22 @@ pub fn spawn(
         in_front.mark_unchanged();
         let mut nudged_until: i64 = 0;
         let mut reminders_at = Instant::now();
-        let mut next_look = reminders_at;
+        let mut next_look = NextLook {
+            at: None,
+            again: Some(reminders_at),
+            earliest: reminders_at,
+        };
         loop {
-            wait_for_look(&db, &calendar_db, &mut in_front, next_look).await;
-            next_look = Instant::now() + LONGEST_WAIT;
+            wait_for_look(&mut mail, &mut calendar, &mut in_front, next_look).await;
+            // What changes from here on is for another look.
+            let writes = *mail.borrow_and_update();
+            calendar.mark_unchanged();
+            let try_again = Instant::now() + TRY_AGAIN;
+            next_look = NextLook {
+                at: None,
+                again: Some(try_again),
+                earliest: Instant::now() + AFTER_CHANGE,
+            };
             // An empty welcome has nothing timed to dispatch. Waiting here
             // keeps the just-released SQLite reader cache closed. New mail
             // account actors and an opened calendar store activate the same
@@ -137,12 +204,16 @@ pub fn spawn(
             let since = nudged_until;
             let check_reminders = reminders_at <= Instant::now();
             if check_reminders {
-                reminders_at = next_look;
+                reminders_at = try_again;
             }
             let found = db
                 .read(move |conn| Ok(look(conn, now, since, check_reminders)))
                 .await
-                .unwrap_or_default();
+                .unwrap_or(Found {
+                    incomplete: true,
+                    ..Found::default()
+                });
+            let mut undone = found.incomplete;
 
             // 1. Wake snoozed threads, on every device: the shared snooze
             // goes too.
@@ -157,6 +228,8 @@ pub fn spawn(
                 if res.is_ok() {
                     bus.emit(CoreEvent::ThreadWoke { thread_id });
                     shown.push(thread_id);
+                } else {
+                    undone = true;
                 }
             }
             if !shown.is_empty() {
@@ -165,27 +238,36 @@ pub fn spawn(
             // Written only when there is something to drop: the writer
             // stays closed while the user is elsewhere in the app.
             if found.expired {
-                let _ = db
+                let dropped = db
                     .write(move |conn| repo::snoozes::drop_expired(conn, now))
                     .await;
+                undone |= dropped.is_err();
             }
 
             // 1b. Reply reminders: a conversation nobody replied to in time
             // comes back to the top of the inbox, and a reply ends its
             // reminder.
-            if found.reminders
-                && let Ok(checked) = db
+            if found.reminders {
+                let checked = db
                     .write(move |conn| {
                         let checked = repo::reply_reminders::check(conn, now)?;
                         repo::reply_reminders::drop_stale(conn, now - REMINDER_STALE_MS)?;
                         Ok(checked)
                     })
-                    .await
-            {
-                let mut shown = checked.due;
-                shown.extend(checked.replied);
-                if !shown.is_empty() {
-                    bus.emit(CoreEvent::MailUpdated { thread_ids: shown });
+                    .await;
+                match checked {
+                    Ok(checked) => {
+                        let mut shown = checked.due;
+                        shown.extend(checked.replied);
+                        if !shown.is_empty() {
+                            bus.emit(CoreEvent::MailUpdated { thread_ids: shown });
+                        } else if *mail.borrow_and_update() != writes + 1 {
+                            // More than this check, which found nothing to
+                            // do and would only bring on the next one.
+                            mail.mark_changed();
+                        }
+                    }
+                    Err(_) => undone = true,
                 }
             }
 
@@ -197,18 +279,22 @@ pub fn spawn(
             // account, from holding back later ones.
             let mut due = found.due;
             let mut next = found.next;
-            if calendar_db.is_open()
-                && let Ok((calendar_due, calendar_next)) = calendar_db
+            if calendar_db.is_open() {
+                let timed = calendar_db
                     .read(move |conn| {
                         Ok((
                             repo::actions::due_between(conn, since, now)?,
                             repo::actions::next_due_after(conn, now)?,
                         ))
                     })
-                    .await
-            {
-                due.extend(calendar_due);
-                next = earliest(next, calendar_next);
+                    .await;
+                match timed {
+                    Ok((calendar_due, calendar_next)) => {
+                        due.extend(calendar_due);
+                        next = next.into_iter().chain(calendar_next).min();
+                    }
+                    Err(_) => undone = true,
+                }
             }
             if !due.is_empty() {
                 nudged_until = now;
@@ -222,12 +308,14 @@ pub fn spawn(
                     cal_tasks.nudge(Some(account_id)).await;
                 }
             }
-            next_look = reminders_at;
-            if let Some(next) = next {
-                let wait = u64::try_from(next.saturating_sub(now_ms())).unwrap_or(0);
-                next_look = next_look.min(Instant::now() + Duration::from_millis(wait));
-            }
-            next_look = next_look.max(Instant::now() + AFTER_CHANGE);
+            // A change this look saw may be a reply that ends a reminder.
+            let unchecked = (!check_reminders).then_some(reminders_at);
+            let undone = undone.then_some(try_again);
+            next_look = NextLook {
+                at: next,
+                again: unchecked.into_iter().chain(undone).min(),
+                earliest: Instant::now() + AFTER_CHANGE,
+            };
         }
     })
 }
@@ -432,18 +520,89 @@ mod tests {
         let db = Db::open(&dir.path().join("mail.db")).unwrap();
         let calendar_db = Db::deferred_calendar(dir.path().join("calendar.db"));
         let (host, mut in_front) = watch::channel(false);
-        let next_look = Instant::now() + LONGEST_WAIT;
+        let (mut mail, mut calendar) = (db.writes(), calendar_db.writes());
+        let next_look = NextLook {
+            at: Some(now_ms() + 60_000),
+            again: None,
+            earliest: Instant::now(),
+        };
         // Also while it lets more changes come in.
         for changed in [false, true] {
             if changed {
                 db.write(|_| Ok(())).await.unwrap();
             }
-            let look = wait_for_look(&db, &calendar_db, &mut in_front, next_look);
+            let look = wait_for_look(&mut mail, &mut calendar, &mut in_front, next_look);
             let mut look = std::pin::pin!(look);
             assert!(look.as_mut().now_or_never().is_none());
             host.send_modify(|in_front| *in_front = !*in_front);
             assert!(look.now_or_never().is_some());
         }
+    }
+
+    /// A calendar store that opens later brings times of its own.
+    #[tokio::test]
+    async fn a_store_that_opens_is_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("calendar.db");
+        let db = Db::deferred_calendar(path.clone());
+        db.write(|_| Ok(())).await.unwrap();
+        drop(db);
+        let db = Db::deferred_calendar(path);
+        let mut writes = db.writes();
+        db.read(|_| Ok(())).await.unwrap();
+        assert!(writes.has_changed().unwrap());
+        writes.mark_unchanged();
+        db.read(|_| Ok(())).await.unwrap();
+        assert!(!writes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn what_cannot_be_read_waits_for_another_look() {
+        let fixture = scheduler().await;
+        let found = fixture.ctx.db.read(|conn| Ok(look(conn, 0, 0, true)));
+        assert!(!found.await.unwrap().incomplete);
+        let empty = Connection::open_in_memory().unwrap();
+        assert!(look(&empty, 0, 0, true).incomplete);
+    }
+
+    /// A reminder shows at its time, and then waits for a reply without a
+    /// check that brings on the next.
+    #[tokio::test]
+    async fn a_reply_reminder_comes_at_its_time_and_then_rests() {
+        let fixture = scheduler().await;
+        let db = &fixture.ctx.db;
+        let mut events = fixture.ctx.bus.subscribe();
+        let at = now_ms() + 400;
+        let [thread, _] = fixture.threads;
+        db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET message_id = 'sent@b.c', is_outgoing = 1
+                 WHERE thread_id = ?1",
+                [thread],
+            )?;
+            repo::reply_reminders::set(conn, 1, "sent@b.c", at)
+        })
+        .await
+        .unwrap();
+        // The first look checked the reminders, and the next check is not
+        // before `TRY_AGAIN`.
+        let shown = tokio::time::timeout(TRY_AGAIN * 2, async {
+            loop {
+                if let CoreEvent::MailUpdated { thread_ids } = events.recv().await.unwrap() {
+                    return thread_ids;
+                }
+            }
+        });
+        assert_eq!(shown.await.expect("the reminder shows"), [thread]);
+        assert!(now_ms() >= at);
+
+        let mut writes = db.writes();
+        db.write(|_| Ok(())).await.unwrap();
+        tokio::time::sleep(TRY_AGAIN + AFTER_CHANGE * 10).await;
+        // That write brought on one check.
+        let after = *writes.borrow_and_update();
+        tokio::time::sleep(TRY_AGAIN + AFTER_CHANGE * 10).await;
+        assert_eq!(*writes.borrow(), after);
     }
 
     #[tokio::test]

@@ -344,6 +344,15 @@ pub fn any_due(conn: &Connection) -> Result<bool> {
     )?)
 }
 
+/// When the next reminder after `now` comes due.
+pub fn next_after(conn: &Connection, now: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(remind_at) FROM reply_reminders WHERE due_at IS NULL AND remind_at > ?1",
+        params![now],
+        |row| row.get(0),
+    )?)
+}
+
 /// The next time a reminder comes due, if any waits.
 pub fn next_remind_at(conn: &Connection) -> Result<Option<i64>> {
     Ok(conn.query_row(
