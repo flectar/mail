@@ -8020,6 +8020,17 @@ impl Core {
             Some(folder_id) => Some(self.folder_for_child(account_id, folder_id).await?),
             None => None,
         };
+        // A folder named for it is the archive at once, as the account's next
+        // sync would have it.
+        let archives = parent.is_none()
+            && roles::names_archive(&name)
+            && matches!(
+                protocol,
+                MailProtocol::Imap
+                    | MailProtocol::Jmap
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph
+            );
         let folder_id = match protocol {
             MailProtocol::Gmail => {
                 let config = self.folder_account_config(account_id).await?;
@@ -8191,6 +8202,11 @@ impl Core {
                     .await?
             }
         };
+        if archives {
+            self.db
+                .write(move |conn| repo::folders::archive_if_none(conn, account_id, folder_id))
+                .await?;
+        }
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         Ok(folder_id)
     }
@@ -19419,7 +19435,14 @@ pub(crate) fn apply_thread_action_in(
     // to another stays, like mail that may not leave its folder.
     let without_folder = |mut applied: Applied, role: &str| {
         if mail_protocol != MailProtocol::Jmap || !repo::accounts::is_shared(tx, account_id)? {
-            return Err(CoreError::NotFound(format!("no {role} folder")));
+            return Err(match role {
+                roles::ARCHIVE => CoreError::NoArchive(tx.query_row(
+                    "SELECT email FROM accounts WHERE id = ?1",
+                    [account_id],
+                    |row| row.get(0),
+                )?),
+                role => CoreError::NotFound(format!("no {role} folder")),
+            });
         }
         applied.refused = msgs.iter().map(|message| message.0).collect();
         Ok(applied)

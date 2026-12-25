@@ -639,6 +639,20 @@ pub fn own(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Makes the new folder `folder_id` the archive of an account that has none.
+/// In a mailbox someone shares, theirs may be one the user doesn't see.
+pub fn archive_if_none(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
+    if destination(conn, account_id, roles::ARCHIVE)?.is_none()
+        && !super::accounts::is_shared(conn, account_id)?
+    {
+        conn.execute(
+            "UPDATE folders SET role = ?2, detected_role = ?2 WHERE id = ?1 AND role IS NULL",
+            params![folder_id, roles::ARCHIVE],
+        )?;
+    }
+    Ok(())
+}
+
 /// The folder with `role` to move mail to. A JMAP mailbox may take the user's
 /// mail and not show it (RFC 8621 section 2, `mayAddItems`).
 pub fn destination(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {

@@ -386,7 +386,8 @@ struct ActionResult {
     refused: bool,
     /// Set when every operation was the same undoable one, and none failed.
     undoable: Option<UndoableBatch>,
-    error: Option<String>,
+    /// The first reason something in the batch failed.
+    error: Option<UiMessage>,
     deletion_queued: bool,
     /// Mail started on its way to another account, moving (`true`) or
     /// being copied.
@@ -789,9 +790,7 @@ fn report(app: &AppWindow, result: ActionResult) {
     match result.error {
         // A batch with an error offers no Undo, so the notice is free for
         // the reason the rows stayed in the list.
-        Some(error) => {
-            crate::undo::warn(app, UiMessage::detail("Message action failed: {}", error))
-        }
+        Some(error) => crate::undo::warn(app, error),
         // Trash or a deletion cancelled the send here, and the user must
         // know another device may still make it.
         None if result.may_still_go_out => crate::undo::warn(
@@ -1395,8 +1394,15 @@ where
                 }
                 // The row stays where it is, and checked.
                 Ok(Acted::NotAllowed) => result.refused = true,
+                Ok(Acted::NoArchive(address)) => {
+                    result
+                        .error
+                        .get_or_insert(crate::undo::no_archive(&address));
+                }
                 Err(error) => {
-                    result.error.get_or_insert(error);
+                    result
+                        .error
+                        .get_or_insert(UiMessage::detail("Message action failed: {}", error));
                 }
             }
         }
@@ -1528,7 +1534,13 @@ mod tests {
         assert_eq!(result.action_ids, vec![1010, 1030]);
         // A batch that partly failed offers no Undo.
         assert_eq!(result.undoable, None);
-        assert_eq!(result.error.as_deref(), Some("database busy"));
+        assert_eq!(
+            result.error,
+            Some(UiMessage::detail(
+                "Message action failed: {}",
+                "database busy"
+            ))
+        );
         // Those that do the same go in one call.
         assert_eq!(*calls.borrow(), [vec![101, 102], vec![103]]);
     }
@@ -1688,7 +1700,7 @@ mod tests {
 
         let [_, kept, _] = archive;
         let refused = |_, _| async { vec![Ok(Acted::NotAllowed)] };
-        let result = collect_results(1, vec![kept], refused).await;
+        let result = collect_results(1, vec![kept.clone()], refused).await;
         assert!(result.refused && result.completed.is_empty() && result.moved.is_empty());
         assert_eq!(result.undoable, None);
 
@@ -1703,6 +1715,23 @@ mod tests {
         .await;
         assert_eq!((result.completed, result.moved), (vec![1], vec![1]));
         assert_eq!(result.undoable.map(|batch| batch.count), Some(1));
+
+        // Without an archive folder it stays too, and the notice names the
+        // account. The mail of another account goes.
+        let missing = |_, _| async {
+            let address = "ana@example.org".to_owned();
+            vec![Ok(Acted::NoArchive(address)), Ok(queued_actions(vec![1]))]
+        };
+        let mut other = kept.clone();
+        other.0 = 4;
+        let result = collect_results(1, vec![kept, other], missing).await;
+        assert_eq!((result.completed, result.moved), (vec![4], vec![4]));
+        assert_eq!(result.undoable, None);
+        assert_eq!(
+            result.error.unwrap().english(),
+            "ana@example.org has no archive folder. To archive mail, create a folder named \
+             “Archive” there."
+        );
     }
 
     #[test]

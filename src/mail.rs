@@ -355,6 +355,9 @@ pub enum Acted {
     },
     /// All of the mail stays as it was for that reason.
     NotAllowed,
+    /// So does mail to archive, as the account with this address has no
+    /// archive folder.
+    NoArchive(String),
 }
 
 impl Acted {
@@ -375,6 +378,7 @@ impl Acted {
             // It's the folder a copy would go to that takes no mail.
             Err(error @ CoreError::NotAllowed(ActionKind::Copy)) => Err(error.to_string()),
             Err(CoreError::NotAllowed(_)) => Ok(Self::NotAllowed),
+            Err(CoreError::NoArchive(address)) => Ok(Self::NoArchive(address)),
             Err(error) => Err(error.to_string()),
         }
     }

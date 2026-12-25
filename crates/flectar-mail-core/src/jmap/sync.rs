@@ -809,6 +809,29 @@ fn role(value: Role) -> Option<&'static str> {
     }
 }
 
+/// The mailbox that is the account's archive by its name, where the server
+/// gives none the role: one at the top level without a role of its own, as in
+/// an Exchange account, that shows its mail and takes more. Someone who shares
+/// their mailboxes may have an archive that isn't shared, so there none is.
+fn archive_by_name(c: &ConnectedClient, mailboxes: &[Mailbox]) -> Option<String> {
+    if c.shared || mailboxes.iter().any(|m| m.role() == Role::Archive) {
+        return None;
+    }
+    mailboxes
+        .iter()
+        .filter(|mailbox| {
+            mailbox.role() == Role::None
+                && mailbox.parent_id().is_none()
+                && mailbox
+                    .my_rights()
+                    .is_none_or(|rights| rights.may_read_items() && rights.may_add_items())
+        })
+        .filter_map(|mailbox| Some((mailbox.name()?, mailbox.id()?)))
+        .filter(|(name, _)| roles::names_archive(name))
+        .min()
+        .map(|(_, id)| id.to_owned())
+}
+
 /// Keep the server's `mailbox` as the folder `path`, with what the user may do
 /// there (RFC 8621 section 2, `myRights`). One whose mail they may not read
 /// only holds the folders in it. Returns the folder's id.
@@ -901,6 +924,7 @@ pub(crate) async fn sync_mailboxes(
             }
         }
     }
+    let archive = archive_by_name(c, &mailboxes);
     let changed = ctx
         .db
         .write(move |conn| {
@@ -923,7 +947,11 @@ pub(crate) async fn sync_mailboxes(
                     local_account,
                     &mailbox,
                     &display_name,
-                    role(mailbox.role()),
+                    if archive.as_deref() == Some(id) {
+                        Some(roles::ARCHIVE)
+                    } else {
+                        role(mailbox.role())
+                    },
                 )?;
                 local_ids.insert(id.to_owned(), local_id);
             }

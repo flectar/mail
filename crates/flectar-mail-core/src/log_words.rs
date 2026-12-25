@@ -744,6 +744,7 @@ mod tests {
             CoreError::CalDav(text()),
             CoreError::CardDav(text()),
             CoreError::NotFound(text()),
+            CoreError::NoArchive(text()),
             CoreError::NotAllowed(crate::models::ActionKind::MarkRead),
             CoreError::NotAllowed(crate::models::ActionKind::Move),
             CoreError::Offline,
@@ -802,6 +803,7 @@ mod tests {
             | CoreError::CalDav(_)
             | CoreError::CardDav(_)
             | CoreError::NotFound(_)
+            | CoreError::NoArchive(_)
             | CoreError::NotAllowed(_)
             | CoreError::Offline
             | CoreError::NotConnected(_)

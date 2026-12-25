@@ -5811,6 +5811,16 @@ pub mod roles {
     pub const SNOOZED: &str = "snoozed";
     /// Where a JMAP server keeps a message it holds to send later.
     pub const SCHEDULED: &str = "scheduled";
+
+    /// The names of the folder that is the archive of an account whose server
+    /// marks none, the one to make first.
+    pub const ARCHIVE_NAMES: [&str; 2] = ["Archive", "Archives"];
+
+    pub fn names_archive(name: &str) -> bool {
+        ARCHIVE_NAMES
+            .iter()
+            .any(|archive| name.eq_ignore_ascii_case(archive))
+    }
 }
 
 pub fn now_ms() -> i64 {

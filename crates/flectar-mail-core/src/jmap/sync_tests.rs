@@ -3703,6 +3703,57 @@ async fn mailboxes_past_the_get_limit_are_all_listed() {
     mock.task.abort();
 }
 
+/// Without a mailbox the server marks as the archive, one at the top level
+/// with that name is it. One the server marks takes its place, also later.
+#[tokio::test]
+async fn a_mailbox_named_archive_is_the_archive_until_the_server_marks_one() {
+    let (_dir, ctx, _config) = fixture().await;
+    let inbox = || mailbox("inbox-remote", "Inbox", Some("inbox"));
+    let mut nested = mailbox("nested-remote", "Archive", None);
+    nested["parentId"] = json!("inbox-remote");
+    let named = |role| mailbox("named-remote", "archive", role);
+    let old = |role| mailbox("old-remote", "Old mail", role);
+    let everything = mailbox("all-remote", "Archives", Some("all"));
+    let mut closed = named(None);
+    closed["myRights"]["mayAddItems"] = json!(false);
+    for (mailboxes, archive) in [
+        (vec![inbox(), nested.clone(), everything], None),
+        (vec![inbox(), closed], None),
+        (
+            vec![inbox(), nested, old(None), named(None)],
+            Some("named-remote"),
+        ),
+        (
+            vec![inbox(), old(Some("archive")), named(None)],
+            Some("old-remote"),
+        ),
+        (vec![inbox(), old(None), named(None)], Some("named-remote")),
+        (vec![inbox(), old(None)], None),
+    ] {
+        let mock = MockJmap {
+            mailboxes,
+            ..MockJmap::default()
+        }
+        .start()
+        .await;
+        sync_mailboxes(&ctx, 1, &mock.connected).await.unwrap();
+        let found = ctx
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT jmap_id FROM folders WHERE role = 'archive' AND selectable = 1
+                     AND jmap_id IS NOT NULL",
+                )?;
+                let found = statement.query_map([], |row| row.get(0))?;
+                Ok(found.collect::<rusqlite::Result<Vec<String>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(found, Vec::from_iter(archive.map(str::to_owned)));
+        mock.task.abort();
+    }
+}
+
 #[tokio::test]
 async fn mailboxes_within_the_get_limit_take_one_request() {
     let (_dir, ctx, _config) = fixture().await;

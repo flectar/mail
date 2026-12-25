@@ -3078,6 +3078,11 @@ msgid "You don't have permission to change some of this mail."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"{} has no archive folder. To archive mail, create a folder named “{}” there."
+msgstr ""
+
+#: ui/app.slint
 msgid "Label added."
 msgstr ""
 
