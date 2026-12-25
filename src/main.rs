@@ -165,15 +165,9 @@ mod test_support;
 // A look's pictures are taken where its font and icons are.
 #[cfg(all(
     test,
-    any(
-        all(linux_desktop, look_flectar),
-        feature = "look-material",
-        system_symbols
-    )
+    any(all(linux_desktop, look_flectar), feature = "look-material")
 ))]
 mod screenshot_looks;
-#[cfg(all(test, system_symbols))]
-mod screenshot_traffic_lights;
 mod remote;
 mod renderer;
 mod renderer_input_controller;
