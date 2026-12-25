@@ -755,7 +755,7 @@ pub(crate) fn apply_agenda(
     if event_count > 0 && today >= month_start && today < shift_month(month_start, 1) {
         days.entry(today).or_default();
     }
-    let now_minutes = time.hour() as i32 * 60 + time.minute() as i32;
+    let now_minutes = minute_of_day(time);
     let formats = date_format::current();
     let mut rows = Vec::new();
     let mut anchor = 0;
@@ -1299,24 +1299,30 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     apply_hour_labels(app, &formats);
-    apply_week_now_line(app, state, today);
+    let in_week = (week_start..week_start + ChronoDuration::days(7)).contains(&today);
+    app.set_calendar_now_minutes(if in_week {
+        minute_of_day(Local::now().time())
+    } else {
+        -1
+    });
     app.set_calendar_view_mode(state.view_mode.clone().into());
 }
 
-/// The week view's current-time line. It shows only while today is one of
-/// the seven days on screen, at the local clock's minute of the day.
-pub(crate) fn apply_week_now_line(app: &AppWindow, state: &LocalCalendarState, today: NaiveDate) {
-    let formats = date_format::current();
-    let week_start = start_of_week(state.selected_date, formats.first_weekday());
-    let in_week = today >= week_start && today < week_start + ChronoDuration::days(7);
-    let minutes = if in_week {
-        let now = Local::now();
-        now.hour() as i32 * 60 + now.minute() as i32
-    } else {
-        -1
-    };
-    app.set_calendar_now_in_week(in_week);
-    app.set_calendar_now_minutes(minutes);
+/// Move the current time in the calendar on screen: the agenda's row, or the
+/// week's line while the week is today's.
+pub(crate) fn follow_time(app: &AppWindow, state: &LocalCalendarState, now: NaiveDateTime) {
+    if app.get_active_view() != "calendar" || app.get_render_suspended() {
+        return;
+    }
+    if state.view_mode == "agenda" {
+        apply_agenda(app, state, now.date(), now.time());
+    } else if app.get_calendar_now_minutes() >= 0 {
+        app.set_calendar_now_minutes(minute_of_day(now.time()));
+    }
+}
+
+fn minute_of_day(time: NaiveTime) -> i32 {
+    time.hour() as i32 * 60 + time.minute() as i32
 }
 
 /// The week view's hour ruler. The model is replaced only when the labels
@@ -2311,8 +2317,10 @@ mod tests {
         app.hide().unwrap();
     }
 
-    #[test]
-    fn week_now_line_follows_the_displayed_week() {
+    fn week_window() -> (
+        AppWindow,
+        std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    ) {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
@@ -2326,6 +2334,12 @@ mod tests {
             },
         ])));
         app.set_active_view("calendar".into());
+        (app, window)
+    }
+
+    #[test]
+    fn week_now_line_follows_the_displayed_week() {
+        let (app, window) = week_window();
         let (width, height) = (1280u32, 800u32);
         app.window()
             .set_size(slint::PhysicalSize::new(width, height));
@@ -2333,40 +2347,103 @@ mod tests {
         let today = date(14);
         let mut state = LocalCalendarState::new(today);
         apply_calendar(&app, &state, today);
-        assert!(app.get_calendar_now_in_week());
-        let minutes = app.get_calendar_now_minutes();
-        assert!((0..24 * 60).contains(&minutes));
-        // Keep the painted line in the hours the week view opens on.
-        app.set_calendar_now_minutes(10 * 60);
+        assert!((0..24 * 60).contains(&app.get_calendar_now_minutes()));
 
-        let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
-        window.draw_if_needed(|r| {
-            r.render(&mut pixels, width as usize);
-        });
-        let accent = |pixel: slint::Rgb8Pixel| {
-            pixel.b > 160 && pixel.b > pixel.r.saturating_add(80) && pixel.g > pixel.r
+        // How many pixels of each row the line changes, whatever the look's
+        // colors are.
+        let draw = |minutes| {
+            app.set_calendar_now_minutes(minutes);
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(&mut pixels, width as usize);
+            });
+            pixels
         };
-        let mut dotted_rows = 0;
-        for y in 0..height as usize {
-            let row = &pixels[y * width as usize..(y + 1) * width as usize];
-            let marks = row.iter().filter(|pixel| accent(**pixel)).count();
-            let gaps = row
-                .windows(2)
-                .filter(|pair| accent(pair[0]) != accent(pair[1]))
-                .count();
-            if marks > 20 && gaps > 20 {
-                dotted_rows += 1;
-            }
+        let without = draw(-1);
+        let changed = |minutes| {
+            draw(minutes)
+                .chunks(width as usize)
+                .zip(without.chunks(width as usize))
+                .map(|(with, without)| with.iter().zip(without).filter(|(a, b)| a != b).count())
+                .collect::<Vec<_>>()
+        };
+        // Hours the week view opens on.
+        let ten = changed(10 * 60);
+        let week = *ten.iter().max().unwrap();
+        assert!(week > width as usize / 2, "the line crosses the week");
+        let rows = |least: usize| ten.iter().filter(|changed| **changed >= least).count();
+        assert_eq!(rows(week / 2), 1, "it is thin over the other days");
+        assert_eq!(rows(week / 8), 2, "and thicker over today");
+        assert!(rows(1) > 2, "where a dot starts it");
+        let row = |rows: &[usize]| rows.iter().position(|changed| *changed == week).unwrap();
+        assert!(row(&changed(11 * 60)) > row(&ten));
+
+        // An event's title stays whole: struck through it reads as cancelled.
+        state.events = vec![event(1, 14, 600, 60, false)];
+        apply_calendar(&app, &state, today);
+        let title = app.global::<crate::AppTheme>().get_title().to_argb_u8();
+        let without = draw(-1);
+        let is_ink = |p: &slint::Rgb8Pixel| (p.r, p.g, p.b) == (title.red, title.green, title.blue);
+        for minutes in (600..630).step_by(3) {
+            let with = draw(minutes);
+            assert!(with != without);
+            assert!(
+                without
+                    .iter()
+                    .zip(&with)
+                    .all(|(before, after)| !is_ink(before) || is_ink(after)),
+                "at minute {minutes}"
+            );
         }
-        assert!(
-            dotted_rows > 0,
-            "the week view should paint a dotted current-time line in the look's accent"
-        );
 
         state.navigate("period", 1);
         apply_calendar(&app, &state, today);
-        assert!(!app.get_calendar_now_in_week());
         assert_eq!(app.get_calendar_now_minutes(), -1);
         app.hide().unwrap();
+    }
+
+    #[test]
+    fn the_current_time_moves_in_the_calendar_on_screen() {
+        let (app, _window) = week_window();
+        let today = date(14);
+        let at = |hour, minute| today.and_hms_opt(hour, minute, 30).unwrap();
+        let mut state = LocalCalendarState::new(today);
+        apply_calendar(&app, &state, today);
+        follow_time(&app, &state, at(0, 0));
+        assert_eq!(app.get_calendar_now_minutes(), 0);
+        follow_time(&app, &state, at(23, 59));
+        assert_eq!(app.get_calendar_now_minutes(), 23 * 60 + 59);
+
+        // Nothing moves where nobody sees it.
+        app.set_render_suspended(true);
+        follow_time(&app, &state, at(9, 0));
+        app.set_render_suspended(false);
+        app.set_active_view("mail".into());
+        follow_time(&app, &state, at(9, 0));
+        app.set_active_view("calendar".into());
+        assert_eq!(app.get_calendar_now_minutes(), 23 * 60 + 59);
+
+        // Another week has no line, and the time passing brings none.
+        state.navigate("period", -1);
+        apply_calendar(&app, &state, today);
+        follow_time(&app, &state, at(9, 0));
+        assert_eq!(app.get_calendar_now_minutes(), -1);
+
+        state.navigate("period", 1);
+        state.events = vec![event(1, 14, 600, 60, false)];
+        state.set_view("agenda");
+        apply_calendar(&app, &state, today);
+        let now = || {
+            app.get_calendar_agenda_rows()
+                .iter()
+                .find(|row| row.kind == "now")
+                .unwrap()
+                .time_label
+        };
+        follow_time(&app, &state, at(9, 0));
+        let nine = now();
+        follow_time(&app, &state, at(9, 1));
+        assert_ne!(now(), nine);
     }
 }

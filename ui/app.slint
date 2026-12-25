@@ -1687,7 +1687,6 @@ export component AppWindow inherits Window {
     in property <[CalendarTimedBlock]> calendar_timed_blocks: [];
     // The week view's current-time line: minutes from midnight, or -1 when
     // today is not in the week on screen.
-    in property <bool> calendar_now_in_week: false;
     in property <int> calendar_now_minutes: -1;
     in property <[CalendarEventRow]> calendar_selected_day_events: [];
     in property <[CalendarAgendaRow]> calendar_agenda_rows: [];
@@ -3037,7 +3036,6 @@ export component AppWindow inherits Window {
             week-bars: root.calendar_week_bars;
             week-lanes: root.calendar_week_lanes;
             timed-blocks: root.calendar_timed_blocks;
-            now-in-week: root.calendar_now_in_week;
             now-minutes: root.calendar_now_minutes;
             selected-day-events: root.calendar_selected_day_events;
             agenda-rows: root.calendar_agenda_rows;
