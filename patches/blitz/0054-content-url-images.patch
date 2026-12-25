@@ -327,7 +327,7 @@ index 6e2a55b65..c871d8e37 100644
  
  #[cfg(test)]
 diff --git a/crates/blitz-dom/src/layout/construct.rs b/crates/blitz-dom/src/layout/construct.rs
-index 6b4298ce9..0120ee3d1 100644
+index 6b4298ce9..8a3083985 100644
 --- a/crates/blitz-dom/src/layout/construct.rs
 +++ b/crates/blitz-dom/src/layout/construct.rs
 @@ -246,6 +246,7 @@ fn holds_block_inline(node: &Node) -> bool {
@@ -361,15 +361,43 @@ index 6b4298ce9..0120ee3d1 100644
          }
  
          // Else: Update psuedo element
-@@ -1192,6 +1202,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
-                 *primary_styles = Some(pe_style);
-                 node_styles.set_restyled();
+@@ -1181,17 +1191,25 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+                 (None, None) => {}
+             }
+ 
+-            let mut node_styles = doc.nodes[pe_node_id]
+-                .try_stylo_element_data_mut()
+-                .and_then(|s| s.get_mut());
+-            let node_styles = &mut node_styles.as_mut().unwrap();
+-            node_styles.damage.insert(ALL_DAMAGE);
+-            let primary_styles = &mut node_styles.styles.primary;
+-
+-            if !std::ptr::eq(&**primary_styles.as_ref().unwrap(), &*pe_style) {
+-                *primary_styles = Some(pe_style);
+-                node_styles.set_restyled();
++            let restyled = {
++                let mut node_styles = doc.nodes[pe_node_id]
++                    .try_stylo_element_data_mut()
++                    .and_then(|s| s.get_mut());
++                let node_styles = &mut node_styles.as_mut().unwrap();
++                node_styles.damage.insert(ALL_DAMAGE);
++                let primary_styles = &mut node_styles.styles.primary;
++
++                if !std::ptr::eq(&**primary_styles.as_ref().unwrap(), &*pe_style) {
++                    *primary_styles = Some(pe_style);
++                    node_styles.set_restyled();
++                    true
++                } else {
++                    false
++                }
++            };
++            if restyled {
                  doc.pending_style_image_nodes.push(pe_node_id);
 +                doc.flush_content_image_from_style(pe_node_id);
              }
          }
      }
-@@ -1445,7 +1456,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
+@@ -1445,7 +1463,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                      (DisplayOutside::Inline, DisplayInside::Flow) => {
                          let tag_name = &element_data.name.local;
  
@@ -380,7 +408,7 @@ index 6b4298ce9..0120ee3d1 100644
                              layout_children.push(node_id);
                          } else if *tag_name == local_name!("br") {
                              node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-@@ -1720,7 +1733,9 @@ pub(crate) fn build_inline_layout_into(
+@@ -1720,7 +1740,9 @@ pub(crate) fn build_inline_layout_into(
                      (DisplayOutside::Inline, DisplayInside::Flow) => {
                          let tag_name = &element_data.name.local;
  
