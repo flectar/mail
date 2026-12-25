@@ -2152,6 +2152,9 @@ diagnostics** leave private things out, the terminal can show more. The
 `RUST_LOG` environment variable sets another level for both, such as
 `RUST_LOG=debug`.
 
+On Android and HarmonyOS, the app writes to the system's log instead, which
+leaves the same things out.
+
 ## Network and proxies
 
 Settings → Network chooses how Flectar Mail reaches its servers. By default it

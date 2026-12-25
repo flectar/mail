@@ -4263,7 +4263,7 @@ impl CoreMailSource {
             .invitation_card(message_id)
             .await
             .unwrap_or_else(|error| {
-                eprintln!("invitation card for message {message_id} unavailable: {error}");
+                tracing::warn!(message_id, %error, "an invitation's card is unavailable");
                 None
             })
     }

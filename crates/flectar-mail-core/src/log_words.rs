@@ -120,6 +120,8 @@ const PHRASES: &[&str] = &[
     "certificate is issued for",
     "certificate changed since you trusted it",
     "offers only older encryption (DHE key exchange)",
+    "with parameters Flectar Mail can't check",
+    "now uses parameters Flectar Mail can't check",
     // Sign-in, in the words of mail servers.
     "invalid credentials",
     "invalid login",
@@ -310,6 +312,9 @@ const PHRASES: &[&str] = &[
     "org.freedesktop.DBus.Error.NoReply",
     "org.freedesktop.Secret.Error.IsLocked",
     "org.freedesktop.Secret.Error.NoSuchObject",
+    // Showing a message.
+    "exceeds rendering limits",
+    "could not be laid out",
     // Reading what a server sent.
     "invalid utf-8",
     "expected value",
@@ -672,12 +677,36 @@ mod tests {
                 "tls, offers only older encryption (DHE key exchange)",
             ),
             (
+                encryption(KeyExchangeFailure::DheUnchecked),
+                "tls, with parameters Flectar Mail can't check",
+            ),
+            (
+                encryption(KeyExchangeFailure::DheChanged),
+                "tls, now uses parameters Flectar Mail can't check",
+            ),
+            (
                 encryption(KeyExchangeFailure::NoneInCommon),
                 "tls, received fatal alert, HandshakeFailure",
             ),
         ];
         for (error, said) in cases {
             assert_eq!(known(&error.to_string()), said, "{error}");
+        }
+    }
+
+    #[test]
+    fn the_readers_errors_are_known() {
+        for (error, said) in [
+            (
+                "Message structure exceeds rendering limits. Use plain text.",
+                "exceeds rendering limits",
+            ),
+            (
+                "This message could not be laid out. Use the plain text view.",
+                "could not be laid out",
+            ),
+        ] {
+            assert_eq!(known(error), said);
         }
     }
 
@@ -893,14 +922,46 @@ mod tests {
         }
     }
 
+    /// Files that only computers have, and what others print there alone.
+    const ON_COMPUTERS: &[&str] = &[
+        "/src/agents/bridge.rs",
+        "/src/default_email_app.rs",
+        "/src/gpu_start.rs",
+        "/src/single_instance.rs",
+        "/src/window_chrome/",
+        "/src/window_places.rs",
+        "GPU rendering failed",
+        "benchmark screenshot",
+        "could not coordinate with other Flectar Mail processes",
+        "could not read the sign-in entry",
+        "could not remove the GPU start guard",
+        "could not save renderer preference",
+        "could not update the launcher icon",
+        "could not update the sign-in entry",
+        "ignoring FLECTAR_PREVIEW_SIZE",
+        // The program that starts the system's look from a library, before
+        // there is a log, and the library's end.
+        "the look to start in can't be saved",
+        "the system's look didn't start",
+        "\"Error: {error}\"",
+    ];
+
     /// The log takes an event's sentence as it is, so nothing may be put into
     /// one. Values go into fields, where the log can tell what they are.
+    /// Android copies what the app prints to the system's log, past all that.
     #[test]
     fn no_sentence_of_the_log_holds_a_value() {
         let core = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut wrong = Vec::new();
+        let mut printed = Vec::new();
         let mut events = 0;
-        for sources in [core.join("src"), core.join("../../src")] {
+        let repository = core.join("../..");
+        for sources in [
+            core.join("src"),
+            repository.join("src"),
+            repository.join("platform/android/src"),
+            repository.join("platform/ohos/mail/src"),
+        ] {
             for file in rust_files(&sources) {
                 let source = std::fs::read_to_string(&file).unwrap().replace('\r', "");
                 // The log's own tests try what is wrong.
@@ -909,6 +970,17 @@ mod tests {
                     events += 1;
                     if holds_a_value(&arguments) {
                         wrong.push(format!("{}:{line}", file.display()));
+                    }
+                }
+                for (line, arguments) in calls(source, &["print", "println", "eprint", "eprintln"])
+                {
+                    let file = file.display().to_string().replace('\\', "/");
+                    let print = format!("{file}:{line}: {}", arguments.join(", "));
+                    if holds_an_error(&arguments)
+                        && !file.ends_with("_tests.rs")
+                        && !ON_COMPUTERS.iter().any(|own| print.contains(own))
+                    {
+                        printed.push(print);
                     }
                 }
             }
@@ -924,6 +996,13 @@ mod tests {
              The fields in `OWN_WORDS` of src/app_log.rs are written as they are, so only the \
              program's own words may go into them.",
             wrong.join("\n")
+        );
+        assert!(
+            printed.is_empty(),
+            "These print an error, which a phone's log then has in full:\n{}\n\
+             Log it with `tracing::warn!(%error, \"...\")`, or name what only computers \
+             print in `ON_COMPUTERS`.",
+            printed.join("\n")
         );
     }
 
@@ -946,6 +1025,16 @@ mod tests {
             assert_eq!(found.len(), 1, "{source}");
             assert_eq!(holds_a_value(&found[0].1), wrong, "{source}");
         }
+        for (source, wrong) in [
+            (r#"eprintln!("failed: {error}")"#, true),
+            (r#"eprintln!("failed: {error:?}")"#, true),
+            (r#"eprintln!("{}: {}", "failed", error)"#, true),
+            (r#"eprintln!("drawn in {:.2} ms", error_free_time)"#, false),
+        ] {
+            let found = calls(source, &["eprintln"]);
+            assert_eq!(found.len(), 1, "{source}");
+            assert_eq!(holds_an_error(&found[0].1), wrong, "{source}");
+        }
     }
 
     fn rust_files(dir: &Path) -> Vec<PathBuf> {
@@ -963,17 +1052,23 @@ mod tests {
 
     /// The events in `source`, each with its line and its arguments.
     fn logged(source: &str) -> Vec<(usize, Vec<String>)> {
-        let mut events = Vec::new();
-        for level in ["trace!(", "debug!(", "info!(", "warn!(", "error!("] {
-            for (start, _) in source.match_indices(level) {
+        calls(source, &["trace", "debug", "info", "warn", "error"])
+    }
+
+    /// The calls of `macros` in `source`, each with its line and its arguments.
+    fn calls(source: &str, macros: &[&str]) -> Vec<(usize, Vec<String>)> {
+        let mut calls = Vec::new();
+        for name in macros {
+            let call = format!("{name}!(");
+            for (start, _) in source.match_indices(&call) {
                 let before = source[..start].chars().next_back();
                 if before.is_none_or(|c| !c.is_alphanumeric() && c != '_') {
                     let line = source[..start].matches('\n').count() + 1;
-                    events.push((line, arguments(&source[start + level.len()..])));
+                    calls.push((line, arguments(&source[start + call.len()..])));
                 }
             }
         }
-        events
+        calls
     }
 
     /// What stands between the commas up to the closing parenthesis.
@@ -1012,6 +1107,17 @@ mod tests {
             .map(|argument| argument.trim().to_owned())
             .filter(|argument| !argument.is_empty())
             .collect()
+    }
+
+    fn holds_an_error(arguments: &[String]) -> bool {
+        const NAMES: [&str; 3] = ["error", "err", "e"];
+        arguments.iter().any(|argument| {
+            NAMES.contains(&argument.as_str())
+                || NAMES.iter().any(|name| {
+                    argument.contains(&format!("{{{name}}}"))
+                        || argument.contains(&format!("{{{name}:"))
+                })
+        })
     }
 
     fn holds_a_value(arguments: &[String]) -> bool {
