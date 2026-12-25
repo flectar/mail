@@ -860,7 +860,9 @@ mod tests {
         for protocol in ["gmail", "exchange", "pop3"] {
             let mut conn = mailbox();
             conn.execute(
-                "UPDATE accounts SET mail_protocol = ?1, provider = iif(?1 = 'gmail', 'gmail', 'generic')",
+                "UPDATE accounts SET mail_protocol = ?1,
+                     provider = iif(?1 = 'gmail', 'gmail', 'generic'),
+                     ews_url = iif(?1 = 'exchange', 'https://mail.example.com/', '')",
                 [protocol],
             )
             .unwrap();
