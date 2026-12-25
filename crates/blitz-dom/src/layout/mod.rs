@@ -480,7 +480,9 @@ impl LayoutPassState<'_> {
                     }
                 }
 
-                if is_replaced_element(&element_data.name.local) {
+                if is_replaced_element(&element_data.name.local)
+                    || element_data.content_image.is_some()
+                {
                     // Width/height attributes are presentational hints mapped to the CSS
                     // width/height properties by
                     // `synthesize_presentational_hints_for_legacy_attributes`, so they
@@ -496,9 +498,51 @@ impl LayoutPassState<'_> {
                             .and_then(|val| val.parse::<f32>().ok()),
                     };
 
+                    let content_image = element_data
+                        .content_image
+                        .as_ref()
+                        .filter(|data| data.status == crate::node::Status::Ok)
+                        .map(|data| &data.image);
+
                     // Get the element's intrinsic dimensions and default object size
-                    let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
-                        SpecialElementData::Image(image_data) => match &**image_data {
+                    let (intrinsic_sizes, default_object_size) = match (
+                        content_image,
+                        &element_data.special_data,
+                    ) {
+                        (Some(ImageData::Raster(image)), _) => {
+                            let (width, height) = (image.width as f32, image.height as f32);
+                            (
+                                IntrinsicSizes {
+                                    width: Some(width),
+                                    height: Some(height),
+                                    ratio: Some(width / height),
+                                },
+                                DEFAULT_OBJECT_SIZE,
+                            )
+                        }
+                        #[cfg(feature = "svg")]
+                        (Some(ImageData::Svg(svg)), _) => {
+                            let mut width = svg.intrinsic_width();
+                            let mut height = svg.intrinsic_height();
+                            if width.is_none()
+                                && height.is_none()
+                                && svg.viewbox_aspect_ratio().is_none()
+                            {
+                                let size = svg.tree.size();
+                                width = Some(size.width());
+                                height = Some(size.height());
+                            }
+                            (
+                                IntrinsicSizes {
+                                    width,
+                                    height,
+                                    ratio: Some(svg.aspect_ratio()),
+                                },
+                                DEFAULT_OBJECT_SIZE,
+                            )
+                        }
+                        (Some(_), _) => (IntrinsicSizes::default(), taffy::Size::ZERO),
+                        (None, SpecialElementData::Image(image_data)) => match &**image_data {
                             ImageData::Raster(image) => {
                                 let (width, height) = (image.width as f32, image.height as f32);
                                 (
@@ -544,13 +588,13 @@ impl LayoutPassState<'_> {
                                 taffy::Size::ZERO,
                             ),
                         },
-                        SpecialElementData::Canvas(_)
-                        | SpecialElementData::SubDocument(_)
-                        | SpecialElementData::None => {
+                        (None, SpecialElementData::Canvas(_))
+                        | (None, SpecialElementData::SubDocument(_))
+                        | (None, SpecialElementData::None) => {
                             tag_intrinsic_sizes(&element_data.name.local, attr_size)
                         }
                         #[cfg(feature = "custom-widget")]
-                        SpecialElementData::CustomWidget(widget_data) => {
+                        (None, SpecialElementData::CustomWidget(widget_data)) => {
                             let (fallback, default_object_size) =
                                 tag_intrinsic_sizes(&element_data.name.local, attr_size);
                             // A canvas's content attributes determine its intrinsic size,

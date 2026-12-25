@@ -1393,7 +1393,7 @@ impl BaseDocument {
                                 .and_then(|url| self.pending_images.get(url))
                             {
                                 for &(id, kind) in waiting {
-                                    if matches!(kind, ImageType::Image)
+                                    if matches!(kind, ImageType::Image | ImageType::Content)
                                         && self
                                             .get_node(id)
                                             .is_some_and(|node| !image_has_fixed_size(self, node))
@@ -1591,7 +1591,7 @@ impl BaseDocument {
         self.mark_images_unavailable(&waiting);
         self.resource_updates.changed = true;
         for &(id, kind) in &waiting {
-            if matches!(kind, ImageType::Image)
+            if matches!(kind, ImageType::Image | ImageType::Content)
                 && self
                     .get_node(id)
                     .is_some_and(|node| !image_has_fixed_size(self, node))
@@ -1604,6 +1604,19 @@ impl BaseDocument {
 
     pub(crate) fn mark_images_unavailable(&mut self, waiting: &[(NodeId, ImageType)]) {
         for &(id, kind) in waiting {
+            if matches!(kind, ImageType::Content) {
+                if let Some(node) = self.get_node_mut(id)
+                    && let Some(content) = node
+                        .element_data_mut()
+                        .and_then(|element| element.content_image.as_mut())
+                    && content.status != Status::Error
+                {
+                    content.status = Status::Error;
+                    node.clear_layout_cache();
+                    node.insert_damage(ALL_DAMAGE);
+                }
+                continue;
+            }
             if !matches!(kind, ImageType::Image) {
                 continue;
             }
@@ -1668,12 +1681,25 @@ impl BaseDocument {
                         node.insert_damage(ALL_DAMAGE);
                     }
                 }
+                ImageType::Content => {
+                    if let Some(content) = node
+                        .element_data_mut()
+                        .and_then(|el| el.content_image.as_mut())
+                    {
+                        content.status = Status::Ok;
+                        content.image = image.clone();
+                    }
+                    if !fixed_size {
+                        node.clear_layout_cache();
+                        node.insert_damage(ALL_DAMAGE);
+                    }
+                }
                 ImageType::Background(idx) | ImageType::Mask(idx) => {
                     let layer_image = node.element_data_mut().and_then(|el| {
                         let images = match image_type {
                             ImageType::Background(_) => &mut el.background_images,
                             ImageType::Mask(_) => &mut el.mask_images,
-                            ImageType::Image => unreachable!(),
+                            ImageType::Image | ImageType::Content => unreachable!(),
                         };
                         images.get_mut(idx)
                     });
@@ -3690,6 +3716,124 @@ mod hover_invalidation_tests {
             Some("https://example.com/a.png"),
             "unhover should flush the restored background image"
         );
+    }
+
+    #[test]
+    fn content_url_image_loads_for_hidpi_media_query() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let sheet = UserAgentStylesheet::parse(
+            "@media (min-device-pixel-ratio: 2) { \
+             .logo { content: url(\"https://a.example/logo-2x.png\"); } }",
+        );
+        doc.add_user_agent_stylesheet(sheet);
+        let root_id = doc.root_node().id;
+        let attr = |name: QualName, value: &str| Attribute {
+            name,
+            value: value.to_string(),
+        };
+
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(
+            qual_name!("body"),
+            vec![attr(qual_name!("style"), "margin:0")],
+        );
+        let logo = mutator.create_element(
+            qual_name!("img"),
+            vec![
+                attr(qual_name!("class"), "logo"),
+                attr(qual_name!("src"), "https://a.example/logo-1x.png"),
+            ],
+        );
+        mutator.append_children(body, &[logo]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        doc.resolve(0.0);
+        assert!(
+            doc.nodes[logo]
+                .data
+                .downcast_element()
+                .unwrap()
+                .content_image
+                .is_none(),
+            "1x viewport should not activate min-device-pixel-ratio: 2 content URL"
+        );
+
+        doc.set_viewport(Viewport::new(400, 300, 2.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        let url = doc.nodes[logo]
+            .data
+            .downcast_element()
+            .unwrap()
+            .content_image
+            .as_ref()
+            .map(|img| img.url.as_str().to_string());
+        assert_eq!(url.as_deref(), Some("https://a.example/logo-2x.png"));
+
+        doc.load_resource(crate::net::ResourceLoadResponse {
+            request_id: 0,
+            node_id: None,
+            resolved_url: Some(String::from("https://a.example/logo-2x.png")),
+            result: Ok(crate::net::Resource::Image(
+                crate::util::ImageType::Content,
+                200,
+                80,
+                Arc::new(vec![255; 200 * 80 * 4]),
+            )),
+        });
+        let raster = doc.nodes[logo]
+            .data
+            .downcast_element()
+            .unwrap()
+            .raster_image_data()
+            .expect("loaded content URL should override element raster_image_data");
+        assert_eq!((raster.width, raster.height), (200, 80));
+    }
+
+    #[test]
+    fn pseudo_element_content_url_image_loads() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let sheet = UserAgentStylesheet::parse(
+            ".badge::before { content: url(\"https://a.example/badge.png\"); }",
+        );
+        doc.add_user_agent_stylesheet(sheet);
+        let root_id = doc.root_node().id;
+
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(qual_name!("body"), vec![]);
+        let badge = mutator.create_element(
+            qual_name!("span"),
+            vec![Attribute {
+                name: qual_name!("class"),
+                value: String::from("badge"),
+            }],
+        );
+        mutator.append_children(body, &[badge]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        doc.resolve(0.0);
+        let before = doc.nodes[badge]
+            .before()
+            .expect("pseudo-element should be created");
+        let url = doc.nodes[before]
+            .data
+            .downcast_element()
+            .unwrap()
+            .content_image
+            .as_ref()
+            .map(|img| img.url.as_str().to_string());
+        assert_eq!(url.as_deref(), Some("https://a.example/badge.png"));
     }
 }
 

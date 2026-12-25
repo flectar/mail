@@ -1,0 +1,561 @@
+diff --git a/crates/blitz-dom/src/document.rs b/crates/blitz-dom/src/document.rs
+index 6e2a55b65..9f33efd2c 100644
+--- a/crates/blitz-dom/src/document.rs
++++ b/crates/blitz-dom/src/document.rs
+@@ -1393,7 +1393,7 @@ impl BaseDocument {
+                                 .and_then(|url| self.pending_images.get(url))
+                             {
+                                 for &(id, kind) in waiting {
+-                                    if matches!(kind, ImageType::Image)
++                                    if matches!(kind, ImageType::Image | ImageType::Content)
+                                         && self
+                                             .get_node(id)
+                                             .is_some_and(|node| !image_has_fixed_size(self, node))
+@@ -1591,7 +1591,7 @@ impl BaseDocument {
+         self.mark_images_unavailable(&waiting);
+         self.resource_updates.changed = true;
+         for &(id, kind) in &waiting {
+-            if matches!(kind, ImageType::Image)
++            if matches!(kind, ImageType::Image | ImageType::Content)
+                 && self
+                     .get_node(id)
+                     .is_some_and(|node| !image_has_fixed_size(self, node))
+@@ -1604,6 +1604,19 @@ impl BaseDocument {
+ 
+     pub(crate) fn mark_images_unavailable(&mut self, waiting: &[(NodeId, ImageType)]) {
+         for &(id, kind) in waiting {
++            if matches!(kind, ImageType::Content) {
++                if let Some(node) = self.get_node_mut(id)
++                    && let Some(content) = node
++                        .element_data_mut()
++                        .and_then(|element| element.content_image.as_mut())
++                    && content.status != Status::Error
++                {
++                    content.status = Status::Error;
++                    node.clear_layout_cache();
++                    node.insert_damage(ALL_DAMAGE);
++                }
++                continue;
++            }
+             if !matches!(kind, ImageType::Image) {
+                 continue;
+             }
+@@ -1668,12 +1681,25 @@ impl BaseDocument {
+                         node.insert_damage(ALL_DAMAGE);
+                     }
+                 }
++                ImageType::Content => {
++                    if let Some(content) = node
++                        .element_data_mut()
++                        .and_then(|el| el.content_image.as_mut())
++                    {
++                        content.status = Status::Ok;
++                        content.image = image.clone();
++                    }
++                    if !fixed_size {
++                        node.clear_layout_cache();
++                        node.insert_damage(ALL_DAMAGE);
++                    }
++                }
+                 ImageType::Background(idx) | ImageType::Mask(idx) => {
+                     let layer_image = node.element_data_mut().and_then(|el| {
+                         let images = match image_type {
+                             ImageType::Background(_) => &mut el.background_images,
+                             ImageType::Mask(_) => &mut el.mask_images,
+-                            ImageType::Image => unreachable!(),
++                            ImageType::Image | ImageType::Content => unreachable!(),
+                         };
+                         images.get_mut(idx)
+                     });
+@@ -3691,6 +3717,124 @@ mod hover_invalidation_tests {
+             "unhover should flush the restored background image"
+         );
+     }
++
++    #[test]
++    fn content_url_image_loads_for_hidpi_media_query() {
++        let mut doc = BaseDocument::new(DocumentConfig {
++            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
++            ..Default::default()
++        });
++        let sheet = UserAgentStylesheet::parse(
++            "@media (min-device-pixel-ratio: 2) { \
++             .logo { content: url(\"https://a.example/logo-2x.png\"); } }",
++        );
++        doc.add_user_agent_stylesheet(sheet);
++        let root_id = doc.root_node().id;
++        let attr = |name: QualName, value: &str| Attribute {
++            name,
++            value: value.to_string(),
++        };
++
++        let mut mutator = doc.mutate();
++        let html = mutator.create_element(qual_name!("html"), vec![]);
++        let body = mutator.create_element(
++            qual_name!("body"),
++            vec![attr(qual_name!("style"), "margin:0")],
++        );
++        let logo = mutator.create_element(
++            qual_name!("img"),
++            vec![
++                attr(qual_name!("class"), "logo"),
++                attr(qual_name!("src"), "https://a.example/logo-1x.png"),
++            ],
++        );
++        mutator.append_children(body, &[logo]);
++        mutator.append_children(html, &[body]);
++        mutator.append_children(root_id, &[html]);
++        drop(mutator);
++
++        doc.resolve(0.0);
++        assert!(
++            doc.nodes[logo]
++                .data
++                .downcast_element()
++                .unwrap()
++                .content_image
++                .is_none(),
++            "1x viewport should not activate min-device-pixel-ratio: 2 content URL"
++        );
++
++        doc.set_viewport(Viewport::new(400, 300, 2.0, ColorScheme::Light));
++        doc.resolve(0.0);
++        let url = doc.nodes[logo]
++            .data
++            .downcast_element()
++            .unwrap()
++            .content_image
++            .as_ref()
++            .map(|img| img.url.as_str().to_string());
++        assert_eq!(url.as_deref(), Some("https://a.example/logo-2x.png"));
++
++        doc.load_resource(crate::net::ResourceLoadResponse {
++            request_id: 0,
++            node_id: None,
++            resolved_url: Some(String::from("https://a.example/logo-2x.png")),
++            result: Ok(crate::net::Resource::Image(
++                crate::util::ImageType::Content,
++                200,
++                80,
++                Arc::new(vec![255; 200 * 80 * 4]),
++            )),
++        });
++        let raster = doc.nodes[logo]
++            .data
++            .downcast_element()
++            .unwrap()
++            .raster_image_data()
++            .expect("loaded content URL should override element raster_image_data");
++        assert_eq!((raster.width, raster.height), (200, 80));
++    }
++
++    #[test]
++    fn pseudo_element_content_url_image_loads() {
++        let mut doc = BaseDocument::new(DocumentConfig {
++            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
++            ..Default::default()
++        });
++        let sheet = UserAgentStylesheet::parse(
++            ".badge::before { content: url(\"https://a.example/badge.png\"); }",
++        );
++        doc.add_user_agent_stylesheet(sheet);
++        let root_id = doc.root_node().id;
++
++        let mut mutator = doc.mutate();
++        let html = mutator.create_element(qual_name!("html"), vec![]);
++        let body = mutator.create_element(qual_name!("body"), vec![]);
++        let badge = mutator.create_element(
++            qual_name!("span"),
++            vec![Attribute {
++                name: qual_name!("class"),
++                value: String::from("badge"),
++            }],
++        );
++        mutator.append_children(body, &[badge]);
++        mutator.append_children(html, &[body]);
++        mutator.append_children(root_id, &[html]);
++        drop(mutator);
++
++        doc.resolve(0.0);
++        let before = doc.nodes[badge]
++            .before()
++            .expect("pseudo-element should be created");
++        let url = doc.nodes[before]
++            .data
++            .downcast_element()
++            .unwrap()
++            .content_image
++            .as_ref()
++            .map(|img| img.url.as_str().to_string());
++        assert_eq!(url.as_deref(), Some("https://a.example/badge.png"));
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/blitz-dom/src/layout/construct.rs b/crates/blitz-dom/src/layout/construct.rs
+index 6b4298ce9..598563d4a 100644
+--- a/crates/blitz-dom/src/layout/construct.rs
++++ b/crates/blitz-dom/src/layout/construct.rs
+@@ -246,6 +246,7 @@ fn holds_block_inline(node: &Node) -> bool {
+     display.outside() == DisplayOutside::Inline
+         && display.inside() == DisplayInside::Flow
+         && !is_inline_box_element(&element.name.local)
++        && element.content_image.is_none()
+         && node.is_or_contains_block()
+ }
+ 
+@@ -1445,7 +1446,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
+                     (DisplayOutside::Inline, DisplayInside::Flow) => {
+                         let tag_name = &element_data.name.local;
+ 
+-                        if is_inline_box_element(tag_name) {
++                        if is_inline_box_element(tag_name) || element_data.content_image.is_some() {
+                             layout_children.push(node_id);
+                         } else if *tag_name == local_name!("br") {
+                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+@@ -1720,7 +1721,7 @@ pub(crate) fn build_inline_layout_into(
+                     (DisplayOutside::Inline, DisplayInside::Flow) => {
+                         let tag_name = &element_data.name.local;
+ 
+-                        if is_inline_box_element(tag_name) {
++                        if is_inline_box_element(tag_name) || element_data.content_image.is_some() {
+                             if box_kind == InlineBoxKind::InFlow {
+                                 text_transformer.word_break(builder);
+                                 edges.push_scopes(builder);
+diff --git a/crates/blitz-dom/src/layout/damage.rs b/crates/blitz-dom/src/layout/damage.rs
+index 462f0137d..143c271e1 100644
+--- a/crates/blitz-dom/src/layout/damage.rs
++++ b/crates/blitz-dom/src/layout/damage.rs
+@@ -7,6 +7,7 @@ use crate::node::{Node, NodeFlags};
+ use crate::tree::NodeTree;
+ use crate::{
+     BaseDocument, net::ImageHandler, node::ImageResourceData, node::Status, util::ImageLayerKind,
++    util::ImageType,
+ };
+ use style::matching::StyleChange;
+ use style::properties::ComputedValues;
+@@ -407,7 +408,9 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues)
+             }
+         }
+ 
+-        if new.is_pseudo_style() && old.get_counters().content != new.get_counters().content {
++        if (new.is_pseudo_style() && old.get_counters().content != new.get_counters().content)
++            || crate::stylo::content_image_url(old) != crate::stylo::content_image_url(new)
++        {
+             return true;
+         }
+ 
+@@ -555,6 +558,7 @@ impl BaseDocument {
+             }
+             self.flush_image_layers_from_style(node_id, ImageLayerKind::Background);
+             self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
++            self.flush_content_image_from_style(node_id);
+         }
+     }
+ 
+@@ -650,4 +654,71 @@ impl BaseDocument {
+             elem_images[idx] = new_image;
+         }
+     }
++
++    /// Flush a CSS `content: url(...)` replacement image from style to the
++    /// element's `content_image` slot, fetching it if not yet cached.
++    fn flush_content_image_from_style(&mut self, node_id: NodeId) {
++        let doc_id = self.id();
++        let node = &self.nodes[node_id];
++        let style = {
++            let stylo_element_data = node.try_stylo_element_data().and_then(|s| s.get());
++            let primary_styles = stylo_element_data
++                .as_ref()
++                .and_then(|data| data.styles.get_primary());
++            let Some(style) = primary_styles else {
++                return;
++            };
++            style.clone()
++        };
++        let desired_url = match crate::stylo::content_image_url(&style) {
++            Some(ComputedUrl::Valid(url)) => Some(url.clone()),
++            _ => None,
++        };
++        let Some(elem) = self.nodes[node_id].data.downcast_element() else {
++            return;
++        };
++        let current_url = elem.content_image.as_ref().map(|data| &data.url);
++        let unchanged = match (&desired_url, current_url) {
++            (Some(new_url), Some(old_url)) => **new_url == **old_url,
++            (None, None) => true,
++            _ => false,
++        };
++        if unchanged {
++            return;
++        }
++
++        let new_image = desired_url.map(|new_url| {
++            let url_str = new_url.as_str();
++            if let Some(cached_image) = self.image_cache.get(url_str) {
++                ImageResourceData {
++                    url: new_url,
++                    status: Status::Ok,
++                    image: cached_image.clone(),
++                }
++            } else if let Some(waiting_list) = self.pending_images.get_mut(url_str) {
++                waiting_list.push((node_id, ImageType::Content));
++                ImageResourceData::new(new_url)
++            } else {
++                self.pending_images
++                    .insert(url_str.to_string(), vec![(node_id, ImageType::Content)]);
++                self.net_provider.fetch(
++                    doc_id,
++                    crate::net::stamped_request((**new_url).clone(), self.abort_signal.as_ref()),
++                    ResourceHandler::boxed(
++                        self.tx.clone(),
++                        doc_id,
++                        None,
++                        self.shell_provider.clone(),
++                        ImageHandler::new(ImageType::Content).with_limits(self.image_decode_limits),
++                    ),
++                );
++                ImageResourceData::new(new_url)
++            }
++        });
++
++        let node = self.nodes.get_mut(node_id).unwrap();
++        node.data.downcast_element_mut().unwrap().content_image = new_image;
++        node.clear_layout_cache();
++        node.insert_damage(ALL_DAMAGE);
++    }
+ }
+diff --git a/crates/blitz-dom/src/layout/mod.rs b/crates/blitz-dom/src/layout/mod.rs
+index f8c9c6ae5..ff6b178ac 100644
+--- a/crates/blitz-dom/src/layout/mod.rs
++++ b/crates/blitz-dom/src/layout/mod.rs
+@@ -480,7 +480,9 @@ impl LayoutPassState<'_> {
+                     }
+                 }
+ 
+-                if is_replaced_element(&element_data.name.local) {
++                if is_replaced_element(&element_data.name.local)
++                    || element_data.content_image.is_some()
++                {
+                     // Width/height attributes are presentational hints mapped to the CSS
+                     // width/height properties by
+                     // `synthesize_presentational_hints_for_legacy_attributes`, so they
+@@ -496,9 +498,51 @@ impl LayoutPassState<'_> {
+                             .and_then(|val| val.parse::<f32>().ok()),
+                     };
+ 
++                    let content_image = element_data
++                        .content_image
++                        .as_ref()
++                        .filter(|data| data.status == crate::node::Status::Ok)
++                        .map(|data| &data.image);
++
+                     // Get the element's intrinsic dimensions and default object size
+-                    let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
+-                        SpecialElementData::Image(image_data) => match &**image_data {
++                    let (intrinsic_sizes, default_object_size) = match (
++                        content_image,
++                        &element_data.special_data,
++                    ) {
++                        (Some(ImageData::Raster(image)), _) => {
++                            let (width, height) = (image.width as f32, image.height as f32);
++                            (
++                                IntrinsicSizes {
++                                    width: Some(width),
++                                    height: Some(height),
++                                    ratio: Some(width / height),
++                                },
++                                DEFAULT_OBJECT_SIZE,
++                            )
++                        }
++                        #[cfg(feature = "svg")]
++                        (Some(ImageData::Svg(svg)), _) => {
++                            let mut width = svg.intrinsic_width();
++                            let mut height = svg.intrinsic_height();
++                            if width.is_none()
++                                && height.is_none()
++                                && svg.viewbox_aspect_ratio().is_none()
++                            {
++                                let size = svg.tree.size();
++                                width = Some(size.width());
++                                height = Some(size.height());
++                            }
++                            (
++                                IntrinsicSizes {
++                                    width,
++                                    height,
++                                    ratio: Some(svg.aspect_ratio()),
++                                },
++                                DEFAULT_OBJECT_SIZE,
++                            )
++                        }
++                        (Some(_), _) => (IntrinsicSizes::default(), taffy::Size::ZERO),
++                        (None, SpecialElementData::Image(image_data)) => match &**image_data {
+                             ImageData::Raster(image) => {
+                                 let (width, height) = (image.width as f32, image.height as f32);
+                                 (
+@@ -544,13 +588,13 @@ impl LayoutPassState<'_> {
+                                 taffy::Size::ZERO,
+                             ),
+                         },
+-                        SpecialElementData::Canvas(_)
+-                        | SpecialElementData::SubDocument(_)
+-                        | SpecialElementData::None => {
++                        (None, SpecialElementData::Canvas(_))
++                        | (None, SpecialElementData::SubDocument(_))
++                        | (None, SpecialElementData::None) => {
+                             tag_intrinsic_sizes(&element_data.name.local, attr_size)
+                         }
+                         #[cfg(feature = "custom-widget")]
+-                        SpecialElementData::CustomWidget(widget_data) => {
++                        (None, SpecialElementData::CustomWidget(widget_data)) => {
+                             let (fallback, default_object_size) =
+                                 tag_intrinsic_sizes(&element_data.name.local, attr_size);
+                             // A canvas's content attributes determine its intrinsic size,
+diff --git a/crates/blitz-dom/src/node/element.rs b/crates/blitz-dom/src/node/element.rs
+index d154470c8..aa21bd811 100644
+--- a/crates/blitz-dom/src/node/element.rs
++++ b/crates/blitz-dom/src/node/element.rs
+@@ -69,6 +69,8 @@ pub struct ElementData {
+ 
+     pub mask_images: ThinVec<Option<ImageResourceData>>,
+ 
++    pub content_image: Option<ImageResourceData>,
++
+     /// Parley text layout (elements with inline inner display mode only)
+     pub inline_layout_data: Option<Box<TextLayout>>,
+ 
+@@ -295,6 +297,7 @@ impl std::fmt::Debug for ElementData {
+             .field("special_data", &self.special_data)
+             .field("background_images", &self.background_images)
+             .field("mask_images", &self.mask_images)
++            .field("content_image", &self.content_image)
+             .field("inline_layout_data", &self.inline_layout_data)
+             .field("list_item_data", &self.list_item_data)
+             .field("template_contents", &self.template_contents)
+@@ -320,6 +323,7 @@ impl Clone for ElementData {
+             special_data: self.special_data.clone(),
+             background_images: self.background_images.clone(),
+             mask_images: self.mask_images.clone(),
++            content_image: self.content_image.clone(),
+             inline_layout_data: self.inline_layout_data.clone(),
+             list_item_data: self.list_item_data.clone(),
+             template_contents: self.template_contents,
+@@ -451,6 +455,7 @@ impl ElementData {
+             template_contents: None,
+             background_images: ThinVec::new(),
+             mask_images: ThinVec::new(),
++            content_image: None,
+ 
+             stylo_element_data: Default::default(),
+             selector_flags: Cell::new(ElementSelectorFlags::empty()),
+@@ -539,6 +544,11 @@ impl ElementData {
+     }
+ 
+     pub fn image_data(&self) -> Option<&ImageData> {
++        if let Some(content) = self.content_image.as_ref()
++            && content.status == Status::Ok
++        {
++            return Some(&content.image);
++        }
+         match &self.special_data {
+             SpecialElementData::Image(data) => Some(&**data),
+             _ => None,
+diff --git a/crates/blitz-dom/src/node/node.rs b/crates/blitz-dom/src/node/node.rs
+index 561a8eadc..e5cd8bc65 100644
+--- a/crates/blitz-dom/src/node/node.rs
++++ b/crates/blitz-dom/src/node/node.rs
+@@ -1127,7 +1127,9 @@ impl Node {
+ 
+         let mut flags = stylo_taffy::StyleFlags::empty();
+         if let Some(el) = self.data.downcast_element() {
+-            if crate::layout::replaced::is_replaced_element(&el.name.local) {
++            if crate::layout::replaced::is_replaced_element(&el.name.local)
++                || el.content_image.is_some()
++            {
+                 flags |= stylo_taffy::StyleFlags::IS_REPLACED;
+             }
+             if el.name.local == local_name!("button") {
+@@ -1819,6 +1821,7 @@ impl Node {
+         };
+         if self.flags.is_inline_root()
+             || crate::layout::replaced::is_inline_box_element(&element.name.local)
++            || element.content_image.is_some()
+         {
+             return false;
+         }
+diff --git a/crates/blitz-dom/src/resolved_style.rs b/crates/blitz-dom/src/resolved_style.rs
+index e5c50fb66..e519ca8c5 100644
+--- a/crates/blitz-dom/src/resolved_style.rs
++++ b/crates/blitz-dom/src/resolved_style.rs
+@@ -373,6 +373,7 @@ impl BaseDocument {
+             && node.element_data().is_none_or(|data| {
+                 let tag = &data.name.local;
+                 !(is_replaced_element(tag)
++                    || data.content_image.is_some()
+                     || *tag == local_name!("input")
+                     || *tag == local_name!("textarea")
+                     || *tag == local_name!("button"))
+diff --git a/crates/blitz-dom/src/stylo.rs b/crates/blitz-dom/src/stylo.rs
+index 48e42ac7c..37b4f945e 100644
+--- a/crates/blitz-dom/src/stylo.rs
++++ b/crates/blitz-dom/src/stylo.rs
+@@ -1148,7 +1148,22 @@ fn sync_pseudo_element_styles(
+     }
+ }
+ 
+-/// Whether a node's `background-image`/`mask-image` layers need flushing to
++pub(crate) fn content_image_url(style: &ComputedValues) -> Option<&style::url::ComputedUrl> {
++    use style::values::computed::{Content, ContentItem, image::Image};
++
++    match &style.get_counters().content {
++        Content::Items(item_data) => {
++            let items = &item_data.items[0..item_data.alt_start];
++            match items {
++                [ContentItem::Image(Image::Url(url))] => Some(url),
++                _ => None,
++            }
++        }
++        _ => None,
++    }
++}
++
++/// Whether a node's `background-image`/`mask-image`/`content` image needs flushing to
+ /// dedicated storage on the node: the URLs referenced by the new style differ
+ /// from the image data currently stored on the node.
+ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
+@@ -1175,11 +1190,22 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
+         })
+     }
+ 
++    let content_out_of_sync = |stored: Option<&ImageResourceData>| match (
++        content_image_url(style),
++        stored,
++    ) {
++        (Some(ComputedUrl::Valid(url)), Some(data)) => **url != *data.url,
++        (Some(ComputedUrl::Valid(_)), None) => true,
++        (_, Some(_)) => true,
++        (_, None) => false,
++    };
++
+     node.data.downcast_element().is_some_and(|el| {
+         out_of_sync(
+             &style.get_background().background_image.0,
+             &el.background_images,
+         ) || out_of_sync(&style.get_svg().mask_image.0, &el.mask_images)
++            || content_out_of_sync(el.content_image.as_ref())
+     })
+ }
+ 
+diff --git a/crates/blitz-dom/src/util.rs b/crates/blitz-dom/src/util.rs
+index 5c74ed827..e84238d87 100644
+--- a/crates/blitz-dom/src/util.rs
++++ b/crates/blitz-dom/src/util.rs
+@@ -133,6 +133,7 @@ impl ImageLayerKind {
+ #[derive(Clone, Copy, Debug)]
+ pub enum ImageType {
+     Image,
++    Content,
+     Background(usize),
+     Mask(usize),
+ }
