@@ -227,8 +227,9 @@ pub struct Db {
     damage: std::sync::Arc<Damage>,
     /// The store's file.
     path: std::sync::Arc<Path>,
-    /// Told of each write once it is done.
-    written: std::sync::Arc<tokio::sync::Notify>,
+    /// Counts the writes, each once it is done, and the opening of a store
+    /// that opens later.
+    written: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 /// What a connection thread's connection does for its store.
@@ -756,6 +757,7 @@ impl Db {
                 let initializing = store.clone();
                 // The store that opens tells of damage as this one.
                 let damage = self.damage.clone();
+                let written = self.written.clone();
                 tokio::spawn(async move {
                     // Not while the store's file is being rebuilt, and held
                     // until the store counts as opened: a rebuild closes the
@@ -770,8 +772,11 @@ impl Db {
                                 .await
                                 .map_err(|error| CoreError::Other(error.to_string()))?
                         })
-                        .await
-                        .map(|_| ())
+                        .await?;
+                    // What it holds is as new to those who follow it as a
+                    // write is.
+                    written.send_modify(|writes| *writes += 1);
+                    Ok::<_, CoreError>(())
                 })
                 .await
                 .map_err(|error| CoreError::Other(error.to_string()))??;
@@ -1119,16 +1124,16 @@ impl Db {
                 // Deleting mail takes room too, which the log can give back.
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             }
-            written.notify_one();
+            written.send_modify(|writes| *writes += 1);
             result
         };
         db.call(db.write_tx.as_ref().unwrap(), write).await
     }
 
-    /// Wait until the store has been written to since this last returned.
-    /// Only one can wait, which is the scheduler.
-    pub(crate) async fn written(&self) {
-        self.written.notified().await;
+    /// Follows the writes to the store from now on: their number, which
+    /// changes once each is done.
+    pub(crate) fn writes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.written.subscribe()
     }
 
     /// Run `f` in one transaction whose commit has reached stable storage when
