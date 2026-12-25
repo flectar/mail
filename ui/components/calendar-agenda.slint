@@ -351,7 +351,7 @@ export component CalendarAgenda inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             alignment: center;
-            Button { text: root.filter-count > 0 ? @tr("Reset filters") : @tr("New event"); primary: true; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.sidebar-action-height; clicked => { if root.filter-count > 0 { root.clear-filters(); } else { root.new-event(); } } }
+            Button { width: max(64px, self.content-width); text: root.filter-count > 0 ? @tr("Reset filters") : @tr("New event"); primary: true; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.sidebar-action-height; clicked => { if root.filter-count > 0 { root.clear-filters(); } else { root.new-event(); } } }
         }
     }
 }

@@ -368,6 +368,53 @@ fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
     }
 }
 
+fn calendar_events() -> [CalendarEventRow; 4] {
+    [
+        calendar_event(1, "Quarterly planning review", 0),
+        calendar_event(2, "Design critique", 1),
+        calendar_event(3, "Customer call with Northwind", 3),
+        CalendarEventRow {
+            all_day: true,
+            ..calendar_event(4, "Company offsite", 2)
+        },
+    ]
+}
+
+/// Lists these events in the agenda.
+fn show_agenda(app: &AppWindow, events: &[CalendarEventRow]) {
+    app.set_calendar_agenda_rows(model(
+        events
+            .iter()
+            .enumerate()
+            .flat_map(|(index, event)| {
+                [
+                    CalendarAgendaRow {
+                        key: format!("day-{index}").into(),
+                        kind: "day".into(),
+                        iso_date: event.iso_date.clone(),
+                        date_label: "Monday, October 19".into(),
+                        is_today: index == 0,
+                        count: 1,
+                        ..Default::default()
+                    },
+                    CalendarAgendaRow {
+                        key: format!("event-{index}").into(),
+                        kind: "event".into(),
+                        iso_date: event.iso_date.clone(),
+                        time_label: "9:00 AM".into(),
+                        end_label: "10:00 AM".into(),
+                        previous_event: index as i32 - 1,
+                        next_event: index as i32 + 1,
+                        event: event.clone(),
+                        ..Default::default()
+                    },
+                ]
+            })
+            .collect(),
+    ));
+    app.set_calendar_agenda_event_count(events.len() as i32);
+}
+
 fn work_profile() -> MailProfileRow {
     MailProfileRow {
         id: "work".into(),
@@ -569,15 +616,7 @@ fn apply_fixture(app: &AppWindow) {
             })
             .collect(),
     ));
-    let events = [
-        calendar_event(1, "Quarterly planning review", 0),
-        calendar_event(2, "Design critique", 1),
-        calendar_event(3, "Customer call with Northwind", 3),
-        CalendarEventRow {
-            all_day: true,
-            ..calendar_event(4, "Company offsite", 2)
-        },
-    ];
+    let events = calendar_events();
     // Timed events by day column and start, and the offsite on Wednesday
     // and Thursday. Oct 19 starts the grid's fourth week.
     let timed = [(0, 9 * 60), (1, 11 * 60), (3, 15 * 60)];
@@ -622,37 +661,7 @@ fn apply_fixture(app: &AppWindow) {
     ));
     app.set_calendar_month_row_lanes(model(vec![0, 0, 0, 2, 0, 0]));
     app.set_calendar_selected_day_events(model(vec![events[0].clone()]));
-    app.set_calendar_agenda_rows(model(
-        events
-            .iter()
-            .enumerate()
-            .flat_map(|(index, event)| {
-                [
-                    CalendarAgendaRow {
-                        key: format!("day-{index}").into(),
-                        kind: "day".into(),
-                        iso_date: event.iso_date.clone(),
-                        date_label: "Monday, October 19".into(),
-                        is_today: index == 0,
-                        count: 1,
-                        ..Default::default()
-                    },
-                    CalendarAgendaRow {
-                        key: format!("event-{index}").into(),
-                        kind: "event".into(),
-                        iso_date: event.iso_date.clone(),
-                        time_label: "9:00 AM".into(),
-                        end_label: "10:00 AM".into(),
-                        previous_event: index as i32 - 1,
-                        next_event: index as i32 + 1,
-                        event: event.clone(),
-                        ..Default::default()
-                    },
-                ]
-            })
-            .collect(),
-    ));
-    app.set_calendar_agenda_event_count(events.len() as i32);
+    show_agenda(app, &events);
     app.set_calendar_sources(model(vec![CalendarSourceRow {
         id: 1,
         account_id: 1,
@@ -795,6 +804,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
+    show_agenda(app, &calendar_events());
     app.global::<ReaderUi>().set_rendering_info_open(false);
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
@@ -1114,6 +1124,11 @@ fn states() -> Vec<State> {
             app.set_active_view("calendar".into());
             app.set_calendar_view_mode("agenda".into());
         }),
+        state("calendar agenda without events", |app| {
+            app.set_active_view("calendar".into());
+            app.set_calendar_view_mode("agenda".into());
+            show_agenda(app, &[]);
+        }),
         state("calendar event editor", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_event_title("Quarterly planning review".into());
@@ -1198,6 +1213,14 @@ fn states() -> Vec<State> {
             app.set_settings_open_account(2);
             app.invoke_open_settings();
             press(app, "No profile");
+        }),
+        state("settings account color", |app| {
+            app.set_settings_tab("Accounts".into());
+            app.set_settings_open_account(2);
+            app.invoke_open_settings();
+            press(app, "No profile");
+            slint::platform::update_timers_and_animations();
+            press(app, "Custom color…");
         }),
         state("settings caldav form", |app| {
             app.set_settings_tab("Accounts".into());
