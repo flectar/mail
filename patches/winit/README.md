@@ -154,7 +154,7 @@ with text start the composition again, and an empty one end it.
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
-`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus thirteen patches.
+`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus fourteen patches.
 
 `0001-dependency-scanner.patch` lists four dependencies that `cargo machete`
 can't see used: `cfg_aliases`, which only the build script imports, and `ndk`,
@@ -236,6 +236,12 @@ whole text now, and `tests/surrounding_text.rs` covers them.
 `characterIndexForPoint` answers `NSNotFound` instead of the first letter.
 Upstream has open pull requests for parts of this, and no change yet.
 
+`0014-macos-keys-the-input-context-keeps.patch` doesn't send a key that types
+text, or that has none yet, when AppKit calls nothing back for it, unless it is
+pressed with Cmd or Control. With Unicode Hex Input, Option and 0 0 E 9 typed
+00eé instead of é. On six Latin and Cyrillic layouts no other key with text
+stays without a call (macOS 26). Upstream has no change for this yet.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -280,6 +286,8 @@ Patch 0013 stays until such a release commits text that wasn't marked first and
 counts it at once. After a change to it, type on a Mac with Apple's Korean input
 method, right after switching to it, 한글 and a full stop, and with Pinyin a
 comma and quotation marks, in the subject and in a long message.
+
+Patch 0014 stays until winit leaves out the keys AppKit keeps.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and
