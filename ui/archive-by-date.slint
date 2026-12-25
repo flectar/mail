@@ -1,0 +1,51 @@
+import { SettingsSelect } from "components/settings-components.slint";
+import { AppTheme } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+
+// Whether an account's archived mail goes to folders by its date
+// (src/archive_by_date.rs).
+export global ArchiveByDate {
+    // The account of the choice, or -1.
+    in property <int> account-id: -1;
+    in property <bool> ready;
+    // One folder, one for each year, or one for each month.
+    in-out property <int> choice;
+    // Why the choice couldn't be read or saved, or "".
+    in property <string> error;
+    callback load(int);
+    callback choose(int, int);
+}
+
+export component ArchiveByDateField inherits VerticalLayout {
+    in property <int> account-id;
+
+    private property <bool> shown: ArchiveByDate.account-id == root.account-id && ArchiveByDate.ready;
+
+    spacing: 4px;
+    init => { ArchiveByDate.load(root.account-id); }
+
+    if root.shown : Text {
+        text: @tr("Folders in the Archive");
+        color: AppTheme.body;
+        font-size: TypeScale.body;
+        font-weight: 600;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    if root.shown : SettingsSelect {
+        choices: [
+            @tr("One folder"),
+            @tr("One for each year"),
+            @tr("One for each month, inside its year"),
+        ];
+        selected-index <=> ArchiveByDate.choice;
+        accessible-label: @tr("Folders in the Archive");
+        selection-changed(index, value) => { ArchiveByDate.choose(root.account-id, index); }
+    }
+    if ArchiveByDate.account-id == root.account-id && ArchiveByDate.error != "" : Text {
+        text: ArchiveByDate.error;
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+}

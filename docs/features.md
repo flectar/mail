@@ -483,6 +483,14 @@ One Gmail shows only while it has unread mail waits there while it has none.
 **Hide label** and **Show label** in a label's menu change it in Gmail too, so
 Gmail on the web and your other devices follow.
 
+**Folders** also chooses how archived mail is filed: all in the Archive, or in a
+folder inside it for each year (`2026`), or for each month inside its year
+(`2026/2026-06`), by the date of each message. A folder that isn't there yet is
+made on the server when you archive the first message for it. Mail that a rule
+archives goes to the folder for its date where there is one, and to the Archive
+otherwise. Gmail has no such choice, as archiving there only takes the Inbox
+label off.
+
 An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
 its mail stops downloading in the background, while the mail already here

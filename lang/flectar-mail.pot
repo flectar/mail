@@ -4884,6 +4884,22 @@ msgstr ""
 msgid "Copy diagnostics"
 msgstr ""
 
+#: ui/archive-by-date.slint
+msgid "Folders in the Archive"
+msgstr ""
+
+#: ui/archive-by-date.slint
+msgid "One folder"
+msgstr ""
+
+#: ui/archive-by-date.slint
+msgid "One for each year"
+msgstr ""
+
+#: ui/archive-by-date.slint
+msgid "One for each month, inside its year"
+msgstr ""
+
 #: ui/auto-replies.slint
 msgid "Automatic replies are on"
 msgstr ""

@@ -12,6 +12,7 @@ mod app_icon;
 #[cfg(test)]
 mod account_removal_tests;
 mod app_runtime;
+mod archive_by_date;
 mod attachment_controller;
 mod attachment_reminder;
 mod auto_replies;
@@ -8112,6 +8113,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
     read_receipts::install(&app, &state, &runtime);
     folder_roles::install(&app, &state, &runtime);
+    archive_by_date::install(&app, &state, &runtime);
     shared_mailboxes::install(
         &app,
         &state,
