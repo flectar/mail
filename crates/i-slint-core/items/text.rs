@@ -1336,7 +1336,15 @@ impl Item for TextInput {
                 );
                 self.paste_clipboard(window_adapter, self_rc, Clipboard::SelectionClipboard);
             }
-            MouseEvent::Exit => self.as_ref().pressed.set(0),
+            MouseEvent::Exit => {
+                // The focus that the finger would have brought doesn't come, and what it held
+                // would stay selected.
+                #[cfg(target_os = "android")]
+                if self.pressed.get() > 1 && !self.has_focus() {
+                    self.anchor_position_byte_offset.set(self.cursor_position_byte_offset());
+                }
+                self.as_ref().pressed.set(0)
+            }
             MouseEvent::Moved { position, .. } => {
                 let pressed = self.as_ref().pressed.get();
                 if pressed > 0 {
