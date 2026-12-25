@@ -1,5 +1,6 @@
 import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { MailSidebar } from "../components/sidebar.slint";
 import { DrawerMetrics, WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
 import { WindowChrome } from "../window-chrome.slint";
@@ -625,7 +626,7 @@ export component MailView inherits FocusScope {
                 background: #00000055;
                 opacity: root.folders-open ? 1 : 0;
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-                TouchArea {
+                InputShield {
                     enabled: root.folders-open;
                     accessible-role: button;
                     accessible-label: @tr("Close folders");

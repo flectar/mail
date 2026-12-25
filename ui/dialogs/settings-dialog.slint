@@ -73,6 +73,7 @@ import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
 import { EventReminderSettings } from "../components/event-reminder-settings.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
 import { CardSurface, DialogSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
@@ -5602,7 +5603,7 @@ export component SettingsDialog inherits Rectangle {
                 background: #00000055;
                 opacity: root.compact-nav-open ? 1 : 0;
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-                TouchArea {
+                InputShield {
                     enabled: root.compact-nav-open;
                     accessible-role: button;
                     accessible-label: @tr("Close settings sections");
@@ -5661,7 +5662,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
 
-            TouchArea { clicked => { root.close-caldav-settings(); } }
+            InputShield { clicked => { root.close-caldav-settings(); } }
 
             caldav-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -5805,7 +5806,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
 
-            TouchArea { clicked => { root.close-carddav-settings(); } }
+            InputShield { clicked => { root.close-carddav-settings(); } }
 
             carddav-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -5950,7 +5951,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
 
-            TouchArea { clicked => { root.account_form_open = false; } }
+            InputShield { clicked => { root.account_form_open = false; } }
 
             account-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -6268,7 +6269,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Edit profile");
 
-            TouchArea { clicked => { root.close-profile-editor(); } }
+            InputShield { clicked => { root.close-profile-editor(); } }
 
             profile-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -6413,7 +6414,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-label: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
 
             // A click beside the editor keeps what is written.
-            TouchArea { }
+            InputShield { }
             RuleEditor {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6433,7 +6434,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Choose a profile for {}", root.account-profile-picker-account.name);
 
-            TouchArea { clicked => { root.close-account-profile-picker(); } }
+            InputShield { clicked => { root.close-account-profile-picker(); } }
             AccountProfilePicker {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6497,7 +6498,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Folders of {}", root.folders-account.email);
 
-            TouchArea { clicked => { root.close-folders(); } }
+            InputShield { clicked => { root.close-folders(); } }
             FoldersDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6517,7 +6518,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Shortcut for {}", Shortcuts.title(root.shortcut-action));
 
-            TouchArea { clicked => { root.close-shortcut-editor(true); } }
+            InputShield { clicked => { root.close-shortcut-editor(true); } }
             ShortcutEditor {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6539,7 +6540,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Special folders of {}", root.folder-roles-account.email);
 
-            TouchArea { clicked => { root.close-folder-roles(); } }
+            InputShield { clicked => { root.close-folder-roles(); } }
             FolderRolesDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6560,7 +6561,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Address books of {}", root.address-books-account.email);
 
-            TouchArea { clicked => { root.close-address-books(); } }
+            InputShield { clicked => { root.close-address-books(); } }
             AddressBooksDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6606,7 +6607,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Calendars of {}", root.calendars-account.email);
 
-            TouchArea { clicked => { root.close-calendars(); } }
+            InputShield { clicked => { root.close-calendars(); } }
             CalendarsDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6659,7 +6660,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Add a shared mailbox");
 
-            TouchArea { clicked => { root.close-shared-mailbox(); } }
+            InputShield { clicked => { root.close-shared-mailbox(); } }
             SharedMailboxDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;

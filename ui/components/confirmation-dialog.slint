@@ -1,5 +1,6 @@
 import { ScrollView } from "../scroll-view.slint";
 import { Button } from "button.slint";
+import { InputShield } from "input-shield.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, DialogMetrics } from "../design-system.slint";
 import { DialogBack } from "../dialog-back.slint";
@@ -195,7 +196,7 @@ export component ConfirmationDialog inherits SystemAlert {
         accessible-label: root.title;
 
         // Consume pointer input over the entire scrim without closing.
-        TouchArea { enabled: root.open; }
+        InputShield { enabled: root.open; }
 
         panel := DialogSurface {
             question: true;

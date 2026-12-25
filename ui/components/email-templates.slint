@@ -4,6 +4,7 @@ import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
+import { InputShield } from "input-shield.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
@@ -102,7 +103,7 @@ export component EmailTemplates inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: @tr("Email templates");
 
-    TouchArea { enabled: root.open; }
+    InputShield { enabled: root.open; }
 
     panel := DialogSurface {
         x: root.compact ? 0px : (parent.width - self.width) / 2;

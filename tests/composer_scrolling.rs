@@ -1,9 +1,11 @@
 //! The message scrolls with the wheel while the pointer rests on its text,
 //! rather than jumping back to the caret (#488). On a phone held sideways the
-//! rows above the text scroll to the one with the cursor.
+//! rows above the text scroll to the one with the cursor, and the text scrolls
+//! until the line with the cursor is above the keyboard (#1553).
+use i_slint_core::OPERATING_SYSTEM_OVERRIDE;
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::Flickable;
+use i_slint_core::items::{Flickable, OperatingSystemType};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -211,8 +213,11 @@ impl Harness<PhoneHarness> {
 
     fn tap(&self, label: &str) {
         let row = place(&self.item(label));
+        self.tap_at((row.start + row.end) / 2.0);
+    }
+
+    fn tap_at(&self, y: f32) {
         let x = self.ui.window().size().width as f32 / 2.0;
-        let y = (row.start + row.end) / 2.0;
         self.press(x, y);
         self.release(x, y);
         self.frame();
@@ -253,6 +258,56 @@ impl Harness<PhoneHarness> {
                 }
             })
             .unwrap_or_else(|| panic!("no {label}"))
+    }
+}
+
+/// The height of a line of text, and the room above the first one.
+const LINE: f32 = 18.0;
+const MARGIN: f32 = 14.0;
+const TEXT: &str = "Write your message…";
+
+/// A message of a hundred lines. A press chooses the line under it, as in the app.
+impl Harness<PhoneHarness> {
+    fn write_a_long_message(&self) {
+        let composer = self.ui.global::<ComposerUi>();
+        composer.set_editor_content_height(100.0 * LINE);
+        let ui = self.ui.as_weak();
+        composer.on_editor_pointer_event(move |_, y, kind, _, _, _, _, _, _, _| {
+            if kind == "down" {
+                ui.unwrap()
+                    .global::<ComposerUi>()
+                    .set_editor_caret_y((y / LINE).floor() * LINE);
+            }
+        });
+        self.write();
+    }
+
+    /// Scrolls until the view starts this far down the message.
+    fn scroll_to(&self, y: f32) {
+        let view = self.view();
+        let shown = self.ui.global::<ComposerUi>().get_editor_scroll_y();
+        self.wheel(180.0, (view.start + view.end) / 2.0, shown - y);
+    }
+
+    /// What shows of the message.
+    fn view(&self) -> Range<f32> {
+        page_around(&self.item(TEXT))
+    }
+
+    /// The line with the cursor. The input has no text here and starts there.
+    fn line(&self) -> Range<f32> {
+        let top = place(&self.item(TEXT)).start;
+        top..top + LINE
+    }
+
+    /// The line with the cursor has the page's margin above and below it.
+    #[track_caller]
+    fn assert_line_in_view(&self) {
+        let (line, view) = (self.line(), self.view());
+        assert!(
+            line.start >= view.start + MARGIN && line.end <= view.end - MARGIN,
+            "the line is at {line:?} and {view:?} shows"
+        );
     }
 }
 
@@ -354,13 +409,12 @@ fn a_phones_keyboard_leaves_the_row_with_the_cursor_in_view() {
     let composer = phone.ui.global::<ComposerUi>();
     composer.set_cc("ana@example.com".into());
     phone.write();
-    let text = "Write your message…";
     for (tapped, shown) in [
         (None, "To"),
         (Some("Cc"), "Cc"),
         (Some("Subject"), "Subject"),
         (Some("To"), "To"),
-        (Some(text), "Subject"),
+        (Some(TEXT), "Subject"),
     ] {
         if let Some(field) = tapped {
             phone.tap(field);
@@ -424,4 +478,89 @@ fn a_tapped_subject_stays_in_view_as_to_grows() {
         "Subject went from {typed} to {chosen} below To"
     );
     phone.assert_in_view("Subject");
+}
+
+/// A tap low in a long message chooses a line that the keyboard then covers. The
+/// message scrolls until the line is above it, however high the keyboard is.
+#[test]
+fn a_tapped_line_stays_above_a_phones_keyboard() {
+    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Android));
+    let phone = Harness::phone(375, 667);
+    phone.write_a_long_message();
+    // In the middle of the message and at its end.
+    for down in [700.0, 2000.0] {
+        phone.scroll_to(down);
+        phone.tap_at(phone.view().end - 1.5 * LINE);
+        // It opens in small steps, and then its height changes with another keyboard.
+        for keyboard in (10..=300).step_by(10).chain([260, 340]) {
+            phone.raise_keyboard(keyboard);
+            phone.assert_line_in_view();
+        }
+        phone.raise_keyboard(0);
+    }
+}
+
+/// Someone who has scrolled away from the cursor to read stays there as the
+/// keyboard changes its height and closes.
+#[test]
+fn a_phones_keyboard_leaves_a_message_scrolled_away_from_the_cursor() {
+    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Android));
+    let phone = Harness::phone(375, 667);
+    phone.write_a_long_message();
+    phone.scroll_to(2000.0);
+    phone.tap_at(phone.view().end - 1.5 * LINE);
+    phone.raise_keyboard(260);
+    phone.assert_line_in_view();
+    phone.scroll_to(300.0);
+    let composer = phone.ui.global::<ComposerUi>();
+    let there = composer.get_editor_scroll_y();
+    for keyboard in [300, 260, 0] {
+        phone.raise_keyboard(keyboard);
+        assert_eq!(composer.get_editor_scroll_y(), there);
+    }
+}
+
+/// A press on a line that is whole in view leaves the text where it is, also at
+/// the edges. The text would move under the pointer otherwise, and a drag from
+/// there would select something else.
+#[test]
+fn a_press_on_a_line_in_view_does_not_scroll() {
+    let phone = Harness::phone(375, 667);
+    phone.write_a_long_message();
+    let view = phone.view();
+    // A line that starts 1px below the top of the view, and one that ends 1px
+    // above its end.
+    let at_the_top = MARGIN + 40.0 * LINE - 1.0;
+    let at_the_end = MARGIN + 60.0 * LINE + 1.0 - (view.end - view.start);
+    for (down, pressed) in [
+        (at_the_top, view.start + LINE / 2.0),
+        (at_the_end, view.end - LINE / 2.0),
+    ] {
+        phone.scroll_to(down);
+        phone.tap_at(pressed);
+        let line = phone.line();
+        assert!(
+            line.contains(&pressed),
+            "the line under {pressed} went to {line:?}"
+        );
+    }
+}
+
+/// With a hardware keyboard, Android can report the whole window as the place of
+/// the one on the screen. The line with the cursor comes into view all the same.
+#[test]
+fn a_hardware_keyboard_leaves_the_cursor_in_view() {
+    let phone = Harness::phone(375, 667);
+    phone.ui.window().set_virtual_keyboard(
+        slint::LogicalPosition::default(),
+        slint::LogicalSize::new(375.0, 667.0),
+        i_slint_core::InternalToken,
+    );
+    phone.write_a_long_message();
+    let composer = phone.ui.global::<ComposerUi>();
+    for number in [99.0, 40.0] {
+        composer.set_editor_caret_y(number * LINE);
+        phone.settle();
+        phone.assert_line_in_view();
+    }
 }
