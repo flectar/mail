@@ -1,34 +1,47 @@
-//! The line above a message whose sender the mail server couldn't confirm.
+//! The line above a message whose sender the account's server doubts.
 
 use crate::{SenderWarning, mail::MailMessage, reader_host::ReaderRef};
+use flectar_mail_core::link_safety::{shown_domain, shown_email};
+use flectar_mail_core::models::DoubtReason;
 
 pub(crate) fn project(reader: &ReaderRef, email: &MailMessage) {
     let ui = reader.global::<SenderWarning>();
-    let Some(checks) = email.failed_checks else {
+    let Some(doubt) = &email.sender_doubt else {
         clear(reader);
         return;
     };
-    if ui.get_address() != email.address.as_str() {
-        ui.set_checks_open(false);
+    if ui.get_message_id() != email.id {
+        ui.set_details_open(false);
     }
-    ui.set_address(email.address.as_str().into());
-    ui.set_spf(checks.spf);
-    ui.set_dkim(checks.dkim);
-    ui.set_dmarc(checks.dmarc);
+    let as_shown = |domain: &str| shown_domain(domain).unwrap_or_else(|| domain.to_owned());
+    let own = email.address.rsplit('@').next().unwrap_or_default();
+    let (kind, through) = match &doubt.reason {
+        DoubtReason::Unconfirmed => ("unconfirmed", String::new()),
+        DoubtReason::Through(domain) => ("through", as_shown(domain)),
+        DoubtReason::Unclear => ("unclear", String::new()),
+    };
+    ui.set_message_id(email.id);
+    ui.set_kind(kind.into());
+    ui.set_address(shown_email(&email.address).into());
+    ui.set_domain(as_shown(own).into());
+    ui.set_through(through.into());
+    ui.set_spf(doubt.failed.spf);
+    ui.set_dkim(doubt.failed.dkim);
+    ui.set_dmarc(doubt.failed.dmarc);
     ui.set_shown(true);
 }
 
 pub(crate) fn clear(reader: &ReaderRef) {
     let ui = reader.global::<SenderWarning>();
     ui.set_shown(false);
-    ui.set_checks_open(false);
+    ui.set_details_open(false);
 }
 
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
 
-    use flectar_mail_core::models::FailedChecks;
+    use flectar_mail_core::models::{FailedChecks, SenderDoubt};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 
     use super::*;
@@ -44,43 +57,55 @@ mod tests {
         }
     }
 
-    fn message(address: &str, failed_checks: Option<FailedChecks>) -> MailMessage {
+    fn message(id: i32, address: &str, reason: Option<DoubtReason>) -> MailMessage {
         let fixture = serde_json::json!({
-            "id": 1, "account": "me@example.org", "folder": "INBOX", "sender": "Sender",
+            "id": id, "account": "me@example.org", "folder": "INBOX", "sender": "Sender",
             "address": address, "initials": "S", "subject": "Invoice", "preview": "",
             "label_summary": "", "unread": false, "starred": false, "has_attachments": false,
         });
         let mut message = MailMessage::from_fixture(serde_json::from_value(fixture).unwrap());
-        message.failed_checks = failed_checks;
+        message.sender_doubt = reason.map(|reason| SenderDoubt {
+            reason,
+            failed: FailedChecks {
+                spf: true,
+                ..FailedChecks::default()
+            },
+        });
         message
     }
 
     #[test]
-    fn the_warning_names_the_address_and_goes_with_its_message() {
+    fn the_line_names_the_sender_and_goes_with_its_message() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window))).unwrap();
         let app = AppWindow::new().unwrap();
         let reader = ReaderRef::main(&app);
         let ui = reader.global::<SenderWarning>();
-        let checks = FailedChecks {
-            spf: true,
-            dkim: false,
-            dmarc: true,
-        };
+        let unconfirmed = |id| message(id, "bank@example.org", Some(DoubtReason::Unconfirmed));
 
-        project(&reader, &message("bank@example.org", Some(checks)));
+        project(&reader, &unconfirmed(1));
         assert!(ui.get_shown());
+        assert_eq!(ui.get_kind(), "unconfirmed");
         assert_eq!(ui.get_address(), "bank@example.org");
-        assert!(ui.get_spf() && !ui.get_dkim() && ui.get_dmarc());
+        assert!(ui.get_spf() && !ui.get_dkim() && !ui.get_dmarc());
 
-        // The list of checks stays open while the same message loads again.
-        ui.set_checks_open(true);
-        project(&reader, &message("bank@example.org", Some(checks)));
-        assert!(ui.get_checks_open());
-        project(&reader, &message("shop@example.org", Some(checks)));
-        assert!(ui.get_shown() && !ui.get_checks_open());
+        // The details stay open while the same message loads again, and close
+        // for the sender's next one.
+        ui.set_details_open(true);
+        project(&reader, &unconfirmed(1));
+        assert!(ui.get_details_open());
+        project(&reader, &unconfirmed(2));
+        assert!(ui.get_shown() && !ui.get_details_open());
 
-        project(&reader, &message("sender@example.org", None));
+        // A domain whose letters could pass for others shows in ASCII.
+        let look_alike = "xn--pple-43d.com";
+        let through = DoubtReason::Through(look_alike.into());
+        project(&reader, &message(3, "hi@xn--bcher-kva.de", Some(through)));
+        assert_eq!(ui.get_kind(), "through");
+        assert_eq!(ui.get_through(), look_alike);
+        assert_eq!(ui.get_domain(), "bücher.de");
+
+        project(&reader, &message(4, "sender@example.org", None));
         assert!(!ui.get_shown());
     }
 }

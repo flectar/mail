@@ -2643,7 +2643,6 @@ async fn store_resources(
                         resource.headers.list_id,
                         repo::messages::addresses_or_null(&resource.headers.reply_to)?,
                     ])?;
-                    repo::messages::set_failed_checks(&tx, existing.id, sender_verification)?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
                     if is_draft {
@@ -2695,6 +2694,7 @@ async fn store_resources(
                     id
                 };
 
+                repo::sender_doubts::note(&tx, local_message_id, &resource.headers)?;
                 label_map.file(&tx, local_message_id, &label_set)?;
                 repo::search::index_message(&tx, local_message_id)?;
                 // Mail from a blocked sender goes to Spam as it arrives.

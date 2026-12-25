@@ -6773,6 +6773,7 @@ impl Core {
         }
         self.recover_sender_verification(&mut detail, cached_raw_path)
             .await?;
+        self.read_sender_doubt(&mut detail).await;
         let mut shown = HashSet::new();
         if let Some(html) = detail.html_body.take() {
             let drawn = self
@@ -6932,7 +6933,7 @@ impl Core {
                 crate::file_io::read_headers(raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
                     .await
             && let Ok(headers) = crate::mime::parse_header_block(&raw)
-            && headers.sender_verification != SenderVerification::None
+            && headers.sender_verification.is_verified()
         {
             let verification = self
                 .db
@@ -6950,6 +6951,38 @@ impl Core {
             detail.sender_verification = verification;
         }
         Ok(())
+    }
+
+    /// Mail from before what a server says against a sender was stored gets
+    /// that from its kept header, the first time it opens. Without the header
+    /// it shows without a line, and the next opening tries again.
+    async fn read_sender_doubt(&self, detail: &mut MessageDetail) {
+        match self.sender_doubt_in_file(detail.id).await {
+            Ok(Some(doubt)) => detail.sender_doubt = doubt,
+            Ok(None) => {}
+            Err(error) => {
+                tracing::debug!(message_id = detail.id, %error, "a kept header is unavailable");
+            }
+        }
+    }
+
+    /// What the header kept of message `message_id` says against its sender,
+    /// which is stored. None when there is none to read, or it was read.
+    async fn sender_doubt_in_file(&self, message_id: i64) -> Result<Option<Option<SenderDoubt>>> {
+        let path = self
+            .db
+            .read(move |conn| repo::sender_doubts::header_to_read(conn, message_id))
+            .await?;
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let raw =
+            crate::file_io::read_headers(path, MAX_CACHED_HEADER_BYTES, "cached headers").await?;
+        let headers = crate::mime::parse_header_block(&raw)?;
+        self.db
+            .write(move |conn| repo::sender_doubts::note_read(conn, message_id, &headers))
+            .await
+            .map(Some)
     }
 
     async fn load_body(
@@ -6977,6 +7010,7 @@ impl Core {
             .await?;
         self.recover_sender_verification(&mut detail, cached_raw_path)
             .await?;
+        self.read_sender_doubt(&mut detail).await;
         // As in `get_thread`, a download underway is waited for as asked.
         if detail.body_state == "cached" {
             self.body_failures.forget(message_id);
@@ -29859,6 +29893,46 @@ mod body_read_again_tests {
             core.get_body(signed).await.unwrap().sender_verification,
             SenderVerification::Brand
         );
+    }
+
+    /// Mail from before the line existed gets it when it first opens.
+    #[tokio::test]
+    async fn an_older_message_gets_the_line_about_its_sender_when_it_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let path = temp.path().join("older.eml");
+        let raw = "Authentication-Results: mx.google.com; \
+                   spf=pass smtp.mailfrom=lists.example.org; dkim=none\r\n\
+                   From: hello@shop.example\r\nSubject: Older\r\n\r\nNews";
+        std::fs::write(&path, raw).unwrap();
+        let kept = path.to_string_lossy().into_owned();
+        let id = core
+            .db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                conn.execute(
+                    "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
+                    [],
+                )?;
+                let (_, id) =
+                    db::testutil::seed_message(conn, "hello@shop.example", "Older", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![id, kept],
+                )?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        let through = Some(DoubtReason::Through("lists.example.org".into()));
+        let stored = core.get_stored_body(id).await.unwrap().unwrap();
+        assert_eq!(stored.sender_doubt.map(|doubt| doubt.reason), through);
+        // The file isn't read for it again.
+        std::fs::remove_file(path).unwrap();
+        let opened = core.get_body(id).await.unwrap();
+        assert_eq!(opened.sender_doubt.map(|doubt| doubt.reason), through);
     }
 
     const FORWARD: &str = "From: sender@example.com\r\n\

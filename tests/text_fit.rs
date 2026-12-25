@@ -1039,11 +1039,26 @@ fn states() -> Vec<State> {
         }),
         state("mail unconfirmed sender", |app| {
             let warning = app.global::<SenderWarning>();
+            warning.set_kind("unconfirmed".into());
             warning.set_address("billing@example.com".into());
             warning.set_spf(true);
             warning.set_dkim(true);
             warning.set_dmarc(true);
-            warning.set_checks_open(true);
+            warning.set_details_open(true);
+            warning.set_shown(true);
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+        }),
+        state("mail sent through another domain", |app| {
+            let warning = app.global::<SenderWarning>();
+            warning.set_kind("through".into());
+            warning.set_through("bounces.newsletters.example.org".into());
+            warning.set_domain("mail.example.com".into());
+            warning.set_spf(true);
+            warning.set_dkim(true);
+            warning.set_dmarc(true);
+            warning.set_details_open(true);
             warning.set_shown(true);
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);

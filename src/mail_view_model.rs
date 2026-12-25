@@ -161,7 +161,7 @@ pub(super) fn carry_selected_detail(
     summary.reply_to_people = std::mem::take(&mut selected_detail.reply_to_people);
     summary.reply_to_line = selected_detail.reply_to_line.take();
     summary.attachments = std::mem::take(&mut selected_detail.attachments);
-    summary.failed_checks = selected_detail.failed_checks;
+    summary.sender_doubt = selected_detail.sender_doubt.take();
     summary.body_pending = false;
 }
 
@@ -3099,7 +3099,7 @@ mod tests {
             body_pending: true,
             body_failure: String::new(),
             sender_verification: String::new(),
-            failed_checks: None,
+            sender_doubt: None,
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,

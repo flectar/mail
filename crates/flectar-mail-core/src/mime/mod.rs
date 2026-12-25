@@ -2,7 +2,7 @@
 //! message construction (mail-builder).
 
 use crate::error::{CoreError, Result};
-use crate::models::{Address, FailedChecks, Importance, SenderVerification};
+use crate::models::{Address, Importance, SenderDoubt, SenderVerification};
 use authentication::{AuthenticationResult, AuthenticationResults};
 use mail_parser::MimeHeaders;
 use once_cell::sync::Lazy;
@@ -16,6 +16,7 @@ mod html_text;
 pub mod msg;
 mod nesting;
 mod rtf;
+mod sender_doubt;
 mod seven_bit;
 pub mod tnef;
 
@@ -74,6 +75,9 @@ pub struct ParsedHeaders {
     /// Strongest authentication result in the topmost Authentication-Results
     /// field, whoever wrote it.
     pub sender_verification: SenderVerification,
+    /// What that field says against the sender. It counts only once
+    /// `repo::sender_doubts` finds that the account's server wrote it.
+    pub sender_doubt: Option<SenderDoubt>,
     /// That field, which counts only once `repo::messages::vouches` finds
     /// that the account's server wrote it.
     pub authentication_stamp: Option<AuthenticationStamp>,
@@ -103,6 +107,9 @@ pub struct AuthenticationStamp {
     /// Microsoft's servers long wrote theirs, and empty, which names no
     /// server, when the field doesn't read.
     pub authserv_id: Option<String>,
+    /// The same by the field's opening alone, for a field that doesn't read
+    /// to its end. None when the opening doesn't read.
+    pub opens_as: Option<Option<String>>,
     /// What to note when this app puts the message in an account, to know the
     /// field again there: SHA-256 digests of the field, without comments or
     /// whitespace, together with the Message-ID, together with the Date, and
@@ -3861,7 +3868,8 @@ fn authentication_stamp(
     read: Option<&AuthenticationResults>,
 ) -> Option<AuthenticationStamp> {
     use sha2::Digest as _;
-    let field = without_comments(field);
+    let value = field;
+    let field = without_comments(value);
     // Without whitespace or case, a server that refolds the field on its way
     // into an account leaves it the same.
     let mut normalized: Vec<u8> = field
@@ -3896,6 +3904,8 @@ fn authentication_stamp(
             Some(read) => read.authserv_id.as_deref().map(str::to_ascii_lowercase),
             None => Some(String::new()),
         },
+        opens_as: authentication::opening(value)
+            .map(|name| name.map(|name| name.to_ascii_lowercase())),
         as_copied,
         known_by,
     })
@@ -3942,10 +3952,6 @@ fn dkim_domain<'a>(result: &'a AuthenticationResult) -> Option<&'a str> {
 /// DKIM signature aligned with the visible From domain, a logo too: DMARC
 /// also passes on an aligned SPF result alone (RFC 7489 section 4.2), which
 /// anyone sending through the same servers may get.
-///
-/// The sender counts as not confirmed when DMARC failed, or, as many domains
-/// have no DMARC policy, when SPF did. SPF also fails for mail that was
-/// passed on, which keeps the DKIM signature of its domain.
 fn sender_verification(
     results: &[AuthenticationResult<'_>],
     from: Option<&Address>,
@@ -3994,16 +4000,6 @@ fn sender_verification(
 
     if results.iter().any(|result| result.passed("compauth")) {
         return SenderVerification::Microsoft;
-    }
-
-    let failed = |method: &str| results.iter().any(|result| result.failed(method));
-    let checks = FailedChecks {
-        spf: failed("spf"),
-        dkim: failed("dkim") && !aligned_dkim_pass,
-        dmarc: failed("dmarc"),
-    };
-    if checks.dmarc || (checks.spf && !aligned_dkim_pass && !dmarc_pass) {
-        return SenderVerification::Failed(checks);
     }
 
     SenderVerification::None
@@ -4244,7 +4240,11 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
     let field = topmost_authentication_results(msg);
     let read = AuthenticationResults::read(&field);
     let authentication_stamp = authentication_stamp(msg, &field, read.as_ref());
-    let sender_verification = sender_verification(&read.unwrap_or_default().results, from.as_ref());
+    let results = read.as_ref().map_or(&[][..], |read| &read.results[..]);
+    let sender_verification = sender_verification(results, from.as_ref());
+    let from_domain = from.as_ref().map_or("", |from| domain_of(&from.email));
+    let sender_doubt =
+        sender_doubt::sender_doubt(&field, read.as_ref(), from_domain, sender_verification);
     let (receipt_to, receipt_confirm) = receipt_request(msg);
 
     // multipart/report is the DSN/MDN envelope: bounces and read receipts.
@@ -4318,6 +4318,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         list_id: raw_header(msg, "List-Id").and_then(|raw| list_id(&raw)),
         via,
         sender_verification,
+        sender_doubt,
         authentication_stamp,
         receipt_to,
         receipt_confirm,
@@ -7180,88 +7181,7 @@ mod tests {
             "From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody"
         );
         let headers = parse_message(raw.as_bytes()).unwrap().headers;
-        assert_eq!(headers.sender_verification, DMARC_FAILED);
-    }
-
-    const DMARC_FAILED: SenderVerification = SenderVerification::Failed(FailedChecks {
-        spf: false,
-        dkim: false,
-        dmarc: true,
-    });
-
-    /// What the app makes of a message from Brand with these fields.
-    fn checked(authentication: &[&str]) -> SenderVerification {
-        let fields = authentication
-            .iter()
-            .map(|results| format!("Authentication-Results: mx.example;\r\n       {results}\r\n"));
-        let raw = format!(
-            "{}From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody",
-            fields.collect::<String>()
-        );
-        let message = parse_message(raw.as_bytes()).unwrap();
-        message.headers.sender_verification
-    }
-
-    #[test]
-    fn a_dmarc_failure_warns() {
-        // As Gmail writes it for a forged address: SPF passes for the domain
-        // that sent the message, and not for the one it shows.
-        let forged = "spf=pass (google.com: domain of a@attacker.example designates 192.0.2.1 as \
-                      permitted sender) smtp.mailfrom=a@attacker.example;\r\n       \
-                      dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=brand.example";
-        assert_eq!(checked(&[forged]), DMARC_FAILED);
-        assert!(!checked(&[forged]).is_verified());
-
-        let changed = "dkim=fail header.i=@brand.example; spf=fail smtp.mailfrom=brand.example; \
-                       dmarc=fail header.from=brand.example";
-        let every_check = FailedChecks {
-            spf: true,
-            dkim: true,
-            dmarc: true,
-        };
-        assert_eq!(checked(&[changed]), SenderVerification::Failed(every_check));
-    }
-
-    #[test]
-    fn spf_alone_does_not_warn_when_dkim_passes() {
-        let passed_on = "spf=fail smtp.mailfrom=brand.example; dkim=pass header.d=brand.example";
-        assert_eq!(checked(&[passed_on]), SenderVerification::None);
-        let confirmed = format!("{passed_on}; dmarc=pass header.from=brand.example");
-        assert_eq!(checked(&[&confirmed]), SenderVerification::Domain);
-
-        // A signature of another domain says nothing of this one.
-        for dkim in ["none", "pass header.d=attacker.example"] {
-            let forged = format!("spf=fail smtp.mailfrom=brand.example; dkim={dkim}");
-            let spf = FailedChecks {
-                spf: true,
-                ..FailedChecks::default()
-            };
-            assert_eq!(
-                checked(&[&forged]),
-                SenderVerification::Failed(spf),
-                "{dkim}"
-            );
-        }
-        // The domain itself isn't sure of its list.
-        assert_eq!(
-            checked(&["spf=softfail smtp.mailfrom=brand.example; dkim=none"]),
-            SenderVerification::None
-        );
-    }
-
-    #[test]
-    fn a_message_without_results_says_nothing() {
-        assert_eq!(checked(&[]), SenderVerification::None);
-        assert_eq!(
-            checked(&["spf=none; dkim=none; dmarc=none"]),
-            SenderVerification::None
-        );
-        // Below the receiver's own field, anyone may have written one.
-        let written_by_the_sender = "dmarc=fail header.from=brand.example";
-        assert_eq!(
-            checked(&["dmarc=none", written_by_the_sender]),
-            SenderVerification::None
-        );
+        assert_eq!(headers.sender_verification, SenderVerification::None);
     }
 
     /// The topmost field of a message with `field` above another one.
@@ -7335,7 +7255,7 @@ mod tests {
                 .unwrap()
                 .headers
                 .sender_verification,
-            DMARC_FAILED
+            SenderVerification::None
         );
     }
 

@@ -668,9 +668,10 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
     // all there is to read, and storing the body reads it again.
     // A code is offered only from a sender the receiving server confirmed:
     // anyone can send mail that looks like a code into a thread.
-    let verification_code = (!m.is_outgoing && !m.is_draft && m.sender_verification.is_verified())
-        .then(|| crate::verification_code::find(&m.subject, &m.snippet))
-        .flatten();
+    let verification_code =
+        (!m.is_outgoing && !m.is_draft && m.sender_verification != SenderVerification::None)
+            .then(|| crate::verification_code::find(&m.subject, &m.snippet))
+            .flatten();
     // Never reuse a message id that was deleted before: side stores such as
     // the calendar database may still refer to it (#1408).
     let floor: i64 = conn
@@ -733,7 +734,6 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         next_id,
     ])?;
     let id = conn.last_insert_rowid();
-    set_failed_checks(conn, id, m.sender_verification)?;
     insert_references(conn, id, &m.references)?;
     Ok(id)
 }
@@ -1758,7 +1758,7 @@ impl StampingServer {
     }
 
     /// Whether a field naming `authserv_id` is this server's.
-    fn wrote(self, authserv_id: Option<&str>) -> bool {
+    pub(super) fn wrote(self, authserv_id: Option<&str>) -> bool {
         match self {
             Self::Gmail => authserv_id == Some("mx.google.com"),
             Self::Microsoft => matches!(authserv_id, None | Some("mx.microsoft.com")),
@@ -1817,15 +1817,25 @@ pub fn vouches(
     {
         return Ok(false);
     }
+    Ok(!is_copied(conn, account_id, stamp)?)
+}
+
+/// Whether the message of `stamp` may be one this app put in the account
+/// ([`note_copied_authentication_results`]).
+pub(super) fn is_copied(
+    conn: &Connection,
+    account_id: i64,
+    stamp: &crate::mime::AuthenticationStamp,
+) -> Result<bool> {
     let mut noted = conn.prepare_cached(
         "SELECT 1 FROM copied_authentication_results WHERE account_id = ?1 AND digest = ?2",
     )?;
     for digest in &stamp.known_by {
         if noted.exists(params![account_id, &digest[..]])? {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// `verification`, found in the topmost Authentication-Results field
@@ -1875,26 +1885,6 @@ pub fn set_sender_verification(
         "UPDATE messages SET sender_verification = ?2 WHERE id = ?1",
         params![id, verification.as_str()],
     )?;
-    set_failed_checks(conn, id, verification)
-}
-
-/// Keep which checks of its sender message `id` failed, when it did.
-pub fn set_failed_checks(
-    conn: &Connection,
-    id: i64,
-    verification: SenderVerification,
-) -> Result<()> {
-    match verification.failed_checks() {
-        Some(checks) => conn.execute(
-            "INSERT INTO failed_sender_checks (message_id, checks) VALUES (?1, ?2)
-             ON CONFLICT (message_id) DO UPDATE SET checks = excluded.checks",
-            params![id, serde_json::to_string(&checks)?],
-        )?,
-        None => conn.execute(
-            "DELETE FROM failed_sender_checks WHERE message_id = ?1",
-            [id],
-        )?,
-    };
     Ok(())
 }
 
@@ -2215,9 +2205,12 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         list_unsubscribe: row.get("list_unsubscribe")?,
         list_unsubscribe_post: row.get("list_unsubscribe_post")?,
         via: row.get("sender_addr")?,
-        sender_verification: match row.get::<_, Option<String>>("failed_checks")? {
-            Some(checks) => SenderVerification::Failed(super::parse_json_column(&checks, 0)?),
-            None => SenderVerification::from_storage(&row.get::<_, String>("sender_verification")?),
+        sender_verification: SenderVerification::from_storage(
+            &row.get::<_, String>("sender_verification")?,
+        ),
+        sender_doubt: match row.get::<_, Option<String>>("sender_doubt")? {
+            Some(doubt) => Some(super::parse_json_column(&doubt, 0)?),
+            None => None,
         },
         send_state: row.get("send_state")?,
         send_error: row.get("send_error")?,
@@ -2344,6 +2337,7 @@ const SEND_STATE_COLS: &str = "
 // unused text values, the explicit projection keeps decoding independent of
 // the physical table column order.
 fn detail_message_cols() -> String {
+    use super::sender_doubts::SHOWN_DOUBT;
     format!(
         "
     m.id AS id, m.thread_id AS thread_id, m.account_id AS account_id,
@@ -2354,8 +2348,7 @@ fn detail_message_cols() -> String {
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
     m.list_unsubscribe_post AS list_unsubscribe_post, m.sender_addr AS sender_addr,
-    m.sender_verification AS sender_verification,
-    (SELECT c.checks FROM failed_sender_checks c WHERE c.message_id = m.id) AS failed_checks,
+    m.sender_verification AS sender_verification, {SHOWN_DOUBT} AS sender_doubt,
     m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
@@ -3159,71 +3152,6 @@ mod tests {
         ] {
             assert!(!trusted(&odd, &format!("{OTHER_ID}{LATER}")), "{odd}");
         }
-    }
-
-    #[test]
-    fn a_message_keeps_the_checks_its_sender_failed() {
-        let conn = testutil::conn();
-        testutil::seed_account(&conn);
-        conn.execute(
-            "INSERT INTO threads (id, account_id, subject_norm) VALUES (10, 1, 'code')",
-            [],
-        )
-        .unwrap();
-        let failed = SenderVerification::Failed(FailedChecks {
-            dmarc: true,
-            ..FailedChecks::default()
-        });
-        let mut forged = received("Your code", "Your verification code is 482913", false);
-        forged.sender_verification = failed;
-        let id = insert(&conn, &forged, 10).unwrap();
-        let kept = || detail(&conn, id).unwrap().sender_verification;
-        assert_eq!(kept(), failed);
-        // Whatever needs a confirmed sender goes without one.
-        let (stored, code): (String, Option<String>) = conn
-            .query_row(
-                "SELECT sender_verification, verification_code FROM messages",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!((stored.as_str(), code), ("", None));
-
-        set_sender_verification(&conn, id, SenderVerification::Domain).unwrap();
-        assert_eq!(kept(), SenderVerification::Domain);
-        set_sender_verification(&conn, id, failed).unwrap();
-        assert_eq!(kept(), failed);
-        assert_eq!(
-            list_for_thread(&conn, 10).unwrap()[0].sender_verification,
-            failed
-        );
-        // They go with the message.
-        delete(&conn, id).unwrap();
-        let left: i64 = conn
-            .query_row("SELECT COUNT(*) FROM failed_sender_checks", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(left, 0);
-    }
-
-    #[test]
-    fn only_a_server_that_vouches_says_a_sender_failed() {
-        let conn = testutil::conn();
-        testutil::seed_account(&conn);
-        let failed = SenderVerification::Failed(FailedChecks {
-            dmarc: true,
-            ..FailedChecks::default()
-        });
-        let google = stamp("mx.google.com; dmarc=fail header.from=example.com");
-        let vouched = || vouched(&conn, 1, google.as_ref(), failed).unwrap();
-        assert_eq!(vouched(), SenderVerification::None);
-        conn.execute(
-            "UPDATE accounts SET incoming_host = 'imap.gmail.com' WHERE id = 1",
-            [],
-        )
-        .unwrap();
-        assert_eq!(vouched(), failed);
     }
 
     /// The attachment to download ahead of time is the newest mail's that

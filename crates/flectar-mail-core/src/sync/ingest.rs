@@ -162,6 +162,7 @@ impl Importer {
             importance: headers.importance,
         };
         let message_id = repo::messages::insert(conn, &message, thread_id)?;
+        repo::sender_doubts::note(conn, message_id, headers)?;
         if !self.thread_ids.contains(&thread_id) {
             self.thread_ids.push(thread_id);
         }
@@ -355,6 +356,7 @@ pub(crate) fn store_body(
         parsed.headers.sender_verification,
     )?;
     repo::messages::set_sender_verification(conn, message_id, verification)?;
+    repo::sender_doubts::note(conn, message_id, &parsed.headers)?;
     repo::messages::store_body(
         conn,
         message_id,
