@@ -7019,6 +7019,13 @@ mod tests {
         let first = composers.in_app().unwrap();
         assert_eq!(ui.get_message().key, "Attaching what you shared…");
         assert!(ui.get_attaching_files());
+        assert_eq!(
+            labelled(app.window(), "Attaching what you shared…")
+                .unwrap()
+                .geometry()
+                .height(),
+            24.0
+        );
         app.global::<AccountMailPreferences>()
             .set_composer_sender_email("me@example.test".into());
         // What a draft gets, and it closes as one that was saved.
@@ -7037,6 +7044,14 @@ mod tests {
             ui.get_message().key,
             "What you shared will open once this message's files are in."
         );
+
+        // Too long for one line of a narrow phone, it takes two.
+        app.window().set_size(slint::PhysicalSize::new(320, 800));
+        settle(app.window());
+        let height = |text: &str| labelled(app.window(), text).unwrap().geometry().height();
+        assert!(height("What you shared will open once this message's files are in.") > 30.0);
+        app.window().set_size(slint::PhysicalSize::new(400, 800));
+        settle(app.window());
 
         arrive(file("Plan.pdf"));
         assert_eq!(

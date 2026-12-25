@@ -1158,10 +1158,11 @@ export component ComposerNotice inherits Rectangle {
     in property <color> accent-color;
 
             visible: root.notice != "";
-            height: root.notice == "" ? 0px : 24px;
+            // One too long for a line, as on a phone, takes up to three.
+            height: root.notice == "" ? 0px : max(24px, min(message.preferred-height, 4 * TypeScale.caption) + 8px);
             background: root.notice-is-error ? AppTheme.destructive-text.with-alpha(0.125) : root.accent-background;
 
-            Text {
+            message := Text {
                 x: 14px;
                 width: parent.width - 28px;
                 height: parent.height;
@@ -1170,6 +1171,7 @@ export component ComposerNotice inherits Rectangle {
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
+                wrap: word-wrap;
                 overflow: elide;
             }
 }
