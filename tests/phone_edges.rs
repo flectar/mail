@@ -6,11 +6,11 @@
 use flectar_mail::{
     AccountImport, AccountRow, AppWindow, CalendarEventRow, CompanyDirectory, ComposerUi,
     ContactRow, DirectoryRow, DirectoryStatus, EmailRow, FileRow, FilesUi, ImportAccountRow,
-    MailListEntry, MailboxRow, MotionSettings, MovePickerUi, MoveTargetRow, SavedSearchUi,
-    SidebarRow, SidebarRowKind, WindowChrome,
+    MailLabelRow, MailListEntry, MailboxRow, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi,
+    SavedSearchUi, SidebarRow, SidebarRowKind, WindowChrome,
 };
 use i_slint_core::InternalToken;
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::input::{FocusReason, TouchPhase};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{Flickable, ScrollBehavior, TextInput};
@@ -18,7 +18,7 @@ use i_slint_core::lengths::{LogicalEdges, LogicalPoint, LogicalRect};
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{
@@ -599,9 +599,10 @@ fn a_forms_field_stays_above_a_small_phones_keyboard() {
 #[test]
 fn a_searchs_first_match_stays_above_a_small_phones_keyboard() {
     let phone = Phone::small_and_turned();
-    let shows = |label: &str, line: f32, above: f32| {
+    // `name_end` is how far down in its row the name ends.
+    let shows = |label: &str, name_end: f32, above: f32| {
         let (row, list) = (phone.place_of(label), phone.scrolls_in(label));
-        let end = row.start + line;
+        let end = row.start + name_end;
         assert!(
             row.start >= list.min_y() && end <= list.max_y().min(above),
             "the name in {row:?} ends at {end}, in view in {list:?} and above {above}"
@@ -622,6 +623,32 @@ fn a_searchs_first_match_stays_above_a_small_phones_keyboard() {
     assert_eq!(folders.get_query(), "r");
     shows("Receipts", 31.0, above);
     folders.set_open(false);
+    phone.keyboard(0);
+
+    phone.app.on_search_mail_labels({
+        let app = phone.app.as_weak();
+        move |_| {
+            let trips = MailLabelRow {
+                name: "Trips".into(),
+                account_name: "person@example.com".into(),
+                ..Default::default()
+            };
+            app.unwrap()
+                .global::<ReaderUi>()
+                .set_mail_label_results(ModelRc::new(VecModel::from(vec![trips])));
+        }
+    });
+    phone.show_messages(1);
+    for button in ["Sender 0, Subject", "Manage labels"] {
+        phone
+            .item(button)
+            .accessible_action(&AccessibilityAction::Default);
+        phone.picture();
+    }
+    phone.keyboard_of_android();
+    phone.type_key("t");
+    shows("Trips, person@example.com", 24.0, above);
+    phone.type_key(&SharedString::from(Key::Escape));
     phone.keyboard(0);
 
     let people = phone.app.global::<CompanyDirectory>();
