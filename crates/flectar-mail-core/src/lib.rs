@@ -9983,8 +9983,12 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
-                        if mail_protocol == MailProtocol::Graph {
-                            // Keep local edits if Outlook changes the same draft.
+                        if matches!(
+                            mail_protocol,
+                            MailProtocol::Graph | MailProtocol::Exchange | MailProtocol::Imap
+                        ) {
+                            // Keep local edits if another app changes the same
+                            // draft on the server.
                             tx.execute(
                                 "INSERT OR IGNORE INTO drafts_meta (message_id, mode) VALUES (?1, ?2)",
                                 rusqlite::params![id, args.mode],

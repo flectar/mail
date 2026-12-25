@@ -886,15 +886,17 @@ pub fn filed_before(conn: &Connection, id: i64, payload: &serde_json::Value) -> 
 
 /// What the server said about the account's mail, or a folder's, no longer
 /// holds: another server or protocol took over, or the mailbox was recreated.
-/// UIDs go, and the mail that came from a server waits to be matched by
-/// Message-ID with its copy on the current one. The account's own drafts and
-/// the sent mail only this device holds keep their place.
+/// UIDs go, and the mail that came from a server, drafts written on here since
+/// too, waits to be matched by Message-ID with its copy on the current one. The
+/// account's own drafts and the sent mail only this device holds keep their
+/// place.
 pub fn await_relink(conn: &Connection, account_id: i64, folder_id: Option<i64>) -> Result<()> {
     conn.execute(
         "UPDATE messages SET relink_pending = 1
          WHERE account_id = ?1 AND (?2 IS NULL OR folder_id = ?2)
            AND (uid IS NOT NULL OR jmap_id IS NOT NULL OR is_outgoing = 0)
-           AND NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = messages.id)",
+           AND (uid IS NOT NULL
+                OR NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = messages.id))",
         params![account_id, folder_id],
     )?;
     conn.execute(
@@ -903,6 +905,27 @@ pub fn await_relink(conn: &Connection, account_id: i64, folder_id: Option<i64>) 
         params![account_id, folder_id],
     )?;
     Ok(())
+}
+
+/// Leaves a draft that was written on here as one of this device alone, once
+/// its IMAP server has no such message any more. Returns whether it is one:
+/// what was thrown away goes for good.
+pub fn detach_edited_draft(conn: &Connection, id: i64) -> Result<bool> {
+    let detached = conn.execute(
+        "UPDATE messages SET uid = NULL, message_id = NULL
+         WHERE id = ?1 AND is_draft = 1
+           AND EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM folders f
+                           WHERE f.id = messages.folder_id AND f.role = 'trash')",
+        [id],
+    )?;
+    // Nor does an earlier move say that the server has it.
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.srcUid')
+         WHERE message_id = ?1 AND ?2 AND json_extract(payload, '$.srcUid') IS NOT NULL",
+        params![id, detached == 1],
+    )?;
+    Ok(detached == 1)
 }
 
 /// When the oldest message of the account still waiting to be matched with
