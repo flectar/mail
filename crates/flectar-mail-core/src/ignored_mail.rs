@@ -446,12 +446,10 @@ pub(crate) fn note_keywords(
     let mut changed = was_followed != followed;
     if muted && !was_muted {
         changed |= choose(conn, thread_id)?.is_some();
-    } else if was_muted && !muted && may_end {
-        if !is_muted_there(conn, thread_id)? {
-            for choice in choices_of(conn, thread_id)? {
-                end_there(conn, choice, thread_id)?;
-                changed = true;
-            }
+    } else if was_muted && !muted && may_end && !is_muted_there(conn, thread_id)? {
+        for choice in choices_of(conn, thread_id)? {
+            end_there(conn, choice, thread_id)?;
+            changed = true;
         }
     }
     Ok(changed)
@@ -912,7 +910,7 @@ mod tests {
         for (sql, may_end) in cases {
             let conn = mailbox();
             assert!(said(&conn, 1, &[MUTED], true));
-            conn.execute(sql, []).unwrap_or_default();
+            conn.execute(sql, []).unwrap();
             for message_id in [1, 2] {
                 said(&conn, message_id, &[], may_end);
                 said(&conn, message_id, &[], true);
