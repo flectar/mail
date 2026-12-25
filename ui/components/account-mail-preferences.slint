@@ -289,6 +289,8 @@ export component AccountMailSection inherits VerticalLayout {
     in property <color> title-color: AppTheme.heading;
     in property <color> description-color: AppTheme.secondary;
     in property <color> line-color: AppTheme.border-subtle;
+    // An input method is still at a word in a sender's address.
+    private property <bool> sender-address-composing: false;
     spacing: 10px;
     alignment: start;
     // The copies mail from an address starts with besides the account's.
@@ -418,7 +420,7 @@ export component AccountMailSection inherits VerticalLayout {
                             ? @tr("Your server lets you send from any address at the domains shown as wildcards. Add the addresses you want to choose from.")
                             : @tr("Add an alias or another address your mail server lets you send from. The server decides when you send; Flectar Mail shows whether it accepted the last message.");
                     }
-                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-email; input-label: @tr("Email address"); placeholder-text: @tr("alias@example.com"); read-only: AccountMailPreferences.sender-form-editing; enabled: !AccountMailPreferences.busy; }
+                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-email; changed composing => { root.sender-address-composing = self.composing; } input-label: @tr("Email address"); placeholder-text: @tr("alias@example.com"); read-only: AccountMailPreferences.sender-form-editing; enabled: !AccountMailPreferences.busy; }
                     if !AccountMailPreferences.sender-form-provider : LineEdit {
                         text <=> AccountMailPreferences.sender-form-name;
                         input-label: @tr("Sender name");
@@ -437,7 +439,7 @@ export component AccountMailSection inherits VerticalLayout {
                             text: AccountMailPreferences.sender-form-provider ? @tr("Save copies")
                                 : AccountMailPreferences.sender-form-editing ? @tr("Save sender address") : @tr("Add sender address");
                             primary: true;
-                            enabled: !AccountMailPreferences.busy && AccountMailPreferences.sender-form-email != "";
+                            enabled: !AccountMailPreferences.busy && (AccountMailPreferences.sender-form-email != "" || root.sender-address-composing);
                             clicked => { AccountMailPreferences.save-sender-identity(); }
                         }
                         if AccountMailPreferences.sender-form-editing : Button { min-width: max(64px, self.content-width); text: @tr("Cancel"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.clear-sender-form(); } }

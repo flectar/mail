@@ -1555,14 +1555,22 @@ export component SettingsDialog inherits Rectangle {
     // Or as the account this computer holds a Kerberos sign-in for, when it
     // holds one. Both take the address alone.
     private property <bool> account_offers_device_sign_in: root.account_offers_organization_sign_in && ExchangeSetup.device-account != "";
-    private property <bool> ready_without_password: root.account_email != "" && AccountDiscovery.ready;
-    private property <bool> account_form_valid: root.account_email != ""
-        && (root.account_password != "" || root.keeps_account_password)
+    // The account form's field an input method is still at a word in, or "".
+    private property <string> account_composing_field: "";
+    private property <bool> ready_without_password: root.filled(root.account_email, "address") && AccountDiscovery.ready;
+    private property <bool> account_form_valid: root.filled(root.account_email, "address")
+        && (root.filled(root.account_password, "password") || root.keeps_account_password)
         && AccountDiscovery.ready
         && (!root.account_has_servers || (
-            root.incoming_host != ""
-            && root.incoming_port != ""
-            && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
+            root.filled(root.incoming_host, "incoming-host")
+            && root.filled(root.incoming_port, "incoming-port")
+            && (!root.account_sends_mail || (root.filled(root.smtp_host, "smtp-host") && root.filled(root.smtp_port, "smtp-port")))));
+
+    // Whether a field that has to be filled is, with a word an input method
+    // is still at.
+    pure function filled(value: string, field: string) -> bool {
+        return value != "" || root.account_composing_field == field;
+    }
 
     // Accounts that sign in with a password edit it with their servers. The
     // others sign in again in the browser, or with the Kerberos sign-in this
@@ -5802,7 +5810,7 @@ export component SettingsDialog inherits Rectangle {
                             cancel-room: 0px;
                             confirm-label: root.caldav_connecting ? @tr("Connecting…") : root.caldav_connection_id > 0 ? @tr("Reconnect") : @tr("Connect");
                             confirm-room: 0px;
-                            can-confirm: !root.caldav_connecting && root.caldav_url != "" && (root.caldav_connection_id > 0 || root.caldav_password != "") && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
+                            can-confirm: !root.caldav_connecting && caldav-url-input.has-text && (root.caldav_connection_id > 0 || caldav-password-input.has-text) && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
                             cancelled => { root.close-caldav-settings(); }
                             confirmed => { root.connect_caldav(root.caldav_account_id, root.caldav_connection_id, root.caldav_url, root.caldav_username, root.caldav_password); }
                         }
@@ -5904,7 +5912,7 @@ export component SettingsDialog inherits Rectangle {
                                     placeholder: @tr("Usually your email address");
                                     label-color: root.secondary-text;
                                 }
-                                FormField {
+                                carddav-password-input := FormField {
                                     enabled: !root.carddav_connecting;
                                     height: self.preferred-height;
                                     label: @tr("App password");
@@ -5932,7 +5940,7 @@ export component SettingsDialog inherits Rectangle {
                             confirm-label: root.carddav_connecting ? @tr("Connecting…") : root.carddav_manage_existing ? @tr("Reconnect") : @tr("Connect");
                             confirm-room: 0px;
                             // The server needs the password again even to reconnect.
-                            can-confirm: !root.carddav_connecting && root.carddav_url != "" && root.carddav_password != "" && (root.carddav_manage_existing || DavLookup.ready(root.carddav_url));
+                            can-confirm: !root.carddav_connecting && carddav-url-input.has-text && carddav-password-input.has-text && (root.carddav_manage_existing || DavLookup.ready(root.carddav_url));
                             answered(answer) => {
                                 if answer == 2 {
                                     root.connect_carddav(root.carddav_account_id, root.carddav_url, root.carddav_username, root.carddav_password);
@@ -6049,18 +6057,18 @@ export component SettingsDialog inherits Rectangle {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; changed composing => { root.account_composing_field = self.composing ? "address" : ""; } placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
                                     FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if root.compact : VerticalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: self.preferred-height; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: self.preferred-height; label: @tr("Email address"); value <=> root.account_email; changed composing => { root.account_composing_field = self.composing ? "address" : ""; } placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
                                     FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: @tr("Username"); value <=> root.account_username; placeholder: root.account_protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
-                                FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                FormField { enabled: !root.account_setup_in_progress; height: self.preferred-height; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : root.account_protocol == "exchange" ? @tr("Password") : @tr("Password or app password"); value <=> root.account_password; changed composing => { root.account_composing_field = self.composing ? "password" : ""; } placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
                                 // POP3 mail exists only on this device, so an account
                                 // never switches to or from POP3. Nor, yet, to or
                                 // from Exchange.
@@ -6098,15 +6106,15 @@ export component SettingsDialog inherits Rectangle {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server"); value <=> root.incoming_host; placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
-                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.incoming_port; placeholder: MailPorts.incoming(root.account_protocol, root.incoming_security); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server"); value <=> root.incoming_host; changed composing => { root.account_composing_field = self.composing ? "incoming-host" : ""; } placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.incoming_port; changed composing => { root.account_composing_field = self.composing ? "incoming-port" : ""; } placeholder: MailPorts.incoming(root.account_protocol, root.incoming_security); label-color: root.secondary-text; }
                                 }
                                 if root.account_has_servers && root.account_sends_mail : HorizontalBox {
                                     padding: 0px;
                                     height: self.preferred-height;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
-                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("SMTP server"); value <=> root.smtp_host; changed composing => { root.account_composing_field = self.composing ? "smtp-host" : ""; } placeholder: @tr("smtp.example.com"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.smtp_port; changed composing => { root.account_composing_field = self.composing ? "smtp-port" : ""; } placeholder: MailPorts.smtp(root.smtp_security); label-color: root.secondary-text; }
                                 }
                                 if MailProviders.bridge-available && root.account_protocol == "imap" : Text {
                                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
@@ -6381,7 +6389,7 @@ export component SettingsDialog inherits Rectangle {
                             button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                             cancel-label: @tr("Cancel");
                             confirm-label: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Save profile");
-                            can-confirm: ProfileEditor.name != "";
+                            can-confirm: profile-name-field.has-text;
                             cancelled => { ProfileEditor.leave(); }
                             confirmed => {
                                 let saved-id = root.save_mail_profile(ProfileEditor.id, ProfileEditor.name, ProfileEditor.color);

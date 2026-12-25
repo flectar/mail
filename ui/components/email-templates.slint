@@ -332,7 +332,7 @@ export component EmailTemplates inherits Rectangle {
             padding: 0px;
             spacing: 8px;
 
-            LineEdit {
+            name-edit := LineEdit {
                 height: LayoutMetrics.medium-control-height;
                 text <=> TemplateForm.name;
                 input-label: @tr("Template name");
@@ -344,7 +344,7 @@ export component EmailTemplates inherits Rectangle {
                 input-label: @tr("Shortcut (optional)");
                 placeholder-text: @tr("Shortcut (optional)");
             }
-            LineEdit {
+            subject-edit := LineEdit {
                 height: LayoutMetrics.medium-control-height;
                 text <=> TemplateForm.subject;
                 input-label: @tr("Subject (optional)");
@@ -419,7 +419,7 @@ export component EmailTemplates inherits Rectangle {
                 even: true;
                 cancel-label: @tr("Cancel");
                 confirm-label: @tr("Save template");
-                can-confirm: TemplateForm.name != "" && (TemplateForm.subject != "" || TemplateForm.body != "");
+                can-confirm: name-edit.has-text && (subject-edit.has-text || body-edit.has-text);
                 cancelled => { root.leave(TemplateExit.editor); }
                 confirmed => {
                     if root.save-template(

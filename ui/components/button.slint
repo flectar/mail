@@ -1,3 +1,4 @@
+import { FormFocus } from "../form-focus.slint";
 import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ButtonFace, FocusRing } from "../look.slint";
@@ -62,10 +63,14 @@ export component Button inherits Rectangle {
     forward-focus: keyboard;
     accessible-role: button;
     accessible-label: root.text;
+    accessible-enabled: root.enabled;
     accessible-checkable: root.checkable;
     accessible-checked: root.checkable && root.selected;
     accessible-action-default => {
         if root.enabled {
+            // A click takes the focus, which ends a word an input method is
+            // still at. A screen reader presses without it.
+            FormFocus.finish-word();
             root.clicked();
         }
     }

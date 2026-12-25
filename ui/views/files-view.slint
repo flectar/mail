@@ -896,6 +896,9 @@ export component FilesView inherits Rectangle {
         background: AppTheme.scrim;
         InputShield { }
         file-form := FormSurface {
+            // An input method is still at a word in the value.
+            property <bool> composing: false;
+
             private property <string> step: FilesUi.dialog;
             // Each step of it replaces the controls.
             changed step => { self.start(); }
@@ -937,7 +940,7 @@ export component FilesView inherits Rectangle {
                     if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
                     Button { text: @tr("Delete…"); destructive: true; enabled: root.selected-row.deletable; clicked => { FilesUi.dialog = "delete"; } }
                 }
-                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
+                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; changed composing => { file-form.composing = self.composing; } input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     if FilesUi.dialog == "copy" && !FilesUi.webdav : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
@@ -947,7 +950,7 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog == "share" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     Text { text: FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
-                    LineEdit { text <=> root.value; input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
+                    LineEdit { text <=> root.value; changed composing => { file-form.composing = self.composing; } input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
                     CheckBox { text: FilesUi.webdav ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
                     VerticalBox {
                         padding: 0px; spacing: 4px;
@@ -957,7 +960,7 @@ export component FilesView inherits Rectangle {
                         CheckBox { text: @tr("Delete"); checked <=> root.allow-delete; }
                         CheckBox { text: @tr("Manage sharing"); checked <=> root.allow-share; }
                     }
-                    Button { text: @tr("Remove recipient’s access"); enabled: root.value != ""; clicked => { FilesUi.command("unshare", root.value, ""); FilesUi.dialog = ""; } }
+                    Button { text: @tr("Remove recipient’s access"); enabled: root.value != "" || file-form.composing; clicked => { FilesUi.command("unshare", root.value, ""); FilesUi.dialog = ""; } }
                 }
                 if FilesUi.dialog == "lock" : VerticalBox {
                     padding:0px;spacing:8px;
@@ -998,7 +1001,7 @@ export component FilesView inherits Rectangle {
                     even: true;
                     cancel-label: @tr("Cancel");
                     confirm-label: FilesUi.dialog == "manage" ? "" : @tr("Save");
-                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || root.value != "");
+                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || root.value != "" || file-form.composing);
                     cancelled => { FilesUi.dialog = ""; }
                     confirmed => {
                         if FilesUi.dialog == "metadata" && !FilesUi.webdav {

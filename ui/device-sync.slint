@@ -1116,6 +1116,8 @@ export component RedeemCodeDialog inherits SyncModal {
     callback closed();
 
     private property <string> code;
+    // An input method is still at a word of it.
+    private property <bool> composing: false;
     private property <bool> redeemed: SyncUi.redeem-stage == "redeemed";
     // A redeemed code removes the field and the Redeem button.
     changed redeemed => { root.take-focus(); }
@@ -1147,6 +1149,7 @@ export component RedeemCodeDialog inherits SyncModal {
         input-label: @tr("Code");
         text <=> root.code;
         edited => { SyncUi.redeem-stage = ""; }
+        changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.code != "" {
                 SyncUi.redeem-code(root.code);
@@ -1170,7 +1173,7 @@ export component RedeemCodeDialog inherits SyncModal {
         cancel-room: 110px;
         confirm-label: root.redeemed ? @tr("Done") : @tr("Redeem");
         confirm-room: root.redeemed ? 110px : 120px;
-        can-confirm: root.redeemed || (!SyncUi.busy && root.code != "");
+        can-confirm: root.redeemed || (!SyncUi.busy && (root.code != "" || root.composing));
         cancelled => { root.closed(); }
         confirmed => {
             if root.redeemed {
@@ -1452,6 +1455,8 @@ export component JoinDeviceDialog inherits SyncModal {
     changed method => { root.take-focus(); }
     private property <string> code;
     private property <string> words;
+    // An input method is still at a word of either.
+    private property <bool> composing: false;
     private property <bool> ended: SyncUi.pairing-stage == "declined" || SyncUi.pairing-stage == "expired" || SyncUi.pairing-stage == "not-found" || SyncUi.pairing-stage == "failed" || SyncUi.pairing-stage == "camera" || SyncUi.pairing-stage == "scanner";
     // Typing a code or the recovery words: before connecting, or again after
     // an attempt failed.
@@ -1521,6 +1526,7 @@ export component JoinDeviceDialog inherits SyncModal {
         placeholder-text: "1234 5678";
         input-label: @tr("Code");
         text <=> root.code;
+        changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.code != "" {
                 SyncUi.join-with-code(root.code);
@@ -1538,6 +1544,7 @@ export component JoinDeviceDialog inherits SyncModal {
         placeholder-text: @tr("24 words, separated by spaces");
         input-label: @tr("Recovery code");
         text <=> root.words;
+        changed composing => { root.composing = self.composing; }
         accepted => {
             if !SyncUi.busy && root.words != "" {
                 SyncUi.recover(root.words);
@@ -1603,7 +1610,7 @@ export component JoinDeviceDialog inherits SyncModal {
         cancel-room: 110px;
         confirm-label: self.joined ? @tr("Done") : self.asks-code || self.asks-words ? @tr("Connect") : "";
         confirm-room: self.joined ? 110px : 120px;
-        can-confirm: self.joined || (!SyncUi.busy && (self.asks-code ? root.code : root.words) != "");
+        can-confirm: self.joined || (!SyncUi.busy && (root.composing || (self.asks-code ? root.code : root.words) != ""));
         cancelled => { root.closed(); }
         confirmed => {
             if self.joined {

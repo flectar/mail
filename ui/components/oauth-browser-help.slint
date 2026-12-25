@@ -86,7 +86,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
             text: @tr("If the final browser page says localhost can’t be reached, copy its full address and paste it below.");
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
-        LineEdit {
+        address-field := LineEdit {
             height: LayoutMetrics.medium-control-height;
             input-label: @tr("Final browser address");
             placeholder-text: @tr("Final localhost address");
@@ -101,8 +101,8 @@ export component OAuthBrowserHelp inherits VerticalBox {
         Button {
             height: LayoutMetrics.small-control-height;
             text: @tr("Finish sign-in");
-            primary: root.redirect-address != "";
-            enabled: root.redirect-address != "";
+            primary: address-field.has-text;
+            enabled: address-field.has-text;
             clicked => {
                 let address = root.redirect-address;
                 root.redirect-address = "";

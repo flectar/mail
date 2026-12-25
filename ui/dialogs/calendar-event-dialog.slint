@@ -571,7 +571,7 @@ export component CalendarEventDialog inherits Rectangle {
                         : root.inviting-allowed && CalendarEditorForm.inviting ? @tr("Send")
                         : @tr("Create");
                     confirm-room: 82px;
-                    can-confirm: root.calendar_event_title != "" || (root.calendar_event_editing && root.calendar_event_untitled);
+                    can-confirm: title-input.has-text || (root.calendar_event_editing && root.calendar_event_untitled);
                     cancelled => { root.calendar_editor_open = false; }
                     confirmed => { root.request-save(); }
                 }

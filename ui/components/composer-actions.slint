@@ -1998,7 +1998,7 @@ export component LinkEditor inherits Rectangle {
             other-room: 104px;
             confirm-label: @tr("Apply");
             confirm-room: 82px;
-            can-confirm: root.url != "";
+            can-confirm: link-input.has-text;
             answered(answer) => {
                 if answer == 2 {
                     root.apply(root.url);

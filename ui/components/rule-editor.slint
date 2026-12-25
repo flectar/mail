@@ -505,7 +505,7 @@ export component RuleEditor inherits FormSurface {
                 cancel-room: 0px;
                 confirm-label: @tr("Save rule");
                 confirm-room: 0px;
-                can-confirm: !MailRules.busy && MailRules.name != "";
+                can-confirm: !MailRules.busy && name-field.has-text;
                 cancelled => { root.close(); }
                 confirmed => { MailRules.save(); }
 
@@ -535,7 +535,7 @@ export component RuleEditor inherits FormSurface {
                     wrap-label: true;
                     text: @tr("Save rule");
                     primary: true;
-                    enabled: !MailRules.busy && MailRules.name != "";
+                    enabled: !MailRules.busy && name-field.has-text;
                     clicked => { MailRules.save(); }
                 }
                 Button {

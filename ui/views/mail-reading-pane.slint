@@ -3666,6 +3666,9 @@ export component MailReadingPane inherits FocusScope {
                         flat: true;
 
                         label-form := VerticalBox {
+                            // An input method is still at a word in the name.
+                            property <bool> composing: false;
+
                             padding: 20px;
                             spacing: 12px;
                             FormTitle {
@@ -3683,6 +3686,7 @@ export component MailReadingPane inherits FocusScope {
                                 text <=> root.new-label-name;
                                 placeholder-text: @tr("Label name");
                                 enabled: !root.label-editor-is-auto;
+                                changed composing => { label-form.composing = self.composing; }
                             }
                             VerticalLayout {
                                 spacing: 6px;
@@ -3730,7 +3734,7 @@ export component MailReadingPane inherits FocusScope {
                                 below: 20px;
                                 cancel-label: @tr("Cancel");
                                 confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
-                                can-confirm: root.new-label-name != "";
+                                can-confirm: root.new-label-name != "" || label-form.composing;
                                 cancelled => { root.label-editor-open = false; }
                                 confirmed => {
                                     root.save-mail-label(

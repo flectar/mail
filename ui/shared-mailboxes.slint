@@ -37,11 +37,11 @@ export component SharedMailboxDialog inherits Rectangle {
     // Up to the content's height.
     out property <length> content-height: content.preferred-height;
 
-    private property <bool> can-add: SharedMailboxes.address != "" && !SharedMailboxes.adding;
+    private property <bool> can-add: field.has-text && !SharedMailboxes.adding;
     private property <string> address-label: SharedMailboxes.microsoft ? @tr("Email address") : @tr("Email address or name");
 
     function add() {
-        if root.can-add {
+        if SharedMailboxes.address != "" && !SharedMailboxes.adding {
             SharedMailboxes.add(SharedMailboxes.account-id, SharedMailboxes.address);
         }
     }

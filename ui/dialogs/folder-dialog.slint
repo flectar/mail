@@ -161,7 +161,7 @@ export component FolderDialog inherits Rectangle {
                 : root.mode == "create" && root.item-kind == "calendar" ? @tr("Create calendar")
                 : root.mode == "create" ? @tr("Create folder")
                 : @tr("Save");
-            can-confirm: !root.busy && root.name != "";
+            can-confirm: !root.busy && folder-name-input.has-text;
             cancelled => { root.cancel(); }
             confirmed => { root.submit(root.name); }
         }

@@ -65,7 +65,7 @@ export component SavedSearchDialog inherits Rectangle {
                     color: AppTheme.secondary;
                     font-size: TypeScale.secondary;
                 }
-                LineEdit {
+                query-field := LineEdit {
                     text <=> SavedSearchUi.query;
                     input-label: @tr("Search for");
                     show-leading-icon: true;
@@ -103,7 +103,7 @@ export component SavedSearchDialog inherits Rectangle {
                 even: true;
                 cancel-label: @tr("Cancel");
                 confirm-label: @tr("Save");
-                can-confirm: SavedSearchUi.name != "" && SavedSearchUi.query != "";
+                can-confirm: name-field.has-text && query-field.has-text;
                 cancelled => { SavedSearchUi.close(); }
                 confirmed => { SavedSearchUi.submit(); }
             }

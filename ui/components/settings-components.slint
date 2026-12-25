@@ -957,6 +957,9 @@ export component FormField inherits VerticalBox {
     in property <string> placeholder;
     in property <InputType> input-type: InputType.text;
     in property <color> label-color;
+    // As in LineEdit.
+    out property <bool> composing: field.composing;
+    out property <bool> has-text: field.has-text;
     callback edited(string);
     forward-focus: field;
 

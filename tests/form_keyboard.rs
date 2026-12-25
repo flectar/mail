@@ -3,15 +3,16 @@
 //! readers hear its name. On a phone only the forms that are there to type in
 //! bring up its keyboard. Escape first ends what is open inside a form, and a
 //! question over one that is called off gives the focus back to the field it
-//! came from.
+//! came from. A word that an input method hasn't finished counts as typed for
+//! the button that needs its field filled (#1522).
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AppWindow, CalendarConnectionRow,
     CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes,
     CompanyDirectory, ComposerUi, ContactImport, FilesUi, FormFocus, InstalledFonts,
     MailAttachments, MailRules, MailboxRow, MenuCommands, MotionSettings, MovePickerUi,
-    ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, UnsavedChanges, UnsavedForm,
-    Unsubscribe, WhenUi,
+    ProfileEditor, SavedSearchUi, SidebarRow, SidebarRowKind, SyncUi, TemplateForm, UnsavedChanges,
+    UnsavedForm, Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -25,7 +26,11 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, Rgb8Pixel, SharedString, VecModel};
-use std::{cell::Cell, ops::ControlFlow, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
@@ -131,6 +136,19 @@ impl App {
         self.settle();
     }
 
+    /// A word that an input method is still at, in the field with the focus.
+    fn compose_word(&self, word: &str) {
+        let compose = InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: word.into(),
+            ..Default::default()
+        };
+        self.app
+            .window()
+            .dispatch_event(WindowEvent::internal(compose));
+        self.settle();
+    }
+
     fn focused(&self) -> Option<ItemRc> {
         WindowInner::from_pub(self.app.window())
             .focus_item
@@ -192,6 +210,38 @@ impl App {
                 && label(item).as_deref() == Some(name)
         })
         .is_some()
+    }
+
+    /// The last of the shown buttons with this label, which is the open
+    /// form's.
+    fn button(&self, name: &str) -> Result<ItemRc, String> {
+        let last = RefCell::new(None);
+        let _ = self.find(|item| {
+            if item.accessible_role() == AccessibleRole::Button
+                && label(item).as_deref() == Some(name)
+            {
+                last.replace(Some(item.clone()));
+            }
+            false
+        });
+        last.into_inner()
+            .ok_or_else(|| format!("no button is called {name:?}"))
+    }
+
+    /// Clicks in the middle of a control.
+    fn click(&self, item: &ItemRc) {
+        let area = item.geometry();
+        let place = item.map_to_window(area.center());
+        let position = slint::LogicalPosition::new(place.x, place.y);
+        let button = slint::platform::PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            self.app.window().dispatch_event(event);
+        }
+        self.settle();
     }
 
     /// Presses the shown control with this label, as a screen reader does.
@@ -796,15 +846,7 @@ fn escape_first_ends_what_is_open_in_a_form() {
     while app.focused_label() != "Event title" {
         app.key(Key::Tab);
     }
-    let compose = InternalKeyEvent {
-        event_type: KeyEventType::UpdateComposition,
-        preedit_text: "会議".into(),
-        ..Default::default()
-    };
-    app.app
-        .window()
-        .dispatch_event(WindowEvent::internal(compose));
-    app.settle();
+    app.compose_word("会議");
     app.key(Key::Escape);
     assert!(
         app.app.get_calendar_editor_open(),
@@ -886,5 +928,255 @@ fn keep_editing_returns_to_the_field() {
     assert!(app.focused() != field, "the question has the keys");
     app.key(Key::Escape);
     assert!(app.focused() == field, "and gives them back");
+    app.app.hide().unwrap();
+}
+
+/// A form whose button is gray until fields are filled: what opens it, those
+/// fields in the order Tab reaches them, and the button.
+type Filled = (
+    &'static str,
+    fn(&App) -> Opened,
+    &'static [&'static str],
+    &'static str,
+);
+
+const FILLED: [Filled; 14] = [
+    (
+        "an event",
+        |app| {
+            event(app);
+            Ok(())
+        },
+        &["Event title"],
+        "Create",
+    ),
+    (
+        "a mail folder",
+        |app| app.press("New folder"),
+        &["Name"],
+        "Create folder",
+    ),
+    (
+        "a saved search",
+        |app| {
+            app.app.global::<SavedSearchUi>().set_stage("save".into());
+            Ok(())
+        },
+        &["Name", "Search for"],
+        "Save",
+    ),
+    (
+        "a folder in Files",
+        |app| {
+            app.app.set_active_view("files".into());
+            app.app.global::<FilesUi>().set_dialog("folder".into());
+            Ok(())
+        },
+        &["Name"],
+        "Save",
+    ),
+    (
+        "a link",
+        |app| {
+            app.compose();
+            let composer = app.app.global::<ComposerUi>();
+            composer.set_selection_start(0);
+            composer.set_selection_end(5);
+            app.settle();
+            let commands = app.app.global::<MenuCommands>();
+            commands.set_command("format".into());
+            commands.set_argument("link".into());
+            commands.set_asked(commands.get_asked() + 1);
+            Ok(())
+        },
+        &["Link address"],
+        "Apply",
+    ),
+    (
+        "an email template",
+        |app| {
+            app.compose();
+            app.press("Insert")?;
+            app.press("Email template…")?;
+            app.app.global::<TemplateForm>().set_editing(true);
+            Ok(())
+        },
+        &["Template name", "Subject (optional)"],
+        "Save template",
+    ),
+    (
+        "a template's message",
+        |app| {
+            app.compose();
+            app.press("Insert")?;
+            app.press("Email template…")?;
+            let form = app.app.global::<TemplateForm>();
+            form.set_name("Reply".into());
+            form.set_subject("".into());
+            form.set_editing(true);
+            Ok(())
+        },
+        &["Template message"],
+        "Save template",
+    ),
+    (
+        "a mail account",
+        |app| {
+            app.settings("Accounts");
+            app.app.set_account_form_open(true);
+            for clear in [
+                AppWindow::set_account_email,
+                AppWindow::set_account_password,
+                AppWindow::set_incoming_host,
+                AppWindow::set_smtp_host,
+            ] {
+                clear(&app.app, "".into());
+            }
+            Ok(())
+        },
+        &[
+            "Email address",
+            "Password or app password",
+            "IMAP server",
+            "SMTP server",
+        ],
+        "Connect account",
+    ),
+    (
+        "a profile",
+        |app| {
+            app.settings("Accounts");
+            app.press("Add profile")
+        },
+        &["Profile name"],
+        "Create profile",
+    ),
+    (
+        "a CalDAV calendar",
+        |app| {
+            app.settings("Accounts");
+            app.app.set_caldav_account_id(1);
+            Ok(())
+        },
+        &["Server address", "App password"],
+        "Connect",
+    ),
+    (
+        "CardDAV contacts",
+        |app| {
+            app.account(1);
+            app.press("Connect CardDAV")
+        },
+        &["Server address", "App password"],
+        "Connect",
+    ),
+    (
+        "a shared mailbox",
+        |app| {
+            app.account(1);
+            app.press("Add a shared mailbox")
+        },
+        &["Email address or name"],
+        "Add",
+    ),
+    (
+        "a rule",
+        |app| {
+            app.settings("Rules");
+            app.app.global::<MailRules>().set_editing(true);
+            Ok(())
+        },
+        &["Name"],
+        "Save rule",
+    ),
+    (
+        "a code",
+        |app| {
+            app.settings("Sync");
+            app.app.global::<SyncUi>().set_dialog("redeem".into());
+            Ok(())
+        },
+        &["Code"],
+        "Redeem",
+    ),
+];
+
+fn check_filled(app: &App, (_, open, fields, button): Filled) -> Result<(), String> {
+    open(app)?;
+    app.settle();
+    let gray = || {
+        Ok::<_, String>(
+            app.button(button)?
+                .accessible_string_property(AccessibleStringProperty::Enabled)
+                .is_some_and(|enabled| enabled == "false"),
+        )
+    };
+    for field in fields {
+        if !gray()? {
+            return Err(format!("the button isn't gray before {field:?}"));
+        }
+        for _ in 0..60 {
+            if app.focused_label() == *field && app.keyboard_up() {
+                break;
+            }
+            app.key(Key::Tab);
+        }
+        if app.focused_label() != *field || !app.keyboard_up() {
+            return Err(format!("no field is called {field:?}"));
+        }
+        app.compose_word("한");
+    }
+    if gray()? {
+        return Err("the button is gray with every field filled".into());
+    }
+    // The input method takes the word back.
+    app.compose_word("");
+    if !gray()? {
+        return Err("the button isn't gray once the word is gone".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unfinished_word_fills_its_field() {
+    let app = App::new();
+    let mut problems = Vec::new();
+    for form in FILLED {
+        if let Err(problem) = check_filled(&app, form) {
+            problems.push(format!("{}: {problem}", form.0));
+        }
+        for _ in 0..3 {
+            app.key(Key::Escape);
+        }
+        app.reset();
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    app.app.hide().unwrap();
+}
+
+/// The word is in the event, whether the button is clicked or a screen reader
+/// presses it.
+#[test]
+fn an_unfinished_word_is_saved() {
+    let app = App::new();
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let (weak, titles) = (app.app.as_weak(), saved.clone());
+    app.app.on_calendar_save_event(move |_| {
+        let app = weak.unwrap();
+        titles.borrow_mut().push(app.get_calendar_event_title());
+        app.set_calendar_editor_open(false);
+    });
+    let presses: [&dyn Fn(); 2] = [&|| app.click(&app.button("Create").unwrap()), &|| {
+        app.press("Create").unwrap()
+    }];
+    for press in presses {
+        app.app.set_calendar_event_title("".into());
+        event(&app);
+        assert_eq!(app.focused_label(), "Event title");
+        app.compose_word("한");
+        press();
+        app.reset();
+    }
+    assert_eq!(*saved.borrow(), ["한", "한"]);
     app.app.hide().unwrap();
 }
