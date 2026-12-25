@@ -1543,6 +1543,8 @@ async fn a_pass_widened_to_every_folder_stays_so_after_a_wait() {
         pushed: Arc::clone(&pushed),
     };
     let mut events = fixture.ctx.bus.subscribe();
+    // A stand-in for the calendars' task, which would take the refusal below.
+    let _calendars = fixture.ctx.calendars.watch(fixture.config.id).await;
     let checks = FolderChecks::default();
     let worker = actor(fixture.ctx.clone(), config, rx, settings_rx, checks, signal);
     let worker = tokio::spawn(worker);
