@@ -451,6 +451,7 @@ msgid "Make it shorter, keeping what matters."
 msgstr ""
 
 #: ui/ai.slint
+#: ui/app.slint
 #: ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
@@ -4622,6 +4623,22 @@ msgid "Add the label {} to selected mail?"
 msgstr ""
 
 #: ui/app.slint
+msgid "Add the labels {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove the label {} from selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove the labels {} from selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove all labels from selected mail?"
+msgstr ""
+
+#: ui/app.slint
 msgid "Move selected mail to {}?"
 msgstr ""
 
@@ -4703,6 +4720,12 @@ msgstr ""
 #: ui/app.slint
 #: ui/components/rule-editor.slint
 msgid "Add label"
+msgstr ""
+
+#: ui/app.slint
+#: ui/remote-images.slint
+#: ui/shared-mailboxes.slint
+msgid "Add"
 msgstr ""
 
 #: ui/app.slint
@@ -15810,11 +15833,6 @@ msgstr[1] ""
 msgid ""
 "Allowed senders apply across all your accounts, and a domain allows every "
 "address there."
-msgstr ""
-
-#: ui/remote-images.slint
-#: ui/shared-mailboxes.slint
-msgid "Add"
 msgstr ""
 
 #: ui/remote-images.slint

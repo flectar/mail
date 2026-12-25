@@ -11,6 +11,7 @@ use crate::{
     mail::{MailMessage, MailTarget},
     mail_work::{self, Operation},
     reader_host::{self, ReaderRef},
+    whole_list,
 };
 
 /// The keys on the mail list.
@@ -20,6 +21,10 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
         let Some(app) = weak.upgrade() else {
             return;
         };
+        // A selection that reaches past the loaded rows asks first.
+        if row_id < 0 && inbox.borrow().selects_past_loaded() {
+            return whole_list::ask(&app, &inbox, whole_list::Intent::Label(key));
+        }
         let pressed = {
             let state = inbox.borrow();
             let rows = state.messages.iter().filter(|message| {
