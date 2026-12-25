@@ -2,6 +2,7 @@ import { FormSurface } from "form-surface.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { ActionButtons } from "action-buttons.slint";
 import { Button } from "button.slint";
 import { LineEdit, TextEdit } from "controls.slint";
 import { SettingsPickerRow, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
@@ -222,61 +223,6 @@ component ActionButton inherits HorizontalLayout {
         primary: root.primary;
         enabled: root.enabled;
         clicked => { root.clicked(); }
-    }
-}
-
-// Buttons that go beside each other, each as wide as its label. On a phone, and
-// where they don't fit, they fill the card one under another.
-struct CardAction {
-    text: string,
-    primary: bool,
-    enabled: bool,
-}
-
-component ActionButtons inherits Rectangle {
-    in property <bool> compact;
-    in property <[CardAction]> actions;
-    callback clicked(index: int);
-    private property <bool> stacked: root.compact
-        || root.width < labels.preferred-width + root.actions.length * 2 * LayoutMetrics.button-padding;
-
-    min-width: 0px;
-    height: root.stacked ? column.preferred-height : LayoutMetrics.medium-control-height;
-    vertical-stretch: 0;
-
-    labels := HorizontalLayout {
-        x: 0px;
-        y: 0px;
-        visible: false;
-        spacing: 8px;
-        for action in root.actions : Text { text: action.text; font-size: TypeScale.body; font-weight: 600; accessible-role: none; }
-    }
-    HorizontalLayout {
-        x: 0px;
-        y: 0px;
-        visible: !root.stacked;
-        spacing: 8px;
-        for action[index] in root.actions : Button {
-            text: action.text;
-            primary: action.primary;
-            enabled: action.enabled;
-            clicked => { root.clicked(index); }
-        }
-    }
-    column := VerticalLayout {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        visible: root.stacked;
-        spacing: 8px;
-        for action[index] in root.actions : Button {
-            height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height, self.label-height + 8px);
-            wrap-label: true;
-            text: action.text;
-            primary: action.primary;
-            enabled: action.enabled;
-            clicked => { root.clicked(index); }
-        }
     }
 }
 

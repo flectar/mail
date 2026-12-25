@@ -19,12 +19,12 @@ use flectar_mail::{
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorForm,
     CalendarEditorTimes, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay,
     ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, FilesUi, ImportAccountRow,
     ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
     MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
-    MessageDetails, MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
+    MessageDetails, MotionSettings, OperationRow, ProfileMemberRow, ProfileMenu, ReaderUi,
+    SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
+    StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UnsavedChanges, UnsavedForm,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -844,6 +844,7 @@ fn reset(app: &AppWindow) {
     app.global::<AppTheme>().set_preset("default".into());
     app.global::<MailAttachments>().set_rows(model(Vec::new()));
     app.global::<AccountImport>().set_open(false);
+    app.global::<FilesUi>().set_transfers_open(false);
     WindowInner::from_pub(app.window()).close_all_popups();
 }
 
@@ -1295,6 +1296,22 @@ fn states() -> Vec<State> {
             press(app, "New contact");
         }),
         state("files", |app| app.set_active_view("files".into())),
+        state("files transfers", |app| {
+            app.set_active_view("files".into());
+            let files = app.global::<FilesUi>();
+            files.set_operations(model(
+                ["queued", "uncertain"]
+                    .map(|state| OperationRow {
+                        id: "7".into(),
+                        action: "rename".into(),
+                        description: "Quarterly plan.pdf".into(),
+                        state: state.into(),
+                        ..Default::default()
+                    })
+                    .to_vec(),
+            ));
+            files.set_transfers_open(true);
+        }),
         state("compose", |app| {
             let composer = app.global::<ComposerUi>();
             composer.set_to("jamie.rivera@example.com".into());

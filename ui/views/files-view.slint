@@ -7,6 +7,7 @@ import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { ActionButtons } from "../components/action-buttons.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -1078,17 +1079,22 @@ export component FilesView inherits Rectangle {
         if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
         VerticalBox {
             padding: 16px; padding-bottom: 16px + root.end-cover - root.navigation-cover; spacing: 12px;
-            HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
+            HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;wrap:word-wrap;horizontal-stretch:1;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
             Text {text:@tr("Interrupted changes need review before retrying. Refresh storage and inspect the destination first.");wrap:word-wrap;color:AppTheme.secondary;}
             ListView {
                 for operation in FilesUi.operations : VerticalBox {
                     padding: 8px; spacing: 8px;
                     Text {text:FileWords.operation-line(operation.id, operation.action, operation.description, operation.state, operation.bytes);color:AppTheme.heading;wrap:word-wrap;}
                     Text {text:operation.error;wrap:word-wrap;color:AppTheme.secondary;}
-                    HorizontalBox {
-                        if operation.state=="queued" : Button {text:@tr("Resume");enabled:!FilesUi.busy;clicked=>{FilesUi.command("retry-operation",operation.id,"");}}
-                        if operation.state=="queued" || operation.state=="uncertain" : Button {text:@tr("Dismiss");enabled:!FilesUi.busy;clicked=>{FilesUi.command("cancel-operation",operation.id,"");}}
-                        if operation.state=="uncertain" : Button {text:@tr("Reviewed as completed");enabled:!FilesUi.busy;clicked=>{FilesUi.command("resolve-operation",operation.id,"");}}
+                    if operation.state=="queued" : ActionButtons {
+                        compact: root.compact;
+                        actions: [{text:@tr("Resume"),primary:false,enabled:!FilesUi.busy},{text:@tr("Dismiss"),primary:false,enabled:!FilesUi.busy}];
+                        clicked(index)=>{FilesUi.command(index==0?"retry-operation":"cancel-operation",operation.id,"");}
+                    }
+                    if operation.state=="uncertain" : ActionButtons {
+                        compact: root.compact;
+                        actions: [{text:@tr("Dismiss"),primary:false,enabled:!FilesUi.busy},{text:@tr("Reviewed as completed"),primary:false,enabled:!FilesUi.busy}];
+                        clicked(index)=>{FilesUi.command(index==0?"cancel-operation":"resolve-operation",operation.id,"");}
                     }
                 }
             }
