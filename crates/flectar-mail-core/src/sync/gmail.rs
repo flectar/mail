@@ -501,7 +501,7 @@ impl GmailApi {
     /// closes the ambiguous timeout window around drafts.send: on retry we can
     /// prove Gmail already placed the message in Sent instead of sending a
     /// duplicate.
-    async fn find_sent_by_message_id(&self, message_id: &str) -> Result<Option<Value>> {
+    async fn find_sent_by_message_id(&self, base: &str, message_id: &str) -> Result<Option<Value>> {
         let message_id = message_id.trim().trim_matches(['<', '>']);
         if message_id.is_empty() {
             return Ok(None);
@@ -510,7 +510,7 @@ impl GmailApi {
         let value = self
             .get_json(
                 &format!(
-                    "{GMAIL_API}/messages?maxResults=10&includeSpamTrash=true&q={}",
+                    "{base}/messages?maxResults=10&includeSpamTrash=true&q={}",
                     urlencode(&query)
                 ),
                 cost::MESSAGES_LIST,
@@ -525,7 +525,7 @@ impl GmailApi {
         {
             let resource = self
                 .get_json(
-                    &format!("{GMAIL_API}/messages/{}?format=metadata", urlencode(id)),
+                    &format!("{base}/messages/{}?format=metadata", urlencode(id)),
                     cost::MESSAGES_GET,
                 )
                 .await?;
@@ -1138,9 +1138,9 @@ impl GmailApi {
         .await
     }
 
-    async fn send_draft(&self, draft_id: &str) -> Result<Value> {
+    async fn send_draft(&self, base: &str, draft_id: &str) -> Result<Value> {
         self.post_json(
-            &format!("{GMAIL_API}/drafts/send"),
+            &format!("{base}/drafts/send"),
             &json!({ "id": draft_id }),
             cost::DRAFTS_SEND,
         )
@@ -4492,9 +4492,12 @@ fn draft_has_label(draft: &Value, label: &str) -> bool {
 /// in Trash leaves it first: Google doesn't say whether the sent copy of a
 /// draft in Trash stays there, and a message that went out belongs in Sent.
 /// An answer lost on the way may hide a send that went through, which the
-/// Message-ID finds.
+/// Message-ID finds. The send `action_id` keeps a note of such an answer, as
+/// Gmail's search can find the message later than it went out.
 async fn send_out(
     api: &GmailApi,
+    base: &str,
+    action_id: i64,
     draft: &Value,
     provider_draft_id: &str,
     message_id: &str,
@@ -4503,9 +4506,9 @@ async fn send_out(
     if let Some(message) = message
         && draft_has_label(draft, "TRASH")
     {
-        api.untrash_message(GMAIL_API, message).await?;
+        api.untrash_message(base, message).await?;
     }
-    match api.send_draft(provider_draft_id).await {
+    match api.send_draft(base, provider_draft_id).await {
         Ok(sent) => Ok(sent),
         Err(error) => {
             let ambiguous = matches!(
@@ -4518,12 +4521,22 @@ async fn send_out(
             if !ambiguous {
                 return Err(error);
             }
-            match api.find_sent_by_message_id(message_id).await? {
+            if !matches!(error, CoreError::NotFound(_)) {
+                note_unanswered(&api.ctx, action_id).await?;
+            }
+            match api.find_sent_by_message_id(base, message_id).await? {
                 Some(sent) => Ok(sent),
                 None => Err(error),
             }
         }
     }
+}
+
+/// Note that Gmail may have sent the message of the send `action_id`.
+async fn note_unanswered(ctx: &SyncCtx, action_id: i64) -> Result<()> {
+    ctx.db
+        .write(move |conn| repo::actions::note_send_unanswered(conn, action_id))
+        .await
 }
 
 /// Whether the local draft `draft_id` is in Drafts.
@@ -4653,10 +4666,14 @@ async fn send_remote_draft(
     ctx: &SyncCtx,
     config: &AccountConfig,
     api: &GmailApi,
+    action_id: i64,
     draft_id: i64,
 ) -> Result<()> {
     let prepared = prepare_draft(ctx, config, api, draft_id).await?;
-    if let Some(sent) = api.find_sent_by_message_id(&prepared.message_id).await? {
+    if let Some(sent) = api
+        .find_sent_by_message_id(GMAIL_API, &prepared.message_id)
+        .await?
+    {
         return finalize_sent_draft(
             ctx,
             config,
@@ -4684,7 +4701,10 @@ async fn send_remote_draft(
             // drafts.send removes the draft resource. A missing id on retry is
             // therefore ambiguous: reconcile by Message-ID and wait for Gmail's
             // search index rather than creating a second outgoing message.
-            if let Some(sent) = api.find_sent_by_message_id(&prepared.message_id).await? {
+            if let Some(sent) = api
+                .find_sent_by_message_id(GMAIL_API, &prepared.message_id)
+                .await?
+            {
                 return finalize_sent_draft(
                     ctx,
                     config,
@@ -4695,6 +4715,7 @@ async fn send_remote_draft(
                 )
                 .await;
             }
+            note_unanswered(ctx, action_id).await?;
             return Err(CoreError::Network(
                 "Gmail draft disappeared; waiting to reconcile the send".into(),
             ));
@@ -4725,7 +4746,15 @@ async fn send_remote_draft(
         api.delete_draft(&provider_draft_id).await?;
         return Err(CoreError::NotFound("local Gmail draft was deleted".into()));
     }
-    let sent = send_out(api, &draft, &provider_draft_id, &prepared.message_id).await?;
+    let sent = send_out(
+        api,
+        GMAIL_API,
+        action_id,
+        &draft,
+        &provider_draft_id,
+        &prepared.message_id,
+    )
+    .await?;
     finalize_sent_draft(
         ctx,
         config,
@@ -4767,7 +4796,7 @@ async fn send_draft_as_is(
     let message_id = message_id
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| CoreError::NotFound("the draft's Message-ID".into()))?;
-    if let Some(sent) = api.find_sent_by_message_id(&message_id).await? {
+    if let Some(sent) = api.find_sent_by_message_id(GMAIL_API, &message_id).await? {
         return finalize_sent_draft(ctx, config, draft_id, sent, &message_id, false).await;
     }
     let provider_draft_id =
@@ -4785,7 +4814,7 @@ async fn send_draft_as_is(
         Ok(draft) => draft,
         // Gone: sent meanwhile, as its Message-ID shows, or deleted.
         Err(error @ CoreError::NotFound(_)) => {
-            return match api.find_sent_by_message_id(&message_id).await? {
+            return match api.find_sent_by_message_id(GMAIL_API, &message_id).await? {
                 Some(sent) => {
                     finalize_sent_draft(ctx, config, draft_id, sent, &message_id, false).await
                 }
@@ -4795,7 +4824,15 @@ async fn send_draft_as_is(
         Err(error) => return Err(error),
     };
     shared_version(&draft, shared.as_deref())?;
-    let sent = send_out(api, &draft, &provider_draft_id, &message_id).await?;
+    let sent = send_out(
+        api,
+        GMAIL_API,
+        action_id,
+        &draft,
+        &provider_draft_id,
+        &message_id,
+    )
+    .await?;
     finalize_sent_draft(ctx, config, draft_id, sent, &message_id, false).await
 }
 
@@ -5063,7 +5100,7 @@ async fn apply_action(
             if action.payload["asIs"].as_bool() == Some(true) {
                 return send_draft_as_is(ctx, config, api, action.id, draft_id).await;
             }
-            return send_remote_draft(ctx, config, api, draft_id).await;
+            return send_remote_draft(ctx, config, api, action.id, draft_id).await;
         }
         "gmail_label_create" => {
             let local_label_id = action.payload["labelId"]
@@ -5488,6 +5525,20 @@ async fn settle(
             ctx.db
                 .write(move |conn| repo::gmail::read_again(conn, message_id))
                 .await?;
+        }
+        let (id, saved) = (action.id, message.clone());
+        let unsure = action.kind == "send"
+            && ctx
+                .db
+                .write(move |conn| repo::actions::fail_if_unanswered(conn, id, &saved))
+                .await?;
+        if unsure {
+            ctx.bus.emit(CoreEvent::ActionState {
+                action_id: id,
+                state: "uncertain".into(),
+                error: Some(message.clone()),
+            });
+            continue;
         }
         crate::queue::fail_action(ctx, action, message.clone()).await?;
     }
@@ -8727,6 +8778,82 @@ mod catch_up_tests {
             .expect_err("Gmail refused the account");
         assert!(matches!(error, CoreError::Other(_)), "{error}");
         assert!(listed(&ctx).await.contains(&"t01".to_owned()));
+    }
+
+    /// Gmail never answered a send, and its search doesn't find the message.
+    /// The send is tried again, and when it ends, at its last try or at one
+    /// Gmail refuses, the message may have gone out. A send Gmail only refused
+    /// didn't (#1621).
+    #[tokio::test]
+    async fn a_send_gmail_never_answered_ends_as_one_that_may_be_out() {
+        for (tried, answers, uncertain) in [
+            (7, &[503_u16][..], true),
+            (0, &[503, 400][..], true),
+            (0, &[400][..], false),
+        ] {
+            let (_dir, ctx, config) = caught_up_account().await;
+            let send = ctx
+                .db
+                .write(move |conn| {
+                    conn.execute(
+                        "INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft)
+                         VALUES (9, 1, 'Plans', 'me@example.com', 1, 1)",
+                        [],
+                    )?;
+                    let payload = json!({"draftId": 9});
+                    let send =
+                        repo::actions::enqueue(conn, 1, "send", Some(9), None, &payload, None)?;
+                    conn.execute(
+                        "UPDATE pending_actions SET attempts = ?2 WHERE id = ?1",
+                        params![send, tried],
+                    )?;
+                    Ok(send)
+                })
+                .await
+                .unwrap();
+            let left = Mutex::new(answers.iter().copied());
+            let (origin, _requests) = stand_in_answering(move |(_, target, _)| {
+                let status = if target.ends_with("/drafts/send") {
+                    left.lock().unwrap().next().unwrap()
+                } else {
+                    200
+                };
+                (status, "application/json".into(), "{}".into())
+            })
+            .await;
+            let base = format!("{origin}/gmail/v1/users/me");
+            let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
+            let mut events = ctx.bus.subscribe();
+            for _ in answers {
+                let result = send_out(&api, &base, send, &json!({}), "d1", "<m@example.com>").await;
+                let action = ctx
+                    .db
+                    .read(move |conn| repo::actions::get(conn, send))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                // A server that doesn't answer ends the pass.
+                let _ = settle(&api, vec![action], result.map(drop)).await;
+            }
+            let (state, untold) = ctx
+                .db
+                .read(move |conn| {
+                    let state = repo::actions::get(conn, send)?.unwrap().state;
+                    Ok((state, repo::actions::untold_uncertain_sends(conn)?.len()))
+                })
+                .await
+                .unwrap();
+            assert_eq!(state, "failed", "{answers:?}");
+            assert_eq!(untold, usize::from(uncertain), "{answers:?}");
+            let mut told = None;
+            while let Ok(event) = events.try_recv() {
+                if let CoreEvent::ActionState { state, .. } = event {
+                    told = Some(state);
+                }
+            }
+            let expected = if uncertain { "uncertain" } else { "failed" };
+            assert_eq!(told.as_deref(), Some(expected), "{answers:?}");
+        }
     }
 
     /// Mail sync reads whole at once waits for room in the minute's quota,

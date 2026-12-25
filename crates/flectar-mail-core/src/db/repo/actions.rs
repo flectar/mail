@@ -839,6 +839,33 @@ pub fn fail_uncertain(conn: &Connection, id: i64, error: &str) -> Result<()> {
     set_state(conn, id, "failed", Some(error))
 }
 
+/// Note that a try of the send `id` ended without an answer, though the server
+/// may have taken the message. Where a try looks for it in Sent first, the send
+/// is tried again, and only its last failure says what is known (see
+/// [`fail_if_unanswered`]).
+pub fn note_send_unanswered(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.unanswered', json('true'))
+         WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// End the send `id` as one that may have gone out, if one of its tries ended
+/// without an answer (see [`note_send_unanswered`]). Returns whether it did.
+pub fn fail_if_unanswered(conn: &Connection, id: i64, error: &str) -> Result<bool> {
+    let unanswered = conn.query_row(
+        "SELECT json_extract(payload, '$.unanswered') IS 1 FROM pending_actions WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if unanswered {
+        fail_uncertain(conn, id, error)?;
+    }
+    Ok(unanswered)
+}
+
 /// SQL over `pending_actions` as `pa`: a send that may have gone out (see
 /// [`fail_uncertain`]). One its mail server took (see [`SEND_TAKEN`]) was told
 /// of as sent.
