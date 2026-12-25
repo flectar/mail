@@ -4676,12 +4676,21 @@ async fn save_draft_action(
         }
         None => Standing::Gone,
     };
+    let waits = match &existing_remote {
+        Some(existing) if !saving && standing == Standing::Scheduled => {
+            super::held::live_submission(c, existing).await?.is_some()
+        }
+        _ => false,
+    };
     match standing {
         // An Email that left Drafts went out, from another of the user's
         // devices: it stays as the message that was sent, never replaced. A
         // send of this draft then finds it sent, and a save keeps the draft
         // as a new Email.
         Standing::Sent if !saving => return Ok(()),
+        // Another app scheduled the draft, whose message the server sends.
+        // One left in Scheduled that nothing sends any more gives way.
+        Standing::Scheduled if waits => return Err(second_send(ctx, draft_id).await?),
         // The user sent or discarded the agent's draft in another app.
         Standing::Gone if agents.is_some() => {
             drafts::take_users(ctx, config, c, draft_id, None).await?;

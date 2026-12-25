@@ -1458,3 +1458,32 @@ async fn a_draft_that_went_back_stays_when_its_version_goes() {
         mock.task.abort();
     }
 }
+
+/// Another app scheduled the draft itself, and left it marked as a draft. A
+/// send here ends with the question instead of sending it as well. Once that
+/// was called off, the send goes out.
+#[tokio::test]
+async fn a_draft_scheduled_in_another_app_is_not_sent_as_well() {
+    for status in ["pending", "canceled"] {
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+        let keywords = json!({"$draft": true, "$seen": true});
+        let place = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": keywords});
+        put(&mock, "E1", place);
+        mock.submissions.lock().unwrap().push(json!({
+            "id": "S1", "emailId": "E1", "identityId": "I1", "undoStatus": status,
+            "sendAt": "2099-01-01T08:00:00Z"
+        }));
+        let send = send_of(&ctx, draft, json!({})).await;
+        run_due(&ctx, &config, &mock).await;
+        let (state, sent) = match status {
+            "pending" => ("failed", 1),
+            _ => ("done", 2),
+        };
+        assert_eq!(action(&ctx, send).await.0, state, "{status}");
+        assert_eq!(submitted(&mock).len(), sent, "{status}");
+        if status == "pending" {
+            assert_eq!(there(&mock), ["E1"]);
+        }
+        mock.task.abort();
+    }
+}
