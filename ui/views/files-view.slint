@@ -811,7 +811,7 @@ export component FilesView inherits Rectangle {
                 }
                 // On phones, Upload and New folder leave the toolbar for one
                 // floating "+", like the mail and contacts create actions.
-                if root.compact && !FilesUi.attachments : Rectangle {
+                if root.compact && !FilesUi.attachments && FilesUi.connected : Rectangle {
                     x: parent.width - self.width - 16px;
                     // Above the status line, riding along as the navigation
                     // slides.
