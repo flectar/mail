@@ -2872,6 +2872,47 @@ pub struct CidImage {
     pub bytes: Vec<u8>,
 }
 
+/// Whether a part's type is missing or says nothing about what it holds.
+fn is_generic_type(mime_type: Option<&str>) -> bool {
+    let mime_type = mime_type.unwrap_or_default().split(';').next();
+    let mime_type = mime_type.unwrap_or_default().trim();
+    ["", "application/octet-stream", "binary/octet-stream"]
+        .iter()
+        .any(|generic| mime_type.eq_ignore_ascii_case(generic))
+}
+
+/// Whether a part that the body names by Content-ID may be an image it shows,
+/// as far as its type `mime_type` tells before the part is read (#1594).
+pub(crate) fn may_be_image(mime_type: Option<&str>) -> bool {
+    is_generic_type(mime_type) || mime_type.and_then(image_media_type).is_some()
+}
+
+/// The image type to show such a part with: the one it has, or the one its
+/// first bytes tell when that is missing or generic. `None` when it's no image.
+pub(crate) fn shown_image_type(mime_type: Option<&str>, bytes: &[u8]) -> Option<String> {
+    if is_generic_type(mime_type) {
+        sniffed_image_type(bytes).map(str::to_owned)
+    } else {
+        mime_type.and_then(image_media_type)
+    }
+}
+
+/// The type of an image by its first bytes, from the table in section 6.1 of
+/// the MIME Sniffing standard. Cursors and BMP are left out, as the reader
+/// doesn't draw them. SVG isn't in it.
+fn sniffed_image_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        _ if bytes.starts_with(b"RIFF") && bytes.get(8..14) == Some(b"WEBPVP") => {
+            Some("image/webp")
+        }
+        [0, 0, 1, 0, ..] => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
 /// Has each image of `over_limits` (attachments, keyed by [`normalize_cid`])
 /// name its attachment ([`IMAGE_ATTACHMENT_ATTRIBUTE`]) though the HTML can't
 /// hold it.
@@ -3091,6 +3132,49 @@ mod cid_tests {
         let (rewritten, shown) = rewrite_cid_src_with_images(html, &map, true);
         assert_eq!(rewritten, html);
         assert!(shown.is_empty());
+    }
+
+    #[test]
+    fn a_missing_or_generic_type_gives_way_to_the_first_bytes() {
+        use super::{may_be_image, shown_image_type};
+
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice();
+        for generic in [
+            None,
+            Some(""),
+            Some("application/octet-stream"),
+            Some("Application/Octet-Stream; name=\"chart.png\""),
+            Some("binary/octet-stream"),
+        ] {
+            assert!(may_be_image(generic), "{generic:?}");
+            for (bytes, expected) in [
+                (png, Some("image/png")),
+                (b"\xff\xd8\xff\xe0\0\x10JFIF", Some("image/jpeg")),
+                (b"GIF87a\x01\0", Some("image/gif")),
+                (b"GIF89a\x01\0", Some("image/gif")),
+                (b"RIFF\x24\0\0\0WEBPVP8 ", Some("image/webp")),
+                (b"\0\0\x01\0\x01\0", Some("image/x-icon")),
+                // Not drawn: a cursor, a BMP, a sound, text and next to nothing.
+                (b"\0\0\x02\0\x01\0", None),
+                (b"BM\x46\0\0\0", None),
+                (b"RIFF\x24\0\0\0WAVEfmt ", None),
+                (b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", None),
+                (b"<?xml version=\"1.0\"?><svg/>", None),
+                (b"\x89PNG", None),
+                (b"", None),
+            ] {
+                let shown = shown_image_type(generic, bytes);
+                assert_eq!(shown.as_deref(), expected, "{generic:?} {bytes:?}");
+            }
+        }
+        // A part that says what it is stays that.
+        for other in ["text/html", "text/plain", "application/pdf", "image/a b"] {
+            assert!(!may_be_image(Some(other)), "{other}");
+            assert_eq!(shown_image_type(Some(other), png), None, "{other}");
+        }
+        assert!(may_be_image(Some("image/png")));
+        let shown = shown_image_type(Some("image/png"), b"GIF89a");
+        assert_eq!(shown.as_deref(), Some("image/png"));
     }
 
     #[test]

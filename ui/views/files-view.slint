@@ -861,7 +861,7 @@ export component FilesView inherits Rectangle {
         }
         if root.detail-visible : Rectangle {
             horizontal-stretch: 1; min-width: 0px; background: TabStripMetrics.layered ? transparent : AppTheme.surface;
-            if WindowChrome.controls-visible : WindowDragArea { width: parent.width; height: WindowChrome.band-height; }
+            if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
             VerticalBox {
                 width: parent.width; height: parent.height;
                 padding: root.compact ? 12px : 24px; spacing: 16px; cross-axis-alignment: stretch;

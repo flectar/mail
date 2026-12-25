@@ -4,7 +4,7 @@
 //! main window free to read mail or start another message.
 
 use super::*;
-use crate::mail::NotQueued;
+use crate::mail::{DraftRefused, NotQueued};
 use crate::rich_compose::{EditMark, EditState, PastedLayout};
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
@@ -44,6 +44,9 @@ thread_local! {
 #[cfg(desktop)]
 const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long the window waits for a draft that is all on this device.
+const OPENS_AT_ONCE: Duration = Duration::from_secs(1);
+
 /// How far, in logical pixels, a finger may wander from where it pressed
 /// before it drags: the editor's tap test and the reader's long press allow
 /// as much.
@@ -63,6 +66,8 @@ pub(super) struct Composers {
     templates: RefCell<Vec<Snippet>>,
     send_updates: UiSender<ComposeSendUpdate>,
     sessions: RefCell<Vec<Rc<ComposeSession>>>,
+    /// Counts the drafts asked for, as only the last one opens.
+    drafts_asked: Cell<u64>,
     /// Wakes the composers when a quoted message's image finished loading.
     quote_wake: UiWake,
     quote_poll_pending: Cell<bool>,
@@ -326,6 +331,7 @@ pub(super) fn install(
             UiWake::new(app.as_weak(), |app| app.invoke_drain_compose_send_updates()),
         ),
         sessions: RefCell::default(),
+        drafts_asked: Cell::default(),
         quote_wake: UiWake::new(app.as_weak(), |app| app.invoke_refresh_composer_quotes()),
         quote_poll_pending: Cell::new(false),
         dropped: RefCell::default(),
@@ -1620,21 +1626,96 @@ impl Composers {
         row: &MailMessage,
         reader: ReaderKey,
     ) {
-        // The hold lasts until the composer holds the draft itself.
-        match self.runtime.block_on(core.load_draft(row)) {
-            Ok((draft, _opening)) => match reader {
-                ReaderKey::Main => self.show_draft(app, draft),
-                #[cfg(desktop)]
-                ReaderKey::Window(_) => {
-                    if let Some(window) = new_window(app) {
-                        self.show_written_in(app, draft, "draft", Some(window));
-                    }
-                }
-            },
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not open draft: {}", error));
-            }
+        let asked = self.drafts_asked.get().wrapping_add(1);
+        self.drafts_asked.set(asked);
+        crate::undo::loaded();
+        let (core, row) = (core.clone(), row.clone());
+        let mut loading = self
+            .runtime
+            .spawn(async move { core.load_draft(&row).await });
+        let soon = self
+            .runtime
+            .block_on(async { tokio::time::timeout(OPENS_AT_ONCE, &mut loading).await });
+        if let Ok(loaded) = soon {
+            let failed = |error: tokio::task::JoinError| DraftRefused::Failed(error.to_string());
+            self.show_loaded_draft(
+                app,
+                loaded.map_err(failed).flatten(),
+                reader != ReaderKey::Main,
+            );
+            return;
         }
+        // The server still has some of it, so the window keeps going.
+        crate::undo::loading(app);
+        let composers = Rc::downgrade(self);
+        let loading = Box::pin(async move { loading.await.map_err(|error| error.to_string()) });
+        documents::run_request(&self.runtime, loading, move |loaded| {
+            let Some(composers) = composers.upgrade() else {
+                return;
+            };
+            let Some(app) = composers.app.upgrade() else {
+                return;
+            };
+            let loaded = loaded.map_err(DraftRefused::Failed).flatten();
+            composers.draft_arrived(&app, asked, loaded, reader);
+        });
+    }
+
+    /// Opens a draft that took long, unless another one was asked for since.
+    /// Why one doesn't open is told either way.
+    fn draft_arrived(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        asked: u64,
+        loaded: Result<(SaveDraftArgs, flectar_mail_core::DraftHold), DraftRefused>,
+        reader: ReaderKey,
+    ) {
+        let is_last = self.drafts_asked.get() == asked;
+        if is_last {
+            crate::undo::loaded();
+        }
+        if is_last || loaded.is_err() {
+            // A message the user started meanwhile stays where it is.
+            let beside = self.in_app().is_some_and(|open| !open.is_blank());
+            self.show_loaded_draft(app, loaded, beside || reader != ReaderKey::Main);
+        }
+    }
+
+    /// Opens a draft that `load_draft` had loaded, in the main window or in
+    /// one of its own. A phone has one window, so there it waits in Drafts.
+    fn show_loaded_draft(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        loaded: Result<(SaveDraftArgs, flectar_mail_core::DraftHold), DraftRefused>,
+        in_own_window: bool,
+    ) {
+        let refused = match loaded {
+            // The hold lasts until the composer holds the draft itself.
+            Ok((draft, _opening)) => {
+                if !in_own_window {
+                    self.show_draft(app, draft);
+                } else if let Some(window) = new_window(app) {
+                    self.show_written_in(app, draft, "draft", Some(window));
+                }
+                return;
+            }
+            Err(refused) => refused,
+        };
+        crate::undo::tell(
+            app,
+            match refused {
+                DraftRefused::SignIn => {
+                    UiMessage::plain("Sign in again on this device to keep getting mail.")
+                }
+                DraftRefused::Unreachable => UiMessage::plain(
+                    "This message couldn't be downloaded. Check the connection and try again.",
+                ),
+                DraftRefused::NotDownloaded => {
+                    UiMessage::plain("This message couldn't be downloaded.")
+                }
+                DraftRefused::Failed(error) => UiMessage::detail("Could not open draft: {}", error),
+            },
+        );
     }
 
     /// Opens draft `draft_id`, which the AI agent `agent` asked to send, for
@@ -5663,12 +5744,15 @@ mod tests {
     }
 
     pub(super) fn setup() -> Setup {
-        slint::platform::set_platform(Box::new(Windows)).unwrap();
-        let app = AppWindow::new().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .build()
-            .unwrap();
+            .build();
+        setup_on(runtime.unwrap())
+    }
+
+    pub(super) fn setup_on(runtime: tokio::runtime::Runtime) -> Setup {
+        slint::platform::set_platform(Box::new(Windows)).unwrap();
+        let app = AppWindow::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (favicons, _) = bounded_ui_channel();
         let (avatars, _) = bounded_ui_channel();
