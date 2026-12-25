@@ -511,6 +511,17 @@ fn show_window_menu(window: &slint::Window, x: f32, y: f32) {
     });
 }
 
+/// Draws what just changed without waiting for the next beat of 60 a second,
+/// which Slint keeps on X11 by a timer. A change that follows right after
+/// another one would wait there for up to a beat, and nothing is gained by it,
+/// as no display is waited for. Elsewhere the display sets the pace.
+pub(crate) fn draw_at_once(window: &slint::Window) {
+    #[cfg(linux_desktop)]
+    linux::draw_at_once(window);
+    #[cfg(not(linux_desktop))]
+    let _ = window;
+}
+
 /// Minimize a window. Wayland never tells whether a window is minimized, so
 /// winit can't say it, and Slint would record the first request for good and
 /// drop every later one. There the request goes straight to winit, and Slint

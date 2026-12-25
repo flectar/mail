@@ -19,6 +19,13 @@ is opaque. One that fades was fetched pixel by pixel, each with its position and
 bounds checked first. Pages, lists and dialogs fade in, and that loop took 16%
 of the UI thread's time while folders were switched.
 
+## Opaque pictures
+
+An opaque RGB picture at its own size is copied into the window a row at a time,
+but pixel by pixel within the row. The page of an opened message is such a
+picture, as large as the reading pane, and that copy was one of the largest
+single costs of showing a message in CPU mode.
+
 ## Icons drawn again in every frame
 
 The software renderer draws an SVG picture by running resvg at the size it is
@@ -81,6 +88,11 @@ the pixels stay the same. Slint 1.20 blends such rows with SIMD instructions
 ([Slint #15034](https://github.com/slint-ui/slint/pull/15034) and
 [#15424](https://github.com/slint-ui/slint/pull/15424)). Those need a newer
 `fearless_simd` than Vello uses, so they aren't backported.
+
+`0040-copy-opaque-pictures-by-the-row.patch` is ours. The pixel type of the
+window can copy a whole row, as it can already blend one. Without a copy of its
+own it goes pixel by pixel as before. Flectar Mail's window has one, in patch
+0040 of `patches/slint-winit`.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.

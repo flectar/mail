@@ -1,7 +1,9 @@
 //! What fades in or out is blended a row at a time, and comes out as if each pixel were blended
-//! by itself.
+//! by itself. What is opaque is copied several pixels at a time, and keeps its colors too.
 #[path = "../crates/i-slint-backend-winit/renderer/sw/opaque_blend.rs"]
 mod opaque_blend;
+#[path = "../crates/i-slint-backend-winit/renderer/sw/opaque_copy.rs"]
+mod opaque_copy;
 
 use slint::platform::{
     Platform, WindowAdapter,
@@ -103,5 +105,19 @@ fn a_translucent_color_covers_every_pixel_alike() {
                 assert_eq!(found[3], 255, "an opaque pixel stays opaque");
             }
         }
+    }
+}
+
+#[test]
+fn an_opaque_row_keeps_its_colors() {
+    let rgb: Vec<[u8; 3]> = (0..40u8).map(|n| [n, n + 100, n + 200]).collect();
+    for length in 0..=rgb.len() {
+        // One more than there is to copy, which stays as it was.
+        let mut pixels = vec![7; length + 1];
+        opaque_copy::copy_rgb(&mut pixels, &rgb[..length]);
+        let expected = rgb[..length].iter().map(|[r, g, b]| {
+            0xff00_0000 | u32::from(*r) << 16 | u32::from(*g) << 8 | u32::from(*b)
+        });
+        assert_eq!(pixels, expected.chain([7]).collect::<Vec<_>>());
     }
 }

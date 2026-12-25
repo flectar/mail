@@ -407,6 +407,13 @@ pub(super) fn show_x11_window_menu(window: &slint::Window) -> bool {
     true
 }
 
+/// See [`super::draw_at_once`].
+pub(super) fn draw_at_once(window: &slint::Window) {
+    if x11_window(window).is_some() {
+        window.with_winit_window(|window| window.request_redraw());
+    }
+}
+
 /// Wayland has no request to lower a window, so this is X11 only.
 pub(super) fn lower(window: &slint::Window) {
     if let Some(id) = x11_window(window)
