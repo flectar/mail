@@ -2348,9 +2348,7 @@ fn detail_message_cols() -> String {
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')
         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                    WHERE mf.message_id = m.id AND f.role = 'spam') AS in_spam,
-    EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'drafts')
-        OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                   WHERE mf.message_id = m.id AND f.role = 'drafts') AS in_drafts,
+    EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'drafts') AS in_drafts,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                    WHERE mf.message_id = m.id AND f.role = 'trash') AS in_trash,
@@ -3210,6 +3208,50 @@ mod tests {
             next_attachment_to_prefetch(&conn, 1, None, 1_000, &[], &[1]).unwrap(),
             None
         );
+    }
+
+    /// Gmail keeps the label DRAFT on a draft in Trash, which is out of
+    /// Drafts all the same.
+    #[test]
+    fn a_gmail_draft_in_trash_is_not_in_drafts() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role)
+             VALUES (10, 1, 'DRAFT', 'drafts'), (11, 1, 'TRASH', 'trash');",
+        )
+        .unwrap();
+        let (_, draft) = testutil::seed_message(&conn, "me@example.com", "Plans", false);
+        conn.execute(
+            "UPDATE messages SET is_draft = 1, folder_id = 10 WHERE id = ?1",
+            [draft],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, 10)",
+            [draft],
+        )
+        .unwrap();
+        assert!(detail(&conn, draft).unwrap().in_drafts);
+
+        conn.execute("UPDATE messages SET folder_id = 11 WHERE id = ?1", [draft])
+            .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, 11)",
+            [draft],
+        )
+        .unwrap();
+        let labels: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM message_folders WHERE message_id = ?1",
+                [draft],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(labels, 2, "it carries both labels");
+        let in_trash = detail(&conn, draft).unwrap();
+        assert!(in_trash.in_trash && !in_trash.in_drafts);
     }
 
     /// Mail only in folders this device leaves out of its sync waits until
