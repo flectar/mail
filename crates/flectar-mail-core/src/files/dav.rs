@@ -8,6 +8,8 @@ use super::{
 use crate::error::Result;
 use crate::net::proxy::Owner;
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 use url::Url;
 const DAV: &str = "DAV:";
@@ -67,6 +69,40 @@ pub struct Listing {
     pub quota_available: Option<u64>,
     pub quota_used: Option<u64>,
     pub sync_token: Option<String>,
+}
+/// All that is in a folder, at any depth, in a form that is small enough to
+/// keep with a deletion that waits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contents {
+    entries: usize,
+    checksum: String,
+}
+impl Contents {
+    /// None when one of the files can't be told from a later version of it.
+    pub fn of(nodes: &[FileNode]) -> Option<Self> {
+        let mut entries = nodes
+            .iter()
+            .map(|node| {
+                let version = if node.is_directory() {
+                    // Its tag and date needn't change with what is in it.
+                    String::new()
+                } else if let Some(etag) = node.etag.as_deref().filter(|etag| !etag.is_empty()) {
+                    // The weak comparison of RFC 9110, 8.8.3.2. A tag can be
+                    // weak for a moment after the file was written.
+                    etag.strip_prefix("W/").unwrap_or(etag).to_owned()
+                } else {
+                    format!("{} {}", node.size?, node.modified.as_ref()?)
+                };
+                let href = node.id.trim_end_matches('/');
+                Some((href, node.is_directory(), version))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        entries.sort_unstable();
+        Some(Self {
+            entries: entries.len(),
+            checksum: format!("{:x}", Sha256::digest(serde_json::to_vec(&entries).ok()?)),
+        })
+    }
 }
 pub struct DavClient {
     transport: Transport,
@@ -225,6 +261,25 @@ impl DavClient {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         Ok(listing)
+    }
+    /// Whether the folder at `url` has in it what it had as `known` was kept.
+    /// It asks for one level at a time: servers may refuse an infinite depth
+    /// (RFC 4918, 9.1), and some answer it with a single level.
+    pub async fn still_holds(&self, url: &str, known: &Contents) -> Result<bool> {
+        let mut nodes = Vec::new();
+        let mut folders = vec![url.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for node in self.list(&folder).await?.nodes {
+                if node.is_directory() {
+                    folders.push(node.id.clone());
+                }
+                nodes.push(node);
+            }
+            if nodes.len() > known.entries {
+                return Ok(false);
+            }
+        }
+        Ok(Contents::of(&nodes).as_ref() == Some(known))
     }
     fn conditions(
         &self,
