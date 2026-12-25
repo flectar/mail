@@ -588,6 +588,61 @@ async fn a_service_that_does_not_answer_in_time_is_busy() {
     assert_eq!(got.unwrap_err(), TranslationError::Unreachable);
 }
 
+/// Asked again sooner than it said, it would only say so again.
+#[tokio::test]
+async fn a_service_that_asks_for_a_long_wait_is_busy_at_once() {
+    for wait in ["31", "Fri, 31 Dec 2100 23:59:59 GMT"] {
+        let (origin, requests) =
+            server(move |_, _| (503, vec![("Retry-After", wait.to_owned())], "{}".to_owned()))
+                .await;
+        let service = Service::DeepL {
+            key: "k".into(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), TranslationError::TooMany, "{wait}");
+        assert_eq!(requests.lock().unwrap().len(), 1, "{wait}");
+    }
+}
+
+/// A gateway gave up on the model, which may have done the work: it isn't
+/// asked for the same again, and on the next try for less at once.
+#[tokio::test]
+async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
+    let (origin, requests) = server(|n, request| {
+        if n == 0 {
+            return (504, Vec::new(), "{}".to_owned());
+        }
+        says(&shouted(&model_answers(request)).to_string())
+    })
+    .await;
+    let service = small_model(origin);
+    let texts: Vec<String> = (0..10)
+        .map(|n| format!("Satz {n} {}", "x".repeat(280)))
+        .collect();
+    let texts = pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    let progress = Progress::default();
+    let got = service
+        .translate_rest(&texts, "en", "English", "", &progress)
+        .await;
+    assert!(got.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let out = service
+        .translate_rest(&texts, "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    let sizes: Vec<usize> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| model_answers(request).len())
+        .collect();
+    assert_eq!(sizes, [10, 5, 5]);
+}
+
 /// DeepL bills every text it is sent.
 #[tokio::test]
 async fn deepl_is_asked_only_for_the_rest_after_an_error() {

@@ -38,6 +38,9 @@ const LIBRE_TEXTS: usize = 25;
 /// text better than characters do: a Chinese character takes three bytes and
 /// about one token, and as many English letters make about one word.
 const MODEL_BYTES: usize = 3_000;
+/// A model too slow for a request gets half as much on the next try, down to
+/// this.
+const MODEL_BYTES_LEAST: usize = MODEL_BYTES / 8;
 const MODEL_TEXTS: usize = 40;
 /// How long one request to a model may take. A server on the user's device
 /// may load the model first, which Ollama gives up on only when it stalls for
@@ -51,6 +54,8 @@ const MODEL_STALLED: Duration = Duration::from_secs(300);
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const RETRIES: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// What a gateway answers when the server behind it took too long.
+const GAVE_UP: [u16; 2] = [504, 524];
 
 #[derive(Clone, Debug)]
 pub(crate) enum Service {
@@ -101,6 +106,8 @@ struct SoFar {
     /// The model is asked without JSON mode: its server has none, or it wrote
     /// damaged JSON in it.
     plain: bool,
+    /// The bytes of text in one request to the model.
+    model_bytes: usize,
     /// When this try began, or a new translation last came in.
     since: Instant,
 }
@@ -111,6 +118,7 @@ impl Default for Progress {
             done: HashMap::new(),
             source: None,
             plain: false,
+            model_bytes: MODEL_BYTES,
             since: Instant::now(),
         }))
     }
@@ -124,6 +132,12 @@ impl Progress {
     /// A new try begins.
     pub(crate) fn begin(&self) {
         self.so_far().since = Instant::now();
+    }
+
+    /// The model was too slow for a request of this size.
+    fn ask_for_less(&self) {
+        let mut so_far = self.so_far();
+        so_far.model_bytes = (so_far.model_bytes / 2).max(MODEL_BYTES_LEAST);
     }
 
     fn keep(&self, text: &str, translation: &str) {
@@ -185,7 +199,10 @@ impl Service {
                 let limit = libre_char_limit(url).await.unwrap_or(usize::MAX);
                 (LIBRE_TEXTS, limit, Measure::Characters)
             }
-            Service::Model { .. } => (MODEL_TEXTS, MODEL_BYTES, Measure::Bytes),
+            Service::Model { .. } => {
+                let limit = progress.so_far().model_bytes;
+                (MODEL_TEXTS, limit, Measure::Bytes)
+            }
         };
         let parts = parts::split(pieces, limit, measure);
         let request = match self {
@@ -311,7 +328,10 @@ enum Auth<'a> {
 }
 
 /// Sends a request, waiting and trying again on 429 and server errors as
-/// DeepL asks, honouring `Retry-After`.
+/// DeepL asks, honouring `Retry-After`. A service that names a wait longer
+/// than the app's longest is busy. A gateway that gave up on a slow model
+/// (504, or Cloudflare's 524) isn't asked again, as the model may have done
+/// the work and would only do it once more.
 async fn send(
     url: url::Url,
     auth: Auth<'_>,
@@ -347,12 +367,7 @@ async fn send(
             }
         })?;
         let status = response.status().as_u16();
-        let wait = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let wait = crate::net::retry_after::of(response.headers());
         let text = http_body::text(response, RESPONSE_BYTES, "translation response")
             .await
             .map_err(|error| match error {
@@ -360,12 +375,16 @@ async fn send(
                 error => TranslationError::Service(error.to_string()),
             })?;
         let busy = status == 429 || status == 529 || (500..600).contains(&status);
-        if !busy || attempt >= RETRIES {
+        let model = matches!(auth, Auth::Bearer(_));
+        if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) {
             return Ok((status, text));
+        }
+        if wait.is_some_and(|wait| wait > LONGEST_WAIT) {
+            return Ok((429, text));
         }
         attempt += 1;
         let backoff = Duration::from_millis(1000 * 2u64.pow(attempt - 1) + jitter());
-        tokio::time::sleep(wait.unwrap_or(backoff).min(LONGEST_WAIT)).await;
+        tokio::time::sleep(wait.unwrap_or(backoff)).await;
     }
 }
 
@@ -841,7 +860,15 @@ async fn model_translate(
             Some(&body),
             MODEL_REQUEST,
         )
-        .await?;
+        .await
+        .inspect_err(|error| {
+            if *error == TranslationError::TooMany {
+                progress.ask_for_less();
+            }
+        })?;
+        if GAVE_UP.contains(&status) {
+            progress.ask_for_less();
+        }
         if status == 400 && json_mode && text.contains("response_format") {
             // A server without JSON mode: ask again without it.
             progress.so_far().plain = true;
