@@ -182,6 +182,12 @@ scrolling the message list does
 ([Slint #3867](https://github.com/slint-ui/slint/issues/3867)). At 1920 by 1080
 pixels a frame of that scroll took 15 to 17 ms of processor time instead of 2 to
 4 ms. The list kept its 64 frames a second there.
+## Opaque pictures in a window
+
+A picture without transparency goes into the window as it is, but its three
+bytes a pixel become four on the way. x86-64 processors have an instruction for
+that since SSSE3, which the compiler may not count on, so the row was copied a
+byte at a time.
 
 ## Sources and adaptation
 
@@ -509,6 +515,12 @@ The reader's rich-text copy and primary selection still go through arboard
 Windows as patch 0016 does. Where arboard has no backend, rich copy falls back
 to plain text through Slint.
 
+`0040-copy-opaque-rows-with-vector-instructions.patch` gives the window's pixel
+type its own copy of a row of RGB pixels, which patch 0040 of
+`patches/slint-renderer-software` calls. It copies four pixels at a time where
+the processor has SSSE3, which it asks for at run time, and one at a time
+elsewhere. The pixels are the same.
+
 `0066-when-a-press-was-made.patch` passes the time of a press to the core, which
 counts a double click by it. Needs the core's patch 0076 and patch 0027 of
 `patches/winit`.
@@ -590,5 +602,6 @@ Patch 0034 stays until a Slint release turns these reports off, and patch 0035
 until one tells the filter of these frames. Its test is
 `tests/redraws_on_a_mac.rs`, which has to be run on a Mac.
 Patch 0038 goes with patch 0007.
-Patch 0066 goes with the core's 0076.
+Patch 0040 goes with patch 0040 of the software renderer, and its test is in
+`tests/fades.rs`. Patch 0066 goes with the core's 0076.
 Remove the vendored crate when none is left.
