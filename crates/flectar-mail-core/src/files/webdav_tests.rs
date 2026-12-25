@@ -253,6 +253,7 @@ impl Profile {
 }
 
 const CHANGED: &str = "Storage changed";
+const UNKNOWN: &str = "couldn't check";
 const ITEMS: [&str; 5] = [
     "a%20plan.txt",
     "Old/",
@@ -342,12 +343,18 @@ async fn a_waiting_deletion_keeps_what_nobody_can_tell_of() {
     // The server tells no version of a file from another.
     let mut profile = Profile::new(Says::Nothing, &ITEMS).await;
     let id = profile.known_and_deleted().await;
-    profile.assert_kept(id, CHANGED).await;
+    profile.assert_kept(id, UNKNOWN).await;
+
+    // It told them before, and no longer does.
+    let mut profile = Profile::new(Says::Tag, &ITEMS).await;
+    let id = profile.known_and_deleted().await;
+    profile.server.lock().unwrap().says = Says::Nothing;
+    profile.assert_kept(id, UNKNOWN).await;
 
     // Nobody has looked into the folder yet.
     let mut profile = Profile::new(Says::Tag, &ITEMS).await;
     let id = profile.delete().await;
-    profile.assert_kept(id, CHANGED).await;
+    profile.assert_kept(id, UNKNOWN).await;
 
     // A folder in it can't be listed any more.
     let mut profile = Profile::new(Says::Tag, &ITEMS).await;
@@ -370,7 +377,7 @@ async fn a_waiting_deletion_keeps_what_nobody_can_tell_of() {
         })
         .await
         .unwrap();
-    profile.assert_kept(id, CHANGED).await;
+    profile.assert_kept(id, UNKNOWN).await;
 }
 
 #[tokio::test]

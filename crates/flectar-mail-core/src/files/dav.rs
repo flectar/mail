@@ -262,10 +262,11 @@ impl DavClient {
         });
         Ok(listing)
     }
-    /// Whether the folder at `url` has in it what it had as `known` was kept.
+    /// Whether the folder at `url` has in it what it had as `known` was kept,
+    /// or None when the server doesn't say enough of a file to tell.
     /// It asks for one level at a time: servers may refuse an infinite depth
     /// (RFC 4918, 9.1), and some answer it with a single level.
-    pub async fn still_holds(&self, url: &str, known: &Contents) -> Result<bool> {
+    pub async fn still_holds(&self, url: &str, known: &Contents) -> Result<Option<bool>> {
         let mut nodes = Vec::new();
         let mut folders = vec![url.to_owned()];
         while let Some(folder) = folders.pop() {
@@ -276,10 +277,10 @@ impl DavClient {
                 nodes.push(node);
             }
             if nodes.len() > known.entries {
-                return Ok(false);
+                return Ok(Some(false));
             }
         }
-        Ok(Contents::of(&nodes).as_ref() == Some(known))
+        Ok(Contents::of(&nodes).map(|now| now == *known))
     }
     fn conditions(
         &self,
