@@ -614,8 +614,12 @@ export struct CalendarEventRow {
     // An invitation the user can answer: they are among its guests, don't
     // organize it, and it isn't cancelled.
     answerable: bool,
+    // It's a shared mailbox's, whose owner the answer is from.
+    someone_elses: bool,
+    // It's in a calendar of the shared mailbox, not known from its mail alone.
+    in_shared_calendar: bool,
     // A cancelled event from someone else, which the user can take out of
-    // their calendar.
+    // its calendar.
     removable: bool,
     // An event of the user's own made here, which they can delete.
     deletable: bool,

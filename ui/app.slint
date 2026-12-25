@@ -180,6 +180,7 @@ export global I18n {
     // ACCEPTED), in the user's language.
     pure callback guest-answer(string) -> string;
     pure callback untitled-event() -> string;
+    pure callback private-event() -> string;
     // The name of the folder for mail kept on this device whose own folder
     // is gone, after the mail database started over (#948).
     pure callback recovered-mail-folder() -> string;
@@ -331,6 +332,8 @@ export global I18n {
             : answer == "NEEDS-ACTION" ? @tr("Not answered yet") : answer;
     }
     untitled-event() => { return @tr("(untitled event)"); }
+    // Someone else's, of which only the time shows.
+    private-event() => { return @tr("Private event"); }
     recovered-mail-folder() => { return @tr("Recovered mail"); }
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
@@ -812,6 +815,7 @@ export global I18n {
         if (key == "Event deleted, but refresh failed: {}") { return @tr("Event deleted, but refresh failed: {}", argument); }
         if (key == "Event deleted.") { return @tr("Event deleted."); }
         if (key == "Removed from your calendar.") { return @tr("Removed from your calendar."); }
+        if (key == "Removed from the shared calendar.") { return @tr("Removed from the shared calendar."); }
         if (key == "Could not answer: {}") { return @tr("Could not answer: {}", argument); }
         if (key == "Could not load the event's reminders: {}") { return @tr("Could not load the event's reminders: {}", argument); }
         if (key == "Could not change the event's reminders: {}") { return @tr("Could not change the event's reminders: {}", argument); }

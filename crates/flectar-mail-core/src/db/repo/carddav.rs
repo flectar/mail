@@ -1,6 +1,7 @@
 //! CardDAV connection, address-book, and remote-object persistence.
 
 use super::contact_entries;
+use crate::caldav::discovery::belongs_to;
 use crate::carddav::discovery::DiscoveredAddressBook;
 use crate::carddav::vcard::{self, Card};
 use crate::error::{CoreError, Result};
@@ -179,10 +180,12 @@ pub fn disconnect(conn: &Connection, account_id: i64) -> Result<()> {
 /// device when the books go, the account they were kept from, by its address,
 /// and their revisions then: a book of that account, even one added back
 /// under a new id, may link them again (see [`apply_remote`]), and so may its
-/// JMAP cards, which take over those that didn't change here since. Not a
-/// trigger on the address books, since one that reads `accounts` stops a
-/// later step from rebuilding `accounts` the way SQLite documents, as
-/// migrations 15 and 23 did.
+/// JMAP cards, which take over those that didn't change here since. Those in
+/// a book of a shared mailbox that the account opens were kept from the
+/// mailbox, whose cards go with it once it is no longer shared: they must
+/// take over none of the account's own. Not a trigger on the address books,
+/// since one that reads `accounts` stops a later step from rebuilding
+/// `accounts` the way SQLite documents, as migrations 15 and 23 did.
 pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE contact_entries SET detached_from=(SELECT email FROM accounts WHERE id=?1),
@@ -192,7 +195,33 @@ pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<(
                       WHERE b.account_id=?1)",
         [account_id],
     )?;
+    // Accounts that don't read, as those a start over removes, tell of no
+    // mailbox. They still have to go.
+    for (book, mailbox) in books_of_mailboxes(conn, account_id).unwrap_or_default() {
+        conn.execute(
+            "UPDATE contact_entries SET detached_from=?2
+             WHERE id IN (SELECT entry_id FROM carddav_objects WHERE addressbook_id=?1)",
+            params![book, mailbox],
+        )?;
+    }
     Ok(())
+}
+
+/// The account's address books that belong to a shared mailbox it opens, each
+/// with the mailbox's address.
+fn books_of_mailboxes(conn: &Connection, account_id: i64) -> Result<Vec<(i64, String)>> {
+    let Some(account) = super::accounts::get_config(conn, account_id)? else {
+        return Ok(Vec::new());
+    };
+    let books = list_addressbooks(conn, Some(account_id))?;
+    let mut found = Vec::new();
+    for mailbox in super::accounts::shared_mailboxes_of(conn, &account)? {
+        let owner = [mailbox.email];
+        for book in books.iter().filter(|book| belongs_to(&book.url, &owner)) {
+            found.push((book.id, owner[0].clone()));
+        }
+    }
+    Ok(found)
 }
 
 pub fn upsert_addressbook(
@@ -406,24 +435,40 @@ fn bump_entry_revision(conn: &Connection, entry: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-/// A contact saved on this device when this account previously disconnected.
+/// A contact saved on this device when this account previously disconnected,
+/// or rather one kept from the shared mailbox that the book belongs to by its
+/// address (see [`belongs_to`]), also once the mailbox is gone from this
+/// device.
 pub(super) fn kept_contact(
     conn: &Connection,
     book_id: i64,
     uid: &str,
 ) -> Result<Option<(i64, String)>> {
-    Ok(conn
-        .query_row(
-            "SELECT id,document FROM contact_entries e WHERE uid=?1
-                   AND detached_from=(SELECT a.email FROM carddav_addressbooks b
-                                      JOIN accounts a ON a.id=b.account_id WHERE b.id=?2)
-                                     COLLATE NOCASE
-                   AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
-                 ORDER BY id LIMIT 1",
-            params![uid, book_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?)
+    let mut statement = conn.prepare_cached(
+        "SELECT e.id,e.document,e.detached_from,b.url,
+                e.detached_from=a.email COLLATE NOCASE
+         FROM contact_entries e
+         JOIN carddav_addressbooks b ON b.id=?2
+         JOIN accounts a ON a.id=b.account_id
+         WHERE e.uid=?1 AND e.detached_from IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
+         ORDER BY e.id",
+    )?;
+    let mut rows = statement.query(params![uid, book_id])?;
+    let mut from_the_account = None;
+    while let Some(row) = rows.next()? {
+        let entry = (row.get(0)?, row.get(1)?);
+        // On Cyrus the address of a shared book names the account as well.
+        if row.get(4)? {
+            from_the_account.get_or_insert(entry);
+            continue;
+        }
+        let (kept_from, book): (String, String) = (row.get(2)?, row.get(3)?);
+        if belongs_to(&book, &[kept_from]) {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(from_the_account)
 }
 
 /// Apply the server's version of a resource. A pending local change is never

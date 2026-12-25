@@ -2628,6 +2628,7 @@ mod interaction_tests {
                 is_default: id == 1,
                 last_synced_at: None,
                 connection_id: 1,
+                plain_events_only: false,
             })
             .collect();
         let calendar = Rc::new(RefCell::new(calendar));

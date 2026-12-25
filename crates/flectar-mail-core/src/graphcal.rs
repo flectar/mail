@@ -1691,6 +1691,9 @@ mod tests {
             status: None,
             method: None,
             invited: false,
+            answerable: false,
+            removable: false,
+            private: false,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);

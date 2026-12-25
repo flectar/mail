@@ -110,7 +110,7 @@ impl Answer {
     /// account: an answer, or a refusal because the account has none of it
     /// for them. Any other error may pass, as a client has to take one it
     /// doesn't know for a failure of the server (RFC 8620 section 3.6.2).
-    fn settles(&self) -> bool {
+    pub(super) fn settles(&self) -> bool {
         match self {
             Self::Done(_) => true,
             Self::Failed { kind, .. } => matches!(
@@ -558,6 +558,35 @@ impl ConnectedClient {
     /// accounts or endpoints may have changed.
     pub fn session_changed(&self) -> bool {
         self.session_changed.load(Ordering::Relaxed)
+    }
+
+    /// The account of the Session that holds what `capability` names, such
+    /// as calendars, of whom the connection is for, when the server offers
+    /// it: the user's primary one (RFC 8620 section 2), or for a mail
+    /// account shared with them, that account.
+    pub(super) fn account_for(&self, capability: &str) -> Option<String> {
+        let session = self.client.session();
+        if !session.has_capability(capability) {
+            return None;
+        }
+        let id = if self.shared {
+            &self.account_id
+        } else {
+            session
+                .primary_accounts()
+                .find(|(primary, _)| primary.as_str() == capability)?
+                .1
+        };
+        session.account(id)?.capability(capability)?;
+        Some(id.clone())
+    }
+
+    /// What the server calls the open account (RFC 8620 section 2), if
+    /// anything: Stalwart by its address, and Cyrus by its user's login.
+    pub(super) fn account_name(&self) -> Option<String> {
+        let session = self.client.session();
+        let name = session.account(&self.account_id)?.name();
+        Some(name.to_owned()).filter(|name| !name.is_empty())
     }
 
     /// Reads the Session again over this session's connection, and tells

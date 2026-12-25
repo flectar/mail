@@ -145,6 +145,12 @@ msgstr ""
 
 #: ui/address-books.slint
 msgid ""
+"The address books shared along with this mailbox. Contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+
+#: ui/address-books.slint
+msgid ""
 "The address books on this account's server. New contacts go to the default "
 "one, and contacts only in address books that don't sync stay on the server."
 msgstr ""
@@ -928,6 +934,11 @@ msgstr ""
 
 #: ui/app.slint
 msgid "(untitled event)"
+msgstr ""
+
+#. Someone else's, of which only the time shows.
+#: ui/app.slint
+msgid "Private event"
 msgstr ""
 
 #: ui/app.slint
@@ -2635,6 +2646,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Removed from your calendar."
+msgstr ""
+
+#: ui/app.slint
+msgid "Removed from the shared calendar."
 msgstr ""
 
 #: ui/app.slint
@@ -4865,6 +4880,12 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars shared along with this mailbox. Events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -6578,6 +6599,10 @@ msgid "Delete only this event, or every event in the series?"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "This event will be removed from the shared calendar."
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
 msgstr ""
 
@@ -7876,6 +7901,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/invitation-card.slint
+msgid "{} isn't on the guest list, so the organizer may not count the answer."
+msgstr ""
+
+#: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
 msgstr ""
 
@@ -7888,6 +7917,10 @@ msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/components/invitation-card.slint
+msgid "You can't answer this invitation for {}."
+msgstr ""
 
 #: ui/components/invitation-card.slint
 #: ui/dialogs/calendar-details-dialog.slint
@@ -10034,10 +10067,6 @@ msgid "Reminders are for every event in the series."
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
-msgid "MY RESPONSE"
-msgstr ""
-
-#: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
 msgstr ""
 
@@ -10049,6 +10078,14 @@ msgstr ""
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "All events"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "RESPONSE"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "MY RESPONSE"
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
@@ -10176,6 +10213,10 @@ msgstr ""
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "You don't have permission to invite people in this calendar."
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
