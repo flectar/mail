@@ -5,6 +5,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod ai;
+pub mod archive_by_date;
 mod auto_replies;
 pub mod autolabel;
 pub mod caldav;
@@ -978,6 +979,46 @@ fn insert_device_folder(
     let folder_id = repo::folders::upsert(tx, account_id, &path, Some(delimiter), None)?;
     repo::folders::set_parent(tx, folder_id, parent.map(|(id, _)| id))?;
     Ok(folder_id)
+}
+
+/// [`Core::child_folder`], for a transaction under way.
+fn child_folder_in(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    parent_folder_id: Option<i64>,
+    name: &str,
+) -> Result<Option<i64>> {
+    let protocol = repo::accounts::protocol(conn, account_id)?
+        .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+    let folders = repo::folders::list(conn, Some(account_id))?;
+    let name = name.trim();
+    let leaf = match protocol {
+        MailProtocol::Imap => imap::encode_mailbox_name(name),
+        _ => name.to_owned(),
+    };
+    let path = match parent_folder_id {
+        Some(id) => {
+            let parent = folders
+                .iter()
+                .find(|folder| folder.id == id)
+                .ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
+            let delimiter = match protocol {
+                MailProtocol::Gmail => "/".to_owned(),
+                // As for a new IMAP folder: its parent's, or the account's.
+                MailProtocol::Imap => std::iter::once(parent)
+                    .chain(&folders)
+                    .find_map(|folder| folder.delimiter.clone().filter(|value| !value.is_empty()))
+                    .unwrap_or_else(|| "/".into()),
+                _ => folder_path_delimiter(protocol, parent),
+            };
+            format!("{}{delimiter}{leaf}", parent.path)
+        }
+        None => leaf,
+    };
+    Ok(folders
+        .iter()
+        .find(|folder| folder.path == path)
+        .map(|folder| folder.id))
 }
 
 /// Gmail mail is only reachable through Google sign-in.
@@ -8107,42 +8148,9 @@ impl Core {
         parent_folder_id: Option<i64>,
         name: &str,
     ) -> Result<Option<i64>> {
-        let protocol = self.account_protocol(account_id).await?;
-        let name = name.trim().to_owned();
+        let name = name.to_owned();
         self.db
-            .read(move |conn| {
-                let folders = repo::folders::list(conn, Some(account_id))?;
-                let leaf = match protocol {
-                    MailProtocol::Imap => imap::encode_mailbox_name(&name),
-                    _ => name,
-                };
-                let path = match parent_folder_id {
-                    Some(id) => {
-                        let parent = folders
-                            .iter()
-                            .find(|folder| folder.id == id)
-                            .ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
-                        let delimiter = match protocol {
-                            MailProtocol::Gmail => "/".to_owned(),
-                            // As for a new IMAP folder: its parent's, or
-                            // the account's.
-                            MailProtocol::Imap => std::iter::once(parent)
-                                .chain(&folders)
-                                .find_map(|folder| {
-                                    folder.delimiter.clone().filter(|value| !value.is_empty())
-                                })
-                                .unwrap_or_else(|| "/".into()),
-                            _ => folder_path_delimiter(protocol, parent),
-                        };
-                        format!("{}{delimiter}{leaf}", parent.path)
-                    }
-                    None => leaf,
-                };
-                Ok(folders
-                    .iter()
-                    .find(|folder| folder.path == path)
-                    .map(|folder| folder.id))
-            })
+            .read(move |conn| child_folder_in(conn, account_id, parent_folder_id, &name))
             .await
     }
 
@@ -8600,6 +8608,10 @@ impl Core {
                     Ok(ActionResult::default())
                 }
             });
+        }
+        if kind == ActionKind::Archive {
+            let scopes = changes.iter().map(|(_, scope)| scope.clone()).collect();
+            self.make_archive_folders(scopes).await?;
         }
         let mut queued = Vec::new();
         for batch in changes.chunks(CHANGES_AT_ONCE) {
@@ -19410,6 +19422,12 @@ pub(crate) fn apply_thread_action_in(
             let Some(target) = target else {
                 return without_folder(applied, target_role);
             };
+            let by_date = if kind == ActionKind::Archive {
+                let ids = msgs.iter().map(|message| message.0).collect::<Vec<_>>();
+                archive_by_date::folders(tx, account_id, &ids)?
+            } else {
+                HashMap::new()
+            };
             for (id, f, u, _r, _s, role) in &msgs {
                 let filed = filed_in(*id, *f, role)?;
                 let source = filed.iter().find(|(_, role)| match kind {
@@ -19434,7 +19452,7 @@ pub(crate) fn apply_thread_action_in(
                     *id,
                     Some(*source),
                     *u,
-                    target,
+                    by_date.get(id).copied().unwrap_or(target),
                     kind_str,
                     mail_protocol,
                     one_by_one,
