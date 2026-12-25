@@ -670,6 +670,12 @@ pub(super) async fn take_back(
 ) -> Result<()> {
     ctx.db
         .write(move |conn| {
+            // The text here isn't on the server any more. An agent's gives way.
+            conn.execute(
+                "UPDATE messages SET internal_date=NULL
+                 WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id=?1)",
+                params![draft_id],
+            )?;
             let row = repo::messages::get_row(conn, draft_id)?;
             // A sync since may have added it as a message of its own, which
             // stays. A send finds that it went out on its next try.

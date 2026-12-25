@@ -1419,3 +1419,42 @@ async fn a_change_elsewhere_leaves_the_text_that_is_only_here() {
         }
     }
 }
+
+/// A draft goes back to the version it had before, and the text here is on the
+/// server no more. It stays when that version goes. An agent's goes with it.
+#[tokio::test]
+async fn a_draft_that_went_back_stays_when_its_version_goes() {
+    for agents in [false, true] {
+        let change = json!({"created": [], "updated": [], "destroyed": ["E1", "E2"]});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            changes: Some(change),
+            places: draft_e1(),
+            ..MockJmap::default()
+        })
+        .await;
+        let saved = ctx.db.write(move |conn| {
+            repo::messages::store_body(conn, draft, Some("Lunch?"), None, None, false, None)?;
+            conn.execute(
+                "UPDATE messages SET internal_date = date, jmap_id = 'E2'",
+                [],
+            )?;
+            if agents {
+                conn.execute(
+                    "INSERT INTO agent_drafts (draft_id, agent, saved_at)
+                     SELECT id, 'agent', date FROM messages",
+                    [],
+                )?;
+            }
+            Ok(())
+        });
+        saved.await.unwrap();
+        drafts::take_back(&ctx, &mock.connected, draft, "E2", "E1".to_owned())
+            .await
+            .unwrap();
+        put(&mock, "E1", Value::Null);
+        sync_again(&ctx, &config, &mock).await;
+        let left: &[Option<String>] = if agents { &[] } else { &[None] };
+        assert_eq!(here(&ctx).await, left, "agents: {agents}");
+        mock.task.abort();
+    }
+}
