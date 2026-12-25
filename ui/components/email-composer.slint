@@ -547,10 +547,20 @@ export component EmailComposer inherits Rectangle {
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
+    // How high the view was before it changed, or 0px when it hasn't yet.
+    private property <length> last-view-height;
     changed editor-viewport-height => {
         root.editor-layout-changed();
-        // A phone's keyboard opens over the end of the text the user tapped.
-        if PopupMenuSpace.touch && body-input.has-focus { root.reveal-editor-caret(true); }
+        // A phone's keyboard opens over the end of the text the user tapped. It leaves the
+        // text alone while the cursor's line is scrolled out of view, so that one can close
+        // it to read.
+        let top = caret.y + body-scroll.content-y;
+        if PopupMenuSpace.touch && body-input.has-focus
+            && (root.last-view-height == 0px
+                || (top < root.last-view-height && top + caret.height > 0px)) {
+            root.reveal-editor-caret(true);
+        }
+        root.last-view-height = body-scroll.visible-height;
     }
     changed editor-scroll-y => { root.editor-layout-changed(); }
     changed quote-expanded => { root.editor-layout-changed(); }

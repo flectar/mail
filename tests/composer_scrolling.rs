@@ -500,6 +500,26 @@ fn a_tapped_line_stays_above_a_phones_keyboard() {
     }
 }
 
+/// Someone who has scrolled away from the cursor to read stays there as the
+/// keyboard changes its height and closes.
+#[test]
+fn a_phones_keyboard_leaves_a_message_scrolled_away_from_the_cursor() {
+    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Android));
+    let phone = Harness::phone(375, 667);
+    phone.write_a_long_message();
+    phone.scroll_to(2000.0);
+    phone.tap_at(phone.view().end - 1.5 * LINE);
+    phone.raise_keyboard(260);
+    phone.assert_line_in_view();
+    phone.scroll_to(300.0);
+    let composer = phone.ui.global::<ComposerUi>();
+    let there = composer.get_editor_scroll_y();
+    for keyboard in [300, 260, 0] {
+        phone.raise_keyboard(keyboard);
+        assert_eq!(composer.get_editor_scroll_y(), there);
+    }
+}
+
 /// A press on a line that is whole in view leaves the text where it is, also at
 /// the edges. The text would move under the pointer otherwise, and a drag from
 /// there would select something else.
