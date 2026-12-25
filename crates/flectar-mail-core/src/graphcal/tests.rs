@@ -1920,7 +1920,7 @@ async fn the_window_moves_on_when_too_little_is_left_ahead() {
         for request in &requests {
             let headers = &request.headers;
             assert!(headers.contains("outlook.body-content-type=\"html\""));
-            assert!(headers.contains("odata.maxpagesize=100"));
+            assert!(headers.contains("odata.maxpagesize=50"));
         }
     }
 }
