@@ -148,7 +148,7 @@ fn is_inline(name: &str) -> bool {
 /// Elements whose content is never translated: code and its kin, as in
 /// Firefox's `CONTENT_EXCLUDED_TAGS`, what isn't shown, and what the sender
 /// marked with the `notranslate` class.
-fn is_untranslated(element: &Element) -> bool {
+fn excluded(element: &Element) -> bool {
     matches!(
         element.name.as_str(),
         "code"
@@ -166,6 +166,24 @@ fn is_untranslated(element: &Element) -> bool {
             | "svg"
             | "math"
     ) || element.has_class("notranslate")
+}
+
+/// Keep an address together with its markup, even when the service moves
+/// the surrounding words. A descriptive link label is ordinary prose.
+fn address_label(element: &Element) -> bool {
+    let [Node::Text(label)] = element.children.as_slice() else {
+        return false;
+    };
+    let label = label.trim();
+    label.contains(['.', ':'])
+        // "Tel:" only names what follows it.
+        && !label.ends_with(':')
+        && !label.contains(char::is_whitespace)
+        && super::detect::is_url_or_address(label)
+}
+
+fn is_untranslated(element: &Element) -> bool {
+    excluded(element) || address_label(element)
 }
 
 /// Whether text has something to translate, rather than only numbers,
@@ -403,12 +421,20 @@ fn runs(children: &[Node]) -> Vec<std::ops::Range<usize>> {
 /// it's preformatted, the nodes to put in its place, or `None` to keep it.
 type RunAct<'a> = dyn FnMut(usize, &[Node], bool) -> Option<Vec<Node>> + 'a;
 
-/// Visits every run in document order, numbering them, and replaces a run
-/// with what `act` returns for it.
-fn visit_runs(element: &mut Element, pre: bool, next: &mut usize, act: &mut RunAct<'_>) {
+/// Visits every run in document order and replaces a run with what `act`
+/// returns for it. Only a successful replacement needs the target direction.
+/// Propagate that need up to the body, or to the root for a fragment.
+fn visit_runs(
+    element: &mut Element,
+    pre: bool,
+    next: &mut usize,
+    direction: Option<&str>,
+    act: &mut RunAct<'_>,
+) -> bool {
     if is_untranslated(element) {
-        return;
+        return false;
     }
+    let mut translated = false;
     let pre = pre
         || matches!(
             element.name.as_str(),
@@ -428,23 +454,31 @@ fn visit_runs(element: &mut Element, pre: bool, next: &mut usize, act: &mut RunA
             let id = *next;
             *next += 1;
             match act(id, &nodes, pre) {
-                Some(replacement) if !replacement.is_empty() => children.extend(replacement),
+                Some(replacement) if !replacement.is_empty() => {
+                    translated = true;
+                    children.extend(replacement);
+                }
                 _ => children.extend(nodes),
             }
             continue;
         }
         if let Node::Element(inner) = &mut child {
-            visit_runs(inner, pre, next, act);
+            translated |= visit_runs(inner, pre, next, direction, act);
         }
         children.push(child);
     }
     element.children = children;
+    if translated && let Some(direction) = direction {
+        direct_prose(element, direction);
+    }
+    translated && element.name != "body"
 }
 
 /// Calls `act` with every element that has a description or title worth
 /// translating, in document order.
 fn visit_attributes(element: &mut Element, act: &mut dyn FnMut(&mut Element, &'static str)) {
-    if is_untranslated(element) {
+    // A link displaying an address can still have a translatable title.
+    if excluded(element) {
         return;
     }
     for name in ["alt", "title"] {
@@ -602,7 +636,7 @@ pub(super) fn unescape(text: &str) -> String {
 /// One of the numbered tags at the start of `text`: `<gN>`, `</gN>` or
 /// `<xN/>`, with the length it takes. Services sometimes add spaces inside
 /// a tag, which is allowed.
-fn tag_at(text: &str) -> Option<(char, bool, usize, usize)> {
+pub(super) fn tag_at(text: &str) -> Option<(char, bool, usize, usize)> {
     let bytes = text.as_bytes();
     let mut i = 1;
     let closing = bytes.get(i) == Some(&b'/');
@@ -722,18 +756,42 @@ fn pad(mut nodes: Vec<Node>, lead: bool, trail: bool) -> Vec<Node> {
 
 // ---- Text nodes one by one ------------------------------------------------
 
-/// Calls `act` with each text node of a run that has words, in order,
-/// leaving out what's never translated.
-fn visit_text(nodes: &mut [Node], act: &mut dyn FnMut(&mut String)) {
+/// Calls `act` on each text node with words, in order. It reports whether
+/// the node received a translation, so only ancestors of translated prose
+/// take the target direction. A service can skip just one piece of a run.
+fn visit_text(
+    nodes: &mut [Node],
+    direction: Option<&str>,
+    act: &mut dyn FnMut(&mut String) -> bool,
+) -> bool {
+    let mut translated = false;
     for node in nodes {
         match node {
-            Node::Text(text) if has_words(text) => act(text),
-            Node::Element(element) if !is_untranslated(element) => {
-                visit_text(&mut element.children, act)
+            Node::Text(text) if has_words(text) => translated |= act(text),
+            Node::Element(element) if is_untranslated(element) => {
+                // Isolate unmarked code and address labels in the translated
+                // copy. A bdi already has automatic direction.
+                if direction.is_some()
+                    && element.attr("dir").is_none()
+                    && element.name != "bdi"
+                    && (matches!(element.name.as_str(), "code" | "kbd" | "samp" | "var")
+                        || address_label(element))
+                {
+                    element.set_attr("dir", "auto".to_owned());
+                }
+            }
+            Node::Element(element) => {
+                if visit_text(&mut element.children, direction, act) {
+                    translated = true;
+                    if let Some(direction) = direction {
+                        direct_prose(element, direction);
+                    }
+                }
             }
             _ => {}
         }
     }
+    translated
 }
 
 /// A text node's text with its outer white space left out, and that white
@@ -773,7 +831,7 @@ impl Document {
             attribute += 1;
         });
         let mut next = 0;
-        visit_runs(&mut tree, false, &mut next, &mut |run, nodes, pre| {
+        visit_runs(&mut tree, false, &mut next, None, &mut |run, nodes, pre| {
             if tags {
                 let encoded = encode(nodes, pre);
                 pieces.push(Piece {
@@ -795,7 +853,7 @@ impl Document {
         let mut tree = self.tree.clone();
         let mut pieces = Vec::new();
         let mut next = 0;
-        visit_runs(&mut tree, false, &mut next, &mut |run, nodes, _| {
+        visit_runs(&mut tree, false, &mut next, None, &mut |run, nodes, _| {
             if runs.contains(&run) {
                 pieces.extend(text_pieces(run, nodes));
             }
@@ -818,7 +876,7 @@ impl Document {
             .collect();
         let mut misfits = Vec::new();
         let mut next = 0;
-        visit_runs(&mut tree, false, &mut next, &mut |run, nodes, pre| {
+        visit_runs(&mut tree, false, &mut next, None, &mut |run, nodes, pre| {
             if let Some(text) = wanted.get(&run)
                 && decode(text, &encode(nodes, pre).parts).is_none()
             {
@@ -853,27 +911,36 @@ impl Document {
             attribute += 1;
         });
         let mut next = 0;
-        visit_runs(&mut self.tree, false, &mut next, &mut |run, nodes, pre| {
-            if let Some(text) = by_slot.get(&Slot::Run(run)) {
-                let encoded = encode(nodes, pre);
-                if let Some(rebuilt) = decode(text, &encoded.parts) {
-                    return Some(pad(rebuilt, encoded.lead, encoded.trail));
+        let fragment = visit_runs(
+            &mut self.tree,
+            false,
+            &mut next,
+            Some(direction),
+            &mut |run, nodes, pre| {
+                if let Some(text) = by_slot.get(&Slot::Run(run)) {
+                    let encoded = encode(nodes, pre);
+                    if let Some(mut rebuilt) = decode(text, &encoded.parts) {
+                        // The service returned the whole tagged run.
+                        visit_text(&mut rebuilt, Some(direction), &mut |_| true);
+                        return Some(pad(rebuilt, encoded.lead, encoded.trail));
+                    }
                 }
-            }
-            let mut nodes = nodes.to_vec();
-            let mut node = 0;
-            let mut changed = false;
-            visit_text(&mut nodes, &mut |text| {
-                if let Some(translation) = by_slot.get(&Slot::Text { run, node }) {
+                let mut nodes = nodes.to_vec();
+                let mut node = 0;
+                let changed = visit_text(&mut nodes, Some(direction), &mut |text| {
+                    let translation = by_slot.get(&Slot::Text { run, node });
+                    node += 1;
+                    let Some(translation) = translation else {
+                        return false;
+                    };
                     let (lead, _, trail) = split_space(text);
                     *text = format!("{lead}{}{trail}", translation.trim());
-                    changed = true;
-                }
-                node += 1;
-            });
-            changed.then_some(nodes)
-        });
-        if !set_direction(&mut self.tree, direction) && direction == "rtl" {
+                    true
+                });
+                changed.then_some(nodes)
+            },
+        );
+        if fragment && direction == "rtl" {
             // A message without a body of its own gets one direction for all.
             let children = std::mem::take(&mut self.tree.children);
             self.tree.children = vec![Node::Element(Element {
@@ -890,31 +957,27 @@ fn text_pieces(run: usize, nodes: &[Node]) -> Vec<Piece> {
     let mut nodes = nodes.to_vec();
     let mut pieces = Vec::new();
     let mut node = 0;
-    visit_text(&mut nodes, &mut |text| {
+    visit_text(&mut nodes, None, &mut |text| {
         pieces.push(Piece {
             text: split_space(text).1.to_owned(),
             tagged: false,
             slot: Slot::Text { run, node },
         });
         node += 1;
+        false
     });
     pieces
 }
 
-/// Points every `dir` the message sets, and its body, the way the
-/// translation's script runs, as Firefox does after translating a page.
-/// Whether the message has a body.
-fn set_direction(element: &mut Element, direction: &str) -> bool {
-    let mut body = element.name == "body";
-    if body || element.attr("dir").is_some() {
+/// Leave automatic direction to the reader, which resolves it from the
+/// rebuilt text. Unmarked elements inherit the translated body's direction.
+fn direct_prose(element: &mut Element, direction: &str) {
+    let explicit = element
+        .attr("dir")
+        .is_some_and(|dir| dir.eq_ignore_ascii_case("rtl") || dir.eq_ignore_ascii_case("ltr"));
+    if explicit || (element.name == "body" && element.attr("dir").is_none()) {
         element.set_attr("dir", direction.to_owned());
     }
-    for child in &mut element.children {
-        if let Node::Element(inner) = child {
-            body |= set_direction(inner, direction);
-        }
-    }
-    body
 }
 
 #[cfg(test)]

@@ -246,7 +246,7 @@ impl Sync<'_> {
             .as_deref()
             .ok_or_else(|| invalid("pending contact"))?;
         let record = vcard::parse(document)?;
-        let patch = match mapping::patch(&record, &current) {
+        let patch = match mapping::patch(&record, &current, change.name_changes) {
             Ok(patch) => patch,
             Err(reason) => return self.reject(change, Some(reason)).await,
         };

@@ -231,6 +231,11 @@ fn a_rule_marks_then_files_new_inbox_mail_and_ends_the_rules() {
         state(&conn, message_id),
         (5, true, false, vec!["mark_read".into(), "move".into()])
     );
+    // The user isn't told should the server refuse them.
+    assert_eq!(
+        testutil::queued(&conn),
+        [("mark_read".into(), true), ("move".into(), true)]
+    );
 }
 
 #[test]
@@ -696,6 +701,11 @@ fn a_rule_counts_and_runs_on_the_inbox_mail_it_matches_now() {
         (5, true, false, vec!["mark_read".into(), "move".into()])
     );
     assert_eq!(state(&conn, archived).0, 2);
+    // The user ran it, so they are told should the server refuse something.
+    assert_eq!(
+        testutil::queued(&conn),
+        [("mark_read".into(), false), ("move".into(), false)]
+    );
 }
 
 #[test]

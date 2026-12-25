@@ -549,13 +549,9 @@ async fn sign_in(
                 .ok_or_else(|| {
                     CoreError::Jmap("the account no longer reads its mail over JMAP".into())
                 })?;
-            // The account's mail asks for the password again.
             let client = crate::jmap::client::connect_signed_in(mail_db, credentials, &config)
                 .await
-                .map_err(|error| match error {
-                    CoreError::Auth(_) => CoreError::NeedsReauth,
-                    error => error,
-                })?;
+                .map_err(jmap_sign_in_failure)?;
             Ok(Session::Jmap {
                 client: Box::new(client),
             })
@@ -579,6 +575,19 @@ async fn sign_in(
                 client: Box::new(client),
             })
         }
+    }
+}
+
+/// Why the calendars of a JMAP server could not sign in: the account's mail
+/// asks for the password again. A mailbox that is no longer shared needs
+/// none, and leaves this device with its calendars.
+fn jmap_sign_in_failure(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Auth(reason) if reason == crate::jmap::client::NO_LONGER_SHARED => {
+            CoreError::Jmap(reason)
+        }
+        CoreError::Auth(_) => CoreError::NeedsReauth,
+        error => error,
     }
 }
 
@@ -800,7 +809,10 @@ impl Cycle<'_> {
             if let Err(error) = &outcome {
                 tracing::warn!("answer {} to an invitation failed: {error}", action.id);
             }
-            answered.push((action.id, action.attempts, Outcome::of(&outcome)));
+            let outcome = Outcome::of(&outcome);
+            // Settings says why one failed, until one goes through.
+            states_changed |= action.attempts > 0 || !matches!(outcome, Outcome::Waiting(_));
+            answered.push((action.id, action.attempts, outcome));
         }
         settle(self.db, answered).await?;
 
@@ -1683,7 +1695,7 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
 /// Resolved `cal_occurrence` failures are dropped first so deleting the newer
 /// `done` row that supersedes them cannot make `caldav::list_connections` show
 /// the old error again. Unresolved failures stay visible until saved or
-/// removed.
+/// removed, but those of answers to invitations go as finished actions do.
 fn gc_finished_actions(conn: &rusqlite::Connection, older_than_ms: i64) -> Result<()> {
     conn.execute(
         "DELETE FROM pending_actions
@@ -1700,6 +1712,11 @@ fn gc_finished_actions(conn: &rusqlite::Connection, older_than_ms: i64) -> Resul
                  AND json_extract(newer.payload, '$.occurrence')
                      = json_extract(pending_actions.payload, '$.occurrence'))",
         rusqlite::params![OCCURRENCE_KIND, older_than_ms],
+    )?;
+    conn.execute(
+        "DELETE FROM pending_actions
+         WHERE kind = ?1 AND state = 'failed' AND finished_at < ?2",
+        rusqlite::params![ANSWER_KIND, older_than_ms],
     )?;
     // What is left goes after the next sync.
     repo::actions::gc(conn, older_than_ms)?;
@@ -1738,6 +1755,17 @@ mod tests {
         assert!(!elsewhere.reaches("https://caldav.example.com/123/calendars/work/"));
         assert!(elsewhere.reaches(principal));
         assert!(!transport(None).reaches(calendar));
+    }
+
+    #[test]
+    fn a_mailbox_no_longer_shared_asks_for_no_password() {
+        let unshared = CoreError::Auth(crate::jmap::client::NO_LONGER_SHARED.into());
+        assert!(matches!(jmap_sign_in_failure(unshared), CoreError::Jmap(_)));
+        let refused = CoreError::Auth("the server refused the password".into());
+        assert!(matches!(
+            jmap_sign_in_failure(refused),
+            CoreError::NeedsReauth
+        ));
     }
 
     #[derive(Default)]
@@ -2331,6 +2359,68 @@ mod tests {
         assert_eq!(requests[2].method, "PATCH");
         assert_eq!(requests[2].path, "/v1.0/me/events/real-instance");
         assert_eq!(requests[2].body, json!({"subject":"Changed before upload"}));
+    }
+
+    /// Settings says why an answer was turned down until one goes through,
+    /// so it hears of that one, also when it does so at once.
+    #[tokio::test]
+    async fn an_answer_that_went_through_is_announced() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let held = db
+            .write(|conn| {
+                let cfg = add_connection(conn, 1, CalendarConnectionKind::Generic);
+                let url = "https://dav.example.com/cal/planning/";
+                let calendar = repo::caldav::upsert_calendar(conn, &cfg, url, None, None, false)?;
+                conn.execute(
+                    "INSERT INTO calendar_events (account_id, ical_uid, starts_at, calendar_id)
+                     VALUES (1, 'held', 1000, ?1)",
+                    [calendar],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &mail_db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+        };
+        // That its server has no password is told once, so an answer that waits
+        // for one tells nothing new. One to an event that is gone is through.
+        cycle.run(&mut HashMap::new()).await.unwrap();
+        events.try_recv().unwrap();
+        let gone = held + 1;
+        for (event_id, announced) in [(held, false), (gone, true)] {
+            db.write(move |conn| {
+                let payload = serde_json::json!({
+                    "eventId": event_id, "partstat": "ACCEPTED",
+                    "attendee": "me@test.dev", "notify": true,
+                });
+                repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &payload, None)
+            })
+            .await
+            .unwrap();
+            cycle.run(&mut HashMap::new()).await.unwrap();
+            let told = events.try_recv();
+            assert_eq!(
+                matches!(told, Ok(CoreEvent::CalendarUpdated { account_id: 1 })),
+                announced,
+                "{told:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3339,6 +3429,8 @@ mod tests {
                 let recent_done = put("cal_put", event(e1), "done", Some(recent))?;
                 let pending = put("cal_put", event(e1), "pending", None)?;
                 let inflight = put("cal_put", event(e1), "inflight", None)?;
+                let _old_answer = put(ANSWER_KIND, event(e1), "failed", Some(old))?;
+                let recent_answer = put(ANSWER_KIND, event(e1), "failed", Some(recent))?;
 
                 gc_finished_actions(conn, cutoff)?;
 
@@ -3355,6 +3447,7 @@ mod tests {
                         recent_done,
                         pending,
                         inflight,
+                        recent_answer,
                     ]
                 );
 
@@ -3372,6 +3465,6 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(kept.len(), 6);
+        assert_eq!(kept.len(), 7);
     }
 }

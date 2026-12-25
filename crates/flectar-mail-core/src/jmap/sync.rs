@@ -206,7 +206,7 @@ async fn actor(
     let mut waiters = Vec::new();
     // Waits after failures other than the server asking to wait. Those the
     // account's pace keeps.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     let mut identities_synced_at: Option<std::time::Instant> = None;
     // Contacts sync in idle time, after a pass that may have missed changes
     // to them, or when a push of them or a request asks. A sync that failed
@@ -396,10 +396,7 @@ async fn actor(
             }
             // Calendars the server offers sync in the account's calendar
             // task, and those of a CalDAV server on its site in their place.
-            if keeps_calendars_and_contacts(&config) {
-                super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered)
-                    .await;
-            }
+            super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
             Ok::<_, CoreError>((connected, actions_remaining))
         })
         .await;
@@ -408,7 +405,7 @@ async fn actor(
         let interval = check_interval(&ctx.db, &config.settings).await;
         let (connected, delay) = match outcome {
             Ok((connected, actions_remaining)) => {
-                backoff.reset();
+                retry.reset();
                 ctx.pace.account(config.id).reached();
                 if actions_remaining {
                     // The rest of a long queue goes on in passes of its own
@@ -451,21 +448,18 @@ async fn actor(
                 finish_waiters(&mut waiters, Err(message));
                 contacts.answer();
                 // Never later than the next check would be.
-                let retry = backoff.after(&error).duration;
+                let due = retry.failed(&error);
+                let wait = due.saturating_duration_since(Instant::now());
                 (
                     None,
-                    Some(interval.map_or(retry, |interval| interval.min(retry))),
+                    Some(interval.map_or(wait, |interval| interval.min(wait))),
                 )
             }
         };
         let deadline = tokio::time::sleep(delay.unwrap_or(std::time::Duration::MAX));
         tokio::pin!(deadline);
         if let Some(connected) = &connected {
-            interest = Interest {
-                mail: Some(connected.account_id.clone()),
-                contacts: own_contacts(&config, connected),
-                calendars: own_calendars(&ctx, &config, connected).await,
-            };
+            interest = Interest::of(&ctx, config.id, connected).await;
         }
         let mut downloading = connected.is_some();
         let mut listing = connected.is_some();
@@ -497,8 +491,8 @@ async fn actor(
                     None => {
                         if contacts_due {
                             contacts_due = false;
-                            contacts_failed = keeps_calendars_and_contacts(&config)
-                                && !large_step(super::contacts::sync(&ctx, config.id, connected))
+                            contacts_failed =
+                                !large_step(super::contacts::sync(&ctx, config.id, connected))
                                     .await;
                             contacts.answer();
                         } else if downloading {
@@ -529,18 +523,24 @@ async fn actor(
             };
             match wake {
                 Wake::Shutdown => return,
-                Wake::Sync { contacts } => {
-                    contacts_due |= contacts || contacts_failed;
-                    break;
-                }
+                Wake::Sync { contacts } => contacts_due |= contacts || contacts_failed,
                 // Mail is as it was. Without a connection, a pass makes one.
                 Wake::Contacts => {
                     contacts_due = true;
-                    if connected.is_none() {
-                        break;
+                    if connected.is_some() {
+                        continue;
                     }
                 }
             }
+            // After a pass that failed, what wants the next one waits a moment.
+            if connected.is_none() {
+                let at = retry.sooner(deadline.deadline());
+                if at > Instant::now() {
+                    deadline.as_mut().reset(at);
+                    continue;
+                }
+            }
+            break;
         }
         session = connected;
     }
@@ -663,46 +663,6 @@ async fn session_to_reuse(
     Some(connected)
 }
 
-/// The session account whose contacts the worker of `config` syncs, if the
-/// server offers contacts. A shared mailbox has none: its session is that of
-/// the account it was added from, whose own contacts that account syncs.
-fn own_contacts(config: &AccountConfig, connected: &ConnectedClient) -> Option<String> {
-    if !keeps_calendars_and_contacts(config) {
-        return None;
-    }
-    super::contacts::remote_account(connected)
-}
-
-/// Whether the worker of `config` keeps the calendars and contacts its
-/// session offers. A shared mailbox's session is that of the account it was
-/// added from, whose own calendars and contacts it would offer: that
-/// account keeps them.
-fn keeps_calendars_and_contacts(config: &AccountConfig) -> bool {
-    !config.is_shared_mailbox()
-}
-
-/// The session account whose calendars the calendar task of `config`'s
-/// account syncs, if it syncs those its server offers.
-async fn own_calendars(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    connected: &ConnectedClient,
-) -> Option<String> {
-    if !keeps_calendars_and_contacts(config) {
-        return None;
-    }
-    let account_id = config.id;
-    let syncs = ctx
-        .calendar_db
-        .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
-        .await
-        .unwrap_or(false);
-    if !syncs {
-        return None;
-    }
-    super::calendars::remote_account(connected)
-}
-
 /// The server accounts whose pushes a worker follows: the one its mail is
 /// in, and those it keeps contacts and calendars from. Without the first, as
 /// before the worker first connected, it follows the mail of all.
@@ -711,6 +671,25 @@ struct Interest {
     mail: Option<String>,
     contacts: Option<String>,
     calendars: Option<String>,
+}
+
+impl Interest {
+    /// What the worker of `account_id` follows, connected so: of calendars,
+    /// those its calendar task syncs over JMAP.
+    async fn of(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> Self {
+        let syncs_calendars = ctx
+            .calendar_db
+            .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
+            .await
+            .unwrap_or(false);
+        Self {
+            mail: Some(connected.account_id.clone()),
+            contacts: super::contacts::remote_account(connected),
+            calendars: syncs_calendars
+                .then(|| super::calendars::remote_account(connected))
+                .flatten(),
+        }
+    }
 }
 
 /// Wakes the account's calendar task for a sync. On a task of its own, as
@@ -2200,8 +2179,9 @@ async fn persist_emails(
                 // In the order a reply passes them on: References, then what
                 // only In-Reply-To names.
                 let mut references = email.references().unwrap_or_default().to_vec();
+                let mut seen = references.iter().cloned().collect::<HashSet<_>>();
                 for id in email.in_reply_to().unwrap_or_default() {
-                    if !references.contains(id) {
+                    if seen.insert(id.clone()) {
                         references.push(id.clone());
                     }
                 }
@@ -5127,6 +5107,10 @@ pub(super) fn identity_matches(identity: &str, from: &str) -> bool {
 }
 
 pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
+    let error = match error {
+        jmap_client::Error::Transport(error) => jmap_client::Error::Transport(error.without_url()),
+        error => error,
+    };
     let uncertain = match &error {
         jmap_client::Error::Transport(_) | jmap_client::Error::Parse(_) => true,
         jmap_client::Error::Internal(_) => true,
@@ -5472,7 +5456,7 @@ pub(crate) async fn download_message_bounded(
     let response = c.get(url).send().await.map_err(|error| {
         CoreError::Network(format!(
             "JMAP message download failed: {}",
-            client::transport_failure(&error)
+            client::transport_failure(error)
         ))
     })?;
     let status = response.status();
@@ -5504,7 +5488,7 @@ pub(crate) async fn download_message_bounded(
         let chunk = chunk.map_err(|error| {
             CoreError::Network(format!(
                 "JMAP message download failed: {}",
-                client::transport_failure(&error)
+                client::transport_failure(error)
             ))
         })?;
         if bytes.len().saturating_add(chunk.len()) > MAX_JMAP_MESSAGE_BYTES {

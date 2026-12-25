@@ -131,8 +131,10 @@ pub async fn sync_connection(
                 Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
                 Err(e) => {
                     tracing::warn!("calendar {} sync failed: {e}", cal.id);
-                    let name = cal.display_name.unwrap_or(cal.url);
-                    synced.calendar_error.get_or_insert(format!("{name}: {e}"));
+                    let name = cal.display_name.as_deref();
+                    synced
+                        .calendar_error
+                        .get_or_insert_with(|| push::sync_failure(name, &e));
                 }
             }
         }
@@ -650,7 +652,7 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
             ms207(&home(QUERY_ONE)),
             ms207(&home(MULTIGET_ONE)),
             forbidden.clone(),
-            forbidden,
+            forbidden.clone(),
         ]);
         let synced = sync_connection(&db, &bus, &t, 1, 1, "me@test.dev", &[], None)
             .await
@@ -677,5 +679,22 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].calendar_id, Some(11));
+
+        // Without a name, the error still leaves the address out.
+        db.write(|c| {
+            c.execute("UPDATE calendars SET enabled = 0 WHERE id = 11", [])?;
+            c.execute("UPDATE calendars SET display_name = NULL WHERE id = 10", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let t = MockTransport::new(vec![forbidden.clone(), forbidden]);
+        let synced = sync_connection(&db, &bus, &t, 1, 1, "me@test.dev", &[], None)
+            .await
+            .unwrap();
+        assert_eq!(
+            synced.calendar_error.as_deref(),
+            Some("caldav error: calendar-query: HTTP 403")
+        );
     }
 }

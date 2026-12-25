@@ -1297,7 +1297,15 @@ impl Core {
 
         for follow_up in applied.follow_ups {
             match follow_up {
-                FollowUp::RestartAccount(account_id) => self.restart_actor(account_id).await,
+                FollowUp::RestartAccount(account_id) => {
+                    self.restart_actor(account_id).await;
+                    match self.mailboxes_opened_by(account_id).await {
+                        Ok(opened) => self.restart_opened(&opened).await,
+                        Err(error) => {
+                            tracing::warn!(account_id, %error, "could not restart the shared mailboxes of an account");
+                        }
+                    }
+                }
             }
         }
         if applied.accounts_changed {

@@ -177,7 +177,8 @@ impl Transport for HttpTransport {
             if e.is_connect() || e.is_timeout() {
                 CoreError::Offline
             } else {
-                super::err(format!("request failed: {e}"))
+                // The address holds the contact's path.
+                super::err(format!("request failed: {}", e.without_url()))
             }
         })?;
         let status = response.status().as_u16();
@@ -298,6 +299,19 @@ mod tests {
     async fn nothing_arrived(other: &tokio::net::TcpListener) -> bool {
         let wait = std::time::Duration::from_millis(100);
         tokio::time::timeout(wait, other.accept()).await.is_err()
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_keeps_its_address_out_of_the_error() {
+        let (url, _server, _other) = servers("").await;
+        let auth = DavAuth::Basic("me".into(), "secret".into());
+        let transport = HttpTransport::new(Owner::App, auth, &url).unwrap();
+        let contact = format!("{url}books/me/ada.vcf?sync=hidden");
+        let request = transport.request("GET", &contact, None, &[], None, None);
+        assert_eq!(
+            request.await.err().unwrap().to_string(),
+            "carddav error: request failed: error sending request"
+        );
     }
 
     #[tokio::test]

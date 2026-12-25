@@ -61,6 +61,13 @@ extern "C" fn flectar_suspend_pdf_preview() {
 extern "C" fn flectar_memory_pressure(critical: bool) {
     if !critical {
         crate::notifications::app_left_the_front();
+        // iOS may suspend the app as soon as this returns, before the event
+        // loop gets to it.
+        let awake = stay_awake();
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::composer::app_was_hidden();
+            drop(awake);
+        });
     }
     crate::memory::memory_pressure(if critical {
         crate::memory::MemoryPressure::Critical
@@ -128,6 +135,15 @@ extern "C" fn flectar_app_became_active() {
     crate::motion::system_changed();
     crate::notifications::app_became_active();
     let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+    let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
+}
+
+/// Called by BackgroundChecks.m on the main thread when the app is about to
+/// leave the front, as for a call or the Control Center, and each time before
+/// it goes to the background, which flectar_memory_pressure hears of.
+#[unsafe(no_mangle)]
+extern "C" fn flectar_app_leaves_the_front() {
+    let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
 }
 
 /// Called by BackgroundChecks.m on the main thread when Background App

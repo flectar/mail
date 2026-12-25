@@ -50,13 +50,16 @@ fn join(base: &str, href: &str) -> Result<(url::Url, url::Url)> {
     let base = validated_url(base)?;
     let joined = base
         .join(href)
-        .map_err(|e| super::err(format!("invalid href {href}: {e}")))?;
+        .map_err(|e| super::err(format!("invalid href: {e}")))?;
     validated_url(joined.as_str())?;
     Ok((base, joined))
 }
 
+/// PROPFIND `url`. `step` names what is there, such as the principal, in the
+/// error, which leaves the address out.
 async fn propfind(
     t: &dyn Transport,
+    step: &str,
     url: &str,
     depth: &str,
     body: String,
@@ -73,7 +76,7 @@ async fn propfind(
         .await?;
     if response.status != 207 {
         return Err(super::err(format!(
-            "PROPFIND {url}: HTTP {}",
+            "PROPFIND {step}: HTTP {}",
             response.status
         )));
     }
@@ -96,7 +99,7 @@ pub async fn discover_for(
 pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     validated_url(base_url)?;
     // A pasted collection URL is a useful and common shortcut.
-    if let Ok(multistatus) = propfind(t, base_url, "0", xml::collections()).await
+    if let Ok(multistatus) = propfind(t, "address", base_url, "0", xml::collections()).await
         && let Some(item) = multistatus.items.iter().find(|item| item.is_addressbook)
     {
         return Ok(Discovery {
@@ -115,7 +118,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         base_url.to_owned(),
         resolve(base_url, "/.well-known/carddav")?,
     ] {
-        match propfind(t, &candidate, "0", xml::principal()).await {
+        match propfind(t, "address", &candidate, "0", xml::principal()).await {
             Ok(ms) => {
                 if let Some(href) = ms.items.iter().find_map(|item| item.principal.clone()) {
                     principal = Some(resolve(&candidate, &href)?);
@@ -127,7 +130,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         }
     }
     let principal = principal.ok_or_else(|| super::err("no current-user-principal found"))?;
-    let home_response = propfind(t, &principal, "0", xml::home_set()).await?;
+    let home_response = propfind(t, "principal", &principal, "0", xml::home_set()).await?;
     let home_href = home_response
         .items
         .iter()
@@ -135,7 +138,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         .ok_or_else(|| super::err("no addressbook-home-set found"))?;
     let home = resolve_home_set(&principal, &home_href)?;
     t.follow_home_set(&home)?;
-    let listing = propfind(t, &home, "1", xml::collections()).await?;
+    let listing = propfind(t, "home set", &home, "1", xml::collections()).await?;
     let addressbooks = listing
         .items
         .iter()

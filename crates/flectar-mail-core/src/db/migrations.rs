@@ -142,6 +142,14 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!(
         "migrations/115_copied_authentication_results.sql"
     )),
+    Migration::Plain(include_str!(
+        "migrations/116_contacts_escaped_line_ends.sql"
+    )),
+    Migration::Plain(include_str!("migrations/117_unfinished_recipients.sql")),
+    Migration::Plain(include_str!("migrations/118_draft_missing_files.sql")),
+    Migration::Plain(include_str!("migrations/119_open_messages.sql")),
+    Migration::Plain(include_str!("migrations/120_search_index_again.sql")),
+    Migration::Plain(include_str!("migrations/121_contact_name_changes.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -161,6 +169,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         }
         91 => rekey_labels(conn),
         94 | 95 => super::repo::contact_entries::read_again(conn),
+        116 => super::repo::contact_entries::read_again_with_kept(conn),
         _ => Ok(()),
     }
 }
@@ -485,6 +494,9 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
             "mail database schema {version} requires a newer application; open this profile with a compatible version. Existing data has not been changed."
         )));
     }
+    // A connection of the app's has it; one opened by itself, as tests do,
+    // gets it with the schema whose triggers call it.
+    super::add_search_text(conn)?;
 
     for (index, migration) in MIGRATIONS
         .iter()
@@ -583,6 +595,75 @@ mod tests {
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         upgrade_to(&mut conn, version).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_contacts_note_loses_the_stray_r_and_stays_as_the_server_has_it() {
+        use crate::db::repo::{contact_entries, contacts};
+        // As beta 1 left a profile, and the version before the step.
+        for version in [80, 115] {
+            let mut conn = staged(version);
+            let card = |note: &str| {
+                crate::carddav::vcard::Card::parse(format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada\r\nTEL:111\r\nNOTE:{note}\r\nEND:VCARD\r\n"
+            ))
+            .unwrap()
+            };
+            let as_sent = r"NOTE:Code 1234\r\n\r\nRing four\r\nor her\nfor beer\r\n";
+            let read = contact_entries::store(&conn, None, &card(&as_sent[5..])).unwrap();
+            // Its note was edited here: the card has the edit already.
+            let edited = contact_entries::store(&conn, None, &card(r"My other\nCall her")).unwrap();
+            // As the note was read before.
+            conn.execute(
+                "UPDATE contact_entries SET notes = ?2 WHERE id = ?1",
+                rusqlite::params![read, "Code 1234r\nr\nRing fourr\nor her\nfor beerr"],
+            )
+            .unwrap();
+
+            let own_revision: i64 = conn
+                .query_row(
+                    "SELECT revision FROM contact_entries WHERE id = ?1",
+                    [edited],
+                    |row| row.get(0),
+                )
+                .unwrap();
+
+            run(&mut conn).unwrap();
+
+            let mut contact = contacts::get_record(&conn, read).unwrap().unwrap();
+            assert_eq!(contact.notes, "Code 1234\n\nRing four\nor her\nfor beer");
+            let own = contacts::get_record(&conn, edited).unwrap().unwrap();
+            assert_eq!(own.notes, "My other\nCall her");
+            assert_eq!(own.details.revision, own_revision);
+            // Another field's edit leaves the server's note as it is.
+            contact.details.phones[0].value = "222".into();
+            contact_entries::save(&conn, &contact).unwrap();
+            let document: String = conn
+                .query_row(
+                    "SELECT document FROM contact_entries WHERE id = ?1",
+                    [read],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(document.contains("222"), "{document}");
+            assert!(document.contains(as_sent), "{document}");
+            // It runs once.
+            let revision = || {
+                contacts::get_record(&conn, read)
+                    .unwrap()
+                    .unwrap()
+                    .details
+                    .revision
+            };
+            let before = revision();
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                LATEST_VERSION
+            );
+            contact_entries::read_again(&conn).unwrap();
+            assert_eq!(revision(), before);
+        }
     }
 
     fn application_tables(conn: &Connection) -> BTreeSet<String> {
@@ -690,6 +771,7 @@ mod tests {
             "device_sync_mirror",
             "device_sync_outbox",
             "draft_attachments",
+            "draft_missing_files",
             "drafts_meta",
             "ews_folders",
             "ews_sync_state",
@@ -717,8 +799,11 @@ mod tests {
             "message_translations",
             "messages",
             "messages_fts",
+            "messages_to_index_again",
             "notification_outbox",
             "oldest_first_lists",
+            "open_message_parts",
+            "open_messages",
             "pending_actions",
             "pop3_sync_state",
             "pop3_uidls",
@@ -738,6 +823,7 @@ mod tests {
             "synced_sends",
             "synced_snoozes",
             "threads",
+            "unfinished_recipients",
             "written_bodies",
         ]
         .into_iter()
@@ -1083,6 +1169,60 @@ mod tests {
                 [],
                 |row| row.get(0),
             )
+            .unwrap();
+        assert_eq!(fresh_notes, 0);
+    }
+
+    #[test]
+    fn search_upgrade_notes_where_indexing_again_starts() {
+        let mut conn = staged(119);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO attachments (id, message_id, filename) VALUES (1, 1, '十二月会议.pdf')",
+        )
+        .unwrap();
+        let named = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM attachment_files_fts WHERE attachment_files_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+
+        upgrade_to(&mut conn, 120).unwrap();
+
+        // The upgrade itself indexes nothing: the app does it afterwards.
+        let below: i64 = conn
+            .query_row("SELECT below FROM messages_to_index_again", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!((below, named(&conn)), (2, 0));
+        // Files that come, and changes to their mail, are cut up from now on.
+        conn.execute(
+            "INSERT INTO attachments (id, message_id, filename) VALUES (2, 1, '新会议.pdf')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(named(&conn), 1);
+        conn.execute(
+            "UPDATE attachments SET filename = '下次会议.pdf' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(named(&conn), 2);
+        conn.execute("UPDATE attachments SET filename = 'a.pdf'", [])
+            .unwrap();
+        assert_eq!(named(&conn), 0);
+        conn.execute("UPDATE messages SET subject = '十二月会议'", [])
+            .unwrap();
+        assert_eq!(named(&conn), 2);
+        // Without mail, there is nothing to index again.
+        let fresh_notes: i64 = fresh()
+            .query_row("SELECT COUNT(*) FROM messages_to_index_again", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(fresh_notes, 0);
     }

@@ -65,6 +65,9 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         status: row.get("status")?,
         method: row.get("method")?,
         invited: false,
+        answerable: false,
+        removable: false,
+        private: false,
         recurrence_id: None,
     })
 }
@@ -1957,6 +1960,17 @@ pub fn unsent_edits(conn: &Connection, calendar_id: i64) -> Result<Vec<SyncRow>>
     Ok(rows)
 }
 
+/// Makes the account's events that are on this device alone no account's, as
+/// one made without an account is, so that they stay when the account goes.
+pub fn keep_on_device(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET account_id = 0, message_id = NULL
+         WHERE account_id = ?1 AND calendar_id IS NULL AND is_local = 1 AND deleted = 0",
+        [account_id],
+    )?;
+    Ok(())
+}
+
 /// Notes whether the JMAP server of the event `event_id` is to tell the
 /// meeting's people of the change to it about to wait to go up, `server`
 /// (see [`crate::event_edit::server_schedules`]), until it went up (see
@@ -2589,6 +2603,139 @@ pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
             )?;
         }
     }
+}
+
+/// Read again the texts and the meeting link of the stored events whose
+/// copy has line ends written as an escaped `\r\n`, which left an "r" at the
+/// end of each line. An edit writes what the event shows over what its copy
+/// reads as, so a text left as it was would go to the server with the next
+/// one. An invitation's text goes over the copy its server has, so a text
+/// that isn't the copy's is looked for in the message's own calendar. A field
+/// changed here since, sent or not, stays as it is.
+pub(crate) fn reread_escaped_line_ends(conn: &Connection) -> Result<()> {
+    /// The summary, description, location and meeting link.
+    type Texts = [Option<String>; 4];
+    /// An event of a copy, as it reads now, which `was` starts with, and as
+    /// it was read before.
+    struct Read {
+        uid: String,
+        whole: bool,
+        starts_at: i64,
+        was: Vec<Texts>,
+        now: Texts,
+    }
+    fn texts(event: IcsEvent) -> Texts {
+        [
+            event.summary,
+            event.description,
+            event.location,
+            event.join_url,
+        ]
+    }
+    fn read(raw: &str, google: bool) -> Vec<Read> {
+        let mut events: Vec<Read> = crate::calendar::parse_ics_as(raw, google.then_some(true))
+            .into_iter()
+            .map(|event| {
+                let (uid, starts_at) = (event.uid.clone(), event.starts_at_ms);
+                let whole = event.recurrence_id_ms.is_none();
+                let now = texts(event);
+                Read {
+                    uid,
+                    whole,
+                    starts_at,
+                    was: vec![now.clone()],
+                    now,
+                }
+            })
+            .collect();
+        if let Some(as_read) = crate::calendar::with_stray_r(raw) {
+            // A description that looks like HTML was read as text at first,
+            // and as HTML whoever wrote it for a while.
+            for html in [false, true] {
+                let was = crate::calendar::parse_ics_as(&as_read, Some(html));
+                for (event, was) in events.iter_mut().zip(was) {
+                    event.was.push(texts(was));
+                }
+            }
+        }
+        events
+    }
+    let ids = conn
+        .prepare(
+            // The copy may have the escape folded over two lines, where the
+            // text tells.
+            "SELECT e.id FROM calendar_events e
+               LEFT JOIN message_calendars m ON m.message_id = e.message_id
+             WHERE instr(e.summary, 'r' || char(10)) > 0
+                OR instr(e.description, 'r' || char(10)) > 0
+                OR instr(e.location, 'r' || char(10)) > 0
+                OR instr(e.ical_raw, '\\r\\n') > 0 OR instr(e.ical_raw, '\\r\\N') > 0
+                OR instr(m.calendar, '\\r\\n') > 0 OR instr(m.calendar, '\\r\\N') > 0
+             ORDER BY e.id",
+        )?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stored = conn.prepare(
+        "SELECT e.ical_uid, e.starts_at, e.summary, e.description, e.location, e.join_url,
+           (SELECT url FROM calendars WHERE calendars.id = e.calendar_id),
+           COALESCE(e.ical_raw, ''), COALESCE(m.calendar, '')
+         FROM calendar_events e LEFT JOIN message_calendars m ON m.message_id = e.message_id
+         WHERE e.id = ?1",
+    )?;
+    let mut update = conn.prepare(
+        "UPDATE calendar_events
+         SET summary = ?2, description = ?3, location = ?4, join_url = ?5
+         WHERE id = ?1",
+    )?;
+    // The row's copy, then its message's calendar, each with its events. The
+    // events of a file that came with a message each keep all of it.
+    let mut sources = [(); 2].map(|()| ((String::new(), false), Vec::new()));
+    for id in ids {
+        let (uid, starts_at, was, raws): (String, i64, Texts, [_; 2]) =
+            stored.query_row([id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    [row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?],
+                    [(row.get(7)?, on_google(row.get(6)?)), (row.get(8)?, false)],
+                ))
+            })?;
+        for ((of, events), raw) in sources.iter_mut().zip(raws) {
+            if *of != raw {
+                *events = read(&raw.0, raw.1);
+                *of = raw;
+            }
+        }
+        // The row is the whole event, or else one occurrence of it: the one
+        // that starts then, unless it was moved here since.
+        let own = sources.each_ref().map(|(_, events)| {
+            let mut own: Vec<&Read> = events.iter().filter(|event| event.uid == uid).collect();
+            if own.iter().any(|event| event.whole) {
+                own.retain(|event| event.whole);
+            }
+            own.sort_by_key(|event| event.starts_at != starts_at);
+            own
+        });
+        let mut fields = was.clone();
+        for (n, field) in fields
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, field)| field.is_some())
+        {
+            if let Some(event) = own
+                .iter()
+                .flatten()
+                .find(|event| event.was.iter().any(|was| was[n] == *field))
+            {
+                field.clone_from(&event.now[n]);
+            }
+        }
+        if fields != was {
+            let [summary, description, location, join_url] = fields;
+            update.execute(params![id, summary, description, location, join_url])?;
+        }
+    }
+    Ok(())
 }
 
 /// Read the links of the stored events again, as [`crate::calendar::parse_ics`]

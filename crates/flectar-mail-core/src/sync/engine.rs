@@ -1371,7 +1371,7 @@ async fn run_actor(
     let mut inbox_pushed = PushedChanges::default();
     // Waits after failures other than the server asking to wait. Those the
     // account's pace keeps, for every connection of the account.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     let mut cycle: u64 = 0;
     let mut immediate_follow_up = false;
     let mut inbox_baseline: Option<InboxBaseline> = None;
@@ -1466,18 +1466,19 @@ async fn run_actor(
                     for waiter in sync_waiters.drain(..) {
                         let _ = waiter.send(Err(message.clone()));
                     }
-                    // Backoff, but wake early on commands.
-                    let wait = backoff.after(&e).duration;
-                    match tokio::time::timeout(wait, rx.recv()).await {
-                        Ok(None) | Ok(Some(SyncCmd::Shutdown)) => return,
-                        Ok(Some(SyncCmd::SyncNow { complete })) => {
-                            if let Some(complete) = complete {
-                                sync_waiters.push(complete);
-                            }
-                            continue;
+                    // Never later than the next check would be.
+                    let due = retry.failed(&e);
+                    let settings = settings_rx.borrow().clone();
+                    let due = match check_interval(&ctx.db, &settings).await {
+                        Some(interval) => {
+                            due.min(tokio::time::Instant::now() + pacing::varied(interval))
                         }
-                        _ => continue,
+                        None => due,
+                    };
+                    if !wait_to_try_again(&mut rx, &mut sync_waiters, &retry, due).await {
+                        return;
                     }
+                    continue;
                 }
             }
         }
@@ -1571,7 +1572,7 @@ async fn run_actor(
         let mut rerun_immediately = false;
         match cycle_result {
             Ok(work_remaining) => {
-                backoff.reset();
+                retry.reset();
                 ctx.pace.account(account_id).reached();
                 cycle_due = next_check();
                 session = Some(s);
@@ -1631,8 +1632,12 @@ async fn run_actor(
                 // Try again soon, sooner the first times, as a dropped
                 // connection is usually the network; never later than the
                 // next check would be.
-                let retry = tokio::time::Instant::now() + backoff.after(&e).duration;
-                cycle_due = Some(next_check().map_or(retry, |check| check.min(retry)));
+                let due = retry.failed(&e);
+                let due = next_check().map_or(due, |check| check.min(due));
+                if !wait_to_try_again(&mut rx, &mut sync_waiters, &retry, due).await {
+                    return;
+                }
+                continue;
             }
         }
 
@@ -1926,6 +1931,27 @@ pub(crate) async fn wait_out_pause(
             // Queued actions keep until the wait is over.
             Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
         }
+    }
+}
+
+/// Waits until `due` to try the account's server again, or until sooner when
+/// a command wants the server. Checks someone asks for meanwhile join
+/// `waiters`, for the try to answer. Returns false when the account shuts
+/// down.
+async fn wait_to_try_again(
+    rx: &mut mpsc::Receiver<SyncCmd>,
+    waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
+    retry: &pacing::Retry,
+    mut due: tokio::time::Instant,
+) -> bool {
+    loop {
+        match tokio::time::timeout_at(due, rx.recv()).await {
+            Err(_) => return true,
+            Ok(None | Some(SyncCmd::Shutdown)) => return false,
+            Ok(Some(SyncCmd::SyncNow { complete })) => waiters.extend(complete),
+            Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
+        }
+        due = retry.sooner(due);
     }
 }
 
