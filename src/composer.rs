@@ -45,8 +45,7 @@ thread_local! {
 const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How far, in logical pixels, a finger may wander from where it pressed
-/// before it drags: the editor's tap test and the reader's long press allow
-/// as much.
+/// before it drags, as after the reader's long press.
 const TOUCH_SLOP: f32 = 8.0;
 
 /// What every composer shares: the main window, the mail state and the
@@ -3885,7 +3884,7 @@ impl ComposeSession {
     /// A press, move or release in the editor at `x`, `y`, which is at
     /// `window` in the window, by a finger when `touch`.
     fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool, touch: bool, window: (f32, f32)) {
-        if kind == "down" {
+        if matches!(kind, "down" | "cancel") {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
