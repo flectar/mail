@@ -34,6 +34,7 @@ use crate::exchange::mail::{
 };
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
 use crate::graph::mail::Mail;
+use crate::mime::ParsedBody;
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
@@ -1674,6 +1675,55 @@ pub(crate) fn content_changed(kept: &KeptMessage, item: &Item) -> bool {
     }
     (!kept.edited_here && kept.subject != item.headers().subject)
         || (kept.is_draft && kept.size != item.size)
+}
+
+/// Whether the server's draft `item` still is what was last read of it as
+/// `kept`, though its version differs: a change from here whose answer never
+/// came gave it another one, as an edit in another app does. A draft whose text
+/// was never read here can't be told.
+pub(crate) async fn same_draft(client: &Mailbox, kept: &KeptMessage, item: &Item) -> Result<bool> {
+    let Some(path) = &kept.raw_path else {
+        return Ok(false);
+    };
+    let Ok(read) = crate::file_io::read(path, MAX_MESSAGE_BYTES, "kept draft").await else {
+        return Ok(false);
+    };
+    let there = match download(client, &item.id, item.size).await {
+        Err(error) if about_the_message(&error) => return Ok(false),
+        there => there?,
+    };
+    // Parsing a large message takes a while.
+    tokio::task::spawn_blocking(move || {
+        let (Ok(read), Ok(there)) = (
+            crate::mime::parse_message(&read),
+            crate::mime::parse_message(&there),
+        ) else {
+            return false;
+        };
+        same_content(&read, &there)
+    })
+    .await
+    .map_err(|error| CoreError::Other(error.to_string()))
+}
+
+/// Whether two copies of a draft say the same to the same people. The server
+/// writes the rest anew each time, such as what divides the parts.
+fn same_content(one: &ParsedBody, other: &ParsedBody) -> bool {
+    let (from, to) = (&one.headers, &other.headers);
+    let files = |body: &ParsedBody| {
+        let files = body.attachments.iter().map(|file| {
+            let (name, kind) = (file.filename.clone(), file.mime_type.clone());
+            (name, kind, file.size, file.content_id.clone())
+        });
+        files.collect::<Vec<_>>()
+    };
+    from.subject == to.subject
+        && from.from == to.from
+        && (&from.to, &from.cc, &from.bcc) == (&to.to, &to.cc, &to.bcc)
+        && from.reply_to == to.reply_to
+        && (&one.text, &one.html, &one.written) == (&other.text, &other.html, &other.written)
+        && one.calendar_parts == other.calendar_parts
+        && files(one) == files(other)
 }
 
 /// The message `id` as the server has it now, or `None` when it's gone or

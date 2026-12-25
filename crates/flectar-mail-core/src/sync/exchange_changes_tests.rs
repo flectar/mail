@@ -621,6 +621,53 @@ async fn a_send_beside_a_waiting_move_tells_that_the_server_is_away() {
     assert_eq!(send.2, Some(error.to_string()));
 }
 
+/// The server made a change to a draft written on here, but its answer got
+/// lost. The send waits until the next try finds the draft, which goes then.
+/// If Outlook edited it meanwhile, it stays, as that text wasn't sent.
+#[tokio::test]
+async fn a_send_waits_for_a_change_whose_answer_was_lost() {
+    for operation in ["MoveItem", "UpdateItem"] {
+        for edited in [false, true] {
+            let mailbox = Mailbox::new();
+            let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+            let client = &fixture.session.client;
+            fetch_body(
+                &fixture.ctx,
+                &fixture.config,
+                client,
+                draft,
+                BodyFetch::Open,
+            )
+            .await
+            .unwrap();
+            let folder = if operation == "MoveItem" {
+                to_drafts(&fixture, draft).await;
+                "f-drafts"
+            } else {
+                fixture.act(draft, ActionKind::Star, None).await;
+                "f-deleted"
+            };
+            fixture.write_draft(draft, "Local").await;
+            mailbox.lose_answer_to(operation);
+            fixture.actions().await;
+            fixture.send_draft(draft).await;
+            assert_eq!(fixture.sends().await, 0, "{operation}");
+            let [there] = <[Mail; 1]>::try_from(mailbox.items_in(folder)).unwrap();
+            if edited {
+                outlook_edits(&mailbox, &there.id);
+            }
+            fixture.try_again().await;
+            assert_eq!(fixture.sends().await, 1, "{operation}");
+            fixture.actions().await;
+            fixture.pass().await;
+            assert_eq!(mailbox.sent().len(), 1);
+            let left = mailbox.items_in("f-drafts").len() + mailbox.items_in("f-deleted").len();
+            assert_eq!(left, usize::from(edited), "{operation} {edited}");
+            assert_eq!(fixture.messages().await.len(), 1 + left);
+        }
+    }
+}
+
 /// A move that the server refuses for good holds up the send of its draft no
 /// longer, and the draft goes from where it is.
 #[tokio::test]

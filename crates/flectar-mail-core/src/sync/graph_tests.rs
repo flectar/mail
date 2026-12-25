@@ -1209,3 +1209,65 @@ async fn a_draft_goes_out_before_changes_that_wait_on_graph() {
         ]
     );
 }
+
+/// Graph made a change to a draft written on here, but its answer got lost.
+/// The send waits until the next try learns the version, and the draft goes.
+/// One that was edited meanwhile stays.
+#[tokio::test]
+async fn a_send_waits_for_a_change_whose_answer_was_lost_on_graph() {
+    let mime = |text: &str| {
+        let raw = format!("From: jo@example.com\r\nSubject: Plan\r\n\r\n{text}");
+        Response::json(json!(raw))
+    };
+    for moves in [true, false] {
+        for edited in [false, true] {
+            let folder = if moves { "drafts" } else { "deleteditems" };
+            let there = || Response::json(graph_draft(folder, "two", "Plan"));
+            let mut then = vec![
+                mime("Hi"),
+                Response::json(graph_draft("deleteditems", "one", "Plan")),
+                status(502),
+            ];
+            if moves {
+                then.push(there());
+            }
+            then.extend([there(), mime(if edited { "Ho" } else { "Hi" })]);
+            let version = if moves { "two" } else { "three" };
+            let now = || Response::json(graph_draft(folder, version, "Plan"));
+            if !moves {
+                then.push(now());
+            }
+            then.extend([status(202), now()]);
+            if !edited {
+                then.push(status(204));
+            }
+            let (mut f, id) = graph_draft_in_trash(then).await;
+            fetch_body(&f.ctx, &f.config, &f.session.client, id, BodyFetch::Open)
+                .await
+                .unwrap();
+            if moves {
+                let target = f.folder_id("Drafts").await;
+                f.act(id, ActionKind::Move, Some(target)).await;
+            } else {
+                f.act(id, ActionKind::Unstar, None).await;
+            }
+            f.write_draft(id, "Local").await;
+            f.actions().await;
+            f.send_draft(id).await;
+            assert_eq!(f.sends().await, 0);
+            f.try_again().await;
+            assert_eq!(f.sends().await, 1);
+            f.actions().await;
+            let mut expected = if moves {
+                vec!["messages/stable/move", "sendMail"]
+            } else {
+                vec!["messages/stable", "messages/stable", "sendMail"]
+            };
+            let deletion = format!("mailFolders/{folder}/messages/stable");
+            if !edited {
+                expected.push(&deletion);
+            }
+            assert_eq!(changes(&mut f).await, expected, "{moves} {edited}");
+        }
+    }
+}

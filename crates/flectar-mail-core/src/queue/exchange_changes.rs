@@ -24,7 +24,8 @@
 //! A change from here gives a draft a new version, as an edit in Outlook
 //! does. So a draft goes by itself, with its version read just before: only
 //! if that is the one known here is the new one noted. Otherwise somebody
-//! edited it, which the next sync then sees.
+//! edited it, which the next sync then sees. After a change whose answer never
+//! came the version differs too. Then the draft's text tells.
 
 use super::batch::{self, actions_of, in_parts, put_off, release};
 use super::*;
@@ -34,7 +35,7 @@ use crate::exchange::changes::{CHANGED_MOST, FolderRef, ItemRef, Marks, SAME_ID_
 use crate::exchange::mail::{BATCH, ItemKind};
 use crate::exchange::{Client, Problem};
 use crate::graph::mail::{BATCH_MOST, Mail};
-use crate::sync::exchange::{Mailbox, content_changed, item_now, publish, read_items};
+use crate::sync::exchange::{Mailbox, content_changed, item_now, publish, read_items, same_draft};
 use crate::sync::exchange_actions::{FOLDER_NOT_FOUND, ITEM_NOT_FOUND, server_id};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -375,8 +376,15 @@ impl OnExchange<'_> {
                 Ok(None) => self.search(&mail.id).await,
                 Err(error) => Err(error),
             };
+            let place = match place {
+                Ok(place) => {
+                    let version = self.version_there(&mail.id.ids, &place).await;
+                    version.map(|version| (place, version))
+                }
+                Err(error) => Err(error),
+            };
             let went = match place {
-                Ok(place) => self.settle_lost(mail, place).await,
+                Ok((place, version)) => self.settle_lost(mail, place, version).await,
                 Err(error) => self.failed(mail.actions, error).await,
             };
             if went.is_err() {
@@ -401,13 +409,17 @@ impl OnExchange<'_> {
         if undoes(&lost.next) {
             sides.push(lost.next.payload["srcFolderId"].as_i64());
         }
+        let there = lost.ids.there.clone();
         let known = self.turn.ctx.db.read(move |conn| {
             let folders = sides.into_iter().flatten();
             let folders = folders.map(|id| repo::ews::folder_ews_id(conn, account_id, id));
             let folders = folders.collect::<Result<Vec<_>>>()?;
-            Ok((repo::ews::identity(conn, here)?, folders))
+            // One written on here has another subject and date by now.
+            let edited = repo::ews::message(conn, account_id, &there)?;
+            let edited = edited.filter(|kept| kept.edited_here);
+            Ok((repo::ews::identity(conn, here)?, folders, edited))
         });
-        let (Some(sought), folders) = known.await? else {
+        let (Some(sought), folders, edited) = known.await? else {
             return Ok(Place::Unknown);
         };
         let mut found = Vec::new();
@@ -425,8 +437,15 @@ impl OnExchange<'_> {
             if wanted.len() >= SAME_ID_MOST || items.len() < wanted.len() {
                 return Ok(Place::Unknown);
             }
-            let same = items.into_iter().filter(|(_, item)| is(item, &sought));
-            found.extend(same.map(|(id, _)| (folder.clone(), id)));
+            for (id, item) in items {
+                let same = match &edited {
+                    Some(kept) => item.is_draft && same_draft(self.client, kept, &item).await?,
+                    None => is(&item, &sought),
+                };
+                if same {
+                    found.push((folder.clone(), id));
+                }
+            }
         }
         let twins = lost.next.payload["twins"].as_array();
         let twins = twins.into_iter().flatten().filter_map(|id| id.as_i64());
@@ -450,8 +469,37 @@ impl OnExchange<'_> {
         })
     }
 
-    /// Notes where the server has the claimed `mail`.
-    async fn settle_lost(&mut self, mail: batch::Changed<Lost>, place: Place) -> Result<()> {
+    /// The version that a draft has where it was found, unless it was edited
+    /// in another app.
+    async fn version_there(&self, ids: &Ids, place: &Place) -> Result<Option<String>> {
+        let Place::In { new_id, .. } = place else {
+            return Ok(None);
+        };
+        let (account_id, there) = (self.turn.config.id, ids.there.clone());
+        let kept = self
+            .turn
+            .ctx
+            .db
+            .read(move |conn| repo::ews::message(conn, account_id, &there));
+        let Some(kept) = kept.await?.filter(|kept| kept.is_draft) else {
+            return Ok(None);
+        };
+        let id = new_id.as_ref().unwrap_or(&ids.there);
+        let Some(item) = item_now(self.client, id).await? else {
+            return Ok(None);
+        };
+        let same = !content_changed(&kept, &item) || same_draft(self.client, &kept, &item).await?;
+        Ok(item.graph_draft_key.filter(|_| same))
+    }
+
+    /// Notes where the server has the claimed `mail`, and in which `version` if
+    /// that is a draft.
+    async fn settle_lost(
+        &mut self,
+        mail: batch::Changed<Lost>,
+        place: Place,
+        version: Option<String>,
+    ) -> Result<()> {
         let batch::Changed { id, actions } = mail;
         let Lost { ids, next } = id;
         let (here, account_id) = (ids.here, self.turn.config.id);
@@ -471,6 +519,9 @@ impl OnExchange<'_> {
             let there = if let Some((folder, new_id)) = &found {
                 if let Some(new_id) = new_id {
                     removed.extend(repo::ews::found_again(&tx, account_id, here, new_id)?);
+                }
+                if let Some(version) = version {
+                    repo::ews::set_draft_version(&tx, here, &version)?;
                 }
                 repo::actions::forget_unsure(&tx, next.id)?;
                 let to = next.payload["targetFolderId"].as_i64();
@@ -630,7 +681,15 @@ impl OnExchange<'_> {
             Err(error @ CoreError::ExchangeRefused(_)) => return Ok(vec![Outcome::Failed(error)]),
             now => now?,
         };
-        let edited_there = now.is_none_or(|item| content_changed(kept, &item));
+        let unsure = draft
+            .actions
+            .iter()
+            .any(|action| action.payload["serverMarked"].as_bool() == Some(true));
+        let edited_there = match now {
+            Some(item) if !content_changed(kept, &item) => false,
+            Some(item) if unsure => !same_draft(self.client, kept, &item).await?,
+            _ => true,
+        };
         let answer = match (self.client, change) {
             (Mailbox::Graph(graph), Change::Mark) => {
                 graph.mark_draft(id, marks_of(&draft.actions)).await
