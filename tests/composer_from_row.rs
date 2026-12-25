@@ -14,7 +14,7 @@ use std::{ops::ControlFlow, rc::Rc, time::Duration};
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
-    export { FromRowHarness } from "composer_from_row.slint";
+    export { FromRowHarness, PopupMenuSpace } from "composer_from_row.slint";
     export { MotionSettings } from "../ui/design-system.slint";
 }
 
@@ -164,13 +164,45 @@ fn the_from_menu_picks_an_account_or_one_of_its_addresses() {
 #[test]
 fn many_addresses_are_searched_for_instead_of_listed() {
     let harness = Harness::new();
-    harness.ui.set_senders(eleven());
+    harness.ui.set_senders(addresses(11));
     harness.settle();
     harness.press("From");
     assert!(
         !popup_shows(harness.ui.window(), "Alex <alex2@flectar.com>"),
         "eleven addresses were listed"
     );
+    harness.press("Choose another address…");
+    assert!(harness.ui.get_asked_for_more());
+}
+
+/// A phone held sideways has room for a few rows between its own bars. The
+/// accounts scroll there, and addresses that don't fit under one are searched
+/// for.
+#[test]
+fn a_low_screen_shows_the_last_address() {
+    let harness = Harness::new();
+    let window = harness.ui.window();
+    let space = harness.ui.global::<PopupMenuSpace>();
+    space.set_window_height(360.0);
+    space.set_covered_top(24.0);
+    space.set_covered_bottom(24.0);
+    space.set_touch(true);
+    harness.ui.set_senders(addresses(5));
+    harness.settle();
+    harness.press("From");
+    let last = find(window, "Alex <alex5@flectar.com>").unwrap();
+    let end = last.map_to_native_window(last.geometry().max()).y;
+    assert!(
+        end <= 336.0,
+        "the last address ends at {end}, under the bar"
+    );
+    harness.press("Alex <alex5@flectar.com>");
+    assert_eq!(harness.ui.get_chosen_sender(), 4);
+
+    harness.ui.set_senders(addresses(6));
+    harness.settle();
+    harness.press("From");
+    assert!(!popup_shows(window, "Alex <alex1@flectar.com>"));
     harness.press("Choose another address…");
     assert!(harness.ui.get_asked_for_more());
 }
@@ -206,9 +238,9 @@ fn an_account_with_one_address_lists_only_the_accounts() {
     ));
 }
 
-/// Eleven addresses are too many for a list.
-fn eleven() -> ModelRc<SharedString> {
-    let addresses = (1..=11).map(|n| format!("Alex <alex{n}@flectar.com>").into());
+/// More than ten are too many for a list.
+fn addresses(count: i32) -> ModelRc<SharedString> {
+    let addresses = (1..=count).map(|n| format!("Alex <alex{n}@flectar.com>").into());
     ModelRc::new(addresses.collect::<VecModel<_>>())
 }
 
@@ -274,7 +306,7 @@ fn the_system_shows_the_lists_where_it_has_its_own() {
     answer("", 3);
     assert_eq!((ui.get_account_id(), ui.get_chosen_sender()), (2, 1));
 
-    ui.set_senders(eleven());
+    ui.set_senders(addresses(11));
     harness.press("From");
     {
         let asked = asked.borrow();

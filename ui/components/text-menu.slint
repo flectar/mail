@@ -1,0 +1,87 @@
+import { PopupMenu } from "popup-menu.slint";
+
+// The area under a text input, which lets right presses through to it, and the
+// menu that such a press opens, as in the systems' own fields. The Menu key and
+// Shift+F10 open it too. A password can be pasted but not copied.
+export component TextMenu inherits TouchArea {
+    in property <bool> read-only;
+    in property <bool> secret;
+    in property <bool> has-text;
+    in property <bool> has-selection;
+    // The text input's place in the window, the cursor in it, and how tall a
+    // line is, for a menu that a key opens. A text input tells where its cursor
+    // is only once that has moved.
+    in property <Point> text-origin: self.absolute-position;
+    in-out property <Point> cursor;
+    in property <length> line-height;
+    // The part of this area that shows, where the text scrolls in its field.
+    in property <length> view-top: 0px;
+    in property <length> view-height: self.height;
+    // The menu has the focus while it is open. The field should look as if it
+    // still had it, and not do yet what it does when it loses it.
+    out property <bool> is-open: menu.is-open;
+    callback look-for-cursor();
+    callback take-focus();
+    callback cut();
+    callback copy();
+    callback paste();
+    callback select-all();
+
+    mouse-cursor: text;
+
+    // At a point in the window.
+    function open-menu(x: length, y: length, keyboard: bool) {
+        // An empty text that can't be changed has nothing to offer.
+        if root.has-text || !root.read-only {
+            menu.open-at(x, y, keyboard);
+        }
+    }
+
+    // At a point in this area, for a text whose presses something else takes.
+    public function open(at: Point) {
+        root.open-menu(root.absolute-position.x + at.x, root.absolute-position.y + at.y, false);
+    }
+
+    // Whether a key asks for the menu, which then opens below the cursor. That
+    // can be out of view in a long text, while the menu stays at the field.
+    public function takes-key(event: KeyEvent) -> bool {
+        if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+            if root.cursor.x < 0px {
+                root.look-for-cursor();
+            }
+            root.open-menu(
+                root.text-origin.x + root.cursor.x,
+                root.text-origin.y + root.cursor.y + root.line-height,
+                true);
+            return true;
+        }
+        return false;
+    }
+
+    pointer-event(event) => {
+        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+            root.take-focus();
+            root.open({ x: self.mouse-x, y: self.mouse-y });
+        }
+    }
+
+    menu := PopupMenu {
+        entries: [
+            { id: "cut", title: @tr("Cut"), hidden: root.read-only, disabled: root.secret || !root.has-selection },
+            { id: "copy", title: @tr("Copy"), disabled: root.secret || !root.has-selection },
+            { id: "paste", title: @tr("Paste"), hidden: root.read-only },
+            { id: "select-all", title: @tr("Select all"), disabled: !root.has-text },
+        ];
+        activated(id, index) => {
+            if id == "cut" {
+                root.cut();
+            } else if id == "copy" {
+                root.copy();
+            } else if id == "paste" {
+                root.paste();
+            } else {
+                root.select-all();
+            }
+        }
+    }
+}

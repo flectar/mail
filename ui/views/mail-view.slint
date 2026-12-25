@@ -344,7 +344,7 @@ export component MailView inherits FocusScope {
     capture-key-pressed(event) => {
         if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
         if event.text == Key.Escape && root.single-pane && root.compact-page == "message"
-            && !EmailReader.find-open && !ReaderUi.has_selection && !EmailReader.caret-mode {
+            && !EmailReader.find-open && !ReaderUi.has_selection && !EmailReader.caret-mode && !reading-pane.dialog-open {
             root.compact-page = "list";
             root.close_preview();
             return accept;
