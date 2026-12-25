@@ -2766,6 +2766,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     platform::watch_edge_swipes(&app);
     #[cfg(mobile)]
     touch_feedback::watch(&app);
+    #[cfg(mobile)]
+    platform::watch_status_bar(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
     #[cfg(desktop)]

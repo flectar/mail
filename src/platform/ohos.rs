@@ -392,3 +392,5 @@ pub(crate) fn touch_feedback(_window: &slint::Window, _touch: crate::touch_feedb
 pub(crate) fn hold_time(_window: &slint::Window) -> Option<std::time::Duration> {
     None
 }
+/// The host doesn't tell of a tap on the status bar.
+pub(crate) fn watch_status_bar(_app: &crate::AppWindow) {}
