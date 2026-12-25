@@ -44,6 +44,23 @@ const RESTING: &str = "(SELECT i.choice_id FROM mute_keywords k
      WHERE k.followed)";
 
 /// SQL for what the server calls message `m` of account `a` in folder `f`.
+/// The messages whose replies are ignored. CROSS JOIN has SQLite start with
+/// the choices, here and in [`ignored_threads`]. Without statistics, which
+/// tables that were empty don't have, it could start with the messages
+/// instead, and read all of them at every change of mail.
+const ANSWERED: &str = "SELECT m.id FROM ignored_mail c
+     CROSS JOIN messages m ON m.account_id = c.account_id AND m.message_id = c.replies_to";
+
+/// SQL for the conversations that are ignored now.
+fn ignored_threads() -> String {
+    format!(
+        "SELECT DISTINCT m.thread_id FROM ignored_mail c
+         CROSS JOIN ignored_message_ids i ON i.choice_id = c.id
+         CROSS JOIN messages m ON m.account_id = c.account_id AND m.message_id = i.message_id
+         WHERE c.replies_to IS NULL AND m.thread_id IS NOT NULL AND c.id NOT IN {RESTING}"
+    )
+}
+
 /// Null while that isn't known.
 const PLACE: &str = "CASE a.mail_protocol WHEN 'jmap' THEN m.jmap_id
      ELSE m.folder_id || ' ' || COALESCE(f.uidvalidity, '') || ' ' || m.uid END";
@@ -68,26 +85,8 @@ impl Core {
         self.db
             .read(|conn| {
                 Ok(IgnoredMail {
-                    threads: ids(
-                        conn,
-                        &format!(
-                            "SELECT DISTINCT m.thread_id FROM {BELONGS}
-                             WHERE c.replies_to IS NULL AND m.thread_id IS NOT NULL
-                               AND c.id NOT IN {RESTING}"
-                        ),
-                        [],
-                    )?
-                    .into_iter()
-                    .collect(),
-                    replies: ids(
-                        conn,
-                        "SELECT m.id FROM ignored_mail c
-                         JOIN messages m ON m.account_id = c.account_id
-                                        AND m.message_id = c.replies_to",
-                        [],
-                    )?
-                    .into_iter()
-                    .collect(),
+                    threads: ids(conn, &ignored_threads(), [])?.into_iter().collect(),
+                    replies: ids(conn, ANSWERED, [])?.into_iter().collect(),
                 })
             })
             .await
@@ -857,6 +856,85 @@ mod tests {
         assert!(!said(&conn, 1, &["$muted"], true));
         assert!(!is_ignored(&conn, 1));
 
+        // As after a move that keeps its keywords.
+        assert_eq!(arrives_with(&mut conn, 2, &[MUTED]), QUIET_UNREAD);
+    }
+
+    #[test]
+    fn a_second_copy_is_read_as_the_first_one_is() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        let first = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives(&mut conn, first), QUIET);
+        // Once from the sender and once through a list.
+        let second = answer(&conn, "mid-1", Some(1));
+        conn.execute(
+            "UPDATE messages SET message_id = 'mid-' || ?1 WHERE id = ?2",
+            [first, second],
+        )
+        .unwrap();
+        assert_eq!(arrives(&mut conn, second), QUIET);
+    }
+
+    #[test]
+    fn mail_that_is_muted_when_it_arrives_is_read() {
+        let mut conn = mailbox();
+        let next = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives_with(&mut conn, next, &[MUTED]), QUIET);
+        assert!(is_ignored(&conn, 1));
+        // The server has it from there.
+        assert!(told(&conn).is_empty());
+        let later = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives_with(&mut conn, later, &["$Muted"]), QUIET);
+        let followed = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives_with(&mut conn, followed, &[MUTED, FOLLOWED]), NEW);
+    }
+
+    /// It names an ignored message, but answers mail of another conversation.
+    #[test]
+    fn a_message_that_joins_two_conversations_ignores_only_itself() {
+        let mut conn = mailbox();
+        let (other, _) = testutil::seed_message(&conn, "kim@example.com", "Lunch", false);
+        ignore(&mut conn, 1);
+        told(&conn);
+        let both = answer(&conn, "mid-1", Some(other));
+        assert_eq!(arrives(&mut conn, both), QUIET);
+        assert!(!is_ignored(&conn, other));
+        assert!(told(&conn).is_empty());
+        let next = answer(&conn, &format!("mid-{both}"), Some(other));
+        assert_eq!(arrives(&mut conn, next), NEW);
+
+        // Not even that where the user follows the other one.
+        said(&conn, next, &[FOLLOWED], true);
+        let both = answer(&conn, "mid-1", Some(other));
+        assert_eq!(arrives(&mut conn, both), NEW);
+    }
+
+    #[test]
+    fn what_is_ignored_is_found_without_reading_all_mail() {
+        let conn = mailbox();
+        let analyzed = "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'";
+        let analyzed: i64 = conn.query_row(analyzed, [], |row| row.get(0)).unwrap();
+        assert_eq!(analyzed, 0);
+        for query in [ignored_threads(), ANSWERED.to_owned()] {
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            // The choices and the followed messages are few.
+            let whole = |step: &&String| step.starts_with("SCAN") || step.contains("AUTOMATIC");
+            for step in plan.iter().filter(whole) {
+                let table = step.split(' ').nth(1);
+                assert!(matches!(table, Some("c" | "k")), "{plan:#?}");
+            }
+            // Nor is all mail of an account.
+            let mut mail = plan.iter().filter(|step| step.starts_with("SEARCH m "));
+            let few = |step: &String| step.contains("message_id=?") || step.contains("thread_id=?");
+            assert!(mail.all(few), "{plan:#?}");
+        }
         for protocol in ["gmail", "exchange", "pop3"] {
             let mut conn = mailbox();
             conn.execute(
