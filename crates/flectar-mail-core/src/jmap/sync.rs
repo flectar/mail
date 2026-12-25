@@ -3529,7 +3529,7 @@ async fn record_failure(
         match on_server(ctx, c, &ended).await {
             Ok(emails) => {
                 for action in ended {
-                    crate::queue::fail_action(ctx, action, error.to_string()).await?;
+                    crate::queue::fail_action(ctx, action, &error).await?;
                 }
                 for emails in in_parts(emails, crate::CHANGES_AT_ONCE) {
                     show_as_on_server(ctx, account_id, emails).await?;

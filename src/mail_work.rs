@@ -1845,6 +1845,7 @@ mod tests {
 
     #[test]
     fn a_refused_move_tells_why_until_the_user_closes_the_notice() {
+        use flectar_mail_core::events::ChangeFailure;
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         struct Headless(Rc<MinimalSoftwareWindow>);
         impl slint::platform::Platform for Headless {
@@ -1963,15 +1964,18 @@ mod tests {
         // that said in its place, once for all of it (#1407).
         let mut pending = crate::startup::PendingCoreUpdates::default();
         for id in 5..8 {
-            pending.record_failed_change(id, format!("imap error: no {id}"));
+            pending.record_failed_change(id, ChangeFailure::Said(format!("no {id}")));
         }
         let failed = pending.failed_changes.take().unwrap();
         assert_eq!(failed.action_ids.len(), 3);
         let refused = || {
             let message = notice.get_message();
             assert!(notice.get_shown());
-            assert_eq!(message.key, "Message action failed: {}");
-            assert_eq!(message.argument, "imap error: no 7");
+            assert_eq!(
+                message.key,
+                "The mail server didn't make the change. It said: {}"
+            );
+            assert_eq!(message.argument, "no 7");
             assert_eq!(notice.get_action(), "");
         };
         assert_eq!(archive(102).2, "undo");
@@ -1986,10 +1990,10 @@ mod tests {
         // Undo still takes back the part that the server did.
         let fail = |id: i64, error: &str| {
             let mut pending = crate::startup::PendingCoreUpdates::default();
-            pending.record_failed_change(id, error.to_owned());
+            pending.record_failed_change(id, ChangeFailure::Said(error.to_owned()));
             crate::undo::changes_failed(&app, pending.failed_changes.take().unwrap());
         };
-        let failure = "Message action failed: {}";
+        let failure = "The mail server didn't make the change. It said: {}";
         let state = || {
             let message = notice.get_message().key;
             let note = notice.get_note_message();

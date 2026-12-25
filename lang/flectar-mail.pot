@@ -3056,6 +3056,26 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+msgid "The mail server didn't make the change. It said: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "The mail server didn't make the change."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The mail server didn't answer, so the change may not have been made. Try "
+"again later."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Trash wasn't emptied, because mail was moved there in the meantime. Empty "
+"Trash again to delete everything in it."
+msgstr ""
+
+#: ui/app.slint
 msgid "Message action failed: {}"
 msgstr ""
 
@@ -3311,6 +3331,10 @@ msgstr[1] ""
 
 #: ui/app.slint
 msgid "This can no longer be undone."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not undo. The mail was moved or deleted in the meantime."
 msgstr ""
 
 #: ui/app.slint

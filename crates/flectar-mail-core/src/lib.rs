@@ -21957,7 +21957,7 @@ fn revert_action_in(
                 }
             } else {
                 // Gone from the server, so nothing brings it back from here.
-                return Err(CoreError::NotFound("the message to move back".into()));
+                return Err(CoreError::NotFound(repo::actions::MOVED_ON.into()));
             }
         }
         "add_label" | "remove_label" => {

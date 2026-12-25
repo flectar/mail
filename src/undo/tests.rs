@@ -188,3 +188,74 @@ fn a_rule_tells_what_it_changed() {
         says(applied, "1", "Message action failed: {}", true)
     );
 }
+
+/// The notice about a change that wasn't made says why in plain words, and
+/// after them only what the server said (#1602).
+#[test]
+fn a_change_that_was_not_made_is_told_in_plain_words() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let notice = app.global::<Notice>();
+    let told = |why| {
+        let changes = startup::FailedChanges {
+            action_ids: [7].into(),
+            why,
+        };
+        changes_failed(app, changes);
+        let message = notice.get_message();
+        notice.invoke_dismiss();
+        let i18n = app.global::<I18n>();
+        i18n.invoke_ui_message(message.key, message.argument, "".into(), "".into())
+            .to_string()
+    };
+    for (why, words) in [
+        (
+            ChangeFailure::Said("This folder is read-only\u{202e}\n".into()),
+            "The mail server didn't make the change. It said: This folder is read-only ",
+        ),
+        (
+            ChangeFailure::Unsaid,
+            "The mail server didn't make the change.",
+        ),
+        (
+            ChangeFailure::Unanswered,
+            "The mail server didn't answer, so the change may not have been made. Try again later.",
+        ),
+        (
+            ChangeFailure::MovedOn,
+            "Could not undo. The mail was moved or deleted in the meantime.",
+        ),
+        (
+            ChangeFailure::TrashGrew,
+            "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
+        ),
+    ] {
+        assert_eq!(told(why), words);
+    }
+    // A server can say a lot.
+    let long = told(ChangeFailure::Said("é".repeat(MAX_WORDS + 1)));
+    assert!(long.ends_with(&format!(": {}…", "é".repeat(MAX_WORDS))));
+    let most = told(ChangeFailure::Said("é".repeat(MAX_WORDS)));
+    assert!(most.ends_with(&format!(": {}", "é".repeat(MAX_WORDS))));
+}
+
+/// Undo that can't take back a change says that the mail has moved on, or that
+/// the folders don't let it (#1602).
+#[test]
+fn undo_tells_in_plain_words_why_it_could_not() {
+    let told = |error| not_undone(&error).english();
+    assert_eq!(
+        told(CoreError::NotFound(repo::actions::MOVED_ON.into())),
+        "Could not undo. The mail was moved or deleted in the meantime."
+    );
+    assert_eq!(
+        told(CoreError::NotAllowed(
+            flectar_mail_core::models::ActionKind::Move
+        )),
+        "You don't have permission to change some of this mail."
+    );
+    assert_eq!(
+        told(CoreError::Other("disk".into())),
+        "Could not undo: disk"
+    );
+}

@@ -679,7 +679,7 @@ pub(crate) struct AccountSyncState {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct FailedChanges {
     pub(crate) action_ids: HashSet<i64>,
-    pub(crate) error: String,
+    pub(crate) why: flectar_mail_core::events::ChangeFailure,
 }
 
 /// Cross-thread core events are collapsed to the latest meaningful state.
@@ -742,10 +742,14 @@ impl PendingCoreUpdates {
         }
     }
 
-    pub(crate) fn record_failed_change(&mut self, action_id: i64, error: String) {
+    pub(crate) fn record_failed_change(
+        &mut self,
+        action_id: i64,
+        why: flectar_mail_core::events::ChangeFailure,
+    ) {
         let failed = self.failed_changes.get_or_insert_default();
         failed.action_ids.insert(action_id);
-        failed.error = error;
+        failed.why = why;
     }
 
     fn record_threads(&mut self, thread_ids: Vec<i64>) {
@@ -973,11 +977,11 @@ pub(crate) fn spawn_core_event_listener(
                         .insert(account_id, at);
                     true
                 }
-                Ok(CoreEvent::ChangeFailed { action_id, error }) => {
+                Ok(CoreEvent::ChangeFailed { action_id, why }) => {
                     pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .record_failed_change(action_id, error);
+                        .record_failed_change(action_id, why);
                     true
                 }
                 // A send the mail server may have taken without saying so.

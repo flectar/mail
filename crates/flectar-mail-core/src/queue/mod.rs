@@ -6,7 +6,7 @@
 
 use crate::db::repo;
 use crate::error::{CoreError, Result};
-use crate::events::CoreEvent;
+use crate::events::{ChangeFailure, CoreEvent};
 use crate::imap::{self, Session};
 use crate::models::*;
 use crate::smtp;
@@ -17,6 +17,7 @@ use tokio::time::{Duration, Instant};
 pub(crate) mod batch;
 mod exchange_changes;
 mod imap_changes;
+mod why;
 
 pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
@@ -112,7 +113,7 @@ pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
         });
         bus.emit(CoreEvent::ChangeFailed {
             action_id,
-            error: repo::actions::TRASH_GREW.into(),
+            why: ChangeFailure::TrashGrew,
         });
     }
 }
@@ -352,7 +353,7 @@ async fn execute_actions(
                 );
                 if attempts >= MAX_ATTEMPTS || is_permanent(&e) {
                     let holds = action.kind == "send" && holds_other_sends(&target, &e);
-                    fail_action(ctx, &action, msg.clone()).await?;
+                    fail_action(ctx, &action, &e).await?;
                     if holds {
                         let until = now_ms().saturating_add(
                             i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis())
@@ -498,6 +499,11 @@ fn takes_away(kind: &str) -> bool {
     is_move_kind(kind) || deletes(kind)
 }
 
+/// Whether `action` takes a move back.
+fn undoes(action: &repo::actions::PendingAction) -> bool {
+    action.payload["undoes"].as_bool() == Some(true)
+}
+
 /// Whether an action of this kind changes mail in a way the user sees at once,
 /// unlike a send, which tells how it went itself, or a draft's upload.
 fn changes_mail(kind: &str) -> bool {
@@ -514,8 +520,9 @@ fn changes_mail(kind: &str) -> bool {
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
-    message: String,
+    error: &CoreError,
 ) -> Result<()> {
+    let message = error.to_string();
     let failed = action.clone();
     let saved_message = message.clone();
     let changed_thread = ctx
@@ -531,13 +538,13 @@ pub(crate) async fn fail_action(
     ctx.bus.emit(CoreEvent::ActionState {
         action_id: action.id,
         state: "failed".into(),
-        error: Some(message.clone()),
+        error: Some(message),
     });
     let automatic = action.payload["automatic"].as_bool() == Some(true);
     if changes_mail(&action.kind) && !automatic {
         ctx.bus.emit(CoreEvent::ChangeFailed {
             action_id: action.id,
-            error: message,
+            why: why::failed(error, undoes(action)),
         });
     }
     Ok(())
@@ -949,7 +956,7 @@ async fn resolve_source(
         .await?;
     let uid = uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref())
         .await?
-        .ok_or_else(|| CoreError::NotFound("message in the source mailbox".into()))?;
+        .ok_or_else(|| CoreError::NotFound(why::NOT_IN_SOURCE.into()))?;
     folder.uidvalidity = selected.uid_validity;
     Ok((folder, uid))
 }
