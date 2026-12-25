@@ -5,7 +5,7 @@ use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredent
 use crate::config::Paths;
 use crate::db::Db;
 use crate::exchange::test_mailbox::{Item as Mail, Mailbox, NOTIFY_READ, ROOT, SUBMITTED, ago};
-use crate::exchange::test_server::{CERT, FakeExchange, Setup};
+use crate::exchange::test_server::{Answer, CERT, FakeExchange, Setup};
 use crate::models::{
     AccountSettings, ActionKind, ActionParams, AuthKind, ConnectionSecurity,
     MailConnectionSettings, MailHistory, Provider,
@@ -48,8 +48,12 @@ pub(super) async fn fixture(mailbox: &Mailbox) -> Fixture {
 }
 
 async fn fixture_with(mailbox: &Mailbox, history: MailHistory) -> Fixture {
+    fixture_answering(mailbox.answer(), history).await
+}
+
+async fn fixture_answering(answer: Answer, history: MailHistory) -> Fixture {
     let server = FakeExchange::start(Setup {
-        answer: mailbox.answer(),
+        answer,
         ..Setup::ntlm()
     })
     .await;
@@ -1036,6 +1040,53 @@ async fn an_exchange_body_that_failed_to_download_says_so() {
     let requests = fixture.request();
     body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
     fixture.assert_failed(BodyFailure::Failed).await;
+}
+
+/// A message moves while its body downloads, which gives it a new id. It is
+/// read again under that one. If it moves then too, it isn't left loading,
+/// which would hold up the messages after it (#1181).
+#[tokio::test]
+async fn a_message_that_moves_while_it_downloads_does_not_stay_loading() {
+    for (moves, ends) in [(1, "cached"), (2, "none")] {
+        let mailbox = Arc::new(Mailbox::new());
+        mailbox.add_item(Mail::message("m-0", "f-inbox", "Plan", &ago(2)));
+        let to_move = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
+        let (server, moving) = (Arc::clone(&mailbox), Arc::clone(&to_move));
+        let answered = mailbox.answer();
+        let moved = std::sync::atomic::AtomicUsize::new(0);
+        let answer: Answer = Arc::new(move |body| {
+            let reply = answered(body);
+            if let Some(db) = &*moving.lock().unwrap()
+                && body.contains("IncludeMimeContent>true")
+            {
+                let times = moved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if times < moves {
+                    let (from, to) = (format!("m-{times}"), format!("m-{}", times + 1));
+                    server.move_item(&from, "f-inbox", &to);
+                    let conn = rusqlite::Connection::open(db).unwrap();
+                    let sql = "UPDATE messages SET ews_id = ?2 WHERE ews_id = ?1";
+                    assert_eq!(conn.execute(sql, [from, to]).unwrap(), 1);
+                }
+            }
+            reply
+        });
+        let mut fixture = fixture_answering(answer, MailHistory::All).await;
+        fixture.pass().await;
+        let message_id = fixture.message_id("m-0").await.unwrap();
+        let claimed = fixture
+            .ctx
+            .db
+            .write(move |conn| repo::messages::begin_body_fetch(conn, message_id));
+        assert!(claimed.await.unwrap());
+        *to_move.lock().unwrap() = Some(fixture._dir.path().join("mail.db"));
+        let (requests, asked) = mpsc::channel(1);
+        requests
+            .try_send(PriorityFetchCmd::Body(message_id))
+            .unwrap();
+        drop(requests);
+        body_actor(fixture.ctx.clone(), fixture.config.clone(), asked).await;
+        assert_eq!(fixture.body(&format!("m-{moves}")).await.0, ends);
+    }
 }
 
 /// An Exchange server that can't be reached says to check the connection.

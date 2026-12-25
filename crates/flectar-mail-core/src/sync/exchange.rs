@@ -35,6 +35,7 @@ use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
 use crate::graph::mail::Mail;
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
+use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up, check_interval,
     note_limit, record_content_failure_details, reserve_background_body_bytes, set_state,
@@ -1953,6 +1954,17 @@ async fn body_client<'a>(
     Ok(client.as_ref().expect("the client was made above"))
 }
 
+/// Fetch a body a reader asked for.
+async fn open_body(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &mut Option<Mailbox>,
+    message_id: i64,
+) -> Result<Vec<i64>> {
+    let connected = body_client(ctx, config, client).await?;
+    fetch_body(ctx, config, connected, message_id, BodyFetch::Open).await
+}
+
 /// Whether an error is about one message, which leaves the connection as
 /// it was.
 fn about_the_message(error: &CoreError) -> bool {
@@ -1969,27 +1981,31 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Body(message_id) => {
-                let fetched = large_step(async {
-                    let connected = body_client(&ctx, &config, &mut client).await?;
-                    fetch_body(&ctx, &config, connected, message_id, BodyFetch::Open).await
-                })
-                .await;
-                match fetched {
-                    Ok(thread_ids) => {
-                        if !thread_ids.is_empty() {
-                            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-                        }
+                let open = open_body(&ctx, &config, &mut client, message_id);
+                let mut fetched = large_step(open).await;
+                if fetched.is_ok()
+                    && !body_failures::still_claimed(&ctx, vec![message_id])
+                        .await
+                        .is_empty()
+                {
+                    let open = open_body(&ctx, &config, &mut client, message_id);
+                    fetched = large_step(open).await;
+                }
+                let failure = match fetched {
+                    Ok(thread_ids) if !thread_ids.is_empty() => {
+                        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+                        continue;
                     }
+                    Ok(_) => BodyFailure::Failed,
                     Err(error) => {
                         if !about_the_message(&error) {
                             client = None;
                         }
                         tracing::warn!(account_id = config.id, message_id, %error, "Exchange body fetch failed");
-                        let failure = super::body_failures::BodyFailure::of(&error);
-                        super::body_failures::release_all(&ctx, config.id, [message_id], failure)
-                            .await;
+                        BodyFailure::of(&error)
                     }
-                }
+                };
+                body_failures::release_all(&ctx, config.id, [message_id], failure).await;
             }
             PriorityFetchCmd::Attachment {
                 attachment_id,

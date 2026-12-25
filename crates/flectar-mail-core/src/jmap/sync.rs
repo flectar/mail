@@ -14,6 +14,7 @@ use crate::models::{
     ServerRulesState, ServerSearchCursor, now_ms, roles,
 };
 use crate::queue::{batch::in_parts, note_each};
+use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx,
     caught_up, check_interval, note_limit, set_state, set_state_error, wait_for_turn,
@@ -5242,13 +5243,26 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
         match command {
             PriorityFetchCmd::Body(message_id) => {
                 let fetch = fetch_body(&ctx, &config, &mut session, message_id);
-                if let Err(error) = large_step(fetch).await {
-                    session = None;
-                    tracing::warn!(account_id=config.id, message_id, error=%error, "JMAP body fetch failed");
-                    let failure = crate::sync::body_failures::BodyFailure::of(&error);
-                    crate::sync::body_failures::release_all(&ctx, config.id, [message_id], failure)
-                        .await;
+                let mut fetched = large_step(fetch).await;
+                if fetched.is_ok() {
+                    if body_failures::still_claimed(&ctx, vec![message_id])
+                        .await
+                        .is_empty()
+                    {
+                        continue;
+                    }
+                    let fetch = fetch_body(&ctx, &config, &mut session, message_id);
+                    fetched = large_step(fetch).await;
                 }
+                let failure = match fetched {
+                    Ok(()) => BodyFailure::Failed,
+                    Err(error) => {
+                        session = None;
+                        tracing::warn!(account_id=config.id, message_id, error=%error, "JMAP body fetch failed");
+                        BodyFailure::of(&error)
+                    }
+                };
+                body_failures::release_all(&ctx, config.id, [message_id], failure).await;
             }
             PriorityFetchCmd::Attachment {
                 attachment_id,

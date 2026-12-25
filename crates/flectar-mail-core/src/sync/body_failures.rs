@@ -336,6 +336,24 @@ pub(crate) fn announce(ctx: &SyncCtx, thread_ids: Vec<i64>) {
     }
 }
 
+/// Those of `message_ids` that are still claimed after a request for them
+/// that ended well. Such a message moved while it downloaded, so what came
+/// wasn't stored. It is asked for once more, where it is now, and then
+/// released: a claim left open would count against what the account's worker
+/// is asked for at once until that worker ends.
+pub(crate) async fn still_claimed(ctx: &SyncCtx, message_ids: Vec<i64>) -> Vec<i64> {
+    let asked = message_ids.clone();
+    let through = ctx
+        .db
+        .read(move |conn| repo::messages::not_fetching(conn, asked))
+        .await
+        .unwrap_or_default();
+    message_ids
+        .into_iter()
+        .filter(|message_id| !through.contains(message_id))
+        .collect()
+}
+
 /// Release `message_ids`, which all failed as `failure` says.
 pub(crate) async fn release_all(
     ctx: &SyncCtx,

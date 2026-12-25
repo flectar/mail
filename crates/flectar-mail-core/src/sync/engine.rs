@@ -1020,7 +1020,19 @@ async fn run_body_fetcher(
                 }
             }
         }
-        if !fetched {
+        if fetched {
+            failure = BodyFailure::Failed;
+            ids = body_failures::still_claimed(&ctx, ids).await;
+            if !ids.is_empty()
+                && let Err(e) = fetch_bodies_batch(&ctx, &config, &mut session, &ids).await
+            {
+                tracing::warn!(account_id, error = %e, "body fetcher: moved messages failed");
+                note_limit(&ctx, account_id, &e);
+                drop(session.take());
+                failure = BodyFailure::of(&e);
+            }
+        }
+        if !ids.is_empty() {
             // Fetch didn't land. Roll body_state back to "none" for all, so
             // the bulk backfill (which only scans body_state = 'none') can
             // pick them up, and tell the reader they failed. Opening them
@@ -1171,7 +1183,7 @@ async fn fetch_bodies_batch(
         items.sort_unstable_by_key(|(uid, _)| *uid);
         for (uid, message_id) in items {
             if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
-                body_failures::release_all(ctx, config.id, [message_id], BodyFailure::Failed).await;
+                // It moved. The end of the request asks for it once more.
                 continue;
             }
             if let Err(e) =
