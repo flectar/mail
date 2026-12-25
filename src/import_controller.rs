@@ -27,6 +27,25 @@ type SourceReader = Box<dyn FnOnce() -> Result<Source, SourceError> + Send>;
 /// The most files chosen at once that a phone copies.
 const MAX_CHOSEN_FILES: usize = 1000;
 
+#[cfg(desktop)]
+type FileReader = Rc<dyn Fn(PathBuf)>;
+
+#[cfg(desktop)]
+thread_local! {
+    /// Reads a file someone opened as a message, in the dialog's first step.
+    static READ_FILE: RefCell<Option<FileReader>> = const { RefCell::new(None) };
+}
+
+/// Open the import dialog with the file at `path` chosen. An import that is
+/// going on shows instead, as from every other place that opens the dialog.
+#[cfg(desktop)]
+pub(super) fn import_file(app: &AppWindow, path: PathBuf) {
+    app.invoke_import_accounts();
+    if let Some(read) = READ_FILE.with_borrow(Clone::clone) {
+        read(path);
+    }
+}
+
 #[derive(Default)]
 struct ImportSession {
     plans: Vec<AccountPlan>,
@@ -1108,6 +1127,29 @@ pub(super) fn register_import_callbacks(
         #[cfg(not(desktop))]
         let _ = (&open_runtime, opening);
     });
+
+    #[cfg(desktop)]
+    {
+        let app_weak = app.as_weak();
+        let session = Rc::clone(&session);
+        let inspect = Rc::clone(&inspect);
+        let read_file = move |path: PathBuf| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            if !can_choose(&app, &session.borrow()) {
+                return;
+            }
+            let file = ChosenFile::at(path);
+            let label = source_label(std::slice::from_ref(&file));
+            inspect(
+                Box::new(move || migration::open_chosen(&file)),
+                label,
+                Vec::new(),
+            );
+        };
+        READ_FILE.set(Some(Rc::new(read_file)));
+    }
 
     let app_weak = app.as_weak();
     let file_documents = documents.clone();

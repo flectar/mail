@@ -1,0 +1,11 @@
+// A message opened from a file, in a window of its own
+// (src/reader_window.rs). No account has it, so the reader offers nothing that
+// is done to mail in a folder.
+export global MessageFile {
+    // The reader shows such a message.
+    in property <bool> shown: false;
+    // "openpgp" or "smime" when its text has to be decrypted first, else "".
+    in property <string> encryption;
+    // Import the file into an account or this device's local mail.
+    callback import-file();
+}

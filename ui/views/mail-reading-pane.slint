@@ -40,6 +40,7 @@ import { MessageEvent } from "../message-event.slint";
 import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
+import { MessageFile } from "../message-file.slint";
 import { MessageSource } from "../message-source.slint";
 import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
@@ -901,7 +902,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft || !root.can-star },
-        { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
+        { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft || MessageFile.shown },
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
         { id: "browser", title: @tr("Open in browser"), icon: Icons.browser, group: 2, hidden: root.menu-draft },
@@ -912,15 +913,16 @@ export component MailReadingPane inherits FocusScope {
         { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2, disabled: root.body-missing },
         { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
-        { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
-        { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft },
+        { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft || MessageFile.shown },
+        { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft || MessageFile.shown },
+        { id: "import", title: @tr("Import into a mailbox…"), icon: Icons.folder-move, group: 4, hidden: !MessageFile.shown },
         { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft || !root.can-mark },
         { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || !root.can-archive },
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
-        { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
+        { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft || MessageFile.shown },
         { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft || MailLimitsUi.selected.no_moving },
-        { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
+        { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft || MessageFile.shown },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
         { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
@@ -940,7 +942,7 @@ export component MailReadingPane inherits FocusScope {
     private property <length> toolbar-gap: root.toolbar-slot - root.toolbar-button;
     // Integrated caption buttons can leave room for only Close, Reply and
     // More at the minimum window width. Keep all other actions in the menu.
-    private property <bool> show-label-action: root.toolbar-room >= 4 * root.toolbar-slot;
+    private property <bool> show-label-action: !MessageFile.shown && root.toolbar-room >= 4 * root.toolbar-slot;
     private property <bool> show-star-action: root.toolbar-room >= 5 * root.toolbar-slot;
     // Reply stays available even in compact panes. Reserve space for the
     // other compose actions before adding message management or navigation.
@@ -1249,12 +1251,12 @@ export component MailReadingPane inherits FocusScope {
     }
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
-        enabled: root.message-keys && root.message-key(shortcut);
+        enabled: root.message-keys && !MessageFile.shown && root.message-key(shortcut);
         activated => { root.message_action(MailLimitsUi.delete-action(root.delete-limits)); }
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
-        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
+        enabled: root.message-keys && !root.selected_is_draft && !MessageFile.shown && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("move", "open", -1);
@@ -1289,7 +1291,7 @@ export component MailReadingPane inherits FocusScope {
     }
     for shortcut in Shortcuts.copy-to : KeyBinding {
         keys: shortcut.keys;
-        enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
+        enabled: root.message-keys && !root.selected_is_draft && !MessageFile.shown && root.message-key(shortcut);
         activated => {
             MovePickerUi.return-to = "reader";
             MovePickerUi.request("copy", "open", -1);
@@ -1315,7 +1317,8 @@ export component MailReadingPane inherits FocusScope {
         activated => { root.compose_message_action("forward"); }
     }
     // As in the More menu, drafts have no read state or star to set.
-    private property <bool> mark-keys: root.message-keys && !root.selected_is_draft;
+    // A message opened from a file has none either.
+    private property <bool> mark-keys: root.message-keys && !root.selected_is_draft && !MessageFile.shown;
     for shortcut in Shortcuts.toggle-read : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mark-keys && root.message-key(shortcut);
@@ -1649,6 +1652,8 @@ export component MailReadingPane inherits FocusScope {
                                     MailRules.create-from-message();
                                 } else if action == "event" {
                                     MessageEvent.create();
+                                } else if action == "import" {
+                                    MessageFile.import-file();
                                 } else if action == "print" {
                                     root.print_message();
                                 } else if action == "browser" {
@@ -2474,6 +2479,46 @@ export component MailReadingPane inherits FocusScope {
                                                     ReaderControl { compact: root.compact; icon: Icons.chevron-up; tooltip-text: @tr("Previous match"); clicked => { EmailReader.find(EmailReader.query, -1); } }
                                                     ReaderControl { compact: root.compact; icon: Icons.chevron-down; tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
                                                     ReaderControl { compact: root.compact; icon: Icons.x; tooltip-text: @tr("Close find"); clicked => { EmailReader.find-open = false; } }
+                                                }
+                                                // Nothing in a file proves who wrote it (RFC 8601
+                                                // section 7).
+                                                if MessageFile.shown : HorizontalLayout {
+                                                    padding-left: root.card-notice-padding;
+                                                    padding-right: root.card-notice-padding;
+                                                    Text {
+                                                        min-width: 0px;
+                                                        height: max(28px, self.preferred-height + 8px);
+                                                        text: @tr("Opened from a file. The sender isn't confirmed.");
+                                                        color: root.secondary-text;
+                                                        font-size: TypeScale.secondary;
+                                                        vertical-alignment: center;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                                if MessageFile.encryption == "smime" : HorizontalLayout {
+                                                    padding-left: root.card-notice-padding;
+                                                    padding-right: root.card-notice-padding;
+                                                    Text {
+                                                        min-width: 0px;
+                                                        height: max(28px, self.preferred-height + 8px);
+                                                        text: @tr("This message is encrypted with S/MIME, which Flectar Mail can't open.");
+                                                        color: root.secondary-text;
+                                                        font-size: TypeScale.secondary;
+                                                        vertical-alignment: center;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+                                                if MessageFile.encryption == "openpgp" : HorizontalLayout {
+                                                    padding-left: root.card-notice-padding;
+                                                    padding-right: root.card-notice-padding;
+                                                    SourceBar {
+                                                        min-width: 0px;
+                                                        compact: root.compact;
+                                                        text: @tr("This message is encrypted.");
+                                                        text-color: root.secondary-text;
+                                                        buttons: [{ id: "openpgp", title: @tr("Decrypt / verify OpenPGP") }];
+                                                        activated(id) => { AccountMailPreferences.read-message(); }
+                                                    }
                                                 }
                                                 // A sender asked to be notified when the message is
                                                 // read (RFC 8098), and Settings says to ask.

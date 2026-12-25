@@ -1,6 +1,8 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
+#[cfg(desktop)]
+use flectar_mail_core::saved_message::{Refused, SavedHold};
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
@@ -23,8 +25,11 @@ use flectar_mail_core::{
         UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
+    saved_message::SavedMessage,
 };
 use std::borrow::Cow;
+#[cfg(desktop)]
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::slice;
 use std::sync::Arc;
@@ -178,7 +183,94 @@ pub struct MailMessage {
     pub detached: bool,
 }
 
+/// A message opened from a file, as a window of its own shows it.
+#[cfg(desktop)]
+pub struct SavedMail {
+    /// Has the core answer for the message while the window is open.
+    pub hold: SavedHold,
+    pub message: MailMessage,
+}
+
 impl MailMessage {
+    /// Whether it was opened from a file. No account has it then, and nothing
+    /// confirms its sender. The numbers of such messages are below zero.
+    pub fn is_from_file(&self) -> bool {
+        self.id < 0
+    }
+
+    /// What a message opened from a file has in place of a list's row: it's
+    /// in no folder, so nothing can be done to it there.
+    #[cfg(desktop)]
+    fn row_of_file(message: &MessageDetail) -> Option<Self> {
+        Some(Self {
+            id: i32::try_from(message.id).ok()?,
+            thread_id: Some(message.thread_id),
+            message_id: Some(message.id),
+            account_id: message.account_id,
+            account: String::new(),
+            folder: String::new(),
+            sender: String::new(),
+            address: String::new(),
+            domain: String::new(),
+            initials: String::new(),
+            subject: String::new(),
+            preview: String::new(),
+            date_ms: message.date,
+            snoozed_until: None,
+            send_at: None,
+            send_error: None,
+            send_uncertain: false,
+            send_waiting: false,
+            reply_reminder_at: None,
+            reply_reminder_due: false,
+            to: String::new(),
+            to_people: Vec::new(),
+            cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
+            label: String::new(),
+            unread: false,
+            starred: false,
+            has_attachments: false,
+            message_count: 1,
+            attachments: Vec::new(),
+            has_replied: false,
+            high_importance: false,
+            is_outgoing: false,
+            labels: Vec::new(),
+            html: None,
+            text: None,
+            html_part: false,
+            body_pending: false,
+            body_failure: String::new(),
+            sender_verification: String::new(),
+            remote_image_sender: None,
+            can_unsubscribe: false,
+            can_block: false,
+            in_shared_mailbox: false,
+            sender_blocked: false,
+            invitation: None,
+            receipt: None,
+            returned_receipts: Vec::new(),
+            verification_code: None,
+            account_uses_labels: false,
+            rights: RowRights {
+                archive: false,
+                spam: false,
+                trash: false,
+                remove: false,
+                mark_read: false,
+                set_keywords: false,
+                edit_drafts: false,
+            },
+            in_trash: InTrash::None,
+            from_trash: false,
+            first_attachment: None,
+            attachment_total: 0,
+            detached: false,
+        })
+    }
+
     #[cfg(test)]
     pub fn from_fixture(email: EmailFixture) -> Self {
         Self {
@@ -2126,11 +2218,39 @@ impl CoreMailSource {
         })
     }
 
+    /// Read the message in the file at `path`, to show it in a window of its
+    /// own. Nothing is stored. Reading goes on when this is dropped, on a
+    /// thread of its own that nothing waits for, not even the app's end.
+    #[cfg(desktop)]
+    pub async fn open_saved_message(&self, path: PathBuf) -> Result<SavedMail, Refused> {
+        let failed = |error: String| Refused::Unreadable(error);
+        let (read, message) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("message-file".to_owned())
+            .spawn(move || {
+                // Nobody waits any more once it took too long.
+                let _ = read.send(SavedMessage::open(&path));
+            })
+            .map_err(|error| failed(error.to_string()))?;
+        let message = message.await.map_err(|error| failed(error.to_string()))??;
+        let hold = self.core.hold_saved_message(message);
+        let detail = &hold.message().detail;
+        let mut message = MailMessage::row_of_file(detail)
+            .and_then(|row| detail_to_conversation_message(&row, detail, &[], true))
+            .ok_or_else(|| failed("message id is out of range".to_owned()))?;
+        message.reply_to_line = self.reply_to_line(detail).await;
+        // The sender's picture is their initials: an address nothing confirms
+        // gets no icon of its domain.
+        message.domain.clear();
+        message.can_block = false;
+        Ok(SavedMail { hold, message })
+    }
+
     /// What a reply to `message`, opened from a file, or a forward of it
     /// starts from.
     async fn compose_source_of_file(
         &self,
-        message: &flectar_mail_core::saved_message::SavedMessage,
+        message: &SavedMessage,
     ) -> Result<ComposeSource, String> {
         let detail = &message.detail;
         let (account, sender_identities, default_sender_email) =
@@ -7661,8 +7781,6 @@ mod search_pagination_adapter_tests {
     /// from the first when it names none of them.
     #[tokio::test]
     async fn a_message_from_a_file_is_answered_from_the_account_it_reached() {
-        use flectar_mail_core::saved_message::SavedMessage;
-
         let dir = tempfile::tempdir().unwrap();
         let source = source_with_27_threads(dir.path()).await;
         source

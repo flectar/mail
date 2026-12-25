@@ -10,10 +10,14 @@
 //! archived, deleted or moved from it, as Apple Mail's and KMail's do, and
 //! once the conversation is gone from the mail. Replies start in windows of
 //! their own.
+//!
+//! A message opened from a file shows in such a window too, read from memory:
+//! it is in no account, so nothing is done to it in one.
 
 use super::*;
-use crate::mail::{MailConversation, WindowReads};
+use crate::mail::{MailConversation, SavedMail, WindowReads};
 use crate::reader_host::ChangedMail;
+use flectar_mail_core::saved_message::{Encryption, SavedHold};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -43,6 +47,14 @@ struct WindowReader {
     resources_pending: Cell<bool>,
     /// The wait before the conversation counts as read.
     read_wait: Timer,
+    /// The file whose message it shows, in place of a conversation.
+    file: Option<OpenedFile>,
+}
+
+/// A message opened from a file.
+struct OpenedFile {
+    path: PathBuf,
+    hold: SavedHold,
 }
 
 impl WindowReader {
@@ -310,6 +322,38 @@ fn open_row(
         }
         return true;
     }
+    let Some(reader) = new_window(windows, &app, row, scope, None, activation_token) else {
+        return false;
+    };
+    load(windows, &reader, message_id);
+    mark_read(windows, &reader);
+    true
+}
+
+/// Open the message of the file at `path` in a window of its own.
+pub(crate) fn open_file(path: PathBuf, mail: SavedMail) -> bool {
+    let Some(windows) = registry() else {
+        return false;
+    };
+    let Some(app) = windows.app.upgrade() else {
+        return false;
+    };
+    let SavedMail { hold, message } = mail;
+    let file = OpenedFile { path, hold };
+    let scope = Scope::UNIFIED_INBOX;
+    new_window(&windows, &app, message, scope, Some(file), None).is_some()
+}
+
+/// A window that shows `row`: a list's, until its conversation loads, or all
+/// of the message of `file`.
+fn new_window(
+    windows: &Rc<Windows>,
+    app: &AppWindow,
+    row: MailMessage,
+    scope: Scope,
+    file: Option<OpenedFile>,
+    activation_token: Option<String>,
+) -> Option<Rc<WindowReader>> {
     let window = match crate::window_chrome::secondary_window(ReaderWindow::new) {
         Ok(window) => window,
         Err(error) => {
@@ -317,12 +361,12 @@ fn open_row(
                 "Could not open the conversation's window: {}",
                 error,
             ));
-            return false;
+            return None;
         }
     };
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
-    copy_appearance(&app, &window);
+    copy_appearance(app, &window);
     #[cfg(system_symbols)]
     {
         crate::look::apple::show(&window);
@@ -334,13 +378,31 @@ fn open_row(
     crate::shortcuts::show_in(&window.global::<Shortcuts>());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
-    let renderer = new_renderer(windows, &window, id);
+    let ui = window.global::<MessageFile>();
+    ui.set_shown(file.is_some());
+    ui.set_encryption(
+        match file
+            .as_ref()
+            .and_then(|file| file.hold.message().encryption)
+        {
+            Some(Encryption::OpenPgp) => "openpgp",
+            Some(Encryption::Smime) => "smime",
+            None => "",
+        }
+        .into(),
+    );
+    ui.on_import_file(move || import(id));
+    let remote = file.is_none() && windows.state.borrow().remote_images_enabled;
+    let renderer = new_renderer(windows, &window, id, remote);
     let reader = Rc::new(WindowReader {
         id,
         window,
+        messages: RefCell::new(match file {
+            Some(_) => vec![row.clone()],
+            None => Vec::new(),
+        }),
         row: RefCell::new(row),
         scope,
-        messages: RefCell::default(),
         selected: Cell::new(0),
         renderer,
         thread_rows: Rc::new(VecModel::default()),
@@ -350,9 +412,10 @@ fn open_row(
         loading: Cell::new(None),
         resources_pending: Cell::new(false),
         read_wait: Timer::default(),
+        file,
     });
     windows.open.borrow_mut().push(Rc::clone(&reader));
-    connect(windows, &app, &reader);
+    connect(windows, app, &reader);
     // The row shows while the conversation loads, as in the main window.
     render(windows, &reader);
     crate::window_places::restore(crate::window_places::Kind::Reader, &reader.window);
@@ -362,15 +425,13 @@ fn open_row(
             "Could not open the conversation's window: {}",
             error,
         ));
-        return false;
+        return None;
     }
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
     if activation_token.is_some() {
         crate::window_chrome::focus(&reader.window, activation_token);
     }
-    load(windows, &reader, message_id);
-    mark_read(windows, &reader);
-    true
+    Some(reader)
 }
 
 /// The reader's own renderer, which paints on the CPU like the composer's
@@ -379,6 +440,7 @@ fn new_renderer(
     windows: &Windows,
     window: &ReaderWindow,
     id: u64,
+    remote: bool,
 ) -> Rc<RefCell<GpuEmailRenderer>> {
     let mut renderer = GpuEmailRenderer::default();
     renderer.set_appearance(crate::message_appearance::EmailAppearance::of(
@@ -404,7 +466,6 @@ fn new_renderer(
             posting.store(false, Ordering::Release);
         }
     }));
-    let remote = windows.state.borrow().remote_images_enabled;
     if let Err(error) = renderer.configure_resources(windows.runtime.clone(), remote) {
         tracing::warn!(%error, "message images unavailable in a conversation window");
     }
@@ -490,6 +551,10 @@ fn load_with(
     selected: Option<i64>,
     reads: &Arc<WindowReads>,
 ) {
+    // A file's message is all here, whatever changes in the mail.
+    if reader.file.is_some() {
+        return;
+    }
     let Some(core) = windows.state.borrow().core.clone() else {
         return;
     };
@@ -624,8 +689,10 @@ fn render(windows: &Windows, reader: &WindowReader) {
             account.id == row.account_id && account.mail_protocol == MailProtocol::Gmail
         }));
         copy_local_mail(&app, &host);
-        host.global::<LocalMailUi>()
-            .set_selected(state.local_mail.map(|local| local.account_id) == Some(row.account_id));
+        host.global::<LocalMailUi>().set_selected(
+            reader.file.is_some()
+                || state.local_mail.map(|local| local.account_id) == Some(row.account_id),
+        );
         crate::mail_view_model::apply_label_rows(
             &host,
             &state.labels,
@@ -853,7 +920,7 @@ pub(super) fn remote_images_changed(enabled: bool) {
         let configured = reader
             .renderer
             .borrow_mut()
-            .configure_resources(windows.runtime.clone(), enabled);
+            .configure_resources(windows.runtime.clone(), enabled && reader.file.is_none());
         if let Err(error) = configured {
             tracing::warn!(%error, "message images unavailable in a conversation window");
         }
@@ -1106,6 +1173,10 @@ fn act(id: u64, action: &str) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
+    // Nothing is done to a file's message.
+    if reader.file.is_some() {
+        return;
+    }
     let row = reader.row.borrow().clone();
     // The buttons for it are hidden, but its keys work still.
     if !crate::mail_limits::allows(row.rights, action) {
@@ -1225,6 +1296,19 @@ fn search_labels(id: u64, query: &str) {
         .reader(&app)
         .ui()
         .set_mail_label_results(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Bring the file's message into an account's folder or this device's mail,
+/// in the import dialog of the main window.
+fn import(id: u64) {
+    let Some(app) = registry().and_then(|windows| windows.app.upgrade()) else {
+        return;
+    };
+    let Some(path) = find(id).and_then(|reader| Some(reader.file.as_ref()?.path.clone())) else {
+        return;
+    };
+    crate::window_controller::activate(&app, None);
+    crate::import_controller::import_file(&app, path);
 }
 
 fn print(id: u64) {
