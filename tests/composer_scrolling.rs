@@ -4,8 +4,11 @@
 //! until the line with the cursor is above the keyboard (#1553).
 use i_slint_core::OPERATING_SYSTEM_OVERRIDE;
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{Flickable, OperatingSystemType};
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -30,6 +33,7 @@ slint::slint! {
     import { ComposeAttachment, LocalizedMessage, RecipientChip, RecipientChips } from "../ui/models.slint";
     export { ComposeAttachment, ComposerUi, LocalizedMessage, RecipientChip, RecipientChips }
     export { MotionSettings } from "../ui/design-system.slint";
+    export { PopupMenuSpace } from "../ui/components/popup-menu.slint";
 
     export component ComposerHarness inherits Window {
         preferred-width: 900px;
@@ -211,6 +215,23 @@ impl Harness<PhoneHarness> {
         self.frame();
     }
 
+    /// What a finger does, and how long until it does something else.
+    fn finger(&self, x: f32, y: f32, phase: TouchPhase, then: u64) {
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(x, y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+        self.clock
+            .set(self.clock.get() + Duration::from_millis(then));
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Taps the middle of what shows of a field.
     fn tap(&self, label: &str) {
         let field = self.item(label);
         let (at, page) = (place(&field), page_around(&field));
@@ -466,6 +487,141 @@ fn a_phones_keyboard_leaves_the_row_with_the_cursor_in_view() {
     let before = place(&phone.item("To"));
     phone.tap("To");
     assert_eq!(place(&phone.item("To")), before);
+}
+
+/// A finger that scrolls leaves the cursor and the keyboard as they are, also if it rested
+/// for a moment first. One that taps places the cursor as it lifts. One that holds still
+/// places it before it lifts, and selects from there once it moves on.
+#[test]
+fn a_finger_on_the_text_scrolls_it_or_places_the_cursor_or_selects() {
+    let phone = Harness::phone(411, 860);
+    phone.ui.global::<PopupMenuSpace>().set_touch(true);
+    let composer = phone.ui.global::<ComposerUi>();
+    composer.set_editor_content_height(2000.0);
+    composer.set_editor_caret_height(20.0);
+    let heard = Rc::new(Cell::new(Vec::new()));
+    let (told, weak) = (heard.clone(), phone.ui.as_weak());
+    composer.on_editor_pointer_event(move |x, y, kind, _, _, _, _, _, _, _| {
+        // The cursor goes to the line under the finger.
+        if kind == "down" {
+            let composer = weak.unwrap();
+            let composer = composer.global::<ComposerUi>();
+            composer.set_editor_caret_y((y / 20.0).floor() * 20.0);
+        }
+        let mut events = told.take();
+        events.push((kind.to_string(), x, y));
+        told.set(events);
+    });
+    let taken = || heard.take();
+    phone.write();
+
+    phone.finger(200.0, 600.0, TouchPhase::Started, 200);
+    for y in (400..600).rev().step_by(20) {
+        phone.finger(200.0, y as f32, TouchPhase::Moved, 16);
+    }
+    phone.finger(200.0, 400.0, TouchPhase::Ended, 16);
+    // It glides to its end, where a frame shows it, and stands there for a while.
+    phone.settle();
+    phone.frame();
+    phone.settle();
+    let scrolled = composer.get_editor_scroll_y();
+    assert!(scrolled > 100.0, "the message didn't scroll: {scrolled}");
+    let kinds: Vec<_> = taken().into_iter().map(|(kind, ..)| kind).collect();
+    assert_eq!(kinds, ["cancel"]);
+    phone.assert_cursor_in("To");
+
+    // Where the finger is in the text. The text goes on at the top of the message.
+    let (x, y) = (
+        182.0,
+        500.0 - page_around(&phone.item(TEXT)).start + scrolled - 14.0,
+    );
+    let told = |kind: &str, right: f32, down: f32| (kind.to_owned(), x + right, y + down);
+    for held in [60, 300] {
+        phone.finger(200.0, 500.0, TouchPhase::Started, held);
+        assert!(taken().is_empty(), "after {held} ms");
+        phone.assert_cursor_in("To");
+        phone.finger(203.0, 498.0, TouchPhase::Ended, 16);
+        phone.assert_cursor_in(TEXT);
+        assert_eq!(taken(), [told("down", 0.0, 0.0), told("up", 3.0, -2.0)]);
+        phone.settle();
+        assert_eq!(composer.get_editor_scroll_y(), scrolled);
+        phone.tap("To");
+    }
+
+    // Sideways nothing scrolls, and nothing is selected either. A quick finger can lift
+    // before the app hears that it moved.
+    phone.finger(200.0, 500.0, TouchPhase::Started, 200);
+    phone.finger(260.0, 500.0, TouchPhase::Moved, 700);
+    phone.finger(260.0, 500.0, TouchPhase::Ended, 16);
+    assert_eq!(taken(), [told("cancel", 60.0, 0.0)]);
+    phone.finger(200.0, 500.0, TouchPhase::Started, 60);
+    phone.finger(260.0, 500.0, TouchPhase::Ended, 16);
+    assert_eq!(taken(), [told("cancel", 60.0, 0.0)]);
+    phone.assert_cursor_in("To");
+
+    phone.finger(200.0, 500.0, TouchPhase::Started, 100);
+    phone.finger(203.0, 498.0, TouchPhase::Moved, 500);
+    assert_eq!(taken(), [told("down", 0.0, 0.0)]);
+    phone.assert_cursor_in(TEXT);
+    // The word that Android's long press selects by now stays whole as the finger moves a
+    // little, and as the text moves under it for the keyboard.
+    phone.finger(206.0, 503.0, TouchPhase::Moved, 16);
+    phone.raise_keyboard(440);
+    phone.settle();
+    let up = composer.get_editor_scroll_y() - scrolled;
+    assert!(up > 10.0, "the text didn't move for the keyboard: {up}");
+    phone.finger(204.0, 499.0, TouchPhase::Moved, 16);
+    assert!(taken().is_empty());
+    phone.finger(260.0, 300.0, TouchPhase::Moved, 16);
+    phone.finger(260.0, 300.0, TouchPhase::Moved, 16);
+    phone.finger(260.0, 280.0, TouchPhase::Ended, 16);
+    assert_eq!(
+        taken(),
+        [
+            told("move", 60.0, up - 200.0),
+            told("move", 60.0, up - 200.0),
+            told("up", 60.0, up - 220.0)
+        ]
+    );
+}
+
+/// The second tap of a double tap selects as it goes down, not once it lifts.
+#[test]
+fn a_double_tap_on_the_text_counts_as_the_finger_goes_down() {
+    let phone = Harness::phone(411, 860);
+    let composer = phone.ui.global::<ComposerUi>();
+    let heard = Rc::new(Cell::new(String::new()));
+    let told = heard.clone();
+    composer.on_editor_pointer_event(move |_, _, kind, _, _, _, _, _, _, _| {
+        told.set(format!("{}{kind} ", told.take()));
+    });
+    phone.write();
+    phone.tap(TEXT);
+    phone.settle();
+    heard.take();
+
+    let tap = |until_next| {
+        phone.finger(200.0, 500.0, TouchPhase::Started, 60);
+        phone.finger(200.0, 500.0, TouchPhase::Ended, until_next);
+    };
+    tap(100);
+    assert_eq!(heard.take(), "down up ");
+    phone.finger(203.0, 502.0, TouchPhase::Started, 150);
+    assert_eq!(heard.take(), "down ");
+    phone.finger(203.0, 502.0, TouchPhase::Ended, 1000);
+    assert_eq!(heard.take(), "up ");
+
+    // Two taps with time between them, and two at different places.
+    tap(600);
+    heard.take();
+    phone.finger(200.0, 500.0, TouchPhase::Started, 150);
+    assert_eq!(heard.take(), "");
+    phone.finger(200.0, 500.0, TouchPhase::Ended, 1000);
+    tap(100);
+    heard.take();
+    phone.finger(260.0, 500.0, TouchPhase::Started, 150);
+    assert_eq!(heard.take(), "");
+    phone.finger(260.0, 500.0, TouchPhase::Ended, 1000);
 }
 
 /// Beside its keyboard, a phone held sideways has a page as low as a row, a line of
