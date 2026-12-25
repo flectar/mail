@@ -200,9 +200,10 @@ enum Shown {
     Quote(usize, usize, bool),
     /// A line stands beside these words, as beside a quote.
     Beside(usize, usize),
-    /// A link up to the second place, with its address unless its words are
-    /// that.
-    Link(usize, usize, Option<String>),
+    /// These words are set in, which can look like a quote beside one.
+    SetIn(usize, usize),
+    /// A link up to the second place, with its address.
+    Link(usize, usize, String),
     /// The first words of a line. Where anything goes from right to left it
     /// decides the order of the numbers and signs, and elsewhere it is no
     /// matter.
@@ -280,8 +281,6 @@ struct Open {
     from: usize,
     /// What it does among what is shown.
     shown: Range<usize>,
-    /// Where its text begins in [`Reading::written`].
-    written: usize,
     /// It ends the line, with this room below.
     ends_line: Option<f32>,
 }
@@ -295,8 +294,6 @@ struct Reading<'a> {
     open: Vec<Open>,
     /// By the address of the style, which many elements share.
     styles: HashMap<usize, Rc<Unusual>>,
-    /// The text so far, as it is written.
-    written: String,
     /// The spaces since the last letter, in this line.
     spaces: usize,
     line_has_text: bool,
@@ -336,10 +333,8 @@ impl<'a> Reading<'a> {
                 place: 0,
                 from: 0,
                 shown: 0..0,
-                written: 0,
                 ends_line: None,
             }],
-            written: String::new(),
             styles: HashMap::new(),
             spaces: 0,
             line_has_text: false,
@@ -371,13 +366,18 @@ impl<'a> Reading<'a> {
                 || place < first && first < text.after(place)
         });
         let mut shown: Vec<Shown> = shown.map(|(_, shown)| shown).collect();
-        let letters = |c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL);
+        // By the words that are the same in both messages, not by how each has
+        // them written, so that two addresses never pass for one.
+        shown.retain(|shown| match shown {
+            Shown::Link(from, to, address) => !is_address(&words[*from..*to], address),
+            _ => true,
+        });
         let turned = |shown: &Shown| match shown {
             Shown::Words(_, look) => look.rtl,
             Shown::Element(_, _, does, _) => does.contains("direction:rtl"),
             _ => false,
         };
-        if !end.contains(letters) && !shown.iter().any(turned) {
+        if !end.contains(turns) && !shown.iter().any(turned) {
             shown.retain(|shown| !matches!(shown, Shown::Line(_)));
         }
         compared(shown, start..start + end.len(), rest.is_empty(), quoted)
@@ -535,7 +535,6 @@ impl Visit for Reading<'_> {
                 place,
                 from: at,
                 shown: first..first,
-                written: self.written.len(),
                 ends_line: None,
             });
             return;
@@ -643,22 +642,24 @@ impl Visit for Reading<'_> {
             self.down += around.line;
             self.end_line();
         }
-        if !inline || name == "br" {
-            self.written.push('\n');
-        }
         let line = side_line(&style, around.rtl, around.behind);
+        let set_in = values.room[usize::from(around.rtl)] >= LEAST_INSET;
         if unknown {
             self.show(place, Shown::Unknown);
         }
         if name == "blockquote" {
-            let seen = values.room[usize::from(around.rtl)] >= LEAST_INSET;
-            let seen = seen || line >= LEAST_CONTRAST;
+            let seen = set_in || line >= LEAST_CONTRAST;
             self.show(place, Shown::Quote(at, at, seen));
-        } else if !inline && !page && name != "hr" && line >= LEAST_LINE_CONTRAST {
-            self.show(place, Shown::Beside(at, at));
+        } else if !inline && !page && name != "hr" {
+            if line >= LEAST_LINE_CONTRAST {
+                self.show(place, Shown::Beside(at, at));
+            }
+            if set_in {
+                self.show(place, Shown::SetIn(at, at));
+            }
         }
         if let Some(link) = link {
-            self.show(place, Shown::Link(at, at, Some(link)));
+            self.show(place, Shown::Link(at, at, link));
         }
         if !does.is_empty() {
             self.show(place, Shown::Element(at, at, does, sign));
@@ -668,7 +669,6 @@ impl Visit for Reading<'_> {
             place,
             from: at,
             shown: first..self.shown.len(),
-            written: self.written.len(),
             ends_line: (!inline).then_some(bottom),
         });
     }
@@ -679,14 +679,11 @@ impl Visit for Reading<'_> {
         };
         for (_, shown) in &mut self.shown[closed.shown] {
             match shown {
-                Shown::Element(_, to, ..) | Shown::Quote(_, to, _) | Shown::Beside(_, to) => {
-                    *to = at;
-                }
-                Shown::Link(_, to, address) => {
-                    *to = at;
-                    let words = &self.written[closed.written..];
-                    address.take_if(|address| is_address(words, address));
-                }
+                Shown::Element(_, to, ..)
+                | Shown::Quote(_, to, _)
+                | Shown::Beside(_, to)
+                | Shown::SetIn(_, to)
+                | Shown::Link(_, to, _) => *to = at,
                 Shown::Words(..) | Shown::Line(_) | Shown::Unknown => {}
             }
         }
@@ -708,7 +705,6 @@ impl Visit for Reading<'_> {
     }
 
     fn text(&mut self, place: usize, node: &Node, line: &str, word: Option<usize>) {
-        self.written.push_str(line);
         let parent = node.parent.and_then(|id| self.document.get_node(id));
         let style = parent.and_then(Node::primary_styles);
         let Some(style) = style.filter(|_| !self.around().hidden) else {
@@ -800,12 +796,14 @@ fn compared(
             Shown::Words(..) | Shown::Line(_) => continue,
             // What the earlier message goes on with can still act on it.
             Shown::Element(from, ..) if !whole && from >= range.end => return None,
-            Shown::Quote(from, ..) | Shown::Beside(from, _) | Shown::Link(from, ..)
+            Shown::Quote(from, ..)
+            | Shown::Beside(from, _)
+            | Shown::SetIn(from, _)
+            | Shown::Link(from, ..)
                 if !whole && from >= range.end =>
             {
                 continue;
             }
-            Shown::Link(_, _, None) => continue,
             Shown::Link(from, to, address) => Shown::Link(within(from), within(to), address),
             Shown::Element(from, to, does, sign) => {
                 Shown::Element(within(from), within(to), does, sign)
@@ -827,7 +825,18 @@ fn compared(
                 }
                 Shown::Beside(from, to)
             }
+            Shown::SetIn(from, to) => {
+                let (from, to) = (within(from), within(to));
+                // Around the whole quote it moves all alike.
+                if from == to || from == 0 && to == range.len() {
+                    continue;
+                }
+                Shown::SetIn(from, to)
+            }
         });
+    }
+    if !read.iter().any(|shown| matches!(shown, Shown::Quote(..))) {
+        read.retain(|shown| !matches!(shown, Shown::SetIn(..)));
     }
     // The color that counts as the quote's own: its only one, or the black or
     // gray that it begins with.
@@ -940,8 +949,8 @@ fn room(style: &ComputedValues) -> [f32; 4] {
         // A border without a line has a width too, and takes no room.
         let line = !matches!(value_of(style, lines[side]).as_str(), "none" | "hidden");
         let [margin, padding, border] = sides[side].map(|room| size(&value_of(style, room)));
-        // The text of a cell can stand at the bottom of its height.
-        let height = if side == 2 && display == "table-cell" {
+        // The text of a cell or a row can stand at the bottom of its height.
+        let height = if side == 2 && grows(&display) {
             size(&value_of(style, L::Height))
         } else {
             0.0
@@ -983,6 +992,15 @@ fn line_height(style: &ComputedValues) -> f32 {
     px(&height).unwrap_or_else(|| size * height.parse().unwrap_or(USUAL_LINE))
 }
 
+/// Whether a sign can change the order of the numbers and signs in its line.
+fn turns(c: char) -> bool {
+    use BidiClass::{AL, AN, FSI, LRE, LRI, LRO, PDF, PDI, R, RLE, RLI, RLO};
+    matches!(
+        bidi_class(c),
+        R | AL | AN | FSI | LRE | LRI | LRO | PDF | PDI | RLE | RLI | RLO
+    )
+}
+
 /// A link's address, in one way of writing it.
 fn address(link: &str) -> String {
     let link = link.trim();
@@ -999,16 +1017,21 @@ fn is_address(words: &str, link: &str) -> bool {
 }
 
 /// Whether an element has a size of its own, so that what is harmless elsewhere
-/// can put text out of it, over other text or where it is cut off. A cell grows
-/// with its text.
+/// can put text out of it, over other text or where it is cut off. A cell and a
+/// row grow with their text.
 fn has_own_size(style: &ComputedValues) -> bool {
     use LonghandId as L;
     let is = |property, usual: &[&str]| usual.contains(&value_of(style, property).as_str());
-    let cell = style.clone_display().to_css_string() == "table-cell";
+    let grows = grows(&style.clone_display().to_css_string());
     let cuts = !is(L::OverflowX, &["visible"]) || !is(L::OverflowY, &["visible"]);
     let sized = !is(L::Width, &["auto", "100%"]) || !is(L::MaxWidth, &["none", "100%"]);
     let high = !is(L::Height, &["auto"]) || !is(L::MaxHeight, &["none"]);
-    cuts && sized || high && !cell
+    cuts && sized || high && !grows
+}
+
+/// Whether an element's height is the least that it has (CSS 2.2, 17.5.3).
+fn grows(display: &str) -> bool {
+    matches!(display, "table-cell" | "table-row")
 }
 
 /// Every property that the engine knows, with its usual value.
@@ -1080,8 +1103,7 @@ fn is_harmless(property: &str, value: &str, style: &ComputedValues) -> bool {
         | "border-collapse" => true,
         // All the room there is, as a block has without it.
         "width" | "max-width" => value == "100%",
-        // The least one of a cell, which grows with its text (CSS 2.2, 17.5.3).
-        "height" => display.to_css_string() == "table-cell" && is_room(value),
+        "height" => grows(&display.to_css_string()) && is_room(value),
         // They only say what widths mean, and those count themselves.
         "box-sizing" | "table-layout" => true,
         // Where the text of a cell stands in it, beside that of its row.

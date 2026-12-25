@@ -362,6 +362,15 @@ fn text_from_right_to_left_is_compared_as_any_other() {
     assert!(is_quote_of(&one, &one));
     assert!(!is_quote_of(&two, &one));
     assert!(!is_quote_of(&one, &two));
+    // Other digits do, and signs that turn the text around them.
+    for (begin, rest) in [("١٠", "- ٢٠"), ("\u{202e}12", "- 3"), ("\u{2067}12", "- 3")] {
+        let one = format!("<p>{begin} {rest}</p>");
+        let two = format!("<p>{begin}<br>{rest}</p>");
+        assert!(is_quote_of(&one, &one), "{one:?}");
+        assert!(!is_quote_of(&two, &one), "{one:?}");
+        assert!(!is_quote_of(&one, &two), "{one:?}");
+    }
+    assert!(is_quote_of("<p>12<br>- 3</p>", "<p>12 - 3</p>"));
     // Each line of these has a side of its own.
     for lines in [
         "שלום<br>12 - 3",
@@ -1128,6 +1137,14 @@ fn a_box_that_cuts_off_keeps_the_message_whole() {
     assert!(is_quote_of(&table("height:20px"), &table("")));
     let cut = table("height:20px;overflow:hidden");
     assert!(is_quote_of(&cut, &cut));
+    // So does a row.
+    let row = |style: &str| table("").replace("<tr>", &format!("<tr{style}>"));
+    for style in [" height=\"20\"", " style=\"height:15pt\""] {
+        assert!(is_quote_of(&row(style), &row(style)), "{style}");
+        assert!(is_quote_of(&row(style), &table("")), "{style}");
+    }
+    let not_in_a_row = row(" style=\"display:block;height:9px\"");
+    assert!(!is_quote_of(&not_in_a_row, &not_in_a_row));
 }
 
 #[test]
@@ -1199,6 +1216,44 @@ fn an_address_that_links_to_itself_is_no_change() {
         assert!(!is_quote_of(&bare, &linked), "{address} {text}");
         assert!(is_quote_of(&linked, &linked), "{address} {text}");
     }
+    // Characters that the words are compared without, or as another, count in
+    // an address, in HTML and in plain text.
+    for (plain, other) in [
+        (
+            "https://example.com/the-list",
+            "https://example.com/the\u{2011}list",
+        ),
+        (
+            "https://example.com/the-list",
+            "https://example.com/the-\u{ad}list",
+        ),
+        (
+            "https://example.com/the-list",
+            "https://example.com/the-\u{200b}list",
+        ),
+        ("the-list@example.org", "the\u{2011}list@example.org"),
+        ("the-list@example.org", "the-\u{ad}list@example.org"),
+    ] {
+        let to = |address: &str| match address.contains("://") {
+            true => address.to_owned(),
+            false => format!("mailto:{address}"),
+        };
+        let linked = |address: &str| link(&to(address), address);
+        assert!(is_quote_of(&linked(plain), &linked(plain)), "{plain}");
+        assert!(is_quote_of(&linked(other), &linked(other)), "{other:?}");
+        for earlier in [linked(plain), message(plain)] {
+            assert_eq!(words(&linked(other)), words(&earlier));
+            assert!(!is_quote_of(&linked(other), &earlier), "{other:?}");
+            assert!(!is_quote_of(&earlier, &linked(other)), "{other:?}");
+        }
+        let shown = crate::plain_text_view::compared_document;
+        let [plain, other] = [plain, other].map(|address| format!("See {address} today."));
+        let reply = |quoted: &str| shown(&format!("Yes!\n\n> {quoted}\n"));
+        assert!(repeats(&reply(&plain), &shown(&plain)), "{plain}");
+        assert!(repeats(&reply(&other), &shown(&other)), "{other:?}");
+        assert!(!repeats(&reply(&other), &shown(&plain)), "{other:?}");
+        assert!(!repeats(&reply(&plain), &shown(&other)), "{other:?}");
+    }
     // The words that it hides are not those of the address.
     let hides = link(
         "https://example.com/a",
@@ -1269,6 +1324,23 @@ fn quotes_within_the_quote_count_as_they_are_seen() {
     assert!(!is_quote_of(&plain, &ruled));
     let unseen = message("div", "border-left:1px solid transparent");
     assert!(is_quote_of(&unseen, &plain));
+    // So does one that is set in, where a quote is set in without a line.
+    let beside = |quote: &str, eggs: &str| {
+        message("blockquote", quote).replace("<p>Eggs", &format!("<p style=\"{eggs}\">Eggs"))
+    };
+    let earlier = beside("", "margin:0");
+    let (near, far) = ("margin-left:4px", "margin-left:40px");
+    assert!(!is_quote_of(&beside(near, far), &earlier));
+    assert!(!is_quote_of(&beside("", "padding-left:4px"), &earlier));
+    assert!(is_quote_of(
+        &beside(near, "margin:9px 9px 9px 3px"),
+        &earlier
+    ));
+    assert!(is_quote_of(&beside(near, far), &beside(near, far)));
+    // All of the quote set in, or no quote within, is no matter.
+    let set_in = format!("<div style=\"{far}\">{earlier}</div>");
+    assert!(is_quote_of(&set_in, &earlier));
+    assert!(is_quote_of(&message("div", far), &plain));
     // Around the whole quote it is the program's mark, and only once.
     let whole = |quoted: &str| format!("<p>Yes</p><div style=\"{line}\">{quoted}</div>");
     assert!(repeats(&whole(&plain), &plain));
@@ -1358,6 +1430,10 @@ fn all_of_the_room_is_added_up() {
     };
     assert!(is_quote_of(&cells(1), &cells(1)));
     assert!(!is_quote_of(&cells(3), &cells(3)));
+    let rows =
+        |count| cells(count).replace("<tr><td style=\"height:250px\"", "<tr height=\"250\"><td");
+    assert!(is_quote_of(&rows(1), &rows(1)));
+    assert!(!is_quote_of(&rows(3), &rows(3)));
     // An empty line is as high as the text in it would be.
     for empty in ["<br>", "<div>&nbsp;</div>", "<div>&#8195;</div>"] {
         let lines = |style: &str| {
