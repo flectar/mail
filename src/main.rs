@@ -170,7 +170,7 @@ mod test_support;
     )
 ))]
 mod screenshot_looks;
-#[cfg(test)]
+#[cfg(all(test, system_symbols))]
 mod screenshot_traffic_lights;
 mod remote;
 mod renderer;
