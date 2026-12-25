@@ -1528,7 +1528,7 @@ export component MailReadingPane inherits FocusScope {
             root.touch-pending = false;
             // On an image or a link, a long press offers what to do with it,
             // as a right-click does; on text it selects a word.
-            if EmailReader.context-image != "" || EmailReader.context-link != "" {
+            if EmailReader.context-image != "" || EmailReader.context-image-url != "" || EmailReader.context-link != "" {
                 root.context-by-touch = true;
                 email-context.open-at(email-input.absolute-position.x + root.touch-x * 1px, email-input.absolute-position.y + root.touch-y * 1px, false);
             } else {
@@ -2748,6 +2748,7 @@ export component MailReadingPane inherits FocusScope {
                                                                 EmailReader.context-link = EmailReader.link-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                                 EmailReader.context-link-text = EmailReader.link-text-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                                 EmailReader.context-image = EmailReader.image-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
+                                                                EmailReader.context-image-url = EmailReader.missing-image-url-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                             }
                                                             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
                                                                 if root.has_selected {
@@ -2950,8 +2951,8 @@ export component MailReadingPane inherits FocusScope {
                                                     entries: [
                                                         { id: "open-link", title: @tr("Open link"), hidden: EmailReader.context-link == "" },
                                                         { id: "copy-link", title: @tr("Copy link"), hidden: EmailReader.context-link == "" },
-                                                        // A picture in the message, opened or saved like an attachment.
-                                                        { id: "open-image", title: @tr("Open image"), group: 1, hidden: EmailReader.context-image == "" },
+                                                        // A picture opens and saves like an attachment, or opens in the browser.
+                                                        { id: "open-image", title: @tr("Open image"), group: 1, hidden: EmailReader.context-image == "" && EmailReader.context-image-url == "" },
                                                         { id: "save-image", title: @tr("Save image"), group: 1, hidden: EmailReader.context-image == "" },
                                                         { id: "copy-selection", title: @tr("Copy selected text"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
                                                         { id: "copy-rich", title: @tr("Copy formatted selection"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
@@ -2974,7 +2975,11 @@ export component MailReadingPane inherits FocusScope {
                                                         } else if id == "copy-link" {
                                                             root.copy-to-clipboard(EmailReader.context-link);
                                                         } else if id == "open-image" {
-                                                            MailAttachments.command("preview", EmailReader.context-image);
+                                                            if EmailReader.context-image != "" {
+                                                                MailAttachments.command("preview", EmailReader.context-image);
+                                                            } else {
+                                                                EmailReader.open-link(EmailReader.context-image-url, "");
+                                                            }
                                                         } else if id == "save-image" {
                                                             MailAttachments.command("download", EmailReader.context-image);
                                                         } else if id == "copy-selection" {

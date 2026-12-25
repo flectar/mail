@@ -332,6 +332,22 @@ impl GpuEmailRenderer {
             None => self.missing_image_at(x, y, |node, _| attachment(node)),
         }
     }
+    /// The web address of the image at a point that was loaded and can't be
+    /// shown. One that wasn't allowed to load has none here, so its server
+    /// never hears of the reader this way.
+    pub fn missing_image_url_at(&self, x: f32, y: f32) -> Option<String> {
+        self.missing_image_at(x, y, |node, state| {
+            // The provider records either one only for an image it may load.
+            if !matches!(state, Some(ResourceState::Limited | ResourceState::Failed)) {
+                return None;
+            }
+            let source = node.data.attr(local_name!("src"))?.trim();
+            url::Url::parse(source)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                .map(String::from)
+        })
+    }
     /// What `find` says of the missing image whose box is at a point.
     fn missing_image_at<T>(
         &self,

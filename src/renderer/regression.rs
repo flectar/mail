@@ -1376,6 +1376,57 @@ fn images_name_the_attachment_they_show() {
 }
 
 #[test]
+fn only_an_image_that_was_loaded_and_is_missing_has_an_address_to_open() {
+    use crate::remote::{ResourceState, resource_key};
+    let states = [
+        ("https://a.example/large.png", Some(ResourceState::Limited)),
+        ("http://a.example/gone.png", Some(ResourceState::Failed)),
+        (
+            "https://a.example/blocked.png",
+            Some(ResourceState::Blocked),
+        ),
+        (
+            "https://a.example/loading.png",
+            Some(ResourceState::Loading),
+        ),
+        ("https://a.example/never.png", None),
+        ("data:image/png;base64,AQID", Some(ResourceState::Limited)),
+        ("cid:part@x", Some(ResourceState::Limited)),
+    ];
+    let mut html = String::from("<body style='margin:0'>");
+    for (url, _) in states {
+        // Its text covers the box, and mustn't hide it.
+        html += &format!(
+            "<img style='display:block;width:200px;height:20px' src='{url}' alt='A chart of the year'>"
+        );
+    }
+    let mut r = renderer(&(html + "<p style='margin:0'>Text</p></body>"));
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let id = r.email.as_ref().unwrap().document.id();
+    for (url, state) in states {
+        if let Some(state) = state {
+            r.resources
+                .lock()
+                .unwrap()
+                .insert(resource_key(id, url), state);
+        }
+    }
+    for zoom in [1.0, 2.0] {
+        r.set_zoom(zoom);
+        r.render_cpu_if_needed(800, 600, 1.0).unwrap();
+        let found = |index: usize, x: f32| {
+            r.missing_image_url_at(x * zoom, (index as f32 * 20.0 + 10.0) * zoom)
+        };
+        assert_eq!(found(0, 10.0).as_deref(), Some(states[0].0));
+        assert_eq!(found(1, 10.0).as_deref(), Some(states[1].0));
+        for index in 2..=states.len() {
+            assert_eq!(found(index, 10.0), None, "{index}");
+        }
+        assert_eq!(found(0, 210.0), None);
+    }
+}
+
+#[test]
 fn the_messages_own_image_over_the_limits_is_counted_and_opens() {
     let mut r = renderer(
         "<body style='margin:0'><img style='display:block' width='200' height='40' src='cid:' data-attachment='7' alt='A chart of the year'><img style='display:block' width='200' height='40' src='cid:other@x'></body>",
@@ -1386,6 +1437,7 @@ fn the_messages_own_image_over_the_limits_is_counted_and_opens() {
     assert_eq!(r.image_at(5.0, 10.0), Some(7));
     assert_eq!(r.image_at(190.0, 35.0), Some(7));
     assert_eq!(r.image_at(5.0, 50.0), None);
+    assert_eq!(r.missing_image_url_at(5.0, 10.0), None);
 }
 
 #[test]
