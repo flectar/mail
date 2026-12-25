@@ -1,0 +1,250 @@
+"""macOS for photograph.py: a screen of high resolution, the desktop, and the
+app's window on it.
+
+GitHub's Macs have a small screen of low resolution and a black desktop. The
+screen comes from macOS itself, which can add one without hardware (mac-desk.m).
+Where macOS leaves its wallpaper off that screen, a window at the desktop's level
+shows the same picture file, under every other window.
+"""
+import atexit
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from PIL import Image
+
+PICTURES = {"apple": ["looks/apple"], "flectar": ["desktop", "frameless/macos"]}
+SEEN = (2640, 1600)
+DATA = Path.home() / "Library/Application Support/flectar-mail"
+CACHE = Path.home() / "Library/Caches/flectar-mail"
+
+# In points, of which each is two pixels wide. The screen is a common laptop's.
+SCREEN, WINDOW, PLACE = (1512, 982), (1320, 800), (96, 50)
+WALLPAPER = "/System/Library/CoreServices/DefaultDesktop.heic"
+ID = "com.flectar.mail"
+# The Apple-style look. Without it the app starts in its own look instead.
+LIBRARY = "libflectar-mail-look.dylib"
+KEYCHAIN = Path.home() / "Library/Keychains/photographs.keychain-db"
+
+
+class State:
+    """What this module keeps from one call to the next."""
+    app = work = display = backdrop = look = number = None
+    # Whether macOS draws no wallpaper of its own on the screen.
+    bare = False
+    # Whom the keychain lets at the passwords.
+    reader = None
+    # The right time and the monotonic clock's, from before the clock was set.
+    moved = None
+
+
+def run(*command, must=True):
+    result = subprocess.run([str(word) for word in command], capture_output=True, text=True, timeout=60)
+    if must and result.returncode:
+        sys.exit(f"{' '.join(map(str, command))}: {result.stdout[-400:]}{result.stderr[-800:]}")
+    return result.stdout.strip()
+
+
+def desk(*words):
+    return run(State.work / "desk", *words)
+
+
+def keep(*words):
+    """Start the part of mac-desk.m that stays, and wait until it is ready."""
+    program = subprocess.Popen([State.work / "desk", *map(str, words)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    atexit.register(program.kill)
+    for line in program.stdout:
+        print(line.rstrip(), flush=True)
+        if line.startswith(("ready", "backdrop")):
+            return program
+    sys.exit(f"desk {words[0]} ended")
+
+
+def prepare(app):
+    State.app = app
+    State.work = Path(tempfile.mkdtemp())
+    run("clang", "-fobjc-arc", "-Wall", "-Werror", "-framework", "Cocoa", "-framework", "ImageIO", "-framework", "QuartzCore",
+        "-o", State.work / "desk", Path(__file__).with_name("mac-desk.m"))
+    # While the clock is right: before the day of the signature macOS tells nothing of it.
+    run("codesign", "--verify", "--deep", "--strict", app)
+    signature = subprocess.run(["codesign", "-dvvv", str(app)], capture_output=True, text=True).stderr
+    # The first of a name counts: the signer comes before those who vouch for them.
+    facts = dict(line.split("=", 1) for line in reversed(signature.splitlines()) if "=" in line)
+    team = facts.get("TeamIdentifier", "not set")
+    # The signer's programs, or this very one where an ad hoc signature names no one.
+    State.reader = f"teamid:{team}" if team != "not set" else f"cdhash:{facts['CDHash'].lower()}"
+    # As on a new Mac with a trackpad. GitHub's have the first two on.
+    for name in ("reduceTransparency", "reduceMotion"):
+        run("defaults", "write", "com.apple.universalaccess", name, "-bool", "false")
+    run("defaults", "write", "-g", "AppleShowScrollBars", "WhenScrolling")
+    run("killall", "universalaccessd", "cfprefsd", "Dock", "Finder", "ControlCenter", "SystemUIServer", "WindowManager", must=False)
+    time.sleep(4)
+    State.display = keep("screen", *SCREEN)
+    time.sleep(3)
+    State.bare = not own_wallpaper()
+    version = run("defaults", "read", app / "Contents/Info", "CFBundleShortVersionString")
+    return (f"macOS {run('sw_vers', '-productVersion')} ({run('sw_vers', '-buildVersion')}) {os.uname().machine},"
+            f" Flectar Mail {version}, signed by {facts.get('Authority', 'no one')}")
+
+
+def own_wallpaper():
+    """Whether macOS shows its own wallpaper, once the black that GitHub chose is
+    forgotten."""
+    shutil.rmtree(Path.home() / "Library/Application Support/com.apple.wallpaper/Store", ignore_errors=True)
+    run("killall", "WallpaperAgent", "Dock", must=False)
+    for _ in range(5):
+        time.sleep(3)
+        # Between the menu bar and the Dock, which are bright on black too.
+        middle = screen().crop((0, 200, SCREEN[0] * 2, SCREEN[1] * 2 - 300))
+        if middle.convert("L").resize((40, 20)).getextrema()[1] > 25:
+            return True
+    return False
+
+
+def window():
+    return {"width": WINDOW[0], "height": WINDOW[1], "position": list(PLACE)}
+
+
+def theme(name):
+    run("osascript", "-e", 'tell application "System Events" to tell appearance preferences to set dark mode to '
+        + ("true" if name == "dark" else "false"))
+    time.sleep(2)
+    # There is nothing to read while the system is light.
+    now = run("defaults", "read", "-g", "AppleInterfaceStyle", must=False)
+    if (now == "Dark") != (name == "dark"):
+        sys.exit(f"macOS isn't {name}: {now}")
+    if State.bare:
+        if State.backdrop:
+            State.backdrop.kill()
+            State.backdrop.wait()
+        State.backdrop = keep("backdrop", WALLPAPER)
+
+
+def clock(moment):
+    if moment is None:
+        if State.moved:
+            right = time.localtime(State.moved[0] + time.monotonic() - State.moved[1])
+            run("sudo", "date", time.strftime("%m%d%H%M%Y.%S", right))
+        return
+    if not State.moved:
+        State.moved = time.time(), time.monotonic()
+        run("sudo", "systemsetup", "-setusingnetworktime", "off", must=False)
+    run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
+
+
+def password(number, secret):
+    """Into a keychain of its own, the only one the app then sees, under the
+    service the app named at its first start."""
+    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:password"
+    if not KEYCHAIN.exists():
+        run("security", "create-keychain", "-p", secret, KEYCHAIN)
+        # Never locked by itself.
+        run("security", "set-keychain-settings", KEYCHAIN)
+        run("security", "list-keychains", "-d", "user", "-s", KEYCHAIN)
+        run("security", "default-keychain", "-s", KEYCHAIN)
+    run("security", "unlock-keychain", "-p", secret, KEYCHAIN)
+    run("security", "add-generic-password", "-s", service, "-a", account, "-w", secret, "-A", KEYCHAIN)
+    run("security", "set-generic-password-partition-list", "-S", f"apple-tool:,apple:,{State.reader}",
+        "-s", service, "-a", account, "-k", secret, KEYCHAIN)
+
+
+def pid():
+    return run("pgrep", "-x", "flectar-mail", must=False).split("\n")[0]
+
+
+def start(look):
+    pointer()
+    State.look, State.number = look, None
+    # As a double click starts it.
+    run("open", "--env", f"FLECTAR_LOOK={look}", State.app)
+    for _ in range(50):
+        if pid():
+            return
+        time.sleep(0.4)
+    sys.exit("the app doesn't start")
+
+
+def stop():
+    """As its menu quits it, so that it saves what it has."""
+    if not pid():
+        return
+    run("osascript", "-e", f'tell application id "{ID}" to quit', must=False)
+    for _ in range(30):
+        if not pid():
+            break
+        time.sleep(0.3)
+    else:
+        print("the app had to be ended", flush=True)
+        run("killall", "-9", "flectar-mail", must=False)
+    time.sleep(1)
+
+
+def finish():
+    for program in (State.backdrop, State.display):
+        if program:
+            program.kill()
+            program.wait()
+    if State.work:
+        shutil.rmtree(State.work, ignore_errors=True)
+
+
+def pointer():
+    """On the desktop beside the window, where it points at nothing."""
+    desk("pointer", SCREEN[0] - 12, SCREEN[1] // 2)
+
+
+def windows():
+    """The app's own windows, without its menus: number and place, in points."""
+    rows = [line.split() for line in desk("windows", pid()).splitlines()]
+    return [(number, [float(value) for value in place]) for number, layer, *place in rows if layer == "0"]
+
+
+def focus():
+    run("osascript", "-e", f'tell application id "{ID}" to activate')
+    time.sleep(1)
+    pointer()
+    found = windows()
+    if not found:
+        return False
+    if (LIBRARY in run("lsof", "-p", pid(), must=False)) != (State.look == "apple"):
+        sys.exit(f"the app isn't in the look {State.look}")
+    State.number = max(found, key=lambda one: one[1][2])[0]
+    return active()
+
+
+def active():
+    return desk("front") == pid()
+
+
+def photograph(*how):
+    """What macOS's own program for photographs of the screen saves."""
+    file = State.work / "photograph.png"
+    run("screencapture", "-x", *how, file)
+    picture = Image.open(file)
+    picture.load()
+    file.unlink()
+    return picture
+
+
+def screen():
+    """The main screen. macOS leaves the pointer out."""
+    return photograph("-m").convert("RGB")
+
+
+def place():
+    x, y, width, height = next(place for number, place in windows() if number == State.number)
+    return tuple(round(2 * value) for value in (x, y, x + width, y + height))
+
+
+def outline(place):
+    """From macOS's own photograph of the window, without its shadow, which is
+    clear outside of the round corners."""
+    alpha = photograph("-o", f"-l{State.number}").convert("RGBA").getchannel("A")
+    if alpha.size != (place[2] - place[0], place[3] - place[1]):
+        sys.exit(f"macOS's photograph of the window is {alpha.size}, not as large as {place}")
+    return (0, 0, *alpha.size), alpha

@@ -30,6 +30,11 @@ jobs:
             package: windows-arm64.zip
             app: flectar-mail.exe
             requirements: requirements-windows.txt
+          - name: Mac
+            runner: xcode-27
+            package: macos-arm64.zip
+            app: Flectar Mail.app
+            requirements: requirements-mac.txt
     defaults:
       run:
         shell: bash

@@ -64,7 +64,7 @@ from pathlib import Path
 import demo_mailbox as demo
 
 FIXTURE = Path(__file__).resolve().parents[2] / "resources/screenshots"
-SYSTEMS = {"win32": "windows"}
+SYSTEMS = {"darwin": "mac", "win32": "windows"}
 SENDER_ICONS = 7
 BEGAN = time.monotonic()
 
