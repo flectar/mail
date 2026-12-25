@@ -4358,13 +4358,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// `sharer` is the server's id of whom the calendar belongs to, where
+    /// someone shares it with the account.
     pub async fn change_jmap_calendars(
         &self,
         account_id: i64,
+        sharer: Option<&str>,
         change: CalendarChange,
     ) -> Result<JmapCalendars, String> {
         self.core
-            .change_jmap_calendars(account_id, None, change)
+            .change_jmap_calendars(account_id, sharer, change)
             .await
             .map_err(|error| error.to_string())
     }

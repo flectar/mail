@@ -20,7 +20,8 @@ def fixture(workspace, count):
         return [dict(
             id=i, account_id=i // 5, group_start=i % 5 == 0,
             name=f"Calendar {i}", account_name=f"Account {i // 5}",
-            email=f"account{i // 5}@example.com", initials="AC", has_avatar=False, avatar_tone=0,
+            email=f"account{i // 5}@example.com", owner_name="", owner_address="",
+            whose=f"account{i // 5}@example.com", initials="AC", has_avatar=False, avatar_tone=0,
             provider="local", color="#4285f4", read_only=False, enabled=True,
             is_default=i % 5 == 0, last_synced="",
         ) for i in range(count)]

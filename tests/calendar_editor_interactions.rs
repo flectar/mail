@@ -491,19 +491,16 @@ fn the_editor_takes_typed_and_picked_times() {
                 calendar_id: "8".into(),
                 account_id: "2".into(),
                 label: "Team · owner@calendar.example".into(),
-                local: false,
                 provider: "generic".into(),
-                paused: false,
-                plain_events_only: false,
+                ..Default::default()
             },
             CalendarEditorTarget {
                 calendar_id: "9".into(),
                 account_id: "3".into(),
                 label: "Home · me@calendar.example".into(),
-                local: false,
                 paused: true,
                 provider: "generic".into(),
-                plain_events_only: false,
+                ..Default::default()
             },
             CalendarEditorTarget {
                 account_id: "0".into(),
@@ -517,6 +514,15 @@ fn the_editor_takes_typed_and_picked_times() {
                 label: "Family · them@calendar.example".into(),
                 provider: "jmap".into(),
                 plain_events_only: true,
+                ..Default::default()
+            },
+            CalendarEditorTarget {
+                calendar_id: "11".into(),
+                account_id: "4".into(),
+                shared: true,
+                organizer: "Alice Example".into(),
+                label: "Planning · Alice Example".into(),
+                provider: "jmap".into(),
                 ..Default::default()
             },
         ],
@@ -616,9 +622,16 @@ fn the_editor_takes_typed_and_picked_times() {
     settle();
     assert!(labelled(&ui, owner).is_some() && labelled(&ui, "Attendees").is_none());
     render(&window, "plain-events-only");
+    // Where the user may, the invitations are the owner's.
+    let sender = "Invitations for events you create here are sent from Alice Example.";
+    ui.global::<CalendarEditorCalendars>().set_current_index(4);
+    settle();
+    assert!(labelled(&ui, sender).is_some() && labelled(&ui, "Attendees").is_some());
+    render(&window, "someone-elses");
     ui.global::<CalendarEditorCalendars>().set_current_index(0);
     settle();
     assert!(labelled(&ui, owner).is_none() && labelled(&ui, "Attendees").is_some());
+    assert!(labelled(&ui, sender).is_none());
     click(&ui, "Calendar");
     key(&ui, Key::DownArrow.into());
     key(&ui, Key::Return.into());

@@ -13,7 +13,9 @@ The server is a calendar connection of the `jmap` kind in
 `calendar_connections`. It keeps the session account that holds the calendars,
 the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
 (`remote_account_id`), and how far the sync got (`calendar_state` and
-`event_state`).
+`event_state`). Everyone else whose calendars sync here has a connection of
+their own beside it (see [Calendars of other
+people](#calendars-of-other-people)).
 
 - `jmap_calendars` keeps every Calendar object of that account as the server
   last sent it. The ones the user subscribes to (`isSubscribed`) are calendars
@@ -44,8 +46,9 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   calendar account changes starts over with the calendars it finds there.
 - The account's calendar task syncs the connection with the account's other
   calendar connections, at the app's sync interval, and signs in each time
-  with the account's password, as mail does. A push of calendar or event
-  changes on the account's event stream wakes it.
+  with the account's password, as mail does, once for all of the account's JMAP
+  connections. A push of calendar or event changes on the account's event
+  stream wakes it.
 - The first sync lists the calendars, then the events with
   CalendarEvent/query and /get in pages of at most 500, and keeps those of the
   calendars the user subscribes to. Later syncs ask for the changes of both in
@@ -198,6 +201,64 @@ with these differences.
   shared one `owner.calendar`. The name is the one the session gives the
   account, or the mailbox's address.
 
+## Calendars of other people
+
+People, and teams, also share calendars with a user without sharing their mail,
+or with someone who doesn't open their mailbox here. Each of them whose
+calendars the user subscribes to has a calendar connection of the user's own
+account, whose `remote_account_id` is their account and whose `owner_name` and
+`owner_address` say who they are. Everything above holds for it, what is said of
+shared mailboxes too, with these differences.
+
+- The account's mail worker asks every other account of the session that has the
+  calendars capability for its calendars, with one Calendar/get each, in as few
+  requests as the server's limits allow. It leaves out those the session calls
+  the user's own (`isPersonal`), and those whose calendars come to this device
+  with another account here, a shared mailbox or an account of the owner's, or
+  from a CalDAV server on the same site signed in as the owner, unless its
+  address is that of a single calendar.
+- It asks once for each session, and again when `sessionState` changes, when
+  what is here does, as when a mailbox or a CalDAV server comes or goes or the
+  user turns a calendar on or off, and every six hours, as no server tells of a
+  calendar the user subscribed to on another device. When an account can't say,
+  what it shared stays, and the worker asks again after five minutes.
+- An account gets a connection once the user subscribes to one of its calendars,
+  and loses it with the last one. Another person's calendars start unsubscribed
+  on Stalwart, so what a company shares with everyone stays off this device
+  there until the user turns it on. On Cyrus they start subscribed.
+  **Calendars** in Settings lists them all.
+- An owner's name is their principal's (`name`, or `description` where the name
+  is an email address, as on Stalwart), else the name the session gives the
+  account. Cyrus finds no principal for others, so there it is the account's
+  name. Their address is the `calendarAddress` that the server schedules for, as
+  above, and an owner without one organizes no meetings here.
+- When an owner's mailbox opens here, or a JMAP account of theirs, their
+  calendars move to it from every account that has them, in one transaction, so
+  no event shows twice. Where a CalDAV server signed in to as the owner syncs
+  them here, they leave the other accounts when those next ask, as they do once
+  it is added. Once any of these is removed here, the ones that sync come back.
+- The account's calendar task syncs its own calendars first, then one owner's
+  after another's, as a server takes only so many requests of a user at once
+  (`maxConcurrentRequests`). Stalwart takes 4 and refuses any over that, the
+  mail's too. Once the server asks to wait, or can't be reached for two in a
+  row, the rest wait for the next sync and come before the others then.
+- The connections stand and fall with the account's own one. A CalDAV server
+  that syncs the account's calendars lists those of others too, and pausing the
+  account's calendars pauses all.
+- In someone's calendar only the owner's address counts, and the user is a guest
+  like any other. The server alone may tell guests and organizers of a change
+  there, in the owner's name, and nothing is ever mailed from the user's
+  address. Where the server doesn't schedule for the owner, an event with
+  guests, a change they should hear of and an answer are refused, with the
+  reason, and a deleted event goes without anyone hearing of it.
+- What never reached the server stays on this device when an owner stops
+  sharing, in no account, so nothing of the owner's meeting goes to a calendar
+  of the user's or to its guests.
+- Invitations and answers in the user's mail never touch a copy of the event in
+  someone else's calendar. They are about the user's own part in it.
+- Someone else's calendar never becomes the default, and its events don't count
+  when an invitation to the user is checked for conflicts.
+
 ## Switching from CalDAV
 
 An account that already syncs its calendars over CalDAV from the same site,
@@ -232,10 +293,11 @@ finishes.
 **Calendars** on the account's row in Settings reads the account's calendars
 on the server with Calendar/get, and makes each change with Calendar/set and
 a Calendar/get in one request, then asks for a calendar sync, which brings the
-events along.
+events along. Those of other people come after the account's own, under their
+owners' names, and a change goes to the account that has the calendar.
 
 - **New calendar** shows where the account's capability has
-  `mayCreateCalendar`. New calendars are subscribed.
+  `mayCreateCalendar`. New calendars are subscribed, and the account's own.
 - Name and color are the user's own, so they can change them in calendars
   others share with them too. In a team's calendar on Stalwart they are the
   same for all members. The colors offered are the 24 in `calendar_colors.rs`.
@@ -243,6 +305,7 @@ events along.
   lists a default, for a calendar the user may write to that syncs here. In a
   shared mailbox it shows only where the user may create calendars too, as a
   team's default is its members' to choose and another person's is their own.
+  It never shows for a calendar of other people in the account's own list.
 - **Delete…** shows where `myRights` has `mayDelete`, which Cyrus never gives
   its default calendar. It sets `onDestroyRemoveEvents`, so events only in
   that calendar go with it, without scheduling messages (draft section 4.3),

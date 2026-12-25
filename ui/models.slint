@@ -678,9 +678,11 @@ export struct CalendarEventRow {
     // An invitation the user can answer: they are among its guests, don't
     // organize it, and it isn't cancelled.
     answerable: bool,
-    // It's a shared mailbox's, whose owner the answer is from.
+    // It's someone else's, whom the answer is from: a shared mailbox's, or in
+    // a calendar someone shares with the user.
     someone_elses: bool,
-    // It's in a calendar of the shared mailbox, not known from its mail alone.
+    // It's in someone else's calendar, not known from a shared mailbox's mail
+    // alone.
     in_shared_calendar: bool,
     // A cancelled event from someone else, which the user can take out of
     // its calendar.
@@ -787,7 +789,18 @@ export struct CalendarSourceRow {
     name: string,
     account_name: string,
     email: string,
-    // The account's initials and picture, as the other sidebars show them.
+    // Whose it is, where someone shares it with the account, or "". The
+    // address is "" as well when it's the name.
+    owner_name: string,
+    owner_address: string,
+    // Whom to name it with, to tell it from others of its name: its owner, or
+    // its account.
+    whose: string,
+    // It's someone else's: a shared mailbox's, or one someone shares with the
+    // account.
+    someone_elses: bool,
+    // The account's initials and picture, as the other sidebars show them, or
+    // the owner's initials.
     initials: string,
     avatar: image,
     has_avatar: bool,

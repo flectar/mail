@@ -1,12 +1,13 @@
-//! Calendars (#910): those of a JMAP account, as its server has them. The
-//! user creates, renames, colors and deletes them, chooses which ones sync
-//! to this device, and makes one the default, where new events go. Each
-//! change goes to the server, and the list then shows what it answered,
-//! with the colors and the default this device has.
+//! Calendars (#910): those of a JMAP account, as its server has them, and
+//! under their owners' names those others share with it (#1294). The user
+//! creates, renames, colors and deletes them, chooses which ones sync to
+//! this device, and makes one the default, where new events go. Each change
+//! goes to the server, and the list then shows what it answered, with the
+//! colors and the default this device has.
 
 use super::*;
 use crate::theme::color_to_hex;
-use flectar_mail_core::models::{CalendarChange, JmapCalendar, JmapCalendars};
+use flectar_mail_core::models::{CalendarChange, JmapCalendar, JmapCalendars, SharedCalendars};
 use slint::SharedString;
 
 pub(super) fn install(
@@ -59,21 +60,22 @@ pub(super) fn install(
                 "delete" => CalendarChange::Delete { id },
                 _ => return,
             };
+            let sharer = ui.get_step_sharer();
             ui.set_step_error(SharedString::default());
-            make(&app, &state, &runtime, account_id, change);
+            make(&app, &state, &runtime, account_id, &sharer, change);
         });
     }
     {
         let app = app.as_weak();
         let state = Rc::clone(state);
         let runtime = runtime.clone();
-        ui.on_set_subscribed(move |account_id, id, subscribed| {
+        ui.on_set_subscribed(move |account_id, sharer, id, subscribed| {
             if let Some(app) = app.upgrade() {
                 let change = CalendarChange::Subscribe {
                     id: id.to_string(),
                     subscribed,
                 };
-                make(&app, &state, &runtime, account_id, change);
+                make(&app, &state, &runtime, account_id, &sharer, change);
             }
         });
     }
@@ -83,18 +85,20 @@ pub(super) fn install(
     ui.on_make_default(move |account_id, id| {
         if let Some(app) = app.upgrade() {
             let change = CalendarChange::MakeDefault { id: id.to_string() };
-            make(&app, &state, &runtime, account_id, change);
+            make(&app, &state, &runtime, account_id, "", change);
         }
     });
 }
 
-/// Makes `change` to account `account_id`'s calendars, if the dialog still
-/// shows them and no other change is on its way.
+/// Makes `change` to account `account_id`'s calendars, or to those of
+/// `sharer`, the server's id of someone who shares theirs with it, if the
+/// dialog still shows them and no other change is on its way.
 fn make(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
     account_id: i32,
+    sharer: &str,
     change: CalendarChange,
 ) {
     let ui = app.global::<CalendarsUi>();
@@ -105,24 +109,30 @@ fn make(
         return;
     };
     ui.set_busy(true);
-    run(app, runtime, core, account_id, Some(change));
+    let sharer = (!sharer.is_empty()).then(|| sharer.to_owned());
+    run(app, runtime, core, account_id, Some((sharer, change)));
 }
 
-/// Lists account `account_id`'s calendars, first making `change`, if any.
+/// Lists account `account_id`'s calendars, first making `change`, if any,
+/// to its own or to those of the sharer named with it.
 fn run(
     app: &AppWindow,
     runtime: &tokio::runtime::Handle,
     core: CoreMailSource,
     account_id: i32,
-    change: Option<CalendarChange>,
+    change: Option<(Option<String>, CalendarChange)>,
 ) {
     let app = app.as_weak();
     runtime.spawn(async move {
         let account = i64::from(account_id);
         let calendars = match &change {
-            Some(change) => core.change_jmap_calendars(account, change.clone()).await,
+            Some((sharer, change)) => {
+                core.change_jmap_calendars(account, sharer.as_deref(), change.clone())
+                    .await
+            }
             None => core.jmap_calendars(account).await,
         };
+        let change = change.map(|(_, change)| change);
         let _ = app.upgrade_in_event_loop(move |app| show(&app, account_id, change, calendars));
     });
 }
@@ -211,22 +221,54 @@ fn failure(change: Option<&CalendarChange>, error: String) -> UiMessage {
     }
 }
 
+/// The account's own calendars, then those of each person who shares some
+/// with it, under a heading with their name.
 fn rows(calendars: &JmapCalendars) -> Vec<CalendarRow> {
-    calendars
-        .calendars
-        .iter()
-        .map(|calendar| CalendarRow {
-            id: calendar.id.as_str().into(),
-            name: calendar.name.as_str().into(),
-            color: color(calendar),
-            is_default: calendar.is_default,
-            subscribed: calendar.is_subscribed,
-            here: calendar.calendar_id.is_some(),
-            writable: calendar.may_write,
-            deletable: calendar.may_delete,
-            shared: calendar.shared,
-        })
-        .collect()
+    let own = calendars.calendars.iter().map(|calendar| row("", calendar));
+    let theirs = calendars.others.iter().flat_map(|others| {
+        std::iter::once(heading(others)).chain(
+            others
+                .calendars
+                .iter()
+                .map(|calendar| row(&others.remote_account_id, calendar)),
+        )
+    });
+    own.chain(theirs).collect()
+}
+
+/// The heading over the calendars someone shares with the account. The
+/// address is left out where it's all that is known as their name.
+fn heading(others: &SharedCalendars) -> CalendarRow {
+    let owner = &others.owner;
+    let address = owner
+        .address
+        .as_deref()
+        .filter(|address| *address != owner.name);
+    CalendarRow {
+        heading: true,
+        sharer: others.remote_account_id.as_str().into(),
+        name: owner.name.as_str().into(),
+        address: address.unwrap_or_default().into(),
+        ..Default::default()
+    }
+}
+
+/// A calendar of the account's own, or of `sharer`, the server's id of whom
+/// it belongs to.
+fn row(sharer: &str, calendar: &JmapCalendar) -> CalendarRow {
+    CalendarRow {
+        id: calendar.id.as_str().into(),
+        sharer: sharer.into(),
+        name: calendar.name.as_str().into(),
+        color: color(calendar),
+        is_default: calendar.is_default,
+        subscribed: calendar.is_subscribed,
+        here: calendar.calendar_id.is_some(),
+        writable: calendar.may_write,
+        deletable: calendar.may_delete,
+        shared: calendar.shared,
+        ..Default::default()
+    }
 }
 
 /// The color a calendar shows in, as the calendar view has it while it's
@@ -243,6 +285,7 @@ fn color(calendar: &JmapCalendar) -> slint::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flectar_mail_core::models::CalendarOwner;
 
     fn calendar(color: Option<&str>, calendar_id: Option<i64>) -> JmapCalendar {
         JmapCalendar {
@@ -282,6 +325,58 @@ mod tests {
         );
         let read = failure(None, "offline".into());
         assert_eq!(read.key(), "Could not read the calendars: {}");
+    }
+
+    /// Those come after the account's own, under a heading with the name of
+    /// whoever shares them, and each names the account it is in, as two of
+    /// them may have the same id.
+    #[test]
+    fn calendars_of_others_come_under_their_names() {
+        let shared = |id: &str, name: &str, address: Option<&str>| SharedCalendars {
+            remote_account_id: id.into(),
+            owner: CalendarOwner {
+                name: name.into(),
+                address: address.map(str::to_owned),
+            },
+            calendars: vec![calendar(None, None)],
+        };
+        let team = "team@example.com";
+        let calendars = JmapCalendars {
+            may_create: true,
+            has_default: true,
+            calendars: vec![calendar(None, None)],
+            others: vec![
+                shared("a2", "Alice Example", Some("alice@example.com")),
+                shared("a3", team, Some(team)),
+                shared("a4", "Bob", None),
+            ],
+        };
+        let rows = rows(&calendars);
+        let shown = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.heading,
+                    row.sharer.as_str(),
+                    row.id.as_str(),
+                    row.name.as_str(),
+                    row.address.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [
+                (false, "", "c1", "Team", ""),
+                (true, "a2", "", "Alice Example", "alice@example.com"),
+                (false, "a2", "c1", "Team", ""),
+                // An address known as the name isn't shown twice.
+                (true, "a3", "", team, ""),
+                (false, "a3", "c1", "Team", ""),
+                (true, "a4", "", "Bob", ""),
+                (false, "a4", "c1", "Team", ""),
+            ]
+        );
     }
 
     /// A calendar here without a color shows in the one the calendar view

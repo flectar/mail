@@ -940,28 +940,20 @@ fn connection_calendar_ids(conn: &Connection, connection_id: i64) -> Result<Vec<
     Ok(rows)
 }
 
+/// The calendars of one account or of all, in the sidebar's order: an
+/// account's own, its default one first, then those others share with it,
+/// each person's together.
 pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Calendar>> {
-    let mut out = Vec::new();
-    match account_id {
-        Some(id) => {
-            let mut stmt = conn.prepare(calendar_select!(
-                "WHERE c.account_id = ?1
-                 ORDER BY c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
-            ))?;
-            for row in stmt.query_map(params![id], calendar_row)? {
-                out.push(row?);
-            }
-        }
-        None => {
-            let mut stmt = conn.prepare(calendar_select!(
-                "ORDER BY c.account_id, c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
-            ))?;
-            for row in stmt.query_map([], calendar_row)? {
-                out.push(row?);
-            }
-        }
-    }
-    Ok(out)
+    let mut stmt = conn.prepare(calendar_select!(
+        "WHERE ?1 IS NULL OR c.account_id = ?1
+         ORDER BY c.account_id, k.owner_name IS NOT NULL, k.owner_name COLLATE NOCASE,
+                  CASE WHEN k.owner_name IS NOT NULL THEN k.id END,
+                  c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
+    ))?;
+    let rows = stmt
+        .query_map(params![account_id], calendar_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 pub fn connection_calendars(conn: &Connection, connection_id: i64) -> Result<Vec<Calendar>> {
