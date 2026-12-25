@@ -55,6 +55,11 @@ pub enum SharedMailboxRefusal {
     NotShared(Vec<String>),
 }
 
+/// How long to wait before the server is asked again whether it no longer
+/// shares a mailbox that holds unsent messages.
+const ASK_AGAIN_AFTER: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 10 } else { 3_000 });
+
 /// How long the other mail of a shared mailbox waits after Microsoft
 /// refused to send as it: new permissions take up to an hour to apply, and
 /// a run of refusals stops the Outlook account sending for a while.
@@ -106,6 +111,15 @@ pub(crate) fn sync_failure(config: &AccountConfig, error: &CoreError) -> String 
         ),
         _ => error.to_string(),
     }
+}
+
+/// What the user may do in the mailbox `shared`, of the accounts `listed` in
+/// a Session, or `None` when it isn't among them.
+fn access_to<'a>(shared: &AccountConfig, listed: &'a [SessionMailAccount]) -> Option<&'a Access> {
+    listed
+        .iter()
+        .find(|account| shared.jmap_account_id.as_deref() == Some(account.id.as_str()))
+        .map(|account| &account.access)
 }
 
 impl Core {
@@ -392,17 +406,28 @@ impl Core {
             .collect::<Vec<_>>();
         let mut changed = false;
         for config in &added {
-            let access = listed
-                .iter()
-                .find(|account| config.jmap_account_id.as_deref() == Some(account.id.as_str()))
-                .map(|account| &account.access);
-            match access {
+            match access_to(config, listed) {
                 Some(Access::Unknown) => {}
                 Some(Access::Sends(addresses)) => {
                     changed |= self.follow_sending(config, addresses).await?;
                 }
                 Some(Access::Reads) => changed |= self.follow_sending(config, &[]).await?,
                 None | Some(Access::Nothing) => {
+                    match self.still_unshared(&owner, config).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            tracing::info!(
+                                account_id = config.id,
+                                owner_id,
+                                "the server shares a mailbox again; it stays"
+                            );
+                            continue;
+                        }
+                        Err(error) => {
+                            tracing::warn!(account_id = config.id, %error, "whether a mailbox is still shared isn't known; it stays");
+                            continue;
+                        }
+                    }
                     tracing::info!(
                         account_id = config.id,
                         owner_id,
@@ -464,6 +489,24 @@ impl Core {
             });
         }
         Ok(changed)
+    }
+
+    /// Whether the mailbox `shared`, which `owner`'s Session no longer shared
+    /// a moment ago, is to go. With unsent messages in it, the Session is read
+    /// once more, as they don't come back with the mailbox: a server can leave
+    /// an account out of one answer.
+    async fn still_unshared(&self, owner: &AccountConfig, shared: &AccountConfig) -> Result<bool> {
+        if !self.has_unsent(shared.id).await? {
+            return Ok(true);
+        }
+        tokio::time::sleep(ASK_AGAIN_AFTER).await;
+        let connected =
+            crate::jmap::client::connect_signed_in(&self.db, &self.credentials, owner).await?;
+        let listed = crate::jmap::client::other_mail_accounts(&connected).await;
+        Ok(matches!(
+            access_to(shared, &listed),
+            None | Some(Access::Nothing)
+        ))
     }
 
     /// Removes a mailbox that its server no longer shares, and its events and
@@ -888,6 +931,7 @@ mod tests {
     use crate::config::Paths;
     use base64::Engine as _;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     /// What the stand-in Exchange server does once a sign-in is in.
@@ -1771,11 +1815,20 @@ mod tests {
     /// A JMAP server with [`sharing_session`], which answers only
     /// [`sharing_access`], as the mail of the tests below isn't read.
     async fn sharing_server() -> String {
+        sharing_server_with(Arc::new(AtomicBool::new(true))).await
+    }
+
+    /// [`sharing_server`], which lists "t1" only while `shares_team`.
+    async fn sharing_server_with(shares_team: Arc<AtomicBool>) -> String {
         let origin = Arc::new(std::sync::Mutex::new(String::new()));
         let known = Arc::clone(&origin);
         let (address, _) = crate::auto_replies::tests::server(move |(method, _, body)| {
             if method == "GET" {
-                return (200, sharing_session(&known.lock().unwrap()));
+                let mut session = sharing_session(&known.lock().unwrap());
+                if !shares_team.load(Ordering::SeqCst) {
+                    session["accounts"].as_object_mut().unwrap().remove("t1");
+                }
+                return (200, session);
             }
             let request: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
             let responses = request["methodCalls"]
@@ -2541,7 +2594,8 @@ mod tests {
     #[tokio::test]
     async fn unsent_messages_of_an_unshared_mailbox_move_to_its_opener() {
         let directory = tempfile::tempdir().unwrap();
-        let origin = sharing_server().await;
+        let shares_team = Arc::new(AtomicBool::new(true));
+        let origin = sharing_server_with(Arc::clone(&shares_team)).await;
         let (core, owner) = jmap_owner(&directory, &origin).await;
         let mailbox = team_mailbox(&core, owner).await;
         for id in [owner, mailbox] {
@@ -2625,6 +2679,12 @@ mod tests {
         // Removing the account by hand would delete them with the mailbox.
         assert!(core.has_unsent(owner).await.unwrap());
 
+        // One answer without the mailbox isn't enough to take them out of it.
+        core.follow_jmap_shared_accounts(owner, &[]).await.unwrap();
+        assert_eq!(shared_ids(&core, owner).await.len(), 1);
+        assert!(core.moved_drafts().await.unwrap().is_empty());
+
+        shares_team.store(false, Ordering::SeqCst);
         core.follow_jmap_shared_accounts(owner, &[]).await.unwrap();
         assert!(shared_ids(&core, owner).await.is_empty());
         let left: Vec<(i64, i64)> = core
