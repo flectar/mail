@@ -65,6 +65,7 @@ impl BrowseOptions {
 /// Finds `text` in a name. Some servers take brackets literally and others
 /// don't, and there is no way to write a star, so `?` stands for all of these.
 fn filename_pattern(text: &str) -> String {
+    let text = text.nfc().collect::<String>();
     format!("*{}*", text.replace(['*', '?', '[', ']'], "?"))
 }
 
@@ -95,6 +96,11 @@ impl Form {
             Some((_, typed)) if self == Self::Typed => typed,
             _ => ours,
         }
+    }
+    /// Whether the node can be shared by itself. Since the types only a folder
+    /// can, and what is in it goes along.
+    fn shares(self, node: &FileNode) -> bool {
+        self == Self::Early || node.is_directory()
     }
     /// A new node as the server wants it.
     fn created(self, node: &mut Value) {
@@ -298,6 +304,9 @@ impl FileClient {
         Ok(())
     }
     fn name(&self, name: &str) -> Result<()> {
+        // In the form it is sent in, which can be shorter.
+        let name = name.nfc().collect::<String>();
+        let name = name.as_str();
         validate_name(name)?;
         let cap = self.capabilities();
         if name.len() as u64 > cap["maxSizeFileNodeName"].as_u64().unwrap_or(255)
@@ -431,12 +440,9 @@ impl FileClient {
             filter["minSize"] = json!(min);
         }
         if let Some(max) = options.max_size {
-            // A file of just this size is wanted too. Only the early servers
-            // count it in by themselves.
-            filter["maxSize"] = match self.form() {
-                Form::Early => json!(max),
-                Form::Typed => json!(u64::from(max) + 1),
-            };
+            // A file of just this size is wanted too, which the draft leaves
+            // out and some servers count in.
+            filter["maxSize"] = json!(u64::from(max) + 1);
         }
         if let Some(value) = override_filter {
             filter = value;
@@ -485,9 +491,12 @@ impl FileClient {
                 |node| &node.id,
             )?);
         }
-        // The pattern was wider than these.
+        // What was asked for was wider than this.
+        if let Some(max) = options.max_size {
+            nodes.retain(|node| node.size.is_none_or(|size| size <= u64::from(max)));
+        }
         if text.contains(['*', '?', '[', ']']) {
-            let text = text.to_lowercase();
+            let text = text.nfc().collect::<String>().to_lowercase();
             nodes.retain(|node| node.name.to_lowercase().contains(&text));
         }
         let mut ancestors = std::collections::HashMap::<String, FileNode>::new();
@@ -515,6 +524,7 @@ impl FileClient {
                 node.my_rights.inherit(&ancestor.my_rights);
                 parent = ancestor.parent_id.clone();
             }
+            node.my_rights.may_share &= self.form().shares(node);
         }
         self.state = state;
         let total = query["total"].as_u64().map(|n| n as usize);
@@ -602,6 +612,7 @@ impl FileClient {
     }
     pub(crate) async fn rights(&self, id: &str) -> Result<super::Rights> {
         let mut rights = super::Rights::default();
+        let mut shares = true;
         let mut next = Some(id.to_owned());
         let mut seen = std::collections::HashSet::new();
         while let Some(id) = next {
@@ -620,8 +631,12 @@ impl FileClient {
             };
             let node: FileNode = serde_json::from_value(value.clone())?;
             rights.inherit(&node.my_rights);
+            if seen.len() == 1 {
+                shares = self.form().shares(&node);
+            }
             next = node.parent_id;
         }
+        rights.may_share &= shares;
         Ok(rights)
     }
     async fn require_destination(&self, parent: Option<&str>) -> Result<()> {

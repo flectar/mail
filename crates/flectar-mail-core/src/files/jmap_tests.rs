@@ -294,6 +294,9 @@ impl Server {
                     };
                     let mut shown = node.clone();
                     shown.insert("id".into(), id.clone());
+                    if let Some(content) = node.get("blobId").and_then(Value::as_str) {
+                        shown.insert("size".into(), json!(content.len()));
+                    }
                     if !typed || self.is_folder(&self.nodes(account)[id.as_str().unwrap()]) {
                         shown.insert("myRights".into(), rights.clone());
                     }
@@ -472,6 +475,18 @@ async fn files_and_folders_are_made_in_the_words_of_the_server() {
         assert!(file.my_rights.rename() && file.my_rights.delete() && file.my_rights.modify());
         let inside = listed(&mut client, Some(&docs)).await;
         assert!(inside[0].my_rights.delete());
+        assert!(docs_node.my_rights.may_share);
+        let typed = server.lock().unwrap().typed;
+        assert_eq!(inside[0].my_rights.may_share, !typed);
+        let shared = json!({"shareWith/someone": {"mayRead": true}});
+        if typed {
+            let refused = client.update(&id, shared).await.unwrap_err().to_string();
+            assert!(refused.contains("do not have permission"), "{refused}");
+        }
+        // As macOS writes it this has 360 bytes, more than a name may have.
+        // Composed it has 240.
+        let long = "u\u{308}".repeat(120);
+        client.update(&id, json!({"name": long})).await.unwrap();
 
         client.delete(&docs, true).await.unwrap();
         assert_eq!(server.lock().unwrap().tree("mine"), ["top.txt=top"]);
@@ -531,11 +546,15 @@ async fn filters_ask_in_the_words_of_the_server() {
         upload(&mut client, None, "a (1).txt", "fives", None)
             .await
             .unwrap();
+        upload(&mut client, None, "\u{fc}.txt", "longer", None)
+            .await
+            .unwrap();
         for (kind, max_size, text, expected) in [
             (Some("directory"), None, "", vec!["Docs [1]"]),
-            (Some("file"), None, "", vec!["a (1).txt", "a [1].txt"]),
+            (Some("file"), Some(5), "", vec!["a (1).txt", "a [1].txt"]),
             (Some("file"), Some(4), "", vec!["a [1].txt"]),
             (None, None, "A [1", vec!["a [1].txt"]),
+            (None, None, "u\u{308}", vec!["\u{fc}.txt"]),
             (None, None, "*", vec![]),
         ] {
             let options = BrowseOptions {
