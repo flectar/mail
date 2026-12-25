@@ -2,6 +2,7 @@ import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { MailAttachments } from "../models.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { AppTheme } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
@@ -13,7 +14,7 @@ export component AttachmentPreviewDialog inherits Rectangle {
     background: AppTheme.scrim; z: 2000;
     accessible-role: groupbox; accessible-label: MailAttachments.name;
     changed visible => { if root.visible { keys.focus(); } }
-    TouchArea {}
+    InputShield {}
     // The desktop panel stays below integrated window controls.
     private property <length> controls-inset: WindowChrome.controls-visible && !root.compact ? WindowChrome.band-height : 0px;
     panel := DialogSurface {

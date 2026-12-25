@@ -1019,9 +1019,8 @@ impl Client {
                 retry_after,
                 detail: status.to_string(),
             },
-            StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT => {
+            // A 500 without a fault isn't from EWS either.
+            status if status.is_server_error() => {
                 CoreError::Network(format!("{authority} is unavailable for now ({status})"))
             }
             StatusCode::NOT_FOUND => CoreError::Exchange(format!(

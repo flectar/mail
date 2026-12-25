@@ -7,6 +7,7 @@ import { TypeScale } from "../typography.slint";
 import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { InputShield } from "input-shield.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
@@ -1105,7 +1106,7 @@ export component ComposerAttachments inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: LayoutMetrics.icon-size;
                             height: LayoutMetrics.icon-size;
-                            source: Icons.link;
+                            source: link.attached ? Icons.file-added : Icons.link;
                             colorize: link.failed ? AppTheme.destructive-text : root.accent-color;
                             image-fit: contain;
                             accessible-role: none;
@@ -1142,7 +1143,7 @@ export component ComposerAttachments inherits Rectangle {
                             icon: Icons.x;
                             icon-color: root.muted-color;
                             hover-background: root.control-hover-color;
-                            tooltip-text: @tr("Remove link");
+                            tooltip-text: link.attached ? @tr("Remove attachment") : @tr("Remove link");
                             clicked => { root.remove-link(index); }
                         }
                     }
@@ -1759,7 +1760,7 @@ export component ImageAltEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     changed open => {
         if (root.open) {
@@ -1859,7 +1860,7 @@ export component LayoutHtmlEditor inherits Rectangle {
     // (docs/design-system.md).
     if root.open : Rectangle {
         background: AppTheme.scrim;
-        TouchArea { }
+        InputShield { }
 
         FocusScope {
             capture-key-pressed(event) => {
@@ -1947,7 +1948,7 @@ export component LinkEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     changed open => {
         if (root.open) {
@@ -2067,7 +2068,7 @@ export component TranslateEditor inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 6000;
-    TouchArea { }
+    InputShield { }
 
     DialogSurface {
         x: (parent.width - self.width) / 2;

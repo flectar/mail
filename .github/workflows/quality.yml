@@ -14,6 +14,11 @@ on:
     - cron: "17 4 * * *"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      apple_lints_apart:
+        description: The caller runs the Apple lints in a job of its own and checks their result
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -144,6 +149,8 @@ jobs:
       - name: Test release validation and publication
         run: |
           python3 scripts/test-release.py
+          python3 scripts/test-apple-lints-passed.py
+          python3 scripts/test-wait-for-first-macs.py
           python3 scripts/test-pdf-packaging.py
           python3 scripts/test-android-jni.py
           python3 scripts/test-android-oauth.py
@@ -155,6 +162,7 @@ jobs:
           python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
+          python3 scripts/test-earlier-play-bundle.py
           python3 scripts/test-ios-privacy-manifest.py
           python3 scripts/test-ios-look-framework.py
           python3 scripts/test-link-in-order.py
@@ -443,11 +451,12 @@ jobs:
           if-no-files-found: ignore
 
   apple:
-    # Main, merge groups, release tags and dispatched runs lint the Apple
-    # targets every time. A pull request runs apple-lints.yml by itself, and
+    # Main, merge groups and dispatched runs lint the Apple targets every time.
+    # A release tag has a job for them that leaves the first Macs to the apps
+    # (native-platforms.yml). A pull request runs apple-lints.yml by itself, and
     # only when it changes Apple code or the build. The merge queue is the last
     # check before main, so it never leaves them out.
-    if: github.event_name != 'pull_request' && github.event_name != 'schedule'
+    if: github.event_name != 'pull_request' && github.event_name != 'schedule' && !inputs.apple_lints_apart
     name: Apple lints
     uses: ./.github/workflows/apple-lints.yml
     permissions:
@@ -644,6 +653,7 @@ jobs:
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          APPLE_LINTS_APART: ${{ inputs.apple_lints_apart }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
@@ -654,7 +664,7 @@ jobs:
             case "$EVENT" in
               schedule) [[ $job != rustsec ]] ;;
               pull_request) [[ $job == apple ]] ;;
-              *) return 1 ;;
+              *) [[ $job == apple && $APPLE_LINTS_APART == true ]] ;;
             esac
           }
           failed=false

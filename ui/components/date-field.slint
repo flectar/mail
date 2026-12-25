@@ -5,6 +5,7 @@ import { IconButton, LineEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { DateGridDay, DateStep, DateTimeFields } from "date-time-fields.slint";
+import { InputShield } from "input-shield.slint";
 import { ActionTooltipLayer } from "tooltip-bubble.slint";
 import { FocusRing, Icons, PopoverSurface } from "../look.slint";
 
@@ -713,7 +714,7 @@ export component DateField inherits Rectangle {
 
         if root.modal-picker : Rectangle {
             background: AppTheme.scrim;
-            TouchArea { clicked => { picker.close(); } }
+            InputShield { clicked => { picker.close(); } }
         }
 
         card := PopoverSurface {

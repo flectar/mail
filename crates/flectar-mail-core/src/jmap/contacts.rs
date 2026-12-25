@@ -3,8 +3,10 @@
 //! the cards of CardDAV address books. A sync reads the account's address
 //! books and the cards in those the user subscribed to, with their photos,
 //! then uploads the changes made on this device and reads back what the
-//! server made of them.
+//! server made of them. A shared mailbox has the contacts of its own
+//! account on the server, a team's or another person's.
 
+use super::calendars::{Opened, same_site};
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
     self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, set_answer,
@@ -22,6 +24,7 @@ use crate::models::{AddressBookChange, JmapAddressBook, JmapAddressBooks, now_ms
 use crate::sync::engine::SyncCtx;
 use futures::{StreamExt, TryStreamExt};
 use jmap_client::core::session::Capabilities;
+use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -58,19 +61,11 @@ const CARDS: Kind = Kind {
     properties: None,
 };
 
-/// The session account that holds the user's contacts, when the server
-/// offers them. Cyrus leaves the capability out of an account that has no
-/// address book.
+/// The session account that holds the contacts of the user, or of the
+/// shared mailbox the connection is for, when the server offers them. Cyrus
+/// leaves the capability out of an account that has no address book.
 pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
-    let session = connected.client.session();
-    if !session.has_capability(CAPABILITY) {
-        return None;
-    }
-    let (_, id) = session
-        .primary_accounts()
-        .find(|(capability, _)| capability.as_str() == CAPABILITY)?;
-    session.account(id)?.capability(CAPABILITY)?;
-    Some(id.clone())
+    connected.account_for(CAPABILITY)
 }
 
 /// Brings the account's contacts up to date with its server, unless CardDAV
@@ -118,21 +113,113 @@ enum Pass {
 
 async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<Pass> {
     let Some(remote) = remote_account(c) else {
-        let changed = ctx
-            .db
-            .write(move |conn| repo::jmap_contacts::set_available(conn, account_id, false))
-            .await?;
-        return Ok(Pass::Skipped { changed });
+        return not_here(ctx, account_id, c).await;
     };
+    if !c.shared {
+        return sync_with(ctx, account_id, c, &remote).await;
+    }
+    // Someone who shares their mail may share no address book, or stop
+    // sharing the last one. A sync hears of that from the server, but not
+    // one that asked it nothing.
+    let offered = ctx
+        .db
+        .read(move |conn| repo::jmap_contacts::is_offered(conn, account_id))
+        .await?;
+    if !offered && !shares_books(c, &remote).await? {
+        return not_here(ctx, account_id, c).await;
+    }
+    let outcome = sync_with(ctx, account_id, c, &remote).await;
+    let unsure = match &outcome {
+        Ok(Pass::Synced { .. }) => false,
+        Ok(Pass::Skipped { .. }) => offered,
+        Err(error) => matches!(error, CoreError::Jmap(_) | CoreError::JmapRefused(_)),
+    };
+    if unsure && matches!(shares_books(c, &remote).await, Ok(false)) {
+        return not_here(ctx, account_id, c).await;
+    }
+    outcome
+}
+
+/// Whether the account `remote`, shared with the user, has address books for
+/// them. Stalwart's Session lists contacts for it whatever it shares.
+async fn shares_books(c: &ConnectedClient, remote: &str) -> Result<bool> {
+    let get = json!({"accountId": remote, "ids": []});
+    let answer = c
+        .calls(&USING, vec![(BOOKS.get, get)])
+        .await
+        .map_err(client::map_error)?
+        .remove(0);
+    match answer {
+        Answer::Done(_) => Ok(true),
+        answer if answer.settles() => Ok(false),
+        answer => Err(methods::failure(BOOKS.get, answer)),
+    }
+}
+
+/// Records that the server has no contacts for the account. The user's own
+/// stay on this device, for when it has them again. Those someone shared
+/// with them go, but for changes that never reached the server (see
+/// [`repo::jmap_contacts::forget`]).
+async fn not_here(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<Pass> {
+    let shared = c.shared;
+    let changed = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let changed = repo::jmap_contacts::set_available(&tx, account_id, false)?;
+            if changed && shared {
+                repo::jmap_contacts::forget(&tx, account_id)?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+        .await?;
+    Ok(Pass::Skipped { changed })
+}
+
+/// Whether CardDAV syncs the contacts that the JMAP server at `base_url`
+/// offers the account, which the server calls `name`: its own CardDAV
+/// server, or for a shared mailbox, one of the account that opens it, on the
+/// same site and with an address book of the mailbox's.
+fn carddav_syncs(
+    conn: &Connection,
+    account_id: i64,
+    base_url: &str,
+    name: Option<String>,
+) -> Result<bool> {
+    if repo::carddav::get_config(conn, account_id)?.is_some() {
+        return Ok(true);
+    }
+    let config = repo::accounts::get_config(conn, account_id)?
+        .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+    let Some(mailbox) = Opened::of(conn, &config, name)? else {
+        return Ok(false);
+    };
+    let on_site = repo::carddav::get_config(conn, mailbox.by)?
+        .is_some_and(|carddav| same_site(&carddav.base_url, base_url));
+    Ok(on_site
+        && repo::carddav::list_addressbooks(conn, Some(mailbox.by))?
+            .iter()
+            .any(|book| book.enabled && mailbox.has(&book.url)))
+}
+
+/// Brings the account's contacts up to date with those of the server's
+/// account `remote`.
+async fn sync_with(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    remote: &str,
+) -> Result<Pass> {
     // The account's settings show that the server offers contacts also
     // while they don't sync here.
-    let opened = remote.clone();
+    let (opened, base_url, name) = (remote.to_owned(), c.base_url.clone(), c.account_name());
     let stopped = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let account = repo::jmap_contacts::open(&tx, account_id, &opened)?;
-            let stopped = if repo::carddav::get_config(&tx, account_id)?.is_some() {
+            let stopped = if carddav_syncs(&tx, account_id, &base_url, name)? {
                 Some(repo::jmap_contacts::forget(&tx, account_id)?)
             } else {
                 (!account.enabled).then_some(false)
@@ -148,7 +235,7 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
         ctx,
         account_id,
         c,
-        remote: &remote,
+        remote,
         page: page_size(c),
     };
     let mut changed = source.pull().await?;
@@ -277,9 +364,11 @@ fn managed_books(c: &ConnectedClient, remote: &str, listed: Vec<Value>) -> JmapA
         .iter()
         .filter_map(|value| {
             let book = book(value)?;
-            let shared = value["shareWith"]
-                .as_object()
-                .is_some_and(|principals| !principals.is_empty());
+            // Those of a shared mailbox are whoever's it is, too.
+            let shared = c.shared
+                || value["shareWith"]
+                    .as_object()
+                    .is_some_and(|principals| !principals.is_empty());
             Some((
                 book.sort_order,
                 JmapAddressBook {
@@ -295,11 +384,15 @@ fn managed_books(c: &ConnectedClient, remote: &str, listed: Vec<Value>) -> JmapA
         })
         .collect::<Vec<_>>();
     books.sort_by_cached_key(|(order, book)| (*order, book.name.to_lowercase(), book.id.clone()));
+    let may_create = may_create_books(c, remote);
     JmapAddressBooks {
-        may_create: may_create_books(c, remote),
+        may_create,
         // A server without `isDefault` doesn't know `onSuccessSetIsDefault`
-        // either, and refuses a set with it.
-        has_default: listed.iter().any(|value| value["isDefault"].is_boolean()),
+        // either, and refuses a set with it. The default of a shared mailbox
+        // is a team's to choose, whose members may create address books
+        // there too, and another person's alone.
+        has_default: (!c.shared || may_create)
+            && listed.iter().any(|value| value["isDefault"].is_boolean()),
         books: books.into_iter().map(|(_, book)| book).collect(),
     }
 }
@@ -418,8 +511,8 @@ impl Source<'_> {
             _ => self.store_books(self.list_books().await?, true).await?,
         };
         changed |= match cards {
-            // Cards of an address book the user subscribed to again were
-            // left out, and no change of cards tells of them.
+            // No change of cards tells of those of an address book that
+            // came here with them (see `store_books`).
             Some(cards) if !widened => match self.follow_cards(card_state, cards).await? {
                 Some(changed) => changed,
                 None => self.list_cards().await?,
@@ -761,17 +854,21 @@ impl Source<'_> {
         Ok(Changes {
             state: text(&response, "state", BOOKS.get)?,
             objects: list(response),
+            created: HashSet::new(),
             destroyed: Vec::new(),
             more: false,
         })
     }
 
     /// Stores changed address books, or with `listed`, every one there is.
-    /// Returns whether contacts changed, and whether the user subscribed to
-    /// an address book that was left out.
+    /// Returns whether contacts changed, and whether an address book came
+    /// here with cards that no change of cards tells of: any but one just
+    /// created, such as one the user subscribed to again, or one shared with
+    /// them.
     async fn store_books(&self, books: Changes, listed: bool) -> Result<(bool, bool)> {
         let Changes {
             objects,
+            created,
             destroyed,
             state,
             ..
@@ -795,14 +892,14 @@ impl Source<'_> {
                 repo::jmap_contacts::relink_cards(&tx, account_id)?;
                 let hidden = repo::jmap_contacts::remove_unsubscribed(&tx, account_id)?;
                 repo::jmap_contacts::set_book_state(&tx, account_id, &state)?;
-                // A listing finds the cards of an address book the user
-                // subscribed to again, and until one finishes, the syncs
-                // after list them again.
-                if put.widened {
+                // A listing finds those cards, and until one finishes, the
+                // syncs after list them again.
+                let widened = !put.arrived.is_subset(&created);
+                if widened {
                     repo::jmap_contacts::set_card_state(&tx, account_id, None)?;
                 }
                 tx.commit()?;
-                Ok((put.changed || removed || hidden, put.widened))
+                Ok((put.changed || removed || hidden, widened))
             })
             .await
     }
@@ -818,6 +915,7 @@ impl Source<'_> {
                 destroyed,
                 state,
                 more,
+                ..
             } = changes;
             changed |= self.apply(objects, destroyed, Some(state.clone())).await?;
             if !more {

@@ -4,7 +4,7 @@ use super::*;
 use flectar_mail_core::{
     error::CoreError,
     graph::directory::{self, Person},
-    models::Address,
+    models::{Address, ContactName},
 };
 use slint::{Model, ModelRc, VecModel};
 
@@ -169,6 +169,8 @@ pub(super) fn address(person: &Person) -> Address {
 fn row(person: &Person) -> DirectoryRow {
     DirectoryRow {
         name: person.name.clone().into(),
+        given: person.given.clone().into(),
+        surname: person.surname.clone().into(),
         email: person.email.clone().into(),
         job_title: person.job_title.clone().into(),
         detail: [person.job_title.as_str(), person.department.as_str()]
@@ -397,7 +399,12 @@ impl Controller {
             // address book that happened to be selected before the search.
             app.invoke_select_contact_scope("All contacts".into());
             app.invoke_new_contact();
-            app.set_contact_name(person.name);
+            let parts = ContactName {
+                given: person.given.into(),
+                surname: person.surname.into(),
+                ..Default::default()
+            };
+            contacts::fill_in_name(&app, &self.contacts, &person.name, parts);
             app.set_contact_job_title(person.job_title);
             app.set_contact_emails(ModelRc::new(VecModel::from(vec![ContactValueRow {
                 value: person.email,
