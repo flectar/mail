@@ -11,6 +11,7 @@ import asyncio
 import ctypes
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -335,8 +336,10 @@ def clock(moment):
     shell(f"Set-Date '{moment:%Y-%m-%dT%H:%M:%S}'")
 
 
-def password(service, account, secret):
-    """Into the Credential Manager."""
+def password(number, secret):
+    """Into the Credential Manager, under the service the app named at its first
+    start."""
+    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:password"
     blob = secret.encode("utf-16-le")
     one = CREDENTIAL(Type=1, TargetName=f"{account}.{service}", BlobSize=len(blob), Blob=blob, Persist=2, UserName=account)
     check(advapi32.CredWriteW(ctypes.byref(one), 0), "the password")

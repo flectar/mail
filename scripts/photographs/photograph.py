@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Photograph the released app for the README, as people see it.
 
-    python scripts/photographs/photograph.py APP OUT
+    python scripts/photographs/photograph.py APP OUT [SYSTEM]
 
 The system takes every photograph, from its screen: the app as it was released,
 the system's own wallpaper behind it and nothing in between. Afterwards the
@@ -15,13 +15,14 @@ app's data, the passwords, the clock, the theme and the screen are changed.
 The app fetches the README's demo mailbox itself, from a small mail server on
 this machine (demo_mailbox.py and demo_server.py).
 
-What differs between systems is in one module for each, such as windows.py. It
-has:
+What differs between systems is in one module for each, such as windows.py. SYSTEM
+is the module's name, and the machine's own when it is left out. A module has:
 
 - `PICTURES`: the looks to photograph, each with the pictures it becomes, by
   their path in resources/screenshots without the theme and `.png`.
 - `SEEN`: the size every picture has, in pixels.
-- `DATA` and `CACHE`: the folders the app keeps its data and its cache in.
+- `DATA` and `CACHE`: the folders the app keeps its data and its cache in. They
+  are read after `prepare`, which may set them.
 - `prepare(app)`: get the screen and the desktop ready, and return a line that
   names the system's version and the app's.
 - `window()`: the window's size and place, as the app keeps them in
@@ -30,8 +31,8 @@ has:
   ships for that, and end the script if the system doesn't take it.
 - `clock(moment)`: set the clock to a time of the demo's day, and keep the
   system from correcting it. `None` brings the right time back.
-- `password(service, account, secret)`: put a password where the app looks for
-  it.
+- `password(number, secret)`: put the password of the account with this number
+  where the app looks for it. The app has started once by then.
 - `start(look)` and `stop()`: start the app in a look, and end it. `stop` does
   nothing when the app isn't running.
 - `focus()`: make the app's window the active one, with nothing over it and the
@@ -44,6 +45,11 @@ has:
 - `outline(place)`: the part of `place` to keep, as a box in it, and how opaque
   the window is at each pixel of that part, as an `L` image.
 - `finish()`: take back what a machine mustn't keep. It runs after a failure too.
+
+And if it needs them:
+
+- `SETTINGS`: settings of the app to add to the demo's.
+- `tabs(kept)`: the tabs the app opens with, made from the demo's.
 """
 import contextlib
 import importlib
@@ -91,13 +97,12 @@ def fetch_mail(system, count):
     system.stop()
     demo.add_accounts(store)
     con = sqlite3.connect(store)
-    con.execute("INSERT OR REPLACE INTO app_settings VALUES ('settings', ?)", (json.dumps(demo.SETTINGS),))
+    settings = demo.SETTINGS | getattr(system, "SETTINGS", {})
+    con.execute("INSERT OR REPLACE INTO app_settings VALUES ('settings', ?)", (json.dumps(settings),))
     con.commit()
     con.close()
-    # The app names the service at its first start.
-    service = json.loads((system.DATA / "keyring.json").read_text())["service"]
     for number in range(1, len(demo.ACCOUNTS) + 1):
-        system.password(service, f"{number}:password", demo.PASSWORD)
+        system.password(number, demo.PASSWORD)
     system.start(look)
     until(lambda: demo.fetched(store, count), 90, "the app fetched its mail")
     time.sleep(5)
@@ -126,7 +131,10 @@ def still(system):
 def photograph(system, look, theme, out):
     """A start of its own, in the theme the system has by then."""
     system.stop()
-    (system.DATA / "tabs.json").write_text(json.dumps(demo.tabs(system.DATA / "flectar-mail.db")))
+    tabs = demo.tabs(system.DATA / "flectar-mail.db")
+    if hasattr(system, "tabs"):
+        tabs = system.tabs(tabs)
+    (system.DATA / "tabs.json").write_text(json.dumps(tabs))
     (system.DATA / "windows.json").write_text(json.dumps({"main": system.window()}))
     system.clock(demo.TODAY)
     system.start(look)
@@ -155,10 +163,11 @@ def photograph(system, look, theme, out):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.platform not in SYSTEMS:
+    name = sys.argv[3] if len(sys.argv) == 4 else SYSTEMS.get(sys.platform)
+    if len(sys.argv) not in (3, 4) or not name:
         sys.exit(__doc__.split("\n\n")[1].strip() + f"\non one of: {', '.join(SYSTEMS)}")
     app, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-    system = importlib.import_module(SYSTEMS[sys.platform])
+    system = importlib.import_module(name)
     (out / "screens").mkdir(parents=True, exist_ok=True)
     box = demo.Mailbox(FIXTURE, out / "server.log")
     try:

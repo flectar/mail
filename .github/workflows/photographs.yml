@@ -51,8 +51,14 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*-$PACKAGE" --pattern SHA256SUMS
           grep -- "-$PACKAGE\$" SHA256SUMS > package.sha256
           cat package.sha256
-          sha256sum --check package.sha256
-          python -m zipfile -e ./*-"$PACKAGE" app
+          # Only ditto keeps a Mac app's links and its signature.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 --check package.sha256
+            ditto -x -k ./*-"$PACKAGE" app
+          else
+            sha256sum --check package.sha256
+            python -m zipfile -e ./*-"$PACKAGE" app
+          fi
       - name: Take the photographs
         env:
           APP: ${{ matrix.app }}
