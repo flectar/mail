@@ -27,7 +27,7 @@ has:
 - `window()`: the window's size and place, as the app keeps them in
   windows.json.
 - `theme(name)`: set the system to `light` or `dark`, with the wallpaper it
-  ships for that.
+  ships for that, and end the script if the system doesn't take it.
 - `clock(moment)`: set the clock to a time of the demo's day, and keep the
   system from correcting it. `None` brings the right time back.
 - `password(service, account, secret)`: put a password where the app looks for
@@ -35,7 +35,8 @@ has:
 - `start(look)` and `stop()`: start the app in a look, and end it. `stop` does
   nothing when the app isn't running.
 - `focus()`: make the app's window the active one, with nothing over it and the
-  pointer beside it. Return whether it is the active one.
+  pointer beside it. Return whether it is the active one. Where the app may start
+  in another look than the one asked for, end the script then.
 - `active()`: whether it still is.
 - `screen()`: a photograph of the whole screen.
 - `place()`: where the window is in that photograph, as left, top, right and
@@ -44,6 +45,7 @@ has:
   the window is at each pixel of that part, as an `L` image.
 - `finish()`: take back what a machine mustn't keep. It runs after a failure too.
 """
+import contextlib
 import importlib
 import json
 import os
@@ -166,7 +168,7 @@ def main():
         # from sites whose certificates are newer than the demo's day.
         fetch_mail(system, box.count)
         icons = system.CACHE / "sender-icons"
-        until(lambda: icons.is_dir() and len(list(icons.iterdir())) >= SENDER_ICONS, 40, "the senders' icons are there")
+        until(lambda: icons.is_dir() and len(list(icons.glob("*.icon"))) >= SENDER_ICONS, 40, "the senders' icons are there")
         time.sleep(3)
         system.stop()
         # Then on the demo's day, whose mail the app calls today's.
@@ -187,10 +189,12 @@ def main():
             say("no photograph of the failure:", error)
         raise
     finally:
-        system.stop()
-        system.clock(None)
-        system.finish()
-        box.stop()
+        # From the last to the first, each of them even if one before it failed.
+        with contextlib.ExitStack() as after:
+            after.callback(box.stop)
+            after.callback(system.finish)
+            after.callback(system.clock, None)
+            after.callback(system.stop)
 
 
 if __name__ == "__main__":

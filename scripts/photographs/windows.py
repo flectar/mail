@@ -45,6 +45,9 @@ DRIVER = ("https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/dow
 DRIVER_SHA256 = "7cab01391c58219fd37d04d01114a1f9b55241c321b3b0b074ffbaa3868c2274"
 
 THEMES = {"light": "aero.theme", "dark": "dark.theme"}
+PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+# The Windows-style look. Without it the app starts in its own look instead.
+LIBRARY = "flectar-mail-look.dll"
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -227,7 +230,7 @@ def window_photograph(hwnd):
 
 class State:
     """What this module keeps from one call to the next."""
-    app = running = hwnd = None
+    app = running = look = hwnd = None
     # The right time and the monotonic clock's, from before the clock was set.
     moved = None
 
@@ -254,7 +257,7 @@ def prepare(app):
     # Mica without a graphics card, and nothing of Windows' own welcome.
     dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Dwm", "ForceEffectMode", 2)
     dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\OOBE", "DisablePrivacyExperience", 1)
-    dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1)
+    dword(winreg.HKEY_CURRENT_USER, PERSONALIZE, "EnableTransparency", 1)
     end("dwm.exe")
     time.sleep(8)
     # The links to the programs of GitHub's machine, which a new PC doesn't have.
@@ -308,6 +311,10 @@ def theme(name):
     """One of Windows' own themes, chosen as a double click on its file does."""
     os.startfile(Path(r"C:\Windows\Resources\Themes") / THEMES[name])
     time.sleep(8)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PERSONALIZE) as key:
+        now = [winreg.QueryValueEx(key, value)[0] for value in ("AppsUseLightTheme", "SystemUsesLightTheme")]
+    if now != [name == "light"] * 2:
+        sys.exit(f"Windows isn't {name}: {now}")
     end("SystemSettings.exe")
     path = ctypes.create_unicode_buffer(520)
     user32.SystemParametersInfoW(0x73, 520, path, 0)  # SPI_GETDESKWALLPAPER
@@ -338,7 +345,7 @@ def password(service, account, secret):
 def start(look):
     pointer()
     State.running = subprocess.Popen([State.app], cwd=State.app.parent, env={**os.environ, "FLECTAR_LOOK": look})
-    State.hwnd = None
+    State.look, State.hwnd = look, None
 
 
 def stop():
@@ -372,6 +379,9 @@ def focus():
     mine = [hwnd for hwnd, pid, _ in windows() if pid == State.running.pid]
     if not mine:
         return False
+    users = subprocess.run(["tasklist", "/M", LIBRARY, "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout
+    if (f'"{State.running.pid}"' in users) != (State.look == "windows"):
+        sys.exit(f"the app isn't in the look {State.look}: {users}")
     State.hwnd = max(mine, key=lambda hwnd: frame(hwnd)[2] - frame(hwnd)[0])
     if not active():
         user32.SetForegroundWindow(w.HWND(State.hwnd))
@@ -436,6 +446,8 @@ def outline(place):
             beside = (box[0] + (x or room), 0 if y == 0 else alpha.height - 1)
             below = (0 if x == 0 else alpha.width - 1, box[1] + (y or room))
             border = max(alpha.getpixel(beside), alpha.getpixel(below))
+            if border == 255:
+                sys.exit("the window's border isn't see-through")
             corner = opaque.crop((x, y, x + room, y + room))
             opaque.paste(corner.point(lambda v: max(0, round((v - border) * 255 / (255 - border)))), (x, y))
     return box, opaque
