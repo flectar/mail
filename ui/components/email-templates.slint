@@ -115,6 +115,17 @@ export component EmailTemplates inherits Rectangle {
     // Going to a template or back to the list replaces the controls.
     private property <bool> editing: TemplateForm.editing;
     changed editing => { panel.start(); }
+    // The template's fields aren't there yet as it opens, so the focus waits
+    // for them.
+    private property <bool> entering;
+    Timer {
+        interval: 0ms;
+        running: root.entering;
+        triggered => {
+            root.entering = false;
+            if root.open && TemplateForm.editing && !root.asks { fields-start.focus(); }
+        }
+    }
 
     visible: root.open;
     background: AppTheme.scrim;
@@ -125,7 +136,7 @@ export component EmailTemplates inherits Rectangle {
     panel := FormSurface {
         name: @tr("Email templates");
         open: root.open;
-        enter => { if TemplateForm.editing { fields-start.focus(); } }
+        enter => { if TemplateForm.editing { root.entering = true; } }
         leave => {
             if TemplateForm.editing {
                 root.leave(TemplateExit.editor);

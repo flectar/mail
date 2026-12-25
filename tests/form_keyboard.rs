@@ -52,7 +52,7 @@ struct App {
 impl App {
     /// The app's window with two accounts, on a computer.
     fn new() -> Self {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
         let app = AppWindow::new().unwrap();
         flectar_mail::form_focus::connect(&app);
@@ -115,6 +115,7 @@ impl App {
     fn settle(&self) {
         for _ in 0..3 {
             slint::platform::update_timers_and_animations();
+            // Only what changed is drawn.
             self.window.request_redraw();
             let size = self.window.size();
             self.window.draw_if_needed(|renderer| {
@@ -126,6 +127,17 @@ impl App {
     }
 
     fn key(&self, key: impl Into<SharedString>) {
+        self.send(key);
+        self.settle();
+    }
+
+    /// Tab or Shift+Tab, which only move the focus, so nothing is drawn.
+    fn step(&self, key: Key) {
+        self.send(key);
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn send(&self, key: impl Into<SharedString>) {
         let text = key.into();
         self.app
             .window()
@@ -133,7 +145,6 @@ impl App {
         self.app
             .window()
             .dispatch_event(WindowEvent::KeyReleased { text });
-        self.settle();
     }
 
     /// A word that an input method is still at, in the field with the focus.
@@ -253,13 +264,14 @@ impl App {
     fn press_last(&self, name: &str) -> Opened {
         let count = Cell::new(0);
         let _ = self.find(|item| {
-            count.set(count.get() + usize::from(label(item).as_deref() == Some(name)));
+            count.set(count.get() + usize::from(can_press(item, |label| label == name)));
             false
         });
         let left = Cell::new(count.get());
-        self.press_where(name, |label| {
-            left.set(left.get() - usize::from(label == name));
-            label == name && left.get() == 0
+        self.press_item(name, |item| {
+            let fits = can_press(item, |label| label == name);
+            left.set(left.get() - usize::from(fits));
+            fits && left.get() == 0
         })
     }
 
@@ -269,14 +281,13 @@ impl App {
     }
 
     fn press_where(&self, name: &str, matches: impl Fn(&str) -> bool) -> Opened {
-        self.find(|item| {
-            label(item).is_some_and(|label| matches(&label))
-                && item
-                    .supported_accessibility_actions()
-                    .contains(SupportedAccessibilityAction::Default)
-        })
-        .ok_or_else(|| format!("nothing to press is called {name:?}"))?
-        .accessible_action(&AccessibilityAction::Default);
+        self.press_item(name, |item| can_press(item, &matches))
+    }
+
+    fn press_item(&self, name: &str, matches: impl Fn(&ItemRc) -> bool) -> Opened {
+        self.find(matches)
+            .ok_or_else(|| format!("nothing to press is called {name:?}"))?
+            .accessible_action(&AccessibilityAction::Default);
         self.settle();
         Ok(())
     }
@@ -299,9 +310,22 @@ impl App {
         self.settle();
     }
 
+    /// The picture or block the message has is selected.
+    fn select_object(&self) {
+        let composer = self.app.global::<ComposerUi>();
+        composer.set_editor_object_width(200.0);
+        composer.set_editor_object_height(120.0);
+        composer.set_editor_object_shown(true);
+        self.settle();
+    }
+
     /// Back to the mail, with nothing open.
     fn reset(&self) {
-        self.app.global::<ComposerUi>().set_open(false);
+        let composer = self.app.global::<ComposerUi>();
+        composer.set_editor_object_shown(false);
+        composer.set_active_image_size("".into());
+        composer.set_active_layout(false);
+        composer.set_open(false);
         self.app.set_calendar_editor_open(false);
         self.app.set_settings_open_account(-1);
         self.app.invoke_close_settings();
@@ -322,6 +346,13 @@ fn hidden(item: &ItemRc) -> bool {
         current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
     false
+}
+
+fn can_press(item: &ItemRc, matches: impl Fn(&str) -> bool) -> bool {
+    label(item).is_some_and(|label| matches(&label))
+        && item
+            .supported_accessibility_actions()
+            .contains(SupportedAccessibilityAction::Default)
 }
 
 fn label(item: &ItemRc) -> Option<String> {
@@ -381,7 +412,7 @@ type Opened = Result<(), String>;
 /// that a phone's keyboard comes up with it.
 type Form = (&'static str, fn(&App) -> Opened, bool);
 
-const FORMS: [Form; 37] = [
+const FORMS: [Form; 39] = [
     // Over mail.
     ("New folder", |app| app.press("New folder"), true),
     (
@@ -542,6 +573,27 @@ const FORMS: [Form; 37] = [
         true,
     ),
     (
+        "Alt text",
+        |app| {
+            app.compose();
+            let composer = app.app.global::<ComposerUi>();
+            composer.set_active_image_size("small".into());
+            app.select_object();
+            app.press("Alt text")
+        },
+        true,
+    ),
+    (
+        "Edit HTML",
+        |app| {
+            app.compose();
+            app.app.global::<ComposerUi>().set_active_layout(true);
+            app.select_object();
+            app.press("Edit HTML")
+        },
+        true,
+    ),
+    (
         "Translate the message",
         |app| {
             app.compose();
@@ -590,7 +642,7 @@ const FORMS: [Form; 37] = [
         "Connect CardDAV",
         |app| {
             app.account(1);
-            app.press("Connect CardDAV")
+            app.press("Connect")
         },
         true,
     ),
@@ -724,7 +776,7 @@ fn round(app: &App, key: Key) -> Result<Vec<ItemRc>, String> {
     let name = app.focused_form();
     let mut stops: Vec<ItemRc> = Vec::new();
     for _ in 0..120 {
-        app.key(key);
+        app.step(key);
         if app.focused_form() != name {
             return Err(format!(
                 "{key:?} leaves it for {:?} in {:?}",
@@ -829,7 +881,8 @@ fn escape_first_ends_what_is_open_in_a_form() {
 
     // A date picker and a select's list.
     for opener in ["Choose start date", "Calendar"] {
-        app.press(opener).unwrap();
+        // The app's own Calendar button comes first.
+        app.press_last(opener).unwrap();
         let popups = || {
             WindowInner::from_pub(app.app.window())
                 .active_popups()
@@ -916,7 +969,7 @@ fn keep_editing_returns_to_the_field() {
     let in_a_field = || app.keyboard_up() && !app.focused_label().starts_with("Search");
     for _ in 0..80 {
         if !in_a_field() {
-            app.key(Key::Tab);
+            app.step(Key::Tab);
         }
     }
     assert!(in_a_field(), "Tab comes to a field of the contact");
@@ -1065,7 +1118,7 @@ const FILLED: [Filled; 14] = [
         "CardDAV contacts",
         |app| {
             app.account(1);
-            app.press("Connect CardDAV")
+            app.press("Connect")
         },
         &["Server address", "App password"],
         "Connect",
@@ -1119,7 +1172,7 @@ fn check_filled(app: &App, (_, open, fields, button): Filled) -> Result<(), Stri
             if app.focused_label() == *field && app.keyboard_up() {
                 break;
             }
-            app.key(Key::Tab);
+            app.step(Key::Tab);
         }
         if app.focused_label() != *field || !app.keyboard_up() {
             return Err(format!("no field is called {field:?}"));

@@ -2,11 +2,28 @@
 //! say it by itself (ui/form-focus.slint).
 
 use i_slint_core::input::FocusReason;
-use i_slint_core::item_tree::ItemWeak;
+use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
+use i_slint_core::items::Clip;
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Global};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+/// Whether nothing around the control is hidden. It may be scrolled out of
+/// view, where it still takes the keys and scrolls back in as they come.
+fn shown(item: &ItemRc) -> bool {
+    let mut around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(parent) = around {
+        if parent.downcast::<Clip>().is_some_and(|clip| {
+            let clip = clip.as_pin_ref();
+            clip.is_visibility_clip() && clip.clip()
+        }) {
+            return false;
+        }
+        around = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    true
+}
 
 /// Serves the forms of one window. Each window has a `FormFocus` of its own.
 pub fn connect<Window>(window: &Window)
@@ -55,7 +72,7 @@ where
         if give_back
             && let Some(window) = weak.upgrade()
             && let Some(item) = item.and_then(|item| item.upgrade())
-            && item.is_visible()
+            && shown(&item)
         {
             // As from a menu, so that a field keeps its selection and a button
             // shows its focus only if it did before.
