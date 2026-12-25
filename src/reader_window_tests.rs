@@ -733,6 +733,62 @@ fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
 }
 
+/// The source view (#253) is of the message open in the conversation, also
+/// when that isn't the newest one, in both readers.
+#[test]
+fn the_source_is_of_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let original = |id: i64| format!("Subject: Quarterly plan\r\n\r\nMessage {id}\r\n");
+    let kept = [1, 3].map(|id| {
+        let path = inbox._dir.path().join(format!("{id}.eml"));
+        std::fs::write(&path, original(id)).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET raw_path=?1 WHERE id=1", [&kept[0]])?;
+            conn.execute(
+                "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,raw_path,date,is_read,body_state)
+                 VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',?1,3,1,'cached')",
+                [&kept[1]],
+            )?;
+            conn.execute(
+                "UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+    );
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let source = |reader: &ReaderRef| {
+        let view = reader.global::<MessageSource>();
+        view.invoke_show();
+        until(&inbox, &events, || !view.get_loading());
+        assert_eq!(view.get_error(), "");
+        view.get_text().to_string()
+    };
+
+    let main = ReaderRef::main(&inbox.app);
+    for id in [3, 1] {
+        show_in_main(&inbox, &row, id);
+        assert_eq!(source(&main), original(id));
+    }
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    for id in [3, 1] {
+        show_in_window(&inbox, id);
+        assert_eq!(source(&window), original(id));
+    }
+    reader_window::close_all();
+}
+
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
 /// its buttons act on the draft it shows. `show` opens a message there.
 fn each_draft_has_its_own_send(

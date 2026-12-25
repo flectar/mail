@@ -167,6 +167,19 @@ pub(crate) fn shown_draft(state: &RefCell<InboxState>, key: ReaderKey) -> Option
     Some(draft)
 }
 
+/// What an action on one message of a reader acts on: the message shown, or
+/// while its conversation loads, the whole row.
+pub(crate) fn shown_target(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailTarget> {
+    let row = MailTarget::of(&row(state, key)?)?;
+    Some(match shown_conversation_message(state, key) {
+        Some(id) => MailTarget::Message {
+            id,
+            thread_id: row.thread_id(),
+        },
+        None => row,
+    })
+}
+
 /// Every message of the conversations the readers keep, to change what they
 /// keep of it, as whether its sender is blocked.
 pub(crate) fn each_kept_message(state: &RefCell<InboxState>, f: &mut impl FnMut(&mut MailMessage)) {
