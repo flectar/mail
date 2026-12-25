@@ -32,7 +32,7 @@ use crate::window::{InputMethodProperties, InputMethodRequest, WindowAdapter, Wi
 use crate::{Callback, Coord, Property, SharedString, SharedVector};
 use alloc::{rc::Rc, string::String};
 use const_field_offset::FieldOffsets;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::pin::Pin;
 #[allow(unused)]
 use euclid::num::Ceil;
@@ -1152,6 +1152,20 @@ pub struct TextInput {
     internal_text: Cell<SharedString>,
     /// Runs `align_to_text` whenever `text` is assigned externally (see issues #331 and #9024).
     text_change_tracker: crate::properties::ChangeTracker,
+    /// The text that shows in place of this input's, see [`Self::set_drawn_text`].
+    drawn_text: RefCell<Option<Rc<dyn DrawnText>>>,
+}
+
+/// A text that the application draws itself. An unseen [`TextInput`] over it takes what is typed,
+/// and the application moves that so that its cursor is at the one drawn.
+///
+/// All places are relative to the drawn cursor's.
+pub trait DrawnText {
+    /// The cursor and the other end of the selection, which without one is the cursor again.
+    fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)>;
+
+    /// The byte offset of the place in the text that is closest to `position`.
+    fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize>;
 }
 
 impl Item for TextInput {
@@ -1286,6 +1300,7 @@ impl Item for TextInput {
                     2 => self.select_paragraph(window_adapter, self_rc),
                     _ => unreachable!(),
                 };
+                self.tell_press(window_adapter);
 
                 return InputEventResult::GrabMouse;
             }
@@ -1297,7 +1312,10 @@ impl Item for TextInput {
                 self.as_ref().pressed.set(0);
                 self.copy_clipboard(window_adapter, Clipboard::SelectionClipboard);
                 #[cfg(any(target_os = "android", target_os = "ios"))]
-                self.ensure_focus_and_ime(window_adapter, self_rc);
+                {
+                    self.ensure_focus_and_ime(window_adapter, self_rc);
+                    self.tell_press(window_adapter);
+                }
             }
             MouseEvent::Released { position, button: PointerEventButton::Middle, .. } => {
                 if self.read_only() {
@@ -1610,6 +1628,24 @@ impl Item for TextInput {
                     {
                         self.select_all(window_adapter, self_rc);
                     }
+                }
+                // A press puts the cursor where it is seen. Otherwise the application can still
+                // move it, as after a press that it handles itself, so this waits for that.
+                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation) {
+                    let item = self_rc.downgrade();
+                    self_rc.slint_context().single_shot(Default::default(), move || {
+                        let Some(item) = item.upgrade() else { return };
+                        let Some(window_adapter) = item.window_adapter() else { return };
+                        if let Some(text_input) = item.downcast::<TextInput>()
+                            && text_input.as_pin_ref().has_focus()
+                        {
+                            text_input.as_pin_ref().scroll_into_visible(
+                                &window_adapter,
+                                &item,
+                                crate::items::ScrollBehavior::Smooth,
+                            );
+                        }
+                    });
                 }
             }
             FocusEvent::FocusOut(reason) => {
@@ -2121,8 +2157,10 @@ impl TextInput {
                     .apply_pin(self)
                     .call(&(crate::api::LogicalPosition::from_euclid(pos),));
                 if self.has_focus() {
+                    let cursor_rect = cursor_rect.translate(self_rc.geometry().origin.to_vector());
                     self_rc.try_scroll_rect_into_visible(
-                        cursor_rect.translate(self_rc.geometry().origin.to_vector()),
+                        cursor_rect,
+                        cursor_rect,
                         crate::items::ScrollBehavior::Instant,
                     );
                     WindowInner::from_pub(window_adapter.window()).restart_cursor_blink();
@@ -2256,31 +2294,16 @@ impl TextInput {
         WindowInner::from_pub(window_adapter.window()).last_ime_text.replace(text.clone());
         let cursor_position = self.cursor_position(&text);
         let anchor_position = self.anchor_position(&text);
-        let cursor_relative = self.cursor_rect(window_adapter, self_rc);
+        let (cursor_relative, anchor_relative) =
+            self.shown_cursor_and_anchor(window_adapter, self_rc);
         let geometry = self_rc.geometry();
         let origin = self_rc.map_to_native_window(geometry.origin);
         let origin_vector = origin.to_vector();
         let cursor_rect_origin =
             crate::api::LogicalPosition::from_euclid(cursor_relative.origin + origin_vector);
         let cursor_rect_size = crate::api::LogicalSize::from_euclid(cursor_relative.size);
-        let anchor_point = crate::api::LogicalPosition::from_euclid(
-            self.cursor_rect_for_byte_offset(
-                anchor_position,
-                TextCursorAffinity::NextCharacter,
-                window_adapter,
-                self_rc,
-            )
-            .origin
-                + origin_vector
-                + cursor_relative.size,
-        );
-        let maybe_parent =
-            self_rc.parent_item(crate::item_tree::ParentItemTraversalMode::StopAtPopups);
-        let clip_rect = maybe_parent.map(|parent| {
-            let geom = parent.geometry();
-            LogicalRect::new(parent.map_to_native_window(geom.origin), geom.size)
-        });
-
+        let anchor_point =
+            crate::api::LogicalPosition::from_euclid(anchor_relative.max() + origin_vector);
         InputMethodProperties {
             text,
             cursor_position,
@@ -2293,7 +2316,7 @@ impl TextInput {
             input_type: self.input_type(),
             input_method_hints: self.input_method_hints(),
             single_line: self.single_line(),
-            clip_rect,
+            clip_rect: Some(self_rc.clip_rect_in_native_window()),
             read_only: self.read_only(),
         }
     }
@@ -2622,6 +2645,69 @@ impl TextInput {
         )
     }
 
+    /// Says what shows in place of this input's own text, whose letters are elsewhere. The input
+    /// method hears where the cursor and the selection show, and Android's handles hang there.
+    pub fn set_drawn_text(self: Pin<&Self>, text: Rc<dyn DrawnText>) {
+        self.drawn_text.replace(Some(text));
+    }
+
+    /// The rectangles of the cursor and of the other end of the selection, where they show.
+    fn shown_cursor_and_anchor(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> (LogicalRect, LogicalRect) {
+        let cursor = self.cursor_rect(window_adapter, self_rc);
+        let drawn_text = self.drawn_text.borrow().clone();
+        if let Some((drawn_cursor, drawn_anchor)) =
+            drawn_text.and_then(|text| text.cursor_and_anchor())
+        {
+            let offset = cursor.origin.to_vector();
+            return (drawn_cursor.translate(offset), drawn_anchor.translate(offset));
+        }
+        let anchor = self.cursor_rect_for_byte_offset(
+            self.anchor_position(&self.text()),
+            TextCursorAffinity::NextCharacter,
+            window_adapter,
+            self_rc,
+        );
+        (cursor, LogicalRect::new(anchor.origin, cursor.size))
+    }
+
+    /// Like [`Self::byte_offset_for_position`], for a place in what shows.
+    pub fn byte_offset_for_shown_position(
+        self: Pin<&Self>,
+        pos: LogicalPoint,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> (usize, TextCursorAffinity) {
+        let drawn_text = self.drawn_text.borrow().clone();
+        let byte_offset = drawn_text.and_then(|text| {
+            let cursor = self.cursor_rect(window_adapter, self_rc).origin;
+            text.byte_offset_for_position(pos - cursor.to_vector())
+        });
+        match byte_offset {
+            Some(byte_offset) => {
+                (self.text().ceil_char_boundary(byte_offset), TextCursorAffinity::NextCharacter)
+            }
+            None => self.byte_offset_for_position(pos, window_adapter, self_rc),
+        }
+    }
+
+    /// Brings the input into view, and where it doesn't fit, the line with the cursor,
+    /// as Android's `ScrollView` and `TextView` do together.
+    pub(crate) fn scroll_into_visible(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let geometry = self_rc.geometry();
+        let cursor_rect =
+            self.cursor_rect(window_adapter, self_rc).translate(geometry.origin.to_vector());
+        self_rc.try_scroll_rect_into_visible(geometry, cursor_rect, scroll_behavior);
+    }
+
     pub fn byte_offset_for_position(
         self: Pin<&Self>,
         pos: LogicalPoint,
@@ -2682,6 +2768,15 @@ impl TextInput {
             );
         } else if !self.read_only() {
             self.enable_input_method(window_adapter, self_rc);
+        }
+    }
+
+    /// Tells the window that the cursor is where this input was pressed, if it has the focus.
+    fn tell_press(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>) {
+        if self.has_focus()
+            && let Some(w) = window_adapter.internal(crate::InternalToken)
+        {
+            w.text_pressed();
         }
     }
 

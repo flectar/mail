@@ -1,10 +1,11 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
+import { FormCard } from "../components/form-card.slint";
 import { TypeScale } from "../typography.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, Icons, QuestionHeading } from "../look.slint";
+import { Icons, QuestionHeading } from "../look.slint";
 import { QuestionAnswers } from "../look-parts.slint";
 
 // Asks before leaving a mailing list, as RFC 2369 and RFC 8058 want, says
@@ -60,12 +61,13 @@ export component UnsubscribeDialog inherits Rectangle {
     // Consume pointer input over the scrim.
     TouchArea { }
 
-    panel := DialogSurface {
+    panel := FormCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
-        height: max(212px, dialog-content.preferred-height);
-        foot: answers.height + 2 * DialogMetrics.bottom;
+        height: min(self.form-height, parent.height - 16px);
+        form-height: max(212px, dialog-content.preferred-height);
+        form-foot: answers.height + 2 * DialogMetrics.bottom;
 
         dialog-focus := FocusScope {
             key-pressed(event) => {

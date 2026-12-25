@@ -1,0 +1,301 @@
+import { ScrollView } from "../scroll-view.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { LineEdit, ToolbarIconButton } from "controls.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
+import { Shortcuts } from "../shortcuts.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+
+// Where a picker's row is pressed. A mouse marks the row it comes to, and leaves
+// the mark to the arrow keys while it rests there. A finger marks none, as it
+// may only be scrolling, and the one that opens a picker from a menu lifts over
+// its rows.
+export component PickerRowArea inherits TouchArea {
+    callback pointed-at();
+    private property <bool> rests;
+
+    mouse-cursor: ControlMetrics.press-cursor;
+    changed has-hover => {
+        if !self.has-hover { root.rests = false; }
+    }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.move && event.touch-finger-id == 0 && !root.rests {
+            root.rests = true;
+            root.pointed-at();
+        }
+    }
+}
+
+// Finding one of many choices by searching (#252): a card over the dimmed
+// window with a search field and the list of what matches, whose rows are its
+// children. Arrows move through them and only Return or a click chooses, while
+// the search field keeps every other key.
+export component PickerCard inherits Rectangle {
+    in property <bool> compact: false;
+    in property <string> title;
+    // What the search field asks for, what shows when nothing matches, and what
+    // stands under the list.
+    in property <string> search-label;
+    in property <string> empty-text;
+    in property <string> note;
+    // What screen readers call the list.
+    in property <string> list-label: root.title;
+    in-out property <string> query;
+    // The card in a pointer layout, and everything on it but the rows.
+    in property <length> pointer-width: 460px;
+    in property <length> chrome-height: root.compact ? 136px : 124px;
+    in property <int> row-count;
+    // Whether a row has a second line of small text under its name.
+    in property <bool> two-lines: false;
+    // The most rows the card opens with room for, or 0 for all that fit.
+    in property <int> most-rows: 0;
+    // The row to start on, or -1 for the first.
+    in property <int> current-row: -1;
+    callback search(string);
+    // Whether a row is a heading of the ones after it, which nobody chooses.
+    pure callback heading(int) -> bool;
+    callback picked(int);
+    callback close();
+
+    // Where a row goes.
+    out property <length> row-height: max(root.compact ? LayoutMetrics.touch-target : 34px,
+        root.two-lines ? 14px + max(20px, name-probe.preferred-height) + max(16px, detail-probe.preferred-height) : 0px);
+    out property <length> row-width: choices.visible-width;
+    // What a row is filled with while it is marked or pressed, and its small
+    // text by then.
+    out property <color> row-fill: card.row-fill;
+    out property <color> row-muted: card.row-muted;
+    public pure function row-y(row: int) -> length {
+        4px + row * root.row-height
+    }
+    // The row Return chooses, or -1 for none.
+    in-out property <int> highlighted: -1;
+
+    // The card keeps the size it opens with, so the search field stays put
+    // while the list narrows.
+    private property <int> opened-rows: 0;
+    // Beside the keyboard of a phone held sideways, the search field takes the
+    // title's place.
+    private property <bool> short: root.compact && root.height < 240px;
+
+    background: AppTheme.scrim;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    // The keyboard on the screen of a phone or a tablet would cover the
+    // choices, so there the search field waits for a tap. With a keyboard
+    // attached, what is typed searches right away.
+    public function start() {
+        if PopupMenuSpace.touch {
+            keys.focus();
+        } else {
+            search-field.focus();
+        }
+    }
+
+    // Chooses a row, as a click on it does.
+    public function pick(row: int) {
+        root.highlighted = row;
+        root.picked(row);
+    }
+
+    // Starts over on the rows of another search.
+    public function reset() {
+        // Fingers need no mark, so on a phone or a tablet the first row gets
+        // it once something is typed. A heading is always followed by a choice.
+        root.highlighted = root.row-count == 0 ? -1
+            : root.current-row >= 0 && root.current-row < root.row-count ? root.current-row
+            : PopupMenuSpace.touch && root.query == "" ? -1
+            : root.heading(0) ? 1 : 0;
+        // The row mid-list, as far as the list scrolls.
+        let scroll-end = max(0px, choices.content-height - choices.visible-height);
+        choices.content-y = -max(0px, min(scroll-end,
+            root.row-y(max(0, root.highlighted)) - (choices.visible-height - root.row-height) / 2));
+    }
+
+    // Moves the highlight `steps` rows, on past a heading it lands on, and
+    // stops at either end.
+    function move-highlight(steps: int) {
+        if root.row-count == 0 { return; }
+        let first = root.heading(0) ? 1 : 0;
+        let last = root.row-count - 1;
+        let landed = root.highlighted < 0 ? first : max(0, min(last, root.highlighted + steps));
+        // A heading at the top leads into its choices.
+        let past = !root.heading(landed) ? landed
+            : steps < 0 && landed > 0 ? landed - 1
+            : landed + 1;
+        root.highlighted = past > last ? root.highlighted
+            : root.heading(past) ? first
+            : past;
+        // A heading just above the highlight scrolls in with it.
+        let top = root.row-y(root.highlighted > 0 && root.heading(root.highlighted - 1)
+            ? root.highlighted - 1 : root.highlighted);
+        let bottom = root.row-y(root.highlighted + 1);
+        if top + choices.content-y < 0px {
+            choices.content-y = -top;
+        } else if bottom + choices.content-y > choices.visible-height {
+            choices.content-y = choices.visible-height - bottom;
+        }
+    }
+
+    function page() -> int {
+        max(1, floor(choices.visible-height / root.row-height) - 1)
+    }
+
+    changed row-count => {
+        // Rows that come after the picker opens, as fonts do while they load,
+        // size the card once they're there.
+        if root.opened-rows == 0 {
+            root.opened-rows = root.row-count;
+        }
+    }
+    init => {
+        root.opened-rows = root.row-count;
+        root.reset();
+        root.start();
+    }
+
+    name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body; font-weight: 600; }
+    detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
+
+    // A click outside the card closes the picker.
+    TouchArea {
+        clicked => { root.close(); }
+    }
+
+    card := DialogSurface {
+        width: root.compact ? root.width - 24px : min(root.pointer-width, root.width - 32px);
+        height: min(root.height - (root.short ? 8px : root.compact ? 48px : 64px),
+            root.chrome-height + root.row-height * max(4, root.most-rows == 0 ? root.opened-rows : min(root.opened-rows, root.most-rows)));
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        picker: true;
+        clip: true;
+
+        // Swallows clicks so only the backdrop closes the picker.
+        TouchArea { }
+
+        keys := FocusScope {
+            // Arrows, Return and Escape steer the list while the search
+            // field keeps every other key.
+            capture-key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.move-highlight(1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.move-highlight(-1);
+                    return accept;
+                }
+                if event.text == Key.PageDown {
+                    root.move-highlight(root.page());
+                    return accept;
+                }
+                if event.text == Key.PageUp {
+                    root.move-highlight(-root.page());
+                    return accept;
+                }
+                // A button with the focus takes Return itself.
+                if event.text == Key.Return && (keys.has-focus || search-field.has-focus) {
+                    if root.highlighted >= 0 && root.highlighted < root.row-count {
+                        root.picked(root.highlighted);
+                    }
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                reject
+            }
+            // Only what the search field doesn't have the focus for comes here.
+            key-pressed(event) => {
+                if !PopupMenuSpace.touch || event.modifiers.control || event.modifiers.alt || event.modifiers.meta
+                    || !Shortcuts.types(event.text) {
+                    return reject;
+                }
+                root.query += event.text;
+                root.search(root.query);
+                search-field.focus();
+                search-field.move-caret-to-end();
+                accept
+            }
+
+            VerticalLayout {
+                padding: root.short ? 16px : 12px;
+                padding-top: root.short ? 6px : 12px;
+                padding-bottom: root.short ? 4px : 8px;
+                spacing: root.short ? 4px : 10px;
+
+                GridLayout {
+                    spacing-horizontal: 8px;
+                    spacing-vertical: 10px;
+
+                    if !root.short : FormTitle {
+                        row: 0;
+                        col: 0;
+                        text: root.title;
+                        color: AppTheme.title;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    ToolbarIconButton {
+                        row: 0;
+                        col: 1;
+                        compact: root.compact;
+                        icon: Icons.x;
+                        icon-color: AppTheme.secondary;
+                        hover-background: AppTheme.muted-control-bg;
+                        tooltip-text: @tr("Close");
+                        clicked => { root.close(); }
+                    }
+                    search-field := LineEdit {
+                        row: root.short ? 0 : 1;
+                        col: 0;
+                        colspan: root.short ? 1 : 2;
+                        height: root.compact ? LayoutMetrics.touch-target : 36px;
+                        text <=> root.query;
+                        placeholder-text: root.search-label;
+                        input-label: root.search-label;
+                        show-leading-icon: true;
+                        leading-icon: Icons.search;
+                        leading-icon-color: AppTheme.muted;
+                        edited(value) => { root.search(value); }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+
+                    choices := ScrollView {
+                        accessible-role: list;
+                        accessible-label: root.list-label;
+                        accessible-item-count: root.row-count;
+                        content-height: max(self.visible-height, root.row-y(root.row-count) + 4px);
+                        horizontal-scrollbar-policy: always-off;
+
+                        @children
+                    }
+
+                    if root.row-count == 0 : Text {
+                        width: parent.width;
+                        height: 64px;
+                        text: root.empty-text;
+                        color: AppTheme.muted;
+                        font-size: TypeScale.body;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.note != "" : Text {
+                    text: root.note;
+                    color: AppTheme.muted;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

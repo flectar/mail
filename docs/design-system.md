@@ -283,11 +283,29 @@ light paper and `dark-link` on dark. An error is in
 ## Dialogs
 
 A dialog is a card in the middle of the dimmed window, a `DialogSurface`. It is
-as tall as its contents and scrolls them where the window is lower. Escape,
-Android's back and a mouse's back button close the one on top, and so does a
-window's close button on a computer. For the last three `ui/app.slint` counts up
-`DialogBack.presses`, or `DialogBack.view-presses` for a dialog that Mail or the
-calendar opens over itself, and the dialog closes when its count changes.
+as tall as its contents and scrolls them where the window is lower. What is
+shared by several has a card of its own in `ui/components/`:
+
+| | Card |
+| --- | --- |
+| A form | `FormCard`. On a page too low for its fields it scrolls with its title and its buttons |
+| Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
+| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
+
+A list that scrolls by itself never stands in a card that scrolls, where a finger
+on it would move only the list. Where the card scrolls, the list shows all of its
+rows.
+
+A row in a picker (`ui/components/picker-card.slint`) is a `PressSurface` with a
+`PickerRowArea` in it. While it is marked or pressed it has the `row-fill` of the
+look's dialog, and in a contrast theme its text has `ControlMetrics.contrast-ink`
+then.
+
+Escape, Android's back and a mouse's back button close the one on top, and so
+does a window's close button on a computer. For the last three `ui/app.slint`
+counts up `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that
+Mail or the calendar opens over itself, and the dialog closes when its count
+changes.
 
 **A question** (`ConfirmationDialog` in `confirmation-dialog.slint`) asks before
 something is done that can't be taken back, or that covers more than the user
@@ -409,12 +427,24 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   keyboard off a scroll view's room by itself.
 - A phone held sideways leaves little more than a row, a line of text and a bar
   above its keyboard. The rows above a text scroll there, and the text and the bar
-  stay in view, as in the composer. A field without any room to show loses the
-  cursor.
-- A tap into a field shows the keyboard again after it was put away. A `TextInput`
-  does so by itself. Where the app draws the text and lays a `TouchArea` over the
-  input, as for a message's text, Rust calls
-  `input_method::show_keyboard_again` when the finger lifts.
+  stay in view, as in the composer. On a small phone the composer's bar goes while
+  the cursor is in a row, so that 24 px of the text are left to tap. A field
+  without any room to show loses the cursor. One of several lines that is taller
+  than the room shows the line with the cursor, which our copy of Slint sees to.
+- A list below something else scrolls with it on a phone held sideways, such as
+  the chosen day's events below the calendar's month. The bars above slide away
+  as they do over a list alone.
+- A list that a computer opens beside its button is a page of its own on a phone,
+  such as an open message's labels. Its search field waits for a tap, since the
+  keyboard would cover the choices (`PickerCard`). No row is marked for Return
+  until something is typed or a key moves to one, as in Android's
+  [touch mode](https://developer.android.com/develop/ui/views/touch-and-input/input-events#TouchMode).
+- A tap into a field shows the keyboard again after it was put away, and
+  Android's long press selects the word at the cursor. A `TextInput` sees to both
+  by itself. Where the app draws the text and lays a `TouchArea` over the input,
+  as for a message's text, Rust calls `input_method::text_pressed` once the press
+  has moved the cursor and `input_method::show_keyboard_again` when the finger
+  lifts.
 
 ## Looks
 

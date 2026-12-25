@@ -789,6 +789,7 @@ pub(crate) fn install(
         )
     });
     shortcuts.on_recording(|on| RECORDING.set(on));
+    shortcuts.on_types(|text| text.chars().next().is_some_and(printable));
 
     let connect = |make: fn(slint::SharedString, Shortcut, i32) -> Option<Edit>| {
         let weak = app.as_weak();

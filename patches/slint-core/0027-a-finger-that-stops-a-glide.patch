@@ -1,0 +1,95 @@
+diff --git a/crates/i-slint-core/items/flickable.rs b/crates/i-slint-core/items/flickable.rs
+index bb11ae9ef..48bc867b2 100644
+--- a/crates/i-slint-core/items/flickable.rs
++++ b/crates/i-slint-core/items/flickable.rs
+@@ -45,7 +45,7 @@ use crate::lengths::{
+ use crate::once_box::OnceBox;
+ #[cfg(feature = "rtti")]
+ use crate::rtti::*;
+-use crate::window::WindowAdapter;
++use crate::window::{WindowAdapter, WindowInner};
+ use crate::{Callback, Coord, Property};
+ use alloc::boxed::Box;
+ use alloc::rc::{Rc, Weak};
+@@ -73,6 +73,8 @@ const VELOCITY_TRACKER_SAMPLES: usize = 20;
+ /// How long a pause between two tracked move samples is still considered part of the same
+ /// flick
+ const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
++/// Content that moves slower than this, in logical pixels per second, has all but stopped.
++const MINIMUM_GLIDE_VELOCITY: f32 = 10.;
+ 
+ // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/VectorizedAnimationSpec.kt#L801
+ // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/AnimationSpec.kt#L144-L145
+@@ -892,6 +894,27 @@ impl FlickableDataInner {
+             .unwrap_or_default();
+     }
+ 
++    /// Whether the content moves by itself between its limits, after a flick or as the application
++    /// scrolls it. The way back from beyond a limit doesn't count, as on iOS.
++    fn is_gliding(&self, flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
++        // This also ends a simulation that has arrived since the last frame
++        let position = LogicalPoint::from_lengths(flick.content_x(), flick.content_y());
++        let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
++        let (inside_bounds_x, inside_bounds_y) = inside_bounds(flick, position, &geo);
++        let now = crate::animations::current_tick();
++        let moves = |simulation: &Option<Rc<RefCell<dyn PositionSimulation>>>| {
++            simulation.as_ref().is_some_and(|simulation| {
++                // The content lets go of a simulation once something else moves it
++                Rc::weak_count(simulation) > 0
++                    && simulation.borrow().remaining_velocity(now).abs() >= MINIMUM_GLIDE_VELOCITY
++            })
++        };
++        self.running_animation.as_ref().is_some_and(|running| {
++            inside_bounds_x && moves(&running.x_simulation)
++                || inside_bounds_y && moves(&running.y_simulation)
++        })
++    }
++
+     fn flick_limits(
+         flick_rc: &ItemRc,
+         flick_velocity: f32,
+@@ -1313,6 +1336,8 @@ impl FlickableData {
+                     return InputEventFilterResult::ForwardAndIgnore;
+                 }
+ 
++                // A finger that stops the content presses nothing in it
++                let stops_a_glide = event.is_from_touch() && inner.is_gliding(flick, flick_rc);
+                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
+                 inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
+                 inner.capture_momentum();
+@@ -1322,7 +1347,7 @@ impl FlickableData {
+                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
+                 content_y.remove_binding(); // Stop animation by removing the binding
+ 
+-                if inner.capture_events.is_some() {
++                if inner.capture_events.is_some() || stops_a_glide {
+                     InputEventFilterResult::Intercept
+                 } else {
+                     InputEventFilterResult::DelayForwarding(FORWARD_DELAY.as_millis() as _)
+@@ -1498,6 +1523,10 @@ impl FlickableData {
+             MouseEvent::Exit | MouseEvent::Released { .. } => {
+                 inner.pressed_mouse_state = None;
+                 if let Some(c) = inner.capture_events {
++                    if event.is_from_touch() {
++                        // It tapped nothing in the content, so the next tap is the first one there
++                        WindowInner::from_pub(window_adapter.window()).restart_click_count();
++                    }
+                     if c == CaptureEvents::MouseMove && !matches!(event, MouseEvent::Exit) {
+                         let release_time = match event {
+                             MouseEvent::Released { event_time: Some(time), .. } => *time,
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index f42fcec20..adfe8644c 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -1379,6 +1379,11 @@ impl WindowInner {
+         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
+     }
+ 
++    /// The next press is the first of a click, however soon it comes.
++    pub(crate) fn restart_click_count(&self) {
++        self.click_state.reset();
++    }
++
+     /// Returns true while a finger is down.
+     pub(crate) fn has_active_touches(&self) -> bool {
+         self.touch_state.borrow().has_active_touches()

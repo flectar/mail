@@ -45,7 +45,7 @@ use crate::lengths::{
 use crate::once_box::OnceBox;
 #[cfg(feature = "rtti")]
 use crate::rtti::*;
-use crate::window::WindowAdapter;
+use crate::window::{WindowAdapter, WindowInner};
 use crate::{Callback, Coord, Property};
 use alloc::boxed::Box;
 use alloc::rc::{Rc, Weak};
@@ -73,6 +73,8 @@ const VELOCITY_TRACKER_SAMPLES: usize = 20;
 /// How long a pause between two tracked move samples is still considered part of the same
 /// flick
 const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
+/// Content that moves slower than this, in logical pixels per second, has all but stopped.
+const MINIMUM_GLIDE_VELOCITY: f32 = 10.;
 
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/VectorizedAnimationSpec.kt#L801
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/AnimationSpec.kt#L144-L145
@@ -406,7 +408,7 @@ impl Flickable {
         view_len: Coord,           // w or h
         content_len: Coord,        // cw or ch
         points: impl Iterator<Item = Coord>,
-    ) -> Coord {
+    ) -> Option<Coord> {
         // Feasible translations t such that for all p: cx+t <= p <= cx+t+w
         // -> t in [max_i(p_i - (cx + w)), min_i(p_i - cx)]
         let zero = 0 as Coord;
@@ -419,9 +421,8 @@ impl Flickable {
         }
 
         if lower > upper {
-            // No translation can include all points simultaneously; pick nearest bound direction.
-            // This happens only with NaNs; guard anyway.
-            return zero;
+            // No translation can include all points simultaneously.
+            return None;
         }
 
         // Allowed translation interval due to scroll limits
@@ -432,7 +433,7 @@ impl Flickable {
         let i_min = lower.max(tmin);
         let i_max = upper.min(tmax);
 
-        if i_min <= i_max {
+        Some(if i_min <= i_max {
             if zero < i_min {
                 i_min
             } else if zero > i_max {
@@ -446,24 +447,24 @@ impl Flickable {
             tmax
         } else {
             tmin
-        }
+        })
     }
 
-    /// Scroll the Flickable so that all of the points are visible at the same time (if possible).
+    /// Scroll the Flickable so that all of the points are visible at the same time in `room`.
+    /// Along an axis that they don't fit in, all of `least_pts` are, if possible.
     /// The points have to be in the content's coordinate space.
     /// Returns the `content-x` and `content-y` that the Flickable scrolls to.
     pub(crate) fn reveal_points(
         self: Pin<&Self>,
         self_rc: &ItemRc,
+        room: LogicalSize,
         pts: &[LogicalPoint],
+        least_pts: &[LogicalPoint],
         scroll_behavior: ScrollBehavior,
     ) -> LogicalVector {
         if pts.is_empty() {
             return LogicalVector::from_lengths(self.content_x(), self.content_y());
         }
-
-        // visible viewport size from base Item
-        let geo = Self::geometry_without_virtual_keyboard(self_rc);
 
         // content extents and current content origin
         let cw = Self::FIELD_OFFSETS.content_width().apply_pin(self).get().0;
@@ -472,8 +473,16 @@ impl Flickable {
         let cy = -Self::FIELD_OFFSETS.content_y().apply_pin(self).get().0;
 
         // choose minimal translation along each axis
-        let tx = Self::choose_min_move(cx, geo.width(), cw, pts.iter().map(|p| p.x));
-        let ty = Self::choose_min_move(cy, geo.height(), ch, pts.iter().map(|p| p.y));
+        let min_move = |view_start, view_len, content_len, axis: fn(&LogicalPoint) -> Coord| {
+            [pts, least_pts]
+                .into_iter()
+                .find_map(|pts| {
+                    Self::choose_min_move(view_start, view_len, content_len, pts.iter().map(axis))
+                })
+                .unwrap_or_default()
+        };
+        let tx = min_move(cx, room.width, cw, |p| p.x);
+        let ty = min_move(cy, room.height, ch, |p| p.y);
         if tx == 0 as Coord && ty == 0 as Coord {
             return LogicalVector::from_lengths(self.content_x(), self.content_y());
         }
@@ -883,6 +892,27 @@ impl FlickableDataInner {
                 )
             })
             .unwrap_or_default();
+    }
+
+    /// Whether the content moves by itself between its limits, after a flick or as the application
+    /// scrolls it. The way back from beyond a limit doesn't count, as on iOS.
+    fn is_gliding(&self, flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
+        // This also ends a simulation that has arrived since the last frame
+        let position = LogicalPoint::from_lengths(flick.content_x(), flick.content_y());
+        let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        let (inside_bounds_x, inside_bounds_y) = inside_bounds(flick, position, &geo);
+        let now = crate::animations::current_tick();
+        let moves = |simulation: &Option<Rc<RefCell<dyn PositionSimulation>>>| {
+            simulation.as_ref().is_some_and(|simulation| {
+                // The content lets go of a simulation once something else moves it
+                Rc::weak_count(simulation) > 0
+                    && simulation.borrow().remaining_velocity(now).abs() >= MINIMUM_GLIDE_VELOCITY
+            })
+        };
+        self.running_animation.as_ref().is_some_and(|running| {
+            inside_bounds_x && moves(&running.x_simulation)
+                || inside_bounds_y && moves(&running.y_simulation)
+        })
     }
 
     fn flick_limits(
@@ -1306,6 +1336,8 @@ impl FlickableData {
                     return InputEventFilterResult::ForwardAndIgnore;
                 }
 
+                // A finger that stops the content presses nothing in it
+                let stops_a_glide = event.is_from_touch() && inner.is_gliding(flick, flick_rc);
                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
                 inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
                 inner.capture_momentum();
@@ -1315,7 +1347,7 @@ impl FlickableData {
                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
                 content_y.remove_binding(); // Stop animation by removing the binding
 
-                if inner.capture_events.is_some() {
+                if inner.capture_events.is_some() || stops_a_glide {
                     InputEventFilterResult::Intercept
                 } else {
                     InputEventFilterResult::DelayForwarding(FORWARD_DELAY.as_millis() as _)
@@ -1491,6 +1523,10 @@ impl FlickableData {
             MouseEvent::Exit | MouseEvent::Released { .. } => {
                 inner.pressed_mouse_state = None;
                 if let Some(c) = inner.capture_events {
+                    if event.is_from_touch() {
+                        // It tapped nothing in the content, so the next tap is the first one there
+                        WindowInner::from_pub(window_adapter.window()).restart_click_count();
+                    }
                     if c == CaptureEvents::MouseMove && !matches!(event, MouseEvent::Exit) {
                         let release_time = match event {
                             MouseEvent::Released { event_time: Some(time), .. } => *time,

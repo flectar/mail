@@ -44,10 +44,20 @@ keyboard for example, Android gives a view of a new window the focus without a
 touch, and Android 8 always does. It could then open the keyboard over the mail
 list as the app started.
 
+Slint runs the timers that are due before it takes the touches that have come
+in. After a slow frame a finger that had long moved on still counted as resting.
+The long press then selected the word at the old cursor while a message
+scrolled.
+
+The round handles under the cursor and at the ends of a selection stayed on the
+screen once their line had scrolled away. The cursor's showed in an empty field
+too, came back with every swipe over the text, stayed until the next letter and
+did nothing when it was tapped.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eleven local patches
 and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -185,6 +195,35 @@ Android tells only the last, so a loss that it left out is made up for. Before
 Android 11 a keyboard is known only by what it leaves of the window, and the
 system's bars alone no longer count as one.
 
+`0012-touches-before-timers.patch` takes the touches that wait before the timers
+that are due, as Android's own
+[`MessageQueue`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/java/android/os/MessageQueue.java#335)
+does. The change handlers run in between, since those stop the timers that the
+touches have ended. A long press waits until the text says that it was pressed
+(the core's `0024-tell-when-a-text-is-pressed.patch`), as the word it selects is
+the one at the cursor. Slint went by the place of the text input, which says
+little where an app draws the text itself and keeps a transparent input at the
+cursor. A finger that rests beside a field someone types in selects nothing. One
+that moves 8 px ends the press, for from there on it scrolls.
+
+`0013-handles-as-in-android.patch` lets the handles come and go as in Android's
+own
+[`Editor`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/Editor.java).
+The cursor's comes with a tap on the text, and in an empty field with the menu
+of a long press. It goes with the next letter or four seconds after the last
+touch, and a tap on it that leaves the cursor in place opens the menu. A handle
+shows while the bottom of its line does, from which it hangs. Slint looked at
+the top. One that a finger holds stays until the finger lifts, since the drag
+would end with the handle's window. The menu of a selection stays away while a
+finger drags one of its handles. In a pop-up, dragging a handle now moves the
+cursor to the finger. A field that was held without the focus selects the word
+as the finger lifts, which is when it gets the focus.
+
+`0014-handles-at-the-text-that-shows.patch` takes the letter under a dragged
+handle from the text that shows. An application can draw that itself, and then
+says which letter is where (the core's
+`0028-a-text-the-application-draws.patch`).
+
 ## Verification and removal
 
 ```sh
@@ -216,7 +255,13 @@ passes the button of a mouse on once. Drop `0009-marked-word-selection.patch`
 when a Slint release keeps a selection made while the keyboard marks a word,
 which its main branch didn't in December 2026. Drop
 `0010-wait-for-the-keyboards-movement.patch` when one no longer passes on the
-end of a movement first. When no patch is left, because
+end of a movement first. Drop `0012-touches-before-timers.patch` together with
+the core's `0024-tell-when-a-text-is-pressed.patch` when one takes the touches
+first and a long press goes by the text that was pressed,
+`0013-handles-as-in-android.patch` together with the core's
+`0025-visible-part-of-a-text-input.patch`, and
+`0014-handles-at-the-text-that-shows.patch` together with the core's
+`0028-a-text-the-application-draws.patch`. When no patch is left, because
 Flectar Mail also takes Back as a key itself, remove the vendored crate, this
 directory, the manifest patch, the root workspace exclusion, the `.gitignore`
 and `.gitattributes` entries, the verifier, its CI step, and its paragraph in

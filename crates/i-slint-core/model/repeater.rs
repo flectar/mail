@@ -319,7 +319,9 @@ fn update_visible_instances(
     }
 
     let mut content_y_value = props.content_y_get().get();
-    if !props.content_y_has_binding() {
+    // On iOS a list gives as it is pulled down at its top, like every other scroll view there.
+    // The Flickable brings it back.
+    if !props.content_y_has_binding() && !cfg!(target_os = "ios") {
         content_y_value = content_y_value.min(0 as Coord);
     }
 

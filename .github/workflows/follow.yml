@@ -1,0 +1,43 @@
+name: iPhone, the forms
+
+# Temporary, on a throwaway branch: builds the app for the simulator and fills in its forms on two iPhones and an
+# iPad, with real touches. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-forms]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: probe-ios-forms
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+  CARGO_PROFILE_RELEASE_DEBUG: none
+jobs:
+  touch:
+    name: Two iPhones and an iPad
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: built-*
+          merge-multiple: true
+          path: built
+          run-id: 51666972620
+          github-token: ${{ github.token }}
+      - run: bash .probe/follow/follow.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: iphone-forms
+          path: out
+          retention-days: 5

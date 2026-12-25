@@ -20,6 +20,7 @@ import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
+import { FormCard } from "../components/form-card.slint";
 import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
@@ -1013,10 +1014,12 @@ export component FilesView inherits Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim; z: 100;
         TouchArea {}
-        DialogSurface {
+        FormCard {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: min(480px, parent.width - 24px); height: min(storage-column.preferred-height, parent.height - 24px);
-            foot: storage-answers.foot;
+            width: min(480px, parent.width - 24px); height: min(self.form-height, parent.height - 24px);
+            form-height: storage-column.preferred-height;
+            least-height: storage-column.min-height;
+            form-foot: storage-answers.foot;
             flat: true;
             FocusScope {
                 init => { self.focus(); }
@@ -1030,7 +1033,7 @@ export component FilesView inherits Rectangle {
                     FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
                 }
-                ScrollView { vertical-stretch: 1; min-height: 0px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
+                ScrollView { vertical-stretch: 1; min-height: 72px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
             storage-form := VerticalBox {
                 width: parent.visible-width; height: self.preferred-height;
                 alignment: start; padding: 0px; spacing: 10px;
