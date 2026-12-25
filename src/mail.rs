@@ -1499,7 +1499,7 @@ impl CoreMailSource {
                     .await?;
                 // Drafts lists a conversation for its draft. A search there
                 // finds mail of every folder.
-                let for_draft = title == StandardMailbox::Drafts.label() && query.trim().is_empty();
+                let for_draft = resolved.view == View::Drafts && query.trim().is_empty();
                 let rows = threads
                     .into_iter()
                     .filter_map(|thread| summary_to_message(thread, accounts, title))
@@ -1514,10 +1514,12 @@ impl CoreMailSource {
             }
         };
         let from_trash = shows_only_trash(query, resolved.view);
+        let in_drafts = lists_drafts(query, resolved.view);
         let rows = rows
             .into_iter()
             .map(|message| MailMessage {
                 from_trash,
+                in_drafts,
                 ..shown_times(message, resolved.view, sends)
             })
             .collect();
@@ -1606,8 +1608,10 @@ impl CoreMailSource {
                 .and_then(|message| message_summary_to_message(message, list.accounts, title)),
         };
         let from_trash = shows_only_trash(list.query, list.resolved.view);
+        let in_drafts = lists_drafts(list.query, list.resolved.view);
         Ok(row.map(|message| MailMessage {
             from_trash,
+            in_drafts,
             ..shown_times(message, list.resolved.view, list.sends)
         }))
     }
@@ -1875,8 +1879,9 @@ impl CoreMailSource {
             (None, None) => None,
         };
         Ok(current.map(|mut current| {
-            // Only its list says these: when it comes back, and that the list
-            // is about its draft, scheduled or not.
+            // Only its list says these: when it comes back, that the list is
+            // Drafts, and that it is about its draft, scheduled or not.
+            current.in_drafts = row.in_drafts;
             current.snoozed_until = row.snoozed_until;
             current.send_at = row.send_at;
             if row.message_id.is_none() && row.listed_for() == ListedFor::Draft {
@@ -4814,6 +4819,12 @@ fn shows_only_trash(query: &str, view: View) -> bool {
     view == View::Trash && !names_folder_positively(&flectar_mail_core::search::parse(query.trim()))
 }
 
+/// Whether the list of `query` in `view` is Drafts itself. A folder or label of
+/// that name isn't, and a search there finds mail of every folder.
+fn lists_drafts(query: &str, view: View) -> bool {
+    view == View::Drafts && query.trim().is_empty()
+}
+
 pub(super) fn scoped_search_query_for_scope(query: &str, scope: Scope) -> String {
     let view = resolve_scope(scope, &[], &[]).view;
     scoped_search_query(query, view)
@@ -5682,7 +5693,7 @@ fn summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
-        in_drafts: folder == "Drafts",
+        in_drafts: false,
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -5816,7 +5827,7 @@ fn message_summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
-        in_drafts: folder == "Drafts",
+        in_drafts: false,
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -7707,6 +7718,61 @@ mod search_pagination_adapter_tests {
                 .collect::<Vec<_>>(),
             [(27, true, true), (28, true, true)]
         );
+    }
+
+    /// Drafts is the folder with that role, whatever it is called. A folder or
+    /// a label that only has the name holds a draft that Move to can put back,
+    /// and other mail that is no draft.
+    #[tokio::test]
+    async fn drafts_goes_by_its_role_and_not_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id,account_id,path,role)
+                     VALUES (2,1,'Unfinished','drafts'), (3,1,'Drafts',NULL);
+                     INSERT INTO labels (id,name,color,keyword,position,is_auto)
+                     VALUES (900,'Drafts','#6b7280','OwnDrafts',0,0);
+                     UPDATE messages SET is_draft = 1 WHERE id IN (1, 2);
+                     UPDATE messages SET folder_id = 2 WHERE id = 1;
+                     UPDATE messages SET folder_id = 3 WHERE id IN (2, 3);
+                     UPDATE message_folders SET folder_id = 2 WHERE message_id = 1;
+                     UPDATE message_folders SET folder_id = 3 WHERE message_id IN (2, 3);
+                     INSERT INTO message_labels (message_id,label_id) VALUES (2,900), (3,900);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let label = Scope::Label {
+            kind: LabelKind::of(false, None),
+            id: 900,
+        };
+        for grouping in [MailGrouping::Messages, MailGrouping::Conversations] {
+            source.set_grouping(grouping);
+            // Each row's id, whether it is in Drafts, and whether it is
+            // listed as a draft.
+            let rows = async |scope| {
+                let page = source.load_page(scope, "", None, 25, false).await.unwrap();
+                page.messages
+                    .iter()
+                    .map(|row| (row.id, row.in_drafts, row.label == "DRAFT"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(Scope::Folder(2)).await, [(1, true, true)]);
+            assert_eq!(
+                rows(Scope::Unified(StandardMailbox::Drafts)).await,
+                [(1, true, true)]
+            );
+            // A conversation is listed for its mail there, not for a draft.
+            let draft = grouping == MailGrouping::Messages;
+            let named = [(3, false, false), (2, false, draft)];
+            assert_eq!(rows(Scope::Folder(3)).await, named);
+            assert_eq!(rows(label).await, named);
+        }
     }
 
     #[tokio::test]
