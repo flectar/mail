@@ -7597,14 +7597,16 @@ impl Core {
             .read(move |conn| {
                 let from_others: Option<i64> = conn
                     .query_row(
-                        "SELECT id FROM messages
-                         WHERE thread_id = (SELECT thread_id FROM messages WHERE id = ?1)
-                           AND is_outgoing = 0 AND is_draft = 0
-                         ORDER BY id = ?1 DESC, date DESC, id DESC LIMIT 1",
+                        "SELECT (SELECT id FROM messages
+                                 WHERE thread_id = open.thread_id
+                                   AND is_outgoing = 0 AND is_draft = 0
+                                 ORDER BY id = ?1 DESC, date DESC, id DESC LIMIT 1)
+                         FROM messages open WHERE open.id = ?1",
                         [message_id],
                         |row| row.get(0),
                     )
-                    .optional()?;
+                    .optional()?
+                    .ok_or_else(|| CoreError::NotFound(format!("message {message_id}")))?;
                 rules::draft_for(conn, from_others.unwrap_or(message_id))
             })
             .await

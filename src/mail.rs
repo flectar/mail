@@ -3672,7 +3672,8 @@ impl CoreMailSource {
     }
 
     /// The message to leave a mailing list from: the open one, or while its
-    /// conversation loads, the newest that names a way to.
+    /// conversation loads, the newest that names a way to. The entry is off
+    /// until then, so that is only a safety net.
     pub async fn unsubscribe_message_of(&self, target: MailTarget) -> Result<Option<i64>, String> {
         match target {
             MailTarget::Message { id, .. } => Ok(Some(id)),
