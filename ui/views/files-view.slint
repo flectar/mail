@@ -6,6 +6,7 @@ import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Numbers } from "../numbers.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -114,6 +115,9 @@ export global FilesUi {
     in-out property <bool> preview-open: false;
     in-out property <bool> activity-open: false;
     in-out property <string> dialog;
+    // How many waiting changes disconnecting OneDrive would drop, which the
+    // "disconnect" dialog asks about.
+    in-out property <int> waiting;
     callback command(string, string, string);
 }
 
@@ -446,7 +450,7 @@ export component FilesView inherits Rectangle {
     private property <length> dialogs-height: root.height - max(root.navigation-cover, WindowChrome.keyboard-inset);
     out property <DialogArea> dialog-area: {
         open: FilesUi.dialog != "" || root.setup,
-        form: root.setup || FilesUi.dialog != "delete",
+        form: FilesUi.dialog != "disconnect" && (root.setup || FilesUi.dialog != "delete"),
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
@@ -969,7 +973,7 @@ export component FilesView inherits Rectangle {
         }
         cancelled => { FilesUi.dialog = ""; }
     }
-    if FilesUi.dialog != "" && FilesUi.dialog != "delete" : Rectangle {
+    if FilesUi.dialog != "" && FilesUi.dialog != "delete" && FilesUi.dialog != "disconnect" : Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim;
         InputShield { }
@@ -1162,6 +1166,31 @@ export component FilesView inherits Rectangle {
             }
         }
     }
+    }
+    // It comes up over the dialog above, which has the button.
+    if FilesUi.dialog == "disconnect" : ConfirmationDialog {
+        y: 0px; z: 101;
+        height: root.dialogs-height;
+        open: true;
+        title: @tr("Disconnect OneDrive?");
+        description: @tr("One waiting change will be dropped. Nothing changes in OneDrive." | "{} waiting changes will be dropped. Nothing changes in OneDrive." % FilesUi.waiting, Numbers.count(FilesUi.waiting));
+        detail: "";
+        confirm-label: @tr("Disconnect");
+        can-confirm: !FilesUi.busy;
+        icon: Icons.alert;
+        dialog-border-color: AppTheme.border;
+        title-color: AppTheme.title;
+        body-color: AppTheme.body;
+        muted-color: AppTheme.muted;
+        confirmed => {
+            FilesUi.command("disconnect", "anyway", "");
+            FilesUi.dialog = "";
+            files-focus.focus();
+        }
+        cancelled => {
+            FilesUi.dialog = "";
+            files-focus.focus();
+        }
     }
     if FilesUi.transfers-open : Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
