@@ -241,6 +241,7 @@ async fn two_devices_share_accounts_and_preferences() {
     settings.background.keep_running_on_close = true;
     settings.background.show_tray_icon = true;
     settings.background.start_in_background = true;
+    settings.background.hide_dock_icon = true;
     laptop.set_settings(settings).await.unwrap();
     laptop
         .save_snippet(
