@@ -624,7 +624,11 @@ async fn sync_calendar(
     };
     let (mut changed, new_events, whole) =
         round.run(stored_token.map(|link| (link, until))).await?;
-    let due = !whole && until.is_none_or(|until| until - now_ms() < WINDOW_LEFT_MS);
+    // More than a whole window ahead is one made while the clock was wrong.
+    let due = !whole
+        && until.is_none_or(|until| {
+            !(WINDOW_LEFT_MS..=WINDOW_FUTURE_MS + DAY_MS).contains(&(until - now_ms()))
+        });
     let renewed = if due {
         round.run(None).await.map(|(any, _, _)| changed |= any)
     } else {
@@ -766,10 +770,21 @@ impl Round<'_> {
                     Arc::make_mut(&mut masters).remove(&rem.id);
                     deferred.remove(&rem.id);
                 }
+                // An event outside the window is named here when it changed at
+                // all, so only one inside is gone for sure.
                 db.write(move |conn| {
                     let tx = conn.transaction()?;
                     for ev in &removed {
-                        repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?;
+                        match until {
+                            Some(until) => repo::calendar::delete_by_href_between(
+                                &tx,
+                                calendar_id,
+                                &ev.id,
+                                until - WINDOW_FUTURE_MS - WINDOW_PAST_MS,
+                                until,
+                            )?,
+                            None => repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?,
+                        }
                     }
                     tx.commit()?;
                     Ok(())
@@ -822,7 +837,36 @@ impl Round<'_> {
         let gone_from =
             (!incremental && delta_link.is_some()).then_some(now - WINDOW_PAST_MS + DAY_MS);
         let gone_until = now + WINDOW_FUTURE_MS - DAY_MS;
-        let sent: HashSet<i64> = pushes.iter().map(|push| push.row.event.id).collect();
+        let mut sent: HashSet<i64> = pushes.iter().map(|push| push.row.event.id).collect();
+        if let Some(from) = gone_from {
+            let unnamed;
+            (unnamed, named, sent) = db
+                .read(move |conn| {
+                    let unnamed = repo::calendar::unnamed(
+                        conn,
+                        calendar_id,
+                        &named,
+                        &sent,
+                        from,
+                        gone_until,
+                    )?;
+                    Ok((unnamed, named, sent))
+                })
+                .await?;
+            // A series made here is never named itself, and may only have lost
+            // its occurrences in the window. It goes when Outlook has none.
+            for series in unnamed.into_iter().filter(|event| event.repeats) {
+                match graph::get_event(Owner::Account(account_id), token, &series.href).await {
+                    Ok(None) => {}
+                    Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => {
+                        return Err(error);
+                    }
+                    Ok(Some(_)) | Err(_) => {
+                        named.insert(series.href);
+                    }
+                }
+            }
+        }
         let synced_at = now_ms();
         changed_any |= db
             .write(move |conn| {

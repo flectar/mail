@@ -254,7 +254,7 @@ async fn oversized_editor_metadata_does_not_block_delta_progress() {
     let html = format!("<p>{}</p>", "long notes ".repeat(30_000));
     assert!(html.len() > 256 * 1024);
     let categories = (0..40).map(|i| format!("Category {i}")).collect::<Vec<_>>();
-    let mut large = event("large", "2026-12-07T09:00:00");
+    let mut large = event_in("large", 5);
     large["body"] = json!({"contentType": "html", "content": html});
     large["categories"] = json!(categories);
     let mut mock = MockGraph::start(vec![
@@ -1867,7 +1867,8 @@ async fn change(db: &Db, sql: &'static str) {
 
 #[tokio::test]
 async fn the_window_moves_on_when_too_little_is_left_ahead() {
-    for left in [Some(364), None] {
+    // The last is from a clock that was months ahead.
+    for left in [Some(364), None, Some(402)] {
         let (_temp, core) = core().await;
         let db = &core.calendar_db;
         let mut mock = MockGraph::start(vec![
@@ -1908,11 +1909,19 @@ async fn the_window_moves_on_when_too_little_is_left_ahead() {
         let all = vec!["far".into(), "new".into(), "soon".into()];
         assert_eq!(held(db).await, (all, Some(399)));
         sync().await;
-        let asked = mock.finish().await;
-        let asked: Vec<&str> = asked.iter().map(|request| request.path.as_str()).collect();
+        let requests = mock.finish().await;
+        let asked: Vec<&str> = requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect();
         assert!(asked[2].ends_with("/delta/second"), "{asked:?}");
         assert!(asked[3].contains("calendarView/delta?startDateTime="));
         assert!(asked[4].ends_with("/delta/fourth"), "{asked:?}");
+        for request in &requests {
+            let headers = &request.headers;
+            assert!(headers.contains("outlook.body-content-type=\"html\""));
+            assert!(headers.contains("odata.maxpagesize=100"));
+        }
     }
 }
 
@@ -1947,6 +1956,16 @@ async fn events_that_a_whole_round_does_not_name_go() {
                 vec![event_in("stays", 5), occurrence("of-series", "series")],
                 "third",
             ),
+            // Outlook is asked for each series made here that it didn't name.
+            Response {
+                status: 404,
+                body: json!({"error": {"code": "ErrorItemNotFound"}}),
+            },
+            Response::json(event_in("kept-series", -400)),
+            Response {
+                status: 500,
+                body: json!({"error": {"code": "InternalServerError"}}),
+            },
         ])
         .await;
         sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
@@ -1961,7 +1980,8 @@ async fn events_that_a_whole_round_does_not_name_go() {
                 (account_id, calendar_id, ical_uid, caldav_href, starts_at, ends_at, rrule, is_local)
              SELECT 1, 1, href, href, starts_at - 400 * 86400000, starts_at - 400 * 86400000 + 60000,
                     'FREQ=DAILY', 1
-             FROM (SELECT 'series' href UNION SELECT 'gone-series'), calendar_events
+             FROM (SELECT 'gone-series' href UNION ALL SELECT 'kept-series'
+                   UNION ALL SELECT 'series' UNION ALL SELECT 'unsure-series'), calendar_events
              WHERE caldav_href = 'stays';",
         )
         .await;
@@ -1993,15 +2013,23 @@ async fn events_that_a_whole_round_does_not_name_go() {
             .unwrap()
             .renewed
             .unwrap();
-        mock.finish().await;
+        let asked = mock.finish().await;
+        let asked: Vec<&str> = asked[3..]
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect();
+        let series = ["gone-series", "kept-series", "unsure-series"];
+        assert_eq!(asked, series.map(|id| format!("/v1.0/me/events/{id}")));
         let left = [
             "answered",
             "edited",
+            "kept-series",
             "of-series",
             "older",
             "sent",
             "series",
             "stays",
+            "unsure-series",
         ];
         assert_eq!(held(db).await, (left.map(str::to_owned).into(), Some(399)));
         let mailed = db
@@ -2015,6 +2043,83 @@ async fn events_that_a_whole_round_does_not_name_go() {
             .await
             .unwrap();
         assert_eq!(mailed, (1, "CANCELLED".to_owned()));
+    }
+}
+
+/// Outlook also says "removed" of an event outside the window that only
+/// changed, by its own id or that of its series.
+#[tokio::test]
+async fn an_event_outside_the_window_stays_when_outlook_calls_it_removed() {
+    let ids = [
+        "before", "inside", "ahead", "series", "ended", "running", "yearly",
+    ];
+    let removed: Vec<_> = ids
+        .iter()
+        .map(|id| json!({"id": id, "@removed": {"reason": "deleted"}}))
+        .collect();
+    // An account from before the window's end was noted can't tell.
+    for known in [true, false] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let occurrence = |id: &str, days: i64| {
+            let mut occurrence = event_in(id, days);
+            occurrence["type"] = "occurrence".into();
+            occurrence["seriesMasterId"] = "series".into();
+            occurrence
+        };
+        let mut rounds = vec![
+            round(
+                vec![
+                    event_in("before", -100),
+                    event_in("inside", 5),
+                    event_in("ahead", 500),
+                    occurrence("series-before", -100),
+                    occurrence("series-inside", 6),
+                    occurrence("series-ahead", 500),
+                ],
+                "first",
+            ),
+            round(removed.clone(), "second"),
+        ];
+        if !known {
+            // The new window follows at once.
+            rounds.push(round(vec![], "third"));
+        }
+        let mut mock = MockGraph::start(rounds).await;
+        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        // Series made here, which Outlook names by their own id.
+        change(
+            db,
+            "INSERT INTO calendar_events
+                (account_id, calendar_id, ical_uid, caldav_href, starts_at, ends_at, rrule, is_local)
+             SELECT 1, 1, href, href, starts_at - days * 86400000,
+                    starts_at - days * 86400000 + 60000, rule, 1
+             FROM (SELECT 'ended' href, 200 days, 'FREQ=DAILY;COUNT=3' rule
+                   UNION ALL SELECT 'running', 200, 'FREQ=DAILY'
+                   UNION ALL SELECT 'yearly', -450, 'FREQ=YEARLY'), calendar_events
+             WHERE caldav_href = 'inside';",
+        )
+        .await;
+        if !known {
+            window_left(db, None).await;
+        }
+        sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+        let left: Vec<String> = if known {
+            [
+                "ahead",
+                "before",
+                "ended",
+                "series-ahead",
+                "series-before",
+                "yearly",
+            ]
+            .map(str::to_owned)
+            .into()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(held(db).await, (left, Some(399)));
+        assert_eq!(mock.finish().await.len(), if known { 2 } else { 3 });
     }
 }
 
