@@ -70,12 +70,12 @@ impl NamedWait {
     }
 
     /// Whether `response` asks to wait: 429 (RFC 6585 section 4), or 503
-    /// that says how long (RFC 9110 section 15.6.4). A 503 that doesn't is
-    /// any other server error.
+    /// that says how long (RFC 9110 section 15.6.4), or 403 that does. A 503
+    /// that doesn't is any other server error, and a 403 a refusal.
     pub fn asked_by(&self, response: &reqwest::Response) -> Option<CoreError> {
         let wait = of(response.headers());
         let kind = match (response.status().as_u16(), wait) {
-            (429, _) => LimitKind::Requests,
+            (429, _) | (403, Some(_)) => LimitKind::Requests,
             (503, Some(_)) => LimitKind::Busy,
             _ => return None,
         };
@@ -137,6 +137,24 @@ mod tests {
             parse("99999999999999999999999", now()),
             Some(Duration::from_secs(u64::MAX))
         );
+    }
+
+    #[test]
+    fn a_refusal_asks_to_wait_when_it_says_how_long() {
+        let answer = |status: u16, wait: Option<&str>| {
+            let mut answer = hyper::Response::builder().status(status);
+            if let Some(wait) = wait {
+                answer = answer.header("Retry-After", wait);
+            }
+            let named = NamedWait::default();
+            let asked = named.asked_by(&answer.body("").unwrap().into()).is_some();
+            (asked, named.goes_on().is_some())
+        };
+        assert_eq!(answer(403, Some("30")), (true, true));
+        assert_eq!(answer(403, None), (false, false));
+        assert_eq!(answer(429, None), (true, false));
+        assert_eq!(answer(503, Some("30")), (true, true));
+        assert_eq!(answer(503, None), (false, false));
     }
 
     #[test]
