@@ -325,6 +325,7 @@ async fn a_return_wakes_many_accounts_in_turns() {
         "idle", "idle", "idle", "idle", "idle", "idle", "idle", "offline",
     ])
     .await;
+    let before = crate::net::proxy::generation();
     let mut returned = core.pace.network_returned();
     let mut last = core.pace.returned(ids[6]);
     tokio::time::pause();
@@ -344,6 +345,8 @@ async fn a_return_wakes_many_accounts_in_turns() {
     woken.extend(drained(&mut heard));
     // What people open doesn't wait for the account's turn.
     assert!(returned.take() && !last.take());
+    // New requests get new connections.
+    assert!(crate::net::proxy::generation() > before);
     assert_eq!(woken.len(), 3, "{woken:?}");
     assert_eq!(woken[0].0, ids[7]);
     for _ in 0..30 {

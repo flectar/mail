@@ -407,6 +407,8 @@ impl Core {
     pub(crate) async fn wake_accounts(&self, returned: bool, unmetered: bool) {
         if returned {
             self.pace.note_network_return();
+            // The proxy may be another one here, and kept connections dead.
+            crate::net::proxy::system_changed();
         }
         // It may be metered again since.
         let unmetered = unmetered && !self.metered.is_metered();

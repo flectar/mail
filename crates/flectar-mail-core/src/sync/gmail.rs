@@ -185,7 +185,8 @@ pub(crate) mod cost {
 
 #[derive(Clone)]
 struct GmailApi {
-    http: Client,
+    /// The client of its requests, and the network it was made for.
+    http: std::sync::Arc<std::sync::Mutex<(u64, Client)>>,
     ctx: SyncCtx,
     account: AccountConfig,
     /// Headers the account's rules test (#238), fetched with new mail's
@@ -206,7 +207,34 @@ struct GmailLabel {
 
 impl GmailApi {
     fn new(ctx: SyncCtx, account: AccountConfig) -> Result<Self> {
-        let http = crate::net::proxy::http_builder(account.proxy_owner())
+        let made_for = crate::net::proxy::generation();
+        let http = Self::client(&account)?;
+        Ok(Self {
+            http: std::sync::Arc::new(std::sync::Mutex::new((made_for, http))),
+            ctx,
+            account,
+            rule_headers: Default::default(),
+        })
+    }
+
+    /// The client of a request, made anew once the network came back or its
+    /// proxy changed: the connections kept from before may be dead.
+    fn http(&self) -> Client {
+        let now = crate::net::proxy::generation();
+        let mut kept = self
+            .http
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.0 != now
+            && let Ok(client) = Self::client(&self.account)
+        {
+            *kept = (now, client);
+        }
+        kept.1.clone()
+    }
+
+    fn client(account: &AccountConfig) -> Result<Client> {
+        crate::net::proxy::http_builder(account.proxy_owner())
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -220,13 +248,7 @@ impl GmailApi {
                 " (gzip)"
             ))
             .build()
-            .map_err(|error| CoreError::Network(error.to_string()))?;
-        Ok(Self {
-            http,
-            ctx,
-            account,
-            rule_headers: Default::default(),
-        })
+            .map_err(|error| CoreError::Network(error.to_string()))
     }
 
     /// Fetch the headers `names` with metadata too, as rules test them.
@@ -278,7 +300,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .get(url)
                 .bearer_auth(token)
                 .send()
@@ -299,7 +321,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .post(url)
                 .bearer_auth(token)
                 .json(body)
@@ -321,7 +343,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .put(url)
                 .bearer_auth(token)
                 .json(body)
@@ -343,7 +365,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .patch(url)
                 .bearer_auth(token)
                 .json(body)
@@ -365,7 +387,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .delete(url)
                 .bearer_auth(token)
                 .send()
@@ -559,7 +581,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .post(url)
                 .bearer_auth(token)
                 .header(
@@ -612,7 +634,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(cost::MESSAGES_GET_CONTENT);
             let response = self
-                .http
+                .http()
                 .get(&url)
                 .bearer_auth(token)
                 // A large message gets time to arrive, as base64, at 64 KiB/s.
@@ -2171,7 +2193,7 @@ impl GmailApi {
             let token = self.token().await?;
             self.spend(units);
             let response = self
-                .http
+                .http()
                 .request(method.clone(), url)
                 .bearer_auth(token)
                 .timeout(timeout)
