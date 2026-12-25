@@ -34,9 +34,11 @@ slint::slint! {
     import { FolderShownRow, FolderVisibility, FoldersDialog } from "../ui/folder-visibility.slint";
     import { SharedMailboxDialog } from "../ui/shared-mailboxes.slint";
     import { Unsubscribe } from "../ui/unsubscribe.slint";
+    import { AppIcon } from "../ui/app-icon.slint";
+    import { FilesUi, FilesView } from "../ui/views/files-view.slint";
     export { AddressBookRow, AddressBooksUi, CalendarRow, CalendarsUi, ContactImport, FolderShownRow, FolderVisibility }
     export { AccountImport, ImportAccountRow, ImportFailureRow, ImportMailRow, ImportProfileRow }
-    export { Unsubscribe, WhenChoice, WhenUi }
+    export { AppIcon, FilesUi, Unsubscribe, WhenChoice, WhenUi }
 
     export component Forms inherits Window {
         in property <string> form;
@@ -58,6 +60,16 @@ slint::slint! {
         if root.form == "calendar color" : CalendarColorDialog { y: 0px; height: root.page; name: "Family"; }
         if root.form == "import" : ImportDialog { y: 0px; height: root.page; compact: true; }
         if root.form == "import on a computer" : ImportDialog { y: 0px; height: root.page; }
+        if root.form == "files" : FilesView {
+            y: 0px;
+            width: parent.width;
+            height: root.page;
+            available-width: self.width;
+            compact: true;
+            navigation-height: 56px;
+            navigation-cover: 56px;
+            oauth-authorization-url: "https://login.example.com/";
+        }
         if root.form == "folders" : FoldersDialog {
             width: min(480px, parent.width - 24px);
             height: min(self.content-height, root.page - 24px);
@@ -411,6 +423,34 @@ fn every_step_of_an_import_can_be_answered_on_a_turned_phone() {
                 phone.assert_reaches(label, height as f32, step);
             }
         }
+    }
+}
+
+#[test]
+fn onedrive_can_be_connected_on_a_turned_phone() {
+    let phone = Phone::new();
+    phone.ui.global::<AppIcon>().set_platform("android".into());
+    let files = phone.ui.global::<FilesUi>();
+    files.set_attachments(false);
+    files.set_account_is_microsoft(true);
+    for (width, height) in [(640, 336), (865, 387)] {
+        files.set_busy(false);
+        files.set_signing_in(false);
+        phone.open("files", width, height);
+        // Above the line with the status, which has a button of its own later.
+        phone.assert_reaches("Connect OneDrive", height as f32 - 56.0, "files");
+
+        files.set_busy(true);
+        files.set_signing_in(true);
+        phone.settle();
+        phone
+            .item("Having trouble with browser sign-in?")
+            .accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);
+        phone.settle();
+        let edge = place(&phone.item("Cancel")).start;
+        phone.assert_reaches("Copy sign-in link", edge, "files");
+        // The app takes no address there, which would need the keyboard.
+        assert_eq!(phone.fields().len(), 1, "only the search has a field");
     }
 }
 

@@ -675,26 +675,37 @@ export component FilesView inherits Rectangle {
                         highlight-color: AppTheme.surface;
                     }
                 }
-                if FilesUi.rows.length == 0 && !FilesUi.list-loading : VerticalBox {
+                // A phone held sideways has less room than this takes.
+                if FilesUi.rows.length == 0 && !FilesUi.list-loading : ScrollView {
                     y: root.bars-room;
+                    width: parent.width;
                     height: max(0px, parent.height - root.bars-room - root.list-bottom-room);
-                    alignment: center; padding: 24px; spacing: 12px;
-                    Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
-                    Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
-                    Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
-                    if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                        text: @tr("Connect OneDrive");
-                        primary: true;
-                        enabled: !FilesUi.busy;
-                        clicked => { FilesUi.command("connect", "", "onedrive"); }
-                    }
-                    if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
-                        authorization-url: root.oauth-authorization-url;
-                        browser-error: root.oauth-browser-error;
-                        retry => { root.retry-oauth-browser(); }
-                        copy-link => { root.copy-oauth-link(); }
-                        submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                    mouse-drag-pan-enabled: root.compact;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: empty-page.height;
+
+                    empty-page := VerticalBox {
+                        width: parent.visible-width;
+                        height: max(parent.visible-height, self.preferred-height);
+                        alignment: center; padding: 24px; spacing: 12px;
+                        Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
+                        Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
+                        Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                        if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
+                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                            text: @tr("Connect OneDrive");
+                            primary: true;
+                            enabled: !FilesUi.busy;
+                            clicked => { FilesUi.command("connect", "", "onedrive"); }
+                        }
+                        if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
+                            authorization-url: root.oauth-authorization-url;
+                            browser-error: root.oauth-browser-error;
+                            retry => { root.retry-oauth-browser(); }
+                            copy-link => { root.copy-oauth-link(); }
+                            submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                        }
                     }
                 }
                 file-list := ListView {
