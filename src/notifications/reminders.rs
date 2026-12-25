@@ -32,7 +32,7 @@ use std::{
 
 use chrono::{NaiveDate, TimeZone, Timelike};
 use flectar_mail_core::{
-    Core, EventReminder, ReminderAhead, ReminderOutcome, ShownReminder, models::now_ms,
+    Core, EventReminder, ReminderAhead, ReminderOutcome, ShownReminder, models::now_ms, wall_clock,
 };
 use tokio::sync::{Notify, watch};
 
@@ -42,10 +42,6 @@ use super::{
 };
 use crate::date_format::{DateFormats, DateStyle};
 
-/// The longest the dispatcher waits before reading the clock again: its
-/// timer stops while the computer sleeps, so a reminder due meanwhile shows
-/// within this of waking.
-const CLOCK_CHECK: Duration = Duration::from_secs(30);
 /// Changes come in bursts, such as a sync's; the dispatcher looks once they
 /// settle.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -201,18 +197,12 @@ fn drain(events: &mut tokio::sync::broadcast::Receiver<flectar_mail_core::events
     while let Ok(_) | Err(TryRecvError::Lagged(_)) = events.try_recv() {}
 }
 
-/// Wait until `at`, in milliseconds, reading the clock at least every
-/// [`CLOCK_CHECK`]; forever for `None`.
+/// Wait until `at`, in milliseconds, also while the computer sleeps; forever
+/// for `None`.
 async fn until(at: Option<i64>) {
-    let Some(at) = at else {
-        return std::future::pending().await;
-    };
-    loop {
-        let left = u64::try_from(at - now_ms()).unwrap_or(0);
-        if left == 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(left).min(CLOCK_CHECK)).await;
+    match at {
+        Some(at) => wall_clock::until(at).await,
+        None => std::future::pending().await,
     }
 }
 
