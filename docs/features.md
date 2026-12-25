@@ -76,8 +76,13 @@ Mac they're **Command-R**, **Shift-Command-R** and **Shift-Command-F**,
 it in place of **Insert**, so replying to the list has no key of its own there
 until you give it one.
 
-Mail from a mailing list that takes mail has **Reply to list** in its menu. The
-reply goes to the list alone, not to the person who wrote.
+Mail from a mailing list has **Reply to** with the list's address in its menu.
+The reply goes to the list alone, not to the person who wrote. It is there when
+the message is addressed to the list, in To or Cc, and names it as the address
+for posting (List-Post). When **Reply** already goes to the list, the menu
+leaves it out, as it does for drafts and mail in Spam. Mail that was here before
+Flectar Mail read these addresses has it only when the whole message is kept on
+this device.
 
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
