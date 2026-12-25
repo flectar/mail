@@ -232,14 +232,14 @@ impl Store {
             match saved {
                 Some(saved) => {
                     if let Err(error) = write_file(&path, &saved) {
-                        eprintln!("could not save sidebar state: {error}");
+                        tracing::warn!(%error, "could not save sidebar state");
                     }
                 }
                 None => {
                     if let Err(error) = std::fs::remove_file(&path)
                         && error.kind() != std::io::ErrorKind::NotFound
                     {
-                        eprintln!("could not delete sidebar state: {error}");
+                        tracing::warn!(%error, "could not delete sidebar state");
                     }
                 }
             }
