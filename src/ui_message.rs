@@ -92,7 +92,8 @@ impl UiMessage {
 }
 
 /// Log what the window tells of a failure: `text` as it is in the source, so
-/// without what goes into it, and the kind of error.
+/// without what goes into it, and the kind of error. The log writes `text` as
+/// it is, so it is never anything but a text of the app's own.
 pub(crate) fn log_failure(text: &'static str, error: &str) {
     let text = text.trim_end_matches(": {}").replace("{}", "...");
     tracing::warn!(text = text.as_str(), error, "told in the window");

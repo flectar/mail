@@ -924,6 +924,12 @@ pub(crate) mod tests {
                 continue;
             }
             let source = fs::read_to_string(&path).unwrap();
+            // Its texts for OpenPGP keys are named in the test below.
+            assert!(
+                !source.contains("log_failure") || path.ends_with("account_mail_preferences.rs"),
+                "use `failed` of `UiMessage` in {}, or name the texts in the test",
+                path.display()
+            );
             for (_, rest) in source
                 .match_indices(concat!("UiMessage::", "failed("))
                 .map(|(at, call)| source.split_at(at + call.len()))
