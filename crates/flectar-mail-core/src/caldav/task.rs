@@ -504,7 +504,10 @@ pub fn spawn(
             let waits = lists.values().filter_map(|list| list.wait.again_at());
             let in_front = *front.borrow_and_update();
             let (mut at, mut check) = next_check(last, interval, waits, in_front);
-            if let Some(now) = at_once {
+            // What is due anyway sends more of what is left as well.
+            if let Some(now) = at_once
+                && (now != Check::More || at > Instant::now())
+            {
                 (at, check) = (Instant::now(), now);
             }
             let check = tokio::select! {
@@ -518,7 +521,7 @@ pub fn spawn(
                 Ok(()) = front.changed() => continue,
             };
             at_once = None;
-            if check != Check::Again {
+            if !matches!(check, Check::Again | Check::More) {
                 last = Instant::now();
             }
             // Drain coalesced nudges.
@@ -526,12 +529,14 @@ pub fn spawn(
             while rx.try_recv().is_ok() {
                 if asked.swap(false, Ordering::Relaxed) {
                     check = Check::Asked;
+                } else if check == Check::More {
+                    check = Check::Woken;
                 }
             }
 
             cycles.send_modify(|cycles| {
                 cycles.started += 1;
-                cycles.again = check == Check::Again;
+                cycles.again = matches!(check, Check::Again | Check::More);
             });
             let cycle = Cycle {
                 db: &db,
@@ -545,6 +550,7 @@ pub fn spawn(
             };
             match large_step(cycle.run(&mut lists, check)).await {
                 Ok(true) => at_once = Some(Check::Due),
+                Ok(false) if lists.values().any(|list| list.more) => at_once = Some(Check::More),
                 Ok(false) => {}
                 Err(e) => {
                     tracing::warn!(account_id, error = %e, "calendar cycle failed");
@@ -787,6 +793,18 @@ struct Lists {
     refreshed_at: Option<i64>,
     /// Of a CalDAV server's list (see [`super::listing`]).
     known: Known,
+    /// Whether it has more to send than went in its last cycle.
+    more: bool,
+    /// What went since it had more than goes at once (see
+    /// [`super::route::Routes::hold_back`]).
+    sent: HashSet<(i64, bool)>,
+}
+
+impl Lists {
+    /// Whether a cycle for `check` leaves the connection out.
+    fn sits_out(&mut self, check: Check) -> bool {
+        (check == Check::More && !self.more) || self.wait.sits_out(check)
+    }
 }
 
 /// Whether the event of `action` is one of `held`, in a calendar its server
@@ -823,13 +841,19 @@ impl Cycle<'_> {
             enabled.into_iter().partition(|connection| {
                 lists
                     .get_mut(&connection.id)
-                    .is_some_and(|list| list.wait.sits_out(check))
+                    .is_some_and(|list| list.sits_out(check))
             });
         if connections.is_empty() {
             return Ok(false);
         }
+        for connection in &connections {
+            let list = lists.entry(connection.id).or_default();
+            if !std::mem::take(&mut list.more) {
+                list.sent.clear();
+            }
+        }
         // The changes of the others wait for a cycle that is for them too.
-        let claims = check != Check::Again || left_out.is_empty();
+        let claims = !matches!(check, Check::Again | Check::More) || left_out.is_empty();
         let was_away: HashSet<i64> = lists
             .iter()
             .filter(|(_, list)| list.wait.again_at().is_some())
@@ -971,6 +995,14 @@ impl Cycle<'_> {
                 .await?;
         }
 
+        let mut held_back = HashSet::new();
+        for (cfg, _) in &sessions {
+            let list = lists.entry(cfg.id).or_default();
+            if routes.hold_back(cfg.id, &mut list.sent) {
+                held_back.insert(cfg.id);
+            }
+        }
+
         let work: Vec<(ConnectionConfig, Session, Vec<PendingPush>)> = sessions
             .into_iter()
             .map(|(cfg, session)| {
@@ -1005,6 +1037,9 @@ impl Cycle<'_> {
             let wait = &mut lists.entry(cfg.id).or_default().wait;
             match outcome {
                 Ok((mut synced, refreshed_list)) => {
+                    if synced.stopped.is_some() {
+                        held_back.remove(&cfg.id);
+                    }
                     wait.tried(&synced.stopped.take().map_or(Ok(()), Err));
                     returned |= was_away.contains(&cfg.id) && wait.again_at().is_none();
                     if refreshed_list && let Some(list) = lists.get_mut(&cfg.id) {
@@ -1017,6 +1052,7 @@ impl Cycle<'_> {
                     states_changed |= self.record(cfg.id, synced.calendar_error).await?;
                 }
                 Err(error) => {
+                    held_back.remove(&cfg.id);
                     tracing::warn!(connection_id = cfg.id, %error, "calendar connection failed");
                     let said = error_text(&error);
                     let failed = Err::<(), _>(error);
@@ -1121,14 +1157,14 @@ impl Cycle<'_> {
 
         // A change sent after the pull may have been told to wait as well.
         for (cfg, session, _) in &work {
+            let list = lists.entry(cfg.id).or_default();
             if let Session::Dav { transport, .. } = session
                 && let Some(wait) = transport.asked_to_wait()
+                && !list.wait.is_named()
             {
-                let list = lists.entry(cfg.id).or_default();
-                if !list.wait.is_named() {
-                    list.wait.tried::<()>(&Err(wait));
-                }
+                list.wait.tried::<()>(&Err(wait));
             }
+            list.more = held_back.contains(&cfg.id) && list.wait.again_at().is_none();
         }
 
         if changed || states_changed {
@@ -2405,6 +2441,150 @@ mod tests {
         .unwrap();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
         assert!(!server.seen().is_empty());
+    }
+
+    /// Of a calendar's events from a file, or those its undo deletes, a part
+    /// goes at a time, by itself one after the other, and what someone does
+    /// meanwhile goes first.
+    #[tokio::test]
+    async fn a_large_import_goes_in_parts_and_holds_nothing_up() {
+        use crate::caldav::listing::tests::{Server, connected, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let server = Arc::new(Server::with(&["work"]));
+        connected(&db, &serve(server.clone()).await).await;
+        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &mail_db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+            in_front: true,
+        };
+        let add = |name: &'static str, count: i64, href: bool| {
+            db.write(move |conn| {
+                conn.execute(
+                    "WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < ?2)
+                     INSERT INTO calendar_events
+                        (account_id, ical_uid, starts_at, ends_at, is_local, calendar_id,
+                         caldav_href, dirty, deleted)
+                     SELECT 1, ?1 || n, 1000, 2000, 1, (SELECT id FROM calendars),
+                            iif(?3, '/home/work/' || ?1 || n || '.ics', NULL), 1, ?3
+                     FROM n",
+                    rusqlite::params![name, count, href],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+        };
+        let alone = |kind: &'static str, event: i64| {
+            db.write(move |conn| {
+                let payload = serde_json::json!({ "eventId": event });
+                repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)
+            })
+        };
+        let sent = || -> Vec<String> {
+            server
+                .seen()
+                .into_iter()
+                .filter(|request| request.starts_with("PUT") || request.starts_with("DELETE"))
+                .collect()
+        };
+        let mut lists = HashMap::new();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        server.seen();
+
+        let mine = add("mine", 1, false).await.unwrap();
+        alone("cal_put", mine).await.unwrap();
+        add("file", 230, false).await.unwrap();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        let first = sent();
+        assert_eq!(first.len(), 101);
+        assert_eq!(first[0], "PUT /home/work/mine1.ics");
+        assert!(lists[&1].more);
+
+        // One deleted by hand goes before the rest.
+        let removed = add("removed", 1, true).await.unwrap();
+        alone("cal_delete", removed).await.unwrap();
+        cycle.run(&mut lists, Check::More).await.unwrap();
+        let second = sent();
+        assert_eq!(second.len(), 101);
+        assert_eq!(second[0], "DELETE /home/work/removed1.ics");
+        cycle.run(&mut lists, Check::More).await.unwrap();
+        assert_eq!(sent().len(), 30);
+        assert!(!lists[&1].more);
+        cycle.run(&mut lists, Check::More).await.unwrap();
+        assert_eq!(server.seen(), Vec::<String>::new());
+
+        // Those that an undo deletes.
+        add("undone", 150, true).await.unwrap();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        assert_eq!(sent().len(), 100);
+        assert!(lists[&1].more);
+        // A server that asks to wait gets nothing more until then.
+        *server.asks_to_wait.lock().unwrap() = Some(600);
+        cycle.run(&mut lists, Check::More).await.unwrap();
+        assert!(!lists[&1].more);
+        *server.asks_to_wait.lock().unwrap() = None;
+        server.seen();
+        cycle.run(&mut lists, Check::Due).await.unwrap();
+        assert_eq!(server.seen(), Vec::<String>::new());
+
+        // Those the server refuses don't keep the others back, nor does it
+        // get them over and over.
+        lists.clear();
+        *server.refuses.lock().unwrap() = Some((507, ""));
+        add("refused", 120, false).await.unwrap();
+        let mut parts = Vec::new();
+        for check in [Check::Asked, Check::More, Check::More] {
+            cycle.run(&mut lists, check).await.unwrap();
+            parts.extend(sent());
+        }
+        assert_eq!(parts.len(), 170);
+        assert_eq!(parts.iter().collect::<HashSet<_>>().len(), 170);
+        assert!(!lists[&1].more);
+
+        // Google says with a 403 that these were too many.
+        *server.refuses.lock().unwrap() = Some((
+            403,
+            r#"{"error": {"errors": [{"reason": "quotaExceeded"}]}}"#,
+        ));
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        assert_eq!(sent().len(), 1);
+        assert!(!lists[&1].more && lists[&1].wait.again_at().is_some());
+
+        // The task sends all the parts for one nudge.
+        *server.refuses.lock().unwrap() = None;
+        let handle = spawn(
+            db.clone(),
+            mail_db.clone(),
+            EventBus::new(),
+            tokens.clone(),
+            credentials.clone(),
+            Arc::default(),
+            1,
+        );
+        handle.nudge();
+        let mut went = Vec::new();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while went.len() < 170 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                went.extend(sent());
+            }
+        })
+        .await
+        .expect("the rest goes by itself");
     }
 
     #[tokio::test]
