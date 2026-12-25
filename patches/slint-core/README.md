@@ -101,10 +101,13 @@ a `Flickable` that is all of the content, so the round handle that Android hangs
 from the cursor stayed on the screen once its line had scrolled away. In a long
 message it covered Send.
 
+On iOS every scroll view gives as it is pulled past its edge. A list of Slint
+1.19 doesn't at its top, unless the application binds its `content-y`.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-seven patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-eight patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -318,6 +321,10 @@ text itself can say the same. The Android backend's
 input shows, between all that clips it and above an on-screen keyboard, also
 when a page gets lower around an input that stays where it is. The Android
 backend's `0013-handles-as-in-android.patch` goes together with it.
+
+`0028-lists-give-at-their-top-on-ios.patch` lets a list on iOS keep the offset
+it is pulled to. The `Flickable` it lies in brings it back when the finger
+lifts.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
