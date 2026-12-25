@@ -9,6 +9,9 @@ pub enum Output {
     Operations(Vec<super::store::Operation>),
     Status(Status),
     Preview(Preview),
+    /// OneDrive is still connected: this many waiting changes would be
+    /// dropped, so the user is asked first.
+    Waiting(u32),
 }
 /// What a finished action says. The host words it in the UI language.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1209,7 +1212,16 @@ async fn perform(
             if !dir.settings.onedrive {
                 return Err("Only OneDrive can be disconnected here.".into());
             }
-            core.disconnect_files(dir.account_id().ok_or("Select an account.")?)
+            let account = dir.account_id().ok_or("Select an account.")?;
+            if a != "anyway" {
+                let waiting = super::store::waiting(&core.files_db, account)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if waiting > 0 {
+                    return Ok(Output::Waiting(waiting));
+                }
+            }
+            core.disconnect_files(account)
                 .await
                 .map_err(|e| e.to_string())?;
             dir.client = None;

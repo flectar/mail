@@ -1542,6 +1542,31 @@ async fn nothing_is_asked_of_onedrive_until_the_user_connects_it() {
 }
 
 #[tokio::test]
+async fn waiting_changes_are_dropped_only_when_the_user_says_so() {
+    let drive = drive(|drive| drive.add("a", "root", "plan.txt", Some(b"plan"))).await;
+    let profile = profile(&drive).await;
+    let mut files = profile.connected().await;
+    let deletion = profile
+        .queue(&mut files, "delete", "plan.txt", ("", ""))
+        .await;
+    let asked = files
+        .execute(&profile.core, "disconnect", "", "", None, None, None)
+        .await;
+    assert!(matches!(asked, Ok(Output::Waiting(1))));
+    assert_eq!(profile.state(deletion).await, "queued");
+    assert!(files.settings.onedrive);
+
+    profile
+        .run(&mut files, "disconnect", "anyway", "")
+        .await
+        .unwrap();
+    let left = store::operations(&profile.core.files_db, profile.account).await;
+    assert!(left.unwrap().is_empty());
+    assert!(!files.settings.onedrive);
+    assert!(drive.lock().unwrap().items.contains_key("a"));
+}
+
+#[tokio::test]
 async fn a_refusal_that_consent_cannot_lift_does_not_ask_for_it() {
     let drive = drive(|drive| drive.script("GET /me/drive", refusal(403, "accessDenied"))).await;
     let profile = profile(&drive).await;

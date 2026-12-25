@@ -224,6 +224,17 @@ pub async fn begin(
 ) -> Result<i64> {
     db.write(move |c| {let now=chrono::Utc::now().timestamp_millis();c.execute("INSERT INTO operations(account_id,space_id,action,payload_json,state,created_at,updated_at) VALUES(?1,?2,?3,?4,'queued',?5,?5)",params![account,space,action,payload,now])?;Ok(c.last_insert_rowid())}).await
 }
+/// How many changes of the account wait for a Resume.
+pub async fn waiting(db: &Db, account: i64) -> Result<u32> {
+    db.read(move |c| {
+        Ok(c.query_row(
+            "SELECT count(*) FROM operations WHERE account_id=?1 AND state='queued'",
+            [account],
+            |r| r.get(0),
+        )?)
+    })
+    .await
+}
 pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Result<()> {
     let state = state.to_owned();
     let bytes = super::progress::bytes().min(i64::MAX as u64) as i64;
