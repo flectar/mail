@@ -154,7 +154,7 @@ index 45d19ab..0280cde 100644
  /// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
  type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
 diff --git a/crates/blitz-paint/src/render.rs b/crates/blitz-paint/src/render.rs
-index cd67038..2d9e633 100644
+index cd67038..b665aa9 100644
 --- a/crates/blitz-paint/src/render.rs
 +++ b/crates/blitz-paint/src/render.rs
 @@ -18,7 +18,7 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
@@ -212,7 +212,7 @@ index cd67038..2d9e633 100644
              custom_widget_scenes,
          }
      }
-@@ -980,11 +993,48 @@ impl ElementCx<'_, '_> {
+@@ -980,11 +993,47 @@ impl ElementCx<'_, '_> {
                  .context
                  .selection_ranges
                  .get(&self.node.id)
@@ -258,12 +258,11 @@ index cd67038..2d9e633 100644
 +                    (line, rect, active)
 +                })
 +                .collect();
-+            let layout_width = f64::from(text_layout.layout.full_width());
 +
              let rtl = text_layout.layout.is_rtl();
              // Inline elements with `opacity` are painted as groups.
              let groups =
-@@ -1020,10 +1070,32 @@ impl ElementCx<'_, '_> {
+@@ -1020,10 +1069,22 @@ impl ElementCx<'_, '_> {
                  for (_, rect) in selection.iter().filter(|(line, _)| *line == index) {
                      scene.fill(Fill::NonZero, transform, SELECTION_COLOR, None, rect);
                  }
@@ -279,16 +278,6 @@ index cd67038..2d9e633 100644
 +                    scene.fill(Fill::NonZero, transform, color, None, rect);
 +                    line_highlights.push(*rect);
 +                }
-+                let line_area = {
-+                    let metrics = line.metrics();
-+                    let margin = f64::from(metrics.line_height) * 2.0;
-+                    Rect::new(
-+                        -margin,
-+                        f64::from(metrics.block_min_coord) - margin,
-+                        layout_width + margin,
-+                        f64::from(metrics.block_max_coord) + margin,
-+                    )
-+                };
                  let ungrouped = |id: NodeId| groups.group_of(id).is_none();
 -                crate::text::stroke_text(
 +                crate::text::stroke_highlighted_text(
@@ -298,18 +287,17 @@ index cd67038..2d9e633 100644
                      self.context.dom,
                      transform,
                      self.scale,
-@@ -1035,7 +1107,10 @@ impl ElementCx<'_, '_> {
+@@ -1035,7 +1096,9 @@ impl ElementCx<'_, '_> {
                              .then_some(&ungrouped as &dyn Fn(NodeId) -> bool),
                          text: &text_layout.text,
                          rtl,
 +                        text_color: None,
                      },
 +                    &line_highlights,
-+                    line_area,
                  );
                  // Each group on the line, its decorations and text in a layer
                  // with its opacity.
-@@ -1058,9 +1133,9 @@ impl ElementCx<'_, '_> {
+@@ -1058,9 +1121,9 @@ impl ElementCx<'_, '_> {
                                  }
                              }
                              let in_group = |id: NodeId| groups.group_of(id) == Some(group);
@@ -321,18 +309,17 @@ index cd67038..2d9e633 100644
                                  self.context.dom,
                                  transform,
                                  self.scale,
-@@ -1071,7 +1146,10 @@ impl ElementCx<'_, '_> {
+@@ -1071,7 +1134,9 @@ impl ElementCx<'_, '_> {
                                      run_filter: Some(&in_group),
                                      text: &text_layout.text,
                                      rtl,
 +                                    text_color: None,
                                  },
 +                                &line_highlights,
-+                                line_area,
                              );
                          },
                      );
-@@ -1148,6 +1226,7 @@ impl ElementCx<'_, '_> {
+@@ -1148,6 +1213,7 @@ impl ElementCx<'_, '_> {
                      run_filter: None,
                      text: "",
                      rtl: layout.is_rtl(),
@@ -340,7 +327,7 @@ index cd67038..2d9e633 100644
                  },
              );
          }
-@@ -1209,6 +1288,7 @@ impl ElementCx<'_, '_> {
+@@ -1209,6 +1275,7 @@ impl ElementCx<'_, '_> {
                      run_filter: None,
                      text: "",
                      rtl: layout.is_rtl(),
@@ -349,7 +336,7 @@ index cd67038..2d9e633 100644
              );
          }
 diff --git a/crates/blitz-paint/src/text.rs b/crates/blitz-paint/src/text.rs
-index c3d773f..dcab8e7 100644
+index c3d773f..74145b3 100644
 --- a/crates/blitz-paint/src/text.rs
 +++ b/crates/blitz-paint/src/text.rs
 @@ -222,6 +222,7 @@ struct InkedRun {
@@ -409,7 +396,7 @@ index c3d773f..dcab8e7 100644
 -    let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
 -    let selection = Selection::new(anchor, focus);
 +    let mut rects = text_range_rects(layout, selection_start, selection_end);
-+
+ 
 +    let line_count = layout.len();
 +    for (index, line) in layout.lines().enumerate() {
 +        let range = line.text_range();
@@ -470,7 +457,7 @@ index c3d773f..dcab8e7 100644
 +    rects.retain(|(_, rect)| rect.width() > 0.0);
 +    rects
 +}
- 
++
 +/// The rectangles of a byte range of a layout's text, with the line each is
 +/// on, from Parley's selection geometry.
 +pub(crate) fn text_range_rects(
@@ -486,14 +473,13 @@ index c3d773f..dcab8e7 100644
          rects.push((
              line_idx,
              kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1),
-@@ -1093,3 +1175,86 @@ pub(crate) fn text_selection_rects(
+@@ -1093,3 +1175,95 @@ pub(crate) fn text_selection_rects(
      });
      rects
  }
 +
 +/// Strokes a line's text, in black where `highlights` cover it, as Blink
-+/// paints the text of find-in-page matches. `area` holds all of the line's
-+/// ink.
++/// paints the text of find-in-page matches.
 +#[allow(clippy::too_many_arguments)]
 +pub(crate) fn stroke_highlighted_text(
 +    scene: &mut impl PaintScene,
@@ -505,7 +491,6 @@ index c3d773f..dcab8e7 100644
 +    context: &mut DrawTextContext,
 +    paint: TextPaint<'_>,
 +    highlights: &[Rect],
-+    area: Rect,
 +) {
 +    if highlights.is_empty() {
 +        stroke_text(
@@ -520,6 +505,17 @@ index c3d773f..dcab8e7 100644
 +        );
 +        return;
 +    }
++    // All of the line's ink. A line that is centered or set to the right
++    // starts further in, and text can be taller than its line.
++    let area = {
++        let metrics = line.metrics();
++        let left = metrics.inline_min_coord + metrics.offset;
++        let right = metrics.inline_max_coord.max(left + metrics.advance);
++        let top = metrics.block_min_coord.min(metrics.content_block_min_coord);
++        let bottom = metrics.block_max_coord.max(metrics.content_block_max_coord);
++        let margin = f64::from(bottom - top) * 2.0;
++        Rect::new(left.into(), top.into(), right.into(), bottom.into()).inflate(margin, margin)
++    };
 +    let mut outside = BezPath::new();
 +    let mut inside = BezPath::new();
 +    outside.extend(area.path_elements(0.1));

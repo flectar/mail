@@ -361,6 +361,13 @@ async fn a_change_that_does_not_go_through_is_taken_back() {
                 refuse_updates: true,
                 ..MockJmap::default()
             },
+            MAX_REFUSALS,
+        ),
+        (
+            MockJmap {
+                updates_too_fast: true,
+                ..MockJmap::default()
+            },
             crate::queue::MAX_ATTEMPTS,
         ),
     ] {

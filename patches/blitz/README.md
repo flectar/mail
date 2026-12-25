@@ -72,6 +72,11 @@ run only in such a build.
 | 0046 layout parents of freed boxes | A box that an anonymous block laid out no longer points at that block once it is freed. Reconstructing a container frees its anonymous blocks and points the boxes it collects again at their new container, but a box that is no longer laid out, such as the content of a `<details>` closed again, kept the freed block as its `layout_parent`, and the next walk up its containing blocks, as `absolute_position` does, panicked. Removing a node from the tree now clears the `layout_parent` of each child or layout child that points at it. Backports open upstream #1668. 0030's details slot depends on it, so drop it only once the probe test `a_details_closed_again_leaves_no_box_pointing_at_a_freed_block` passes without it. |
 | 0047 layout parents below freed inline roots | An anonymous inline root lays out the children of a `display: contents` element, and the content of an element that 0026 splits around a block and their `::before` and `::after`, directly, though they aren't its children. Removing it now also clears the `layout_parent` of those, looking through the elements without boxes of their own that it holds. 0030's details slot is such a root, so a `<details>` closed again left them pointing at the freed slot. Local, tied to 0026 and 0030. |
 | 0048 body overflow | A body whose `overflow` applies to the viewport clips nothing itself (CSS Overflow 3 section 3.3): the root's first `<body>` child when the root is `<html>` with `overflow: visible` on both axes and neither element has containment (CSS Containment 2 section 2). A message with `height: 100%` and `overflow-x: hidden` on its body was painted, and took clicks, for one screen only. Layout still takes such a body for a scroll container. Upstream has this open as #880 and #1730, for painting only. |
+| 0049 copy trailing breaks once | A trailing `<br>` or preserved newline already separates adjacent blocks when copying. Adding another break doubled every empty line in plain-text mail. Keep the table and paragraph separators from 0015. Drop this patch when `copied_text_counts_a_trailing_break_once` passes without it. |
+| 0050 automatic HTML direction | In static mail, `dir="auto"` and `<bdi>` resolve from the [first eligible text](https://html.spec.whatwg.org/multipage/dom.html#the-dir-attribute). A presentation hint preserves the attribute, inheritance and author CSS. Follow [upstream #1883](https://github.com/DioxusLabs/blitz/issues/1883) for general DOM support including mutations and `:dir()`. |
+| 0051 RTL outside list markers | Backports [upstream #1939](https://github.com/DioxusLabs/blitz/pull/1939) by nicoburns. Paint bullets and numbers beyond the right border of an RTL list item. Locally, lay a number out in the item's direction too, so its point is on the side of the text. Drop when `outside_list_markers_follow_the_items_direction` and `list_numbers_go_the_way_of_their_item` pass without it. |
+| 0052 inline directional isolates | Give Parley the [isolate boundaries](https://www.w3.org/TR/css-writing-modes-3/#unicode-bidi) of inline spans, so punctuation stays with its link or name. Only a paragraph with right-to-left content gets them, since the controls keep the space at the end of a line from hanging. They end at a forced break and start again after it ([CSS Writing Modes 4 section 2.4.4](https://www.w3.org/TR/css-writing-modes-4/#bidi-embedding-breaks)), where a mark keeps Parley from ordering the numbers of one line by the letters of the line before. Track generated characters by byte offset to preserve controls present in the message itself. Tied to 0011's inline edges and the reader's search, accessibility and rich copy. |
+| 0053 reader hit testing and selection | Hit the text and the inline boxes that are painted at a point, with their padding and borders, the lower line first. Parley clamps points in empty space onto the first or last line, and lines can be lower than their text. Give the CPU overlay the same selection rectangles as Blitz paint and bind the end to the selected side of a wrap. Keep until the reader can use equivalent upstream geometry and exact hits. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -80,11 +85,12 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047, 0048 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, and 0046 backports open upstream #1668. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052, 0053 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668 and 0051 backports #1939. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
-Copied text, find in the reader and accessible names leave out 0011's edge
-placeholders (`blitz_dom::node::without_inline_edges`). Find in the reader highlights
+Copied text, find in the reader and accessible names leave out generated
+characters (`TextLayout::document_text` and `document_char_indices` in 0052).
+Find in the reader highlights
 its matches through 0015's `set_text_highlights`. The reader's CPU renderer blurs
 0019's shadows with vello_cpu's filters, and `src/renderer/cpu_scene.rs` hands it
 only the blurs and drop shadows it runs, since it panics on colour matrices. The
@@ -159,7 +165,11 @@ baselines, 0037's compressible block-level images, 0038's percentage
 columns that fill their table, 0039's last baselines of block containers,
 0040's tab stops, 0041's canvas backgrounds, 0042's x-height and cap
 height from glyphs, 0044's style text as written, 0045's hit testing of
-boxes in padded lines, and 0046's and 0047's layout parents of freed boxes.
+boxes in padded lines, 0046's and 0047's layout parents of freed boxes,
+0049's line breaks in copied text, 0050's automatic paragraph direction,
+0051's marker positions and numbers, 0052's punctuation, line breaks and
+copied text, and 0053's link hit areas, split highlights and RTL paragraph
+breaks.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.

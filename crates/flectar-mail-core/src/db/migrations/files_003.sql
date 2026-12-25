@@ -1,14 +1,12 @@
-CREATE TABLE spaces_new (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- account_id INTEGER NOT NULL REFERENCES connections(account_id) ON DELETE CASCADE,
- remote_id TEXT NOT NULL,
- name TEXT NOT NULL,
- protocol TEXT NOT NULL CHECK(protocol IN ('jmap','dav','onedrive')),
- state TEXT,
- last_synced_at INTEGER,
- UNIQUE(account_id, remote_id)
-);
-INSERT INTO spaces_new (id, account_id, remote_id, name, protocol, state, last_synced_at)
-SELECT id, account_id, remote_id, name, protocol, state, last_synced_at FROM spaces;
-DROP TABLE spaces;
-ALTER TABLE spaces_new RENAME TO spaces;
+-- Names without spaces between words are cut up for the search table by the
+-- app's function search_text (`search::unspaced`), as the mail store's are.
+DROP TRIGGER nodes_insert;
+DROP TRIGGER nodes_update;
+CREATE TRIGGER nodes_insert AFTER INSERT ON nodes BEGIN
+ INSERT INTO nodes_fts(rowid,name,media_type) VALUES(new.id,search_text(new.name),new.media_type);
+END;
+CREATE TRIGGER nodes_update AFTER UPDATE ON nodes BEGIN
+ DELETE FROM nodes_fts WHERE rowid=old.id;
+ INSERT INTO nodes_fts(rowid,name,media_type) VALUES(new.id,search_text(new.name),new.media_type);
+END;
+UPDATE nodes_fts SET name=search_text(name) WHERE search_text(name) IS NOT name;

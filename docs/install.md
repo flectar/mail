@@ -98,13 +98,16 @@ add Gmail with a Google app password.
 
 ## Windows and macOS
 
-Windows previews are unsigned; macOS previews up to beta 1 are ad-hoc signed
-and not notarized, so operating-system security prompts are expected. Later
-macOS downloads are signed with a Developer ID and notarized once that is set
-up ([macOS signing](macos-signing.md)), and each release's notes say which
-signing it has. Install updates manually. On macOS, move Flectar Mail to the
-Applications folder and open it from there: macOS may not show notifications
-from a copy anywhere else, such as one in a temporary folder.
+Windows previews are unsigned, so expect security prompts from Windows. From
+0.1.0-beta.2 on, macOS downloads are signed with a Developer ID and notarized
+by Apple ([macOS signing](macos-signing.md)). If you used an earlier version,
+macOS asks once for each password or sign-in that Flectar Mail saved in the
+keychain, so an account with its own calendar or contacts password can ask more
+than once. Enter your Mac's password and choose **Always Allow**.
+
+Install updates manually. On macOS, move Flectar Mail to the Applications
+folder and open it from there: macOS may not show notifications from a copy
+anywhere else, such as one in a temporary folder.
 
 Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The

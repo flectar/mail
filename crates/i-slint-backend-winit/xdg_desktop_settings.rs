@@ -11,6 +11,7 @@ use i_slint_core::items::ColorScheme;
 use i_slint_core::lengths::LogicalLength;
 
 use crate::SharedBackendData;
+use crate::wheel_step::WheelStep;
 
 /// How long the first windows wait for the appearance query before mapping with
 /// defaults. Keep it above portal activation time; a missing portal fails fast.
@@ -23,7 +24,12 @@ pub(crate) struct DesktopSettings {
     cursor_blink_enabled: Cell<bool>,
     /// The cursor blink period, used when blinking is enabled.
     cursor_blink_time: Cell<Duration>,
+    /// KDE's blink period, zero when blinking is disabled. Only KDE's portal has it, and only when
+    /// the user changed it, so it goes before the two above, which another portal may answer.
+    kde_cursor_blink_time: Cell<Option<Duration>>,
     pub(crate) click_interval: Cell<Duration>,
+    /// How far a step of the mouse wheel scrolls.
+    pub(crate) wheel_step: Cell<WheelStep>,
     /// True while the appearance query is in flight; the backend holds the first
     /// windows in `inactive_windows` until it clears, to avoid a default flash.
     appearance_pending: Cell<bool>,
@@ -34,14 +40,22 @@ impl DesktopSettings {
         Self {
             cursor_blink_enabled: Cell::new(true),
             cursor_blink_time: Cell::new(crate::DEFAULT_CURSOR_FLASH_CYCLE),
+            kde_cursor_blink_time: Cell::new(None),
             click_interval: Cell::new(i_slint_core::input::DEFAULT_CLICK_INTERVAL),
+            wheel_step: Default::default(),
             appearance_pending: Cell::new(false),
         }
     }
 
     /// The cursor blink period, or zero when blinking is disabled.
     pub(crate) fn cursor_flash_cycle(&self) -> Duration {
-        if self.cursor_blink_enabled.get() { self.cursor_blink_time.get() } else { Duration::ZERO }
+        self.kde_cursor_blink_time.get().unwrap_or_else(|| {
+            if self.cursor_blink_enabled.get() {
+                self.cursor_blink_time.get()
+            } else {
+                Duration::ZERO
+            }
+        })
     }
 
     /// Whether the first windows must still wait for the appearance query.
@@ -96,6 +110,16 @@ static SETTINGS: &[SettingDescriptor] = &[
         namespace: KDE_GLOBALS,
         key: "DoubleClickInterval",
         apply: apply_click_interval,
+    },
+    SettingDescriptor {
+        namespace: KDE_GLOBALS,
+        key: "CursorBlinkRate",
+        apply: apply_kde_cursor_blink_rate,
+    },
+    SettingDescriptor {
+        namespace: KDE_GLOBALS,
+        key: "WheelScrollLines",
+        apply: apply_kde_wheel_lines,
     },
 ];
 
@@ -183,6 +207,24 @@ fn apply_cursor_blink_time_value(value: zbus::zvariant::OwnedValue, cx: &Setting
         && let Some(shared) = cx.shared.upgrade()
     {
         shared.desktop_settings.cursor_blink_time.set(time);
+    }
+}
+
+fn apply_kde_cursor_blink_rate(value: zbus::zvariant::OwnedValue, cx: &SettingsContext) {
+    if let Ok(entry) = value.downcast_ref::<&str>()
+        && let Some(time) = crate::kde_settings::cursor_blink_time(entry)
+        && let Some(shared) = cx.shared.upgrade()
+    {
+        shared.desktop_settings.kde_cursor_blink_time.set(Some(time));
+    }
+}
+
+fn apply_kde_wheel_lines(value: zbus::zvariant::OwnedValue, cx: &SettingsContext) {
+    if let Ok(entry) = value.downcast_ref::<&str>()
+        && let Some(lines) = crate::kde_settings::wheel_lines(entry)
+        && let Some(shared) = cx.shared.upgrade()
+    {
+        shared.desktop_settings.wheel_step.set(WheelStep::Lines(lines));
     }
 }
 

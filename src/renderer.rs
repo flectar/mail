@@ -10,6 +10,7 @@ mod layout_block;
 #[cfg(test)]
 mod regression;
 mod semantics;
+mod text;
 use crate::email_document::ScannedHtml;
 use crate::message_appearance::{AppearanceDocument, EmailAppearance};
 #[cfg(test)]
@@ -288,6 +289,8 @@ pub struct GpuEmailRenderer {
     pub(crate) activation: Option<String>,
     pub(crate) selection_anchor: Option<(NodeId, usize)>,
     pub(crate) selection_focus: Option<(NodeId, usize)>,
+    // At a direction change the same byte offset has two visual positions.
+    focus_affinity: parley::layout::Affinity,
     /// The word, or paragraph, a double click, triple click or long press
     /// selected, which a drag that follows grows from and never shrinks below.
     pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
@@ -377,6 +380,7 @@ impl GpuEmailRenderer {
             activation: None,
             selection_anchor: None,
             selection_focus: None,
+            focus_affinity: parley::layout::Affinity::Downstream,
             selection_unit: None,
             unit_order: Vec::new(),
             long_press_origin: None,
@@ -1028,6 +1032,7 @@ impl GpuEmailRenderer {
             .set_text_selection(first_node, 0, last_node, last_len);
         self.selection_anchor = Some((first_node, 0));
         self.selection_focus = Some((last_node, last_len));
+        self.focus_affinity = parley::layout::Affinity::Upstream;
         self.paint_dirty = true;
         true
     }
@@ -2969,6 +2974,7 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
                                 + run.offset() / inline.layout.scale(),
                             layout.padding.top
                                 + layout.border.top
+                                + inline.block_offset
                                 + line.metrics().block_min_coord / inline.layout.scale(),
                             run.advance() / inline.layout.scale(),
                             (line.metrics().block_max_coord - line.metrics().block_min_coord)

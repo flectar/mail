@@ -1,0 +1,28 @@
+import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { AppTheme } from "../design-system.slint";
+import { Icons } from "../look.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
+
+// Asks before the changes in a form are thrown away. Where it is used,
+// `confirmed` closes the form and tells UnsavedChanges.
+export component DiscardQuestion inherits ConfirmationDialog {
+    in property <UnsavedForm> form;
+
+    title: root.form == UnsavedForm.event ? @tr("Discard event changes?")
+        : root.form == UnsavedForm.contact ? @tr("Discard changes to this contact?")
+        : root.form == UnsavedForm.template ? @tr("Discard changes to this template?")
+        : root.form == UnsavedForm.profile ? @tr("Discard changes to this profile?")
+        : root.form == UnsavedForm.rule ? @tr("Discard changes to this rule?")
+        : @tr("Discard changes to this signature?");
+    description: root.form == UnsavedForm.event ? @tr("The event has not been saved.")
+        : @tr("What you changed since it was last saved won't be kept.");
+    detail: "";
+    confirm-label: @tr("Discard changes");
+    cancel-label: @tr("Keep editing");
+    icon: root.form == UnsavedForm.event ? Icons.calendar : Icons.trash;
+    dialog-border-color: AppTheme.border;
+    title-color: AppTheme.title;
+    body-color: AppTheme.body;
+    muted-color: AppTheme.muted;
+    cancelled => { UnsavedChanges.answered(root.form, false); }
+}

@@ -145,6 +145,12 @@ msgstr ""
 
 #: ui/address-books.slint
 msgid ""
+"The address books shared along with this mailbox. Contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+
+#: ui/address-books.slint
+msgid ""
 "The address books on this account's server. New contacts go to the default "
 "one, and contacts only in address books that don't sync stay on the server."
 msgstr ""
@@ -928,6 +934,11 @@ msgstr ""
 
 #: ui/app.slint
 msgid "(untitled event)"
+msgstr ""
+
+#. Someone else's, of which only the time shows.
+#: ui/app.slint
+msgid "Private event"
 msgstr ""
 
 #: ui/app.slint
@@ -2563,6 +2574,10 @@ msgid "Local contact storage is still starting…"
 msgstr ""
 
 #: ui/app.slint
+msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
+msgstr ""
+
+#: ui/app.slint
 msgid "Loading contacts…"
 msgstr ""
 
@@ -2636,6 +2651,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Removed from your calendar."
+msgstr ""
+
+#: ui/app.slint
+msgid "Removed from the shared calendar."
 msgstr ""
 
 #: ui/app.slint
@@ -3503,6 +3522,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not open draft: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not discard the draft: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -4868,6 +4891,12 @@ msgstr ""
 #: ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 msgid "Calendars"
+msgstr ""
+
+#: ui/calendars.slint
+msgid ""
+"The calendars shared along with this mailbox. Events only in calendars that "
+"don't sync stay on the server."
 msgstr ""
 
 #: ui/calendars.slint
@@ -6586,6 +6615,10 @@ msgid "Delete only this event, or every event in the series?"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "This event will be removed from the shared calendar."
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
 msgstr ""
 
@@ -6658,6 +6691,51 @@ msgstr ""
 #. A color's shade for screen readers, 3 the darkest.
 #: ui/components/composer-actions.slint
 msgid "{0}, dark {1}"
+msgstr ""
+
+#. Menu for the current paragraph in the message being written.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Alignment and direction"
+msgstr ""
+
+#. Align the paragraph to the edge where its writing starts.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Automatic alignment"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Align left"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Align center"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Align right"
+msgstr ""
+
+#. Detect the writing direction from the paragraph's text.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Automatic direction"
+msgstr ""
+
+#. Set the paragraph's writing direction, as in English.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Left to right"
+msgstr ""
+
+#. Set the paragraph's writing direction, as in Arabic.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Right to left"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6788,26 +6866,6 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/menu-bar.slint
 msgid "Remove formatting"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align left"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align center"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -7485,15 +7543,7 @@ msgid "Attach files…"
 msgstr ""
 
 #: ui/components/email-composer.slint
-msgid "Discard changes to this signature?"
-msgstr ""
-
-#: ui/components/email-composer.slint
 msgid "Discard this draft?"
-msgstr ""
-
-#: ui/components/email-composer.slint
-msgid "What you changed since it was last saved won't be kept."
 msgstr ""
 
 #: ui/components/email-composer.slint
@@ -7860,6 +7910,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/invitation-card.slint
+msgid "{} isn't on the guest list, so the organizer may not count the answer."
+msgstr ""
+
+#: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
 msgstr ""
 
@@ -7872,6 +7926,10 @@ msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] ""
 msgstr[1] ""
+
+#: ui/components/invitation-card.slint
+msgid "You can't answer this invitation for {}."
+msgstr ""
 
 #: ui/components/invitation-card.slint
 #: ui/dialogs/calendar-details-dialog.slint
@@ -10018,10 +10076,6 @@ msgid "Reminders are for every event in the series."
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
-msgid "MY RESPONSE"
-msgstr ""
-
-#: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
 msgstr ""
 
@@ -10033,6 +10087,14 @@ msgstr ""
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "All events"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "RESPONSE"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "MY RESPONSE"
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
@@ -10163,6 +10225,10 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
+msgid "You don't have permission to invite people in this calendar."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
 msgstr ""
 
@@ -10233,22 +10299,6 @@ msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Events changed on their own keep those changes."
-msgstr ""
-
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard event changes?"
-msgstr ""
-
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "The event has not been saved."
-msgstr ""
-
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard changes"
-msgstr ""
-
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Keep editing"
 msgstr ""
 
 #: ui/dialogs/company-directory-dialog.slint
@@ -10469,6 +10519,46 @@ msgstr ""
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from the mail server?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard event changes?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this contact?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this template?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this profile?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this rule?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this signature?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "The event has not been saved."
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Keep editing"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -16197,11 +16287,41 @@ msgid "Keep server version"
 msgstr ""
 
 #: ui/views/contacts-view.slint
+msgid "LAST NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "FIRST NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "MIDDLE NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "SECOND LAST NAME"
+msgstr ""
+
+#. What comes before a person's name, such as "Dr."
+#: ui/views/contacts-view.slint
+msgid "PREFIX"
+msgstr ""
+
+#. What comes after a person's name, such as "Jr."
+#: ui/views/contacts-view.slint
+msgid "SUFFIX"
+msgstr ""
+
+#: ui/views/contacts-view.slint
 msgid "NAME"
 msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "Full name"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "More name fields"
 msgstr ""
 
 #: ui/views/contacts-view.slint
