@@ -33,6 +33,7 @@ import { ScrollFade } from "../components/scroll-fade.slint";
 import { ActionTooltipLayer } from "../components/tooltip-bubble.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { BackToTop } from "../components/back-to-top.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
@@ -1405,6 +1406,14 @@ export component MailReadingPane inherits FocusScope {
     function key-scroll-to(offset: length) {
         root.set-card-scroll(-max(0px, min(root.key-scroll-end, offset)));
         root.sync-email-scroll();
+    }
+    BackToTop {
+        page: !root.shown ? "" : root.compact ? "mail-message" : "mail";
+        requested => {
+            heading-scroll.show();
+            reader-list.ensure-row-visible(0, ScrollBehavior.smooth);
+            email-scroll.scroll-to({ x: -email-scroll.content-x, y: 0px }, ScrollBehavior.smooth);
+        }
     }
     changed selected-thread-index => {
         root.show-message-header();

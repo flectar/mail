@@ -302,6 +302,9 @@ pub fn configure_navigation_buttons(shown: impl Fn() -> bool + Send + Sync + 'st
     let _ = NAVIGATION_BUTTONS.set(Box::new(shown));
 }
 
+/// Only on an iPhone or iPad does a tap on the status bar mean the page's top.
+pub(crate) fn watch_status_bar(_app: &crate::AppWindow) {}
+
 /// Android has a Back of its own, which takes the swipes from its edges. The
 /// app can have seen all of a quick one by then, so the rows ask whose it is.
 pub(crate) fn watch_edge_swipes(app: &crate::AppWindow) {

@@ -1,0 +1,46 @@
+import { ScrollView } from "../scroll-view.slint";
+
+// Which page goes back to its top. A tap on the open destination of a phone's
+// navigation asks for it
+// (https://m3.material.io/components/navigation-bar/guidelines), and so does
+// one on an iPhone's status bar
+// (https://developer.apple.com/documentation/uikit/uiscrollview/scrollstotop).
+export global PageTop {
+    // The page in front: a view's name, or that of what lies over the view.
+    in-out property <string> page;
+    // How far across the window the tap was, where the parts of a view stand
+    // side by side. Less than nothing asks every one of them.
+    in-out property <length> x: -1px;
+    in-out property <int> requests;
+
+    // Whether the part of a page is asked that is `width` wide from `x` on.
+    public pure function asks(page: string, x: length, width: length) -> bool {
+        return self.page == page && (self.x < 0px || (self.x >= x && self.x < x + width));
+    }
+}
+
+// Lies over a page, or over a part of one, and hears when it is asked. A list
+// then glides to its first row, whose place Slint only estimates from afar.
+export component BackToTop inherits Rectangle {
+    in property <string> page;
+    callback requested;
+    private property <int> requests: PageTop.requests;
+
+    changed requests => {
+        if PageTop.asks(root.page, root.absolute-position.x, root.width) {
+            root.requested();
+        }
+    }
+}
+
+// A page that is all in one scroll view.
+export component PageScroll inherits ScrollView {
+    in property <string> page;
+    private property <int> requests: PageTop.requests;
+
+    changed requests => {
+        if PageTop.asks(root.page, root.absolute-position.x, root.width) {
+            root.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+        }
+    }
+}

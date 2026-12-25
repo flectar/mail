@@ -2544,6 +2544,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     window_chrome::appearance_changed(&app);
     #[cfg(mobile)]
     platform::watch_edge_swipes(&app);
+    #[cfg(mobile)]
+    platform::watch_status_bar(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
     #[cfg(desktop)]

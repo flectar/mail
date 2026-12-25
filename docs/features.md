@@ -134,6 +134,11 @@ On an iPhone, swipe in from the left edge of the screen to go back from a
 message, a contact, a file or an event's details, or up a folder in Files. In
 the mail list the swipe brings in the folders, and in Settings its sections.
 
+On a phone, tap the tab you are on to go back to the top of its list. A tap on
+the status bar of an iPhone or iPad does that on other pages too, such as an
+open message, a file or Settings. Where an iPad shows several lists beside each
+other, tap above the one you mean.
+
 Lists start with the newest mail. To read a mailbox from its oldest mail
 instead, choose **Oldest first** from the filter button next to the search
 field. Each mailbox, folder and label keeps the order you chose for it, and

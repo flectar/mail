@@ -363,3 +363,6 @@ pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
 
 /// The system has a Back of its own, which takes the swipes from its edges.
 pub(crate) fn watch_edge_swipes(_app: &crate::AppWindow) {}
+
+/// The host doesn't tell of a tap on the status bar.
+pub(crate) fn watch_status_bar(_app: &crate::AppWindow) {}

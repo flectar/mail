@@ -447,6 +447,16 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 - A list below something else scrolls with it on a phone held sideways, such as
   the chosen day's events below the calendar's month. The bars above slide away
   as they do over a list alone.
+- A page goes back to its top when its tab is tapped again, as a
+  [navigation bar](https://m3.material.io/components/navigation-bar/guidelines)
+  does, and when an iPhone's or iPad's
+  [status bar](https://developer.apple.com/documentation/uikit/uiscrollview/scrollstotop)
+  is tapped. A page that is all in one scroll view is a `PageScroll` with its name,
+  which is the view's or the one `back-step` in `ui/app.slint` has for a page over
+  it. A list hears of it through a `BackToTop` and seeks its first row. In the wide
+  layout every part of a view has the view's name, and the tap means the part
+  below it. A `PickerCard` sees to it by itself. Something that is there but
+  doesn't show has no name.
 - A list that a computer opens beside its button is a page of its own on a phone,
   such as an open message's labels. Its search field waits for a tap, since the
   keyboard would cover the choices (`PickerCard`). No row is marked for Return

@@ -88,6 +88,7 @@ export * from "look-host.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
 import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
+import { PageTop } from "components/back-to-top.slint";
 import { Button } from "components/button.slint";
 import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
@@ -1595,6 +1596,9 @@ export component AppWindow inherits Window {
     callback navigate-forward() -> bool;
     // A swipe in from the left edge of an iPhone's screen.
     callback swiped-from-edge();
+    // A tap on an iPhone's or iPad's status bar, and how far across the window
+    // it was.
+    callback status-bar-tapped(length);
     callback retry-startup();
 
     // Host-internal wakeups. Background work only schedules these when data is
@@ -2630,6 +2634,20 @@ export component AppWindow inherits Window {
             }
         }
     }
+    status-bar-tapped(x) => { root.page-to-top(x); }
+    // The page in front is the one back would leave. What lies over a page
+    // without being one stays as it is, and so does the page under it. In the
+    // wide layout a view has a list and what is open from it side by side, and
+    // a message is written over all of it.
+    function page-to-top(x: length) {
+        let step = root.back-step(true);
+        let in-view = step == "" || step == "mail-selection" || step == "files-up" || step == "settings"
+            || (!root.compact-layout && (step == "mail-message" || step == "files-preview"));
+        let writing = !root.compact-layout && ComposerUi.open && !ComposerUi.minimized;
+        PageTop.page = !in-view ? step : writing ? "composer" : root.active_view;
+        PageTop.x = root.compact-layout || !in-view || writing ? -1px : x;
+        PageTop.requests += 1;
+    }
     // Forward opens again the message back just closed, as a browser does.
     navigate-forward => {
         if root.active_view == "mail" && root.reopen_closed_email() {
@@ -3603,7 +3621,13 @@ export component AppWindow inherits Window {
             accent-color: root.accent;
             accent-background: root.accent-soft;
             muted-color: root.muted-text;
-            select-view(view) => { root.active_view = view; }
+            select-view(view) => {
+                if view == root.active_view {
+                    root.page-to-top(0px);
+                } else {
+                    root.active_view = view;
+                }
+            }
         }
 
         // Over the compact layout and its navigation, below the dialogs.

@@ -37,6 +37,10 @@ mod windows {
             height: 400px;
             init => { MotionSettings.enabled = false; }
 
+            public function glide-to(y: length) {
+                view.scroll-to({ x: 0px, y: y }, ScrollBehavior.smooth);
+            }
+
             view := ScrollView {
                 content-width: self.visible-width;
                 content-height: root.tall;
@@ -67,6 +71,10 @@ mod apple {
             width: 300px;
             height: 400px;
             init => { MotionSettings.enabled = false; }
+
+            public function glide-to(y: length) {
+                view.scroll-to({ x: 0px, y: y }, ScrollBehavior.smooth);
+            }
 
             view := ScrollView {
                 content-width: self.visible-width;
@@ -322,6 +330,39 @@ fn an_arrow_scrolls_by_a_step_and_goes_on_while_it_is_held() {
     screen.release(BAR, 6.0);
     near(ui.get_place(), -48.0, "the upper arrow goes back");
     assert_eq!(ui.get_taps(), 0, "the content hears of none of it");
+}
+
+/// As a page does whose tab is tapped again.
+#[test]
+fn a_page_glides_to_where_it_is_sent() {
+    let (screen, ui) = on_a_mac();
+    ui.invoke_glide_to(1000.0);
+    screen.advance(0);
+    screen.advance(50);
+    let place = ui.get_place();
+    assert!(
+        place < -1.0 && place > -999.0,
+        "it is on its way at {place}"
+    );
+    for _ in 0..100 {
+        screen.advance(16);
+    }
+    near(ui.get_place(), -1000.0, "there");
+    ui.invoke_glide_to(0.0);
+    for _ in 0..100 {
+        screen.advance(16);
+    }
+    near(ui.get_place(), 0.0, "and back at the top");
+    // Also while it still glides from a flick.
+    flick(&screen);
+    let place = ui.get_place();
+    screen.advance(16);
+    assert!(ui.get_place() < place - 5.0, "it glides");
+    ui.invoke_glide_to(0.0);
+    for _ in 0..200 {
+        screen.advance(16);
+    }
+    near(ui.get_place(), 0.0, "at the top after a glide");
 }
 
 #[test]

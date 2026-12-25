@@ -1,4 +1,4 @@
-import { ScrollView } from "../scroll-view.slint";
+import { PageScroll } from "../components/back-to-top.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DiscardQuestion } from "discard-question.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
@@ -476,7 +476,8 @@ export component CalendarEventDialog inherits FocusScope {
                     wrap: word-wrap;
                     accessible-live-region: polite;
                 }
-                fields-scroll := ScrollView {
+                fields-scroll := PageScroll {
+                    page: "calendar-editor";
                     // From side to side, as a finger beside the fields scrolls
                     // them too.
                     x: 0px;

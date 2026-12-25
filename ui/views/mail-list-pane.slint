@@ -28,6 +28,7 @@ import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { BackToTop } from "../components/back-to-top.slint";
 import { SearchTips } from "../components/search-tips.slint";
 import { SwipeRow } from "../components/swipe-row.slint";
 import { SwipeSettings } from "../swipe-settings.slint";
@@ -1016,6 +1017,15 @@ export component MailListPane inherits FocusScope {
         bars-scroll.show();
     }
 
+    BackToTop {
+        page: root.visible ? "mail" : "";
+        requested => {
+            root.cursor-in-view = false;
+            TabsUi.list-restore = -1px;
+            bars-scroll.show();
+            mail-list-scroll.ensure-row-visible(0, ScrollBehavior.smooth);
+        }
+    }
     // After the user scrolls the list.
     function list-scrolled() {
         root.cursor-in-view = false;

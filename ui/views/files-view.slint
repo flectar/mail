@@ -21,6 +21,7 @@ import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { BackToTop, PageScroll } from "../components/back-to-top.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { FormCard } from "../components/form-card.slint";
 import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
@@ -159,7 +160,8 @@ component FilesNavigation inherits Rectangle {
                     vertical-stretch: 1;
                     // It reaches into the sidebar's margins, where a finger beside
                     // the rows scrolls them too and the scroll bar goes.
-                    ScrollView {
+                    PageScroll {
+                        page: root.touch ? "files-navigation" : "files";
                         x: -LayoutMetrics.sidebar-inset; width: parent.width + 2 * LayoutMetrics.sidebar-inset; height: parent.height;
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;
@@ -534,6 +536,14 @@ export component FilesView inherits Rectangle {
             max-width: !root.list-visible ? 0px : root.single-surface ? root.available-width : root.effective-list-pane-width;
             horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
 
+            BackToTop {
+                page: "files";
+                requested => {
+                    bars-scroll.show();
+                    file-list.ensure-row-visible(0, ScrollBehavior.smooth);
+                }
+            }
+
             // Ahead of the list, so that they're read first.
             SlidingBars {
                 x: 0px;
@@ -904,13 +914,14 @@ export component FilesView inherits Rectangle {
                 if FilesUi.preview-open && FilesUi.busy : Text { vertical-stretch: 0; text: FilesUi.transfer-status != "" ? FilesUi.transfer-status : @tr("Loading preview…"); color: AppTheme.secondary; wrap: word-wrap; }
                 if FilesUi.preview-open && FilesUi.activity-open : Button { vertical-stretch: 0; text: @tr("Clear displayed activity"); enabled: !FilesUi.busy; clicked => { FilesUi.command("clear-notifications", "", ""); } }
                 if FilesUi.preview-open && FilesUi.preview-is-image : DocumentPreview {
+                    shown-on: root.compact ? "files-preview" : "files";
                     compact: root.compact; busy: FilesUi.busy; source: FilesUi.preview-image;
                     page: FilesUi.pdf-page; pages: FilesUi.pdf-pages;
                     raster-zoom: FilesUi.pdf-pages > 0 ? 2 : 1;
                     document-revision: FilesUi.selected;
                     render-page(page, zoom) => { FilesUi.command("pdf-page", "" + page, "200"); }
                 }
-                if FilesUi.preview-open && !FilesUi.preview-is-image : TextPreview { compact: root.compact; text: FilesUi.preview-text; }
+                if FilesUi.preview-open && !FilesUi.preview-is-image : TextPreview { shown-on: root.compact ? "files-preview" : "files"; compact: root.compact; text: FilesUi.preview-text; }
                 if root.single-surface && FilesUi.preview-open && FilesUi.status != "" : Text { vertical-stretch: 0; text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; }
             }
         }

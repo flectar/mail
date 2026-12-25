@@ -1,4 +1,5 @@
 import { ScrollView } from "../scroll-view.slint";
+import { BackToTop, PageTop } from "back-to-top.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
@@ -162,6 +163,12 @@ export component PickerCard inherits Rectangle {
     // A click outside the card closes the picker.
     InputShield {
         clicked => { root.close(); }
+    }
+
+    // On a phone it takes the place of whatever page it lies over.
+    BackToTop {
+        page: root.compact && root.visible ? PageTop.page : "";
+        requested => { choices.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth); }
     }
 
     card := DialogSurface {

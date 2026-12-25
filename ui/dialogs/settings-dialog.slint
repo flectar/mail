@@ -26,6 +26,7 @@ import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
+import { PageScroll } from "../components/back-to-top.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -123,6 +124,11 @@ component AccountActions inherits HorizontalLayout {
         tooltip-text: @tr("Sync");
         clicked => { root.sync(); }
     }
+}
+
+// What a page of Settings scrolls in. Some are there while another one shows.
+component SettingsScroll inherits PageScroll {
+    page: self.visible ? "settings" : "";
 }
 
 component SettingsPageTitle inherits Text {
@@ -2070,7 +2076,7 @@ export component SettingsDialog inherits Rectangle {
                     height: parent.height;
                     background: TabStripMetrics.layered ? transparent : root.surface-raised;
 
-                    if root.settings_tab == "General" : general-scroll := ScrollView {
+                    if root.settings_tab == "General" : general-scroll := SettingsScroll {
                         // Another tab, or a search's results, start at the top.
                         property <int> tab: root.general-tab;
                         changed tab => { self.content-y = 0px; }
@@ -3172,7 +3178,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Contacts" : contacts-settings-scroll := ScrollView {
+                    if root.settings_tab == "Contacts" : contacts-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3363,7 +3369,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Translation" : translation-settings-scroll := ScrollView {
+                    if root.settings_tab == "Translation" : translation-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3394,7 +3400,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "AI" : ai-settings-scroll := ScrollView {
+                    if root.settings_tab == "AI" : ai-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3421,7 +3427,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    rules-settings-scroll := ScrollView {
+                    rules-settings-scroll := SettingsScroll {
                         visible: root.settings_tab == "Rules";
                         width: parent.width;
                         height: parent.height;
@@ -3664,7 +3670,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    accounts-scroll := ScrollView {
+                    accounts-scroll := SettingsScroll {
                         visible: root.settings_tab == "Accounts";
                         width: parent.width;
                         height: parent.height;
@@ -4780,7 +4786,7 @@ export component SettingsDialog inherits Rectangle {
                     // Made only while it shows. Slint builds the account view's
                     // elements in one stack frame, which every page always there
                     // makes larger.
-                    if root.settings_tab == "Network" : network-settings-scroll := ScrollView {
+                    if root.settings_tab == "Network" : network-settings-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4807,7 +4813,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Data" : data-scroll := ScrollView {
+                    if root.settings_tab == "Data" : data-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4905,7 +4911,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Notifications" : notifications-scroll := ScrollView {
+                    if root.settings_tab == "Notifications" : notifications-scroll := SettingsScroll {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
@@ -5075,7 +5081,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "Shortcuts" : shortcuts-scroll := ScrollView {
+                    if root.settings_tab == "Shortcuts" : shortcuts-scroll := SettingsScroll {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
@@ -5194,7 +5200,7 @@ export component SettingsDialog inherits Rectangle {
 
                     // Built only while it shows, as each page always built makes
                     // the account view's stack frame bigger.
-                    if root.settings_tab == "Sync" : sync-scroll := ScrollView {
+                    if root.settings_tab == "Sync" : sync-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5222,7 +5228,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Agents" : agents-scroll := ScrollView {
+                    if root.settings_tab == "Agents" : agents-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5250,7 +5256,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "Services" : services-scroll := ScrollView {
+                    if root.settings_tab == "Services" : services-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -5280,7 +5286,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    if root.settings_tab == "About" : about-scroll := ScrollView {
+                    if root.settings_tab == "About" : about-scroll := SettingsScroll {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;

@@ -7,6 +7,7 @@ mod oauth;
 mod qr_scanner;
 mod security;
 mod spelling;
+mod status_bar;
 mod window;
 
 #[cfg(uikit_look)]
@@ -14,6 +15,7 @@ pub(crate) use edge_swipe::system_menu_closes;
 pub(crate) use edge_swipe::watch_edge_swipes;
 pub(crate) use fonts::bundled_chinese_font;
 pub(crate) use spelling::spell_checker;
+pub(crate) use status_bar::watch_status_bar;
 pub(crate) use window::appearance_changed;
 #[cfg(uikit_look)]
 pub(crate) use window::ui_view;
