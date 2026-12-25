@@ -1,7 +1,8 @@
-//! The log on computers (#1262), so that someone whose account doesn't connect
-//! has something to send. Warnings and errors go to the terminal, and what the
+//! The log (#1262), so that someone whose account doesn't connect has something
+//! to send. On computers, warnings and errors go to the terminal, and what the
 //! app does as well into a file, `Paths::log_dir` says where. Settings copies
-//! the file's end under About. `RUST_LOG` sets another level for both.
+//! the file's end under About. `RUST_LOG` sets another level for both. Phones
+//! have a log of the system's instead, which takes all of it (#1624).
 //!
 //! People send the log to others, so it holds nothing of theirs: no password,
 //! address, subject, file name or server's answer. A value is written only if
@@ -48,7 +49,12 @@ const REMEMBERED: usize = 16;
 const PANIC_WAIT: Duration = Duration::from_millis(100);
 
 /// The crates whose events the log takes.
-const OWN_CRATES: &[&str] = &["flectar_mail", "flectar_mail_core"];
+const OWN_CRATES: &[&str] = &[
+    "flectar_mail",
+    "flectar_mail_core",
+    "flectar_mail_android",
+    "flectar_mail_ohos",
+];
 /// Fields that hold a word of the app's own, such as an action's kind. They are
 /// written as they are, so never put anything of the user's or a server's into
 /// one, such as a folder's or a file's name. Any other field's text is dropped.
@@ -106,6 +112,33 @@ pub(crate) fn install() {
     }));
 }
 
+/// Log to a phone's system log from here on, where `say` writes a line.
+#[cfg(mobile)]
+pub fn log_to_system(say: fn(&str)) {
+    let layer = system_layer(say, cfg!(debug_assertions));
+    if tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer)).is_ok() {
+        started();
+    }
+}
+
+#[cfg(any(mobile, test))]
+fn system_layer(say: impl Fn(&str) + Send + Sync + 'static, in_full: bool) -> LogLayer {
+    let levels = Targets::new().with_default(LevelFilter::INFO);
+    let say = move |text: &str| text.lines().for_each(&say);
+    LogLayer::new(Arc::default(), Box::new(say), Some(levels), in_full)
+}
+
+/// What a phone's system log may hold of a panic, which is its place. Its
+/// message can hold anything, so only a debug build tells it.
+#[cfg(mobile)]
+pub fn said_of_panic(info: &std::panic::PanicHookInfo<'_>) -> String {
+    if cfg!(debug_assertions) {
+        return info.to_string();
+    }
+    info.location()
+        .map_or_else(|| "an unknown place".to_owned(), place_of)
+}
+
 /// Write the log to files in `dir` as well. A launch that only hands over to
 /// the running app doesn't. A folder that can't be written to leaves the terminal.
 pub(crate) fn keep(dir: Option<PathBuf>) {
@@ -113,6 +146,10 @@ pub(crate) fn keep(dir: Option<PathBuf>) {
         return;
     };
     lock(log).files = Some(LogFiles::new(dir));
+    started();
+}
+
+fn started() {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         system = std::env::consts::OS,
@@ -176,7 +213,7 @@ fn panicked(log: &Mutex<Log>, place: &std::panic::Location<'_>) {
     let Some(mut log) = lock_within(log, PANIC_WAIT) else {
         return;
     };
-    let text = format!("panic at {}:{}", in_crate(place.file()), place.line());
+    let text = format!("panic at {}", place_of(place));
     let terminal = log.write(
         Line {
             level: Level::ERROR,
@@ -189,6 +226,10 @@ fn panicked(log: &Mutex<Log>, place: &std::panic::Location<'_>) {
     );
     drop(log);
     to_stderr(&terminal);
+}
+
+fn place_of(place: &std::panic::Location<'_>) -> String {
+    format!("{}:{}", in_crate(place.file()), place.line())
 }
 
 /// The log, unless it stays locked for `wait`. Another thread writes its line
@@ -698,6 +739,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// What a phone's system log gets from `events`.
+    fn logged_by_system(in_full: bool, events: impl FnOnce()) -> String {
+        let lines = Arc::new(Mutex::new(String::new()));
+        let say = {
+            let lines = Arc::clone(&lines);
+            move |line: &str| {
+                assert!(!line.is_empty() && !line.contains('\n'), "{line:?}");
+                let mut lines = lines.lock().unwrap();
+                lines.push_str(line);
+                lines.push('\n');
+            }
+        };
+        let layer = system_layer(say, in_full);
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), events);
+        std::mem::take(&mut *lines.lock().unwrap())
+    }
+
     /// Every way a value can come into an event, with everything that must
     /// stay out of a log people send to others.
     #[test]
@@ -729,7 +787,8 @@ pub(crate) mod tests {
             }
         };
         let (terminal, file) = logged(None, false, events);
-        for log in [&terminal, &file] {
+        let system = logged_by_system(false, events);
+        for log in [&terminal, &file, &system] {
             assert!(log.lines().count() > 8);
             assert!(log.contains("timed out"));
             for secret in SECRETS {
@@ -739,10 +798,12 @@ pub(crate) mod tests {
                 assert!(!log.contains(part), "{part} in {log}");
             }
         }
-        // The one who built the app sees all of it, on the terminal alone.
+        // The one who built the app sees all of it, though never in the file.
         let (terminal, file) = logged(None, true, events);
+        let system = logged_by_system(true, events);
         for secret in SECRETS {
             assert!(terminal.contains(secret), "{secret}");
+            assert!(system.contains(secret), "{secret}");
             assert!(!file.contains(secret), "{secret}");
         }
     }
@@ -773,6 +834,35 @@ pub(crate) mod tests {
             rest.starts_with("INFO  flectar_mail::app_log::tests:"),
             "{rest}"
         );
+    }
+
+    /// The system's log takes what the app does as well, which only the file
+    /// does on computers, and the events of the phones' own crates.
+    #[test]
+    fn a_phones_log_holds_what_the_file_holds() {
+        let log = logged_by_system(false, || {
+            tracing::info!(account_id = 3, "receive: connected");
+            tracing::warn!(target: "flectar_mail_android::proxy", "a phone's");
+            tracing::warn!(target: "flectar_mail_ohos", "another phone's");
+            tracing::error!(target: "h2::codec", "a library's");
+            tracing::debug!("nobody asked");
+        });
+        assert_eq!(log.lines().count(), 3, "{log}");
+        assert!(log.contains("INFO  flectar_mail::app_log::tests:"), "{log}");
+        assert!(log.contains("receive: connected account_id=3"), "{log}");
+        assert!(log.contains("WARN  flectar_mail_android::proxy:"), "{log}");
+        assert!(log.contains("WARN  flectar_mail_ohos:"), "{log}");
+    }
+
+    /// A phone's crate with a subscriber of its own could log everything.
+    #[test]
+    fn the_phones_log_through_this_file_alone() {
+        for phone in ["android", "ohos/mail", "ohos/backend"] {
+            let manifest = format!("{}/platform/{phone}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+            let manifest = fs::read_to_string(manifest).unwrap();
+            assert!(manifest.contains("[dependencies]"), "{phone}");
+            assert!(!manifest.contains("tracing-subscriber"), "{phone}");
+        }
     }
 
     /// The form's message is gone with the form, so nothing else would tell.

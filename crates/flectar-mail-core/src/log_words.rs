@@ -908,7 +908,13 @@ mod tests {
         let core = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut wrong = Vec::new();
         let mut events = 0;
-        for sources in [core.join("src"), core.join("../../src")] {
+        let repository = core.join("../..");
+        for sources in [
+            core.join("src"),
+            repository.join("src"),
+            repository.join("platform/android/src"),
+            repository.join("platform/ohos/mail/src"),
+        ] {
             for file in rust_files(&sources) {
                 let source = std::fs::read_to_string(&file).unwrap().replace('\r', "");
                 // The log's own tests try what is wrong.

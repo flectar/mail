@@ -123,8 +123,13 @@ pub use notifications::{
     refresh_notification_availability, respond,
 };
 mod app_language;
-#[cfg(desktop)]
+#[cfg_attr(
+    mobile,
+    expect(dead_code, reason = "the log's files and terminal are for computers")
+)]
 mod app_log;
+#[cfg(mobile)]
+pub use app_log::{log_to_system, said_of_panic};
 mod automatic_copies;
 pub use app_language::AppLanguage;
 mod number_format;
