@@ -1,39 +1,82 @@
 //! Calendar files (.ics): taking in the events of one, as another program
 //! exported them, and writing the events of a calendar to one.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
 use crate::caldav::push::build_put_body;
 use crate::calendar::collection::{self, CalendarFile};
-use crate::calendar::combined;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
+use crate::graphcal::takes_copy;
+use crate::models::{Calendar, CalendarConnectionKind, EventImport, EventImportPreview};
 
 pub const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 
 impl Core {
+    /// What importing a calendar file would do.
+    pub async fn preview_event_import(&self, file: Vec<u8>) -> Result<EventImportPreview> {
+        let Some(file) = read(file).await? else {
+            return Ok(EventImportPreview {
+                too_large: true,
+                ..EventImportPreview::default()
+            });
+        };
+        Ok(EventImportPreview {
+            events: file.events.len(),
+            unreadable: file.unreadable,
+            not_in_outlook: file
+                .events
+                .iter()
+                .filter(|(event, copy)| {
+                    !takes_copy(copy, &event.uid, event.rrule.as_deref(), event.starts_at_ms)
+                })
+                .count(),
+            too_large: false,
+        })
+    }
+
     /// Add the events of a calendar file to a calendar, or without one to
     /// this device. Those the calendar has already stay as they are, and
-    /// guests are left out, so that no server invites them. Returns how many
-    /// were added.
-    pub async fn import_events(&self, file: Vec<u8>, calendar_id: Option<i64>) -> Result<usize> {
-        if file.len() > MAX_FILE_BYTES {
-            return Err(CoreError::Other("the file is larger than 32 MB".into()));
-        }
-        let text = String::from_utf8(file)
-            .map_err(|_| CoreError::Other("the file isn't text in UTF-8".into()))?;
-        let file = tokio::task::spawn_blocking(move || collection::read(&text))
-            .await
-            .map_err(|error| CoreError::Other(error.to_string()))??;
+    /// guests are left out, so that no server invites them. What an Outlook
+    /// calendar can't take stays on this device.
+    pub async fn import_events(
+        &self,
+        file: Vec<u8>,
+        calendar_id: Option<i64>,
+    ) -> Result<EventImport> {
+        let file = read(file)
+            .await?
+            .ok_or_else(|| CoreError::Other("the file is larger than 32 MB".into()))?;
+        let unreadable = file.unreadable;
         let (account_id, added) = self
             .calendar_db
             .write(move |conn| import(conn, calendar_id, &file))
             .await?;
+        self.events_changed(account_id, !added.is_empty()).await;
+        Ok(EventImport { added, unreadable })
+    }
+
+    /// Take back an import: remove the events it added, those on a server
+    /// from there too.
+    pub async fn undo_event_import(&self, added: Vec<i64>) -> Result<()> {
+        let accounts = self
+            .calendar_db
+            .write(move |conn| take_back(conn, &added))
+            .await?;
+        for account_id in accounts {
+            self.events_changed(account_id, true).await;
+        }
+        Ok(())
+    }
+
+    async fn events_changed(&self, account_id: i64, reminders: bool) {
         self.nudge_cal(Some(account_id)).await;
+        if reminders {
+            self.bus.emit(CoreEvent::RemindersChanged);
+        }
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
-        Ok(added)
     }
 
     /// A calendar as a file, or without one the events that are on this
@@ -45,74 +88,152 @@ impl Core {
     }
 }
 
-/// The account the events went to, and how many are new there.
+/// The events of a calendar file, or None when it is too large.
+async fn read(file: Vec<u8>) -> Result<Option<CalendarFile>> {
+    if file.len() > MAX_FILE_BYTES {
+        return Ok(None);
+    }
+    tokio::task::spawn_blocking(move || collection::read(&file))
+        .await
+        .map(Some)
+        .map_err(|error| CoreError::Other(error.to_string()))
+}
+
+/// Wakes the account's calendar task for all the changes to its events at
+/// once: it goes by the events, and takes only so many actions in a cycle.
+fn queue_one(conn: &Connection, account_id: i64, kind: &str, event_id: i64) -> Result<()> {
+    let payload = serde_json::json!({ "eventId": event_id });
+    repo::actions::enqueue(conn, account_id, kind, None, None, &payload, None)?;
+    Ok(())
+}
+
+/// The account the events went to, and those that are new there.
 fn import(
     conn: &mut Connection,
     calendar_id: Option<i64>,
     file: &CalendarFile,
-) -> Result<(i64, usize)> {
+) -> Result<(i64, Vec<i64>)> {
     let tx = conn.transaction()?;
-    let account_id = match calendar_id {
-        None => 0,
-        Some(id) => {
+    let calendar: Option<Calendar> = calendar_id
+        .map(|id| {
             repo::caldav::get_calendar(&tx, id)?
                 .filter(|calendar| calendar.enabled && !calendar.read_only)
-                .ok_or_else(|| CoreError::NotFound("calendar".into()))?
-                .account_id
-        }
-    };
-    let mut added = 0;
+                .ok_or_else(|| CoreError::NotFound("calendar".into()))
+        })
+        .transpose()?;
+    let mut added = Vec::new();
+    let mut goes_up = None;
     for (event, copy) in &file.events {
+        let takes = calendar.as_ref().filter(|calendar| {
+            calendar.kind != CalendarConnectionKind::Microsoft
+                || takes_copy(copy, &event.uid, event.rrule.as_deref(), event.starts_at_ms)
+        });
+        let account_id = takes.map_or(0, |calendar| calendar.account_id);
+        let calendar_id = takes.map(|calendar| calendar.id);
         // An event known from mail counts, but not one the user removed,
         // which only a mark is left of.
-        let known: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM calendar_events
-                           WHERE account_id = ?1 AND ical_uid = ?2
-                             AND (calendar_id = ?3 OR (calendar_id IS NULL AND deleted = 0)))",
-            params![account_id, event.uid, calendar_id],
-            |row| row.get(0),
-        )?;
-        if known {
-            continue;
+        let known: Option<(i64, bool, bool)> = tx
+            .query_row(
+                "SELECT id, deleted, is_local AND message_id IS NULL FROM calendar_events
+                 WHERE account_id = ?1 AND ical_uid = ?2
+                   AND (calendar_id = ?3 OR (calendar_id IS NULL AND deleted = 0))
+                 ORDER BY deleted LIMIT 1",
+                params![account_id, event.uid, calendar_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let id = match known {
+            // Its import was taken back, which its server hasn't heard yet.
+            Some((id, true, true)) => {
+                tx.execute(
+                    "UPDATE calendar_events SET deleted = 0, status = ?2, dirty = 1 WHERE id = ?1",
+                    params![id, event.status],
+                )?;
+                id
+            }
+            Some(_) => continue,
+            None => {
+                tx.execute(
+                    "INSERT INTO calendar_events
+                        (account_id, calendar_id, ical_uid, ical_raw, summary, location,
+                         description, join_url, url, sequence, rrule, tzid, starts_at, ends_at,
+                         all_day, status, is_local, dirty)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1,?17)",
+                    params![
+                        account_id,
+                        calendar_id,
+                        event.uid,
+                        copy,
+                        event.summary,
+                        event.location,
+                        event.description,
+                        event.join_url,
+                        event.url,
+                        event.sequence,
+                        event.rrule,
+                        event.tzid,
+                        event.starts_at_ms,
+                        event.ends_at_ms,
+                        event.all_day as i64,
+                        event.status,
+                        calendar_id.is_some(),
+                    ],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        if calendar_id.is_some() {
+            goes_up.get_or_insert((account_id, id));
         }
-        tx.execute(
-            "INSERT INTO calendar_events
-                (account_id, calendar_id, ical_uid, ical_raw, summary, location, description,
-                 join_url, url, sequence, rrule, tzid, starts_at, ends_at, all_day, status,
-                 is_local)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1)",
-            params![
-                account_id,
-                calendar_id,
-                event.uid,
-                collection::without_people(copy),
-                event.summary,
-                event.location,
-                event.description,
-                event.join_url,
-                event.url,
-                event.sequence,
-                event.rrule,
-                event.tzid,
-                event.starts_at_ms,
-                event.ends_at_ms,
-                event.all_day as i64,
-                event.status,
-            ],
-        )?;
-        Core::queue_cal_push(&tx, tx.last_insert_rowid(), account_id, "cal_put", false)?;
-        added += 1;
+        added.push(id);
+    }
+    if let Some((account_id, id)) = goes_up {
+        queue_one(&tx, account_id, "cal_put", id)?;
     }
     tx.commit()?;
+    let account_id = calendar.map_or(0, |calendar| calendar.account_id);
     Ok((account_id, added))
 }
 
+/// Removes the events `added` by an import, and says whose they were.
+fn take_back(conn: &mut Connection, added: &[i64]) -> Result<Vec<i64>> {
+    let tx = conn.transaction()?;
+    let mut accounts: Vec<i64> = Vec::new();
+    for id in added {
+        let Some(row) = repo::calendar::sync_row_for(&tx, *id)?.filter(|row| !row.deleted) else {
+            continue;
+        };
+        let account_id = row.event.account_id;
+        // One that isn't on its server yet may be on its way there now, so
+        // that its removal waits for the task as well.
+        if row.event.calendar_id.is_some() {
+            repo::calendar::mark_deleted(&tx, *id)?;
+        } else {
+            repo::calendar::hard_delete(&tx, *id)?;
+        }
+        if !accounts.contains(&account_id) {
+            accounts.push(account_id);
+            if row.event.calendar_id.is_some() {
+                queue_one(&tx, account_id, "cal_delete", *id)?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(accounts)
+}
+
 fn exported(conn: &Connection, calendar_id: Option<i64>) -> Result<Option<String>> {
-    // Outlook lists the occurrences of a series beside it.
+    let on_google = crate::event_editor::on_google(conn, calendar_id)?;
+    // Outlook lists the occurrences of a series beside it. An invitation
+    // from mail that waits for an answer isn't in the calendar yet.
     let ids = conn
         .prepare(
             "SELECT id FROM calendar_events event
              WHERE calendar_id IS ?1 AND deleted = 0
+               AND COALESCE(status, '') <> 'CANCELLED'
+               AND CASE WHEN calendar_id IS NULL AND is_local = 0
+                        THEN COALESCE(rsvp_status, 'NEEDS-ACTION')
+                        ELSE COALESCE(rsvp_status, '') END <> 'NEEDS-ACTION'
                AND NOT EXISTS(SELECT 1 FROM calendar_events series
                               WHERE series.calendar_id = event.calendar_id
                                 AND series.caldav_href = event.series_master_id
@@ -127,7 +248,9 @@ fn exported(conn: &Connection, calendar_id: Option<i64>) -> Result<Option<String
             events.push(build_put_body(&row, None));
         }
     }
-    Ok(combined(events.iter().map(String::as_str)))
+    Ok(collection::write(
+        events.iter().map(|event| (event.as_str(), on_google)),
+    ))
 }
 
 #[cfg(test)]
@@ -157,6 +280,40 @@ BEGIN:VEVENT\r\nUID:trip@example.com\r\nDTSTAMP:20261101T080000Z\r\n\
 DTSTART;VALUE=DATE:20270601\r\nDTEND;VALUE=DATE:20270604\r\nSUMMARY:Trip\r\n\
 END:VEVENT\r\nEND:VCALENDAR\r\n";
 
+    fn uids_to_send(conn: &Connection) -> Vec<String> {
+        let mut uids: Vec<String> = repo::calendar::dirty_rows(conn, 1)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.ical_uid)
+            .collect();
+        uids.sort();
+        uids
+    }
+
+    fn count(conn: &Connection, table: &'static str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    fn many(count: usize) -> String {
+        let events: String = (0..count)
+            .map(|n| {
+                format!(
+                    "BEGIN:VEVENT\r\nUID:{n}@example.com\r\nDTSTART:20270601T090000Z\r\n\
+                     SUMMARY:Event {n}\r\nEND:VEVENT\r\n"
+                )
+            })
+            .collect();
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    fn calendar(conn: &Connection, kind: CalendarConnectionKind) -> i64 {
+        let connection = add_connection(conn, 1, kind);
+        repo::caldav::upsert_calendar(conn, &connection, "work", Some("Work"), None, false).unwrap()
+    }
+
     fn copy_of(conn: &Connection, uid: &str) -> String {
         conn.query_row(
             "SELECT ical_raw FROM calendar_events WHERE ical_uid = ?1",
@@ -169,10 +326,10 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
     #[test]
     fn importing_a_file_twice_adds_nothing_the_second_time() {
         let mut conn = testutil::calendar_conn();
-        let file = collection::read(EXPORT).unwrap();
+        let file = collection::read(EXPORT.as_bytes());
 
-        assert_eq!(import(&mut conn, None, &file).unwrap(), (0, 2));
-        assert_eq!(import(&mut conn, None, &file).unwrap(), (0, 0));
+        assert_eq!(import(&mut conn, None, &file).unwrap().1.len(), 2);
+        assert_eq!(import(&mut conn, None, &file).unwrap(), (0, vec![]));
 
         // Nobody is to hear of it: not the guests, not even by a reminder.
         let copy = copy_of(&conn, "planning@example.com");
@@ -197,9 +354,10 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
                 .unwrap()
         };
         let (work, shared) = (calendar("work", false), calendar("shared", true));
-        let file = collection::read(EXPORT).unwrap();
+        let file = collection::read(EXPORT.as_bytes());
 
-        assert_eq!(import(&mut conn, Some(work), &file).unwrap(), (1, 2));
+        let (account_id, added) = import(&mut conn, Some(work), &file).unwrap();
+        assert_eq!((account_id, added.len()), (1, 2));
         assert!(import(&mut conn, Some(shared), &file).is_err());
 
         let queued: i64 = conn
@@ -210,14 +368,19 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(queued, 2);
+        // One action wakes the task, which goes by the events.
+        assert_eq!(queued, 1);
+        assert_eq!(
+            uids_to_send(&conn),
+            ["planning@example.com", "trip@example.com"]
+        );
     }
 
     #[test]
     fn an_exported_calendar_parses_back_to_the_same_events() {
         let mut conn = testutil::calendar_conn();
         assert!(exported(&conn, None).unwrap().is_none());
-        let file = collection::read(EXPORT).unwrap();
+        let file = collection::read(EXPORT.as_bytes());
         import(&mut conn, None, &file).unwrap();
 
         let exported = exported(&conn, None).unwrap().unwrap();
@@ -237,6 +400,138 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(told(&collection::read(&exported).unwrap()), told(&file));
+        assert_eq!(told(&collection::read(exported.as_bytes())), told(&file));
+    }
+
+    #[test]
+    fn five_thousand_events_are_one_action_for_the_calendar_task() {
+        let mut conn = testutil::calendar_conn();
+        let work = calendar(&conn, CalendarConnectionKind::Generic);
+        let file = collection::read(many(5_000).as_bytes());
+        assert_eq!((file.events.len(), file.unreadable), (5_000, 0));
+
+        let (account_id, added) = import(&mut conn, Some(work), &file).unwrap();
+        assert_eq!((account_id, added.len()), (1, 5_000));
+        assert_eq!(uids_to_send(&conn).len(), 5_000);
+        assert_eq!(count(&conn, "pending_actions"), 1);
+
+        assert_eq!(take_back(&mut conn, &added).unwrap(), [1]);
+        assert_eq!(count(&conn, "pending_actions"), 2);
+    }
+
+    #[test]
+    fn an_import_can_be_taken_back_and_made_again() {
+        let mut conn = testutil::calendar_conn();
+        let work = calendar(&conn, CalendarConnectionKind::Generic);
+        let file = collection::read(EXPORT.as_bytes());
+        let deleted = |conn: &Connection| -> Vec<bool> {
+            conn.prepare("SELECT deleted FROM calendar_events ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+
+        let (_, here) = import(&mut conn, None, &file).unwrap();
+        assert_eq!(take_back(&mut conn, &here).unwrap(), [0]);
+        assert_eq!(count(&conn, "calendar_events"), 0);
+        assert_eq!(count(&conn, "pending_actions"), 0);
+
+        // One is on the server already. Both wait for the task, as the other
+        // may be on its way there.
+        let (_, there) = import(&mut conn, Some(work), &file).unwrap();
+        conn.execute(
+            "UPDATE calendar_events SET caldav_href = 'a.ics', dirty = 0 WHERE id = ?1",
+            [there[0]],
+        )
+        .unwrap();
+        assert_eq!(take_back(&mut conn, &there).unwrap(), [1]);
+        assert_eq!(deleted(&conn), [true, true]);
+
+        // Before the server hears of it the same file brings them back.
+        assert_eq!(import(&mut conn, Some(work), &file).unwrap(), (1, there));
+        assert_eq!(deleted(&conn), [false, false]);
+        assert_eq!(uids_to_send(&conn).len(), 2);
+    }
+
+    /// Outlook takes no new series with changed dates.
+    #[test]
+    fn what_outlook_cannot_take_stays_on_this_device() {
+        let mut conn = testutil::calendar_conn();
+        let outlook = calendar(&conn, CalendarConnectionKind::Microsoft);
+        let file = collection::read(EXPORT.as_bytes());
+
+        let (_, added) = import(&mut conn, Some(outlook), &file).unwrap();
+        assert_eq!(added.len(), 2);
+        assert_eq!(uids_to_send(&conn), ["trip@example.com"]);
+        let here: (i64, Option<i64>) = conn
+            .query_row(
+                "SELECT account_id, calendar_id FROM calendar_events WHERE ical_uid = ?1",
+                ["planning@example.com"],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(here, (0, None));
+        assert_eq!(import(&mut conn, Some(outlook), &file).unwrap().1, []);
+    }
+
+    /// The file's own reminders go up rather than the default ones, which an
+    /// event without any gets as one made here does.
+    #[test]
+    fn an_imported_event_keeps_its_reminders() {
+        let mut conn = testutil::calendar_conn();
+        let work = calendar(&conn, CalendarConnectionKind::Generic);
+        let two = EXPORT
+            .replace("DTSTART;VALUE=DATE:20270601", "DTSTART:20270601T090000Z")
+            .replace("DTEND;VALUE=DATE:20270604\r\n", "");
+        import(&mut conn, Some(work), &collection::read(two.as_bytes())).unwrap();
+        let routes = crate::caldav::route::pending(&conn, 1, &[30], &Default::default()).unwrap();
+        let mut reminders: Vec<_> = routes
+            .pushes
+            .into_values()
+            .flatten()
+            .map(|push| (push.row.ical_uid, push.reminders))
+            .collect();
+        reminders.sort();
+        assert_eq!(
+            reminders,
+            [
+                ("planning@example.com".to_owned(), vec![]),
+                ("trip@example.com".to_owned(), vec![30]),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_export_has_only_what_is_in_the_calendar() {
+        let conn = testutil::calendar_conn();
+        let work = calendar(&conn, CalendarConnectionKind::Generic);
+        for (uid, calendar_id, is_local, status, answer) in [
+            ("made-here", None, 1, None, None),
+            ("cancelled", None, 1, Some("CANCELLED"), None),
+            ("unanswered", None, 0, None, None),
+            ("waiting", None, 0, None, Some("NEEDS-ACTION")),
+            ("accepted", None, 0, None, Some("ACCEPTED")),
+            ("from-the-server", Some(work), 0, None, None),
+            ("invited-there", Some(work), 0, None, Some("NEEDS-ACTION")),
+        ] {
+            conn.execute(
+                "INSERT INTO calendar_events
+                    (account_id, calendar_id, ical_uid, starts_at, is_local, status, rsvp_status)
+                 VALUES (1, ?1, ?2, 1000, ?3, ?4, ?5)",
+                params![calendar_id, uid, is_local, status, answer],
+            )
+            .unwrap();
+        }
+        let uids = |calendar_id| {
+            let file = exported(&conn, calendar_id).unwrap().unwrap();
+            parse_ics(&file)
+                .into_iter()
+                .map(|event| event.uid)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(uids(None), ["made-here", "accepted"]);
+        assert_eq!(uids(Some(work)), ["from-the-server"]);
     }
 }

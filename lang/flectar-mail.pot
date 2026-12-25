@@ -2605,7 +2605,28 @@ msgid "No new events to import."
 msgstr ""
 
 #: ui/app.slint
-msgid "Imported {} events."
+msgid "Imported one event."
+msgid_plural "Imported {0} events."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't be read and is left out"
+msgid_plural "{n} events can't be read and are left out"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "No events found in this file."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is larger than {} MB."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not read the calendar file: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -6032,6 +6053,7 @@ msgstr ""
 
 #: ui/components/calendar-agenda.slint
 #: ui/components/calendar.slint
+#: ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] ""
@@ -10375,9 +10397,22 @@ msgid "Export"
 msgstr ""
 
 #: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't go to Outlook and stays on this device"
+msgid_plural "{n} events can't go to Outlook and stay on this device"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/calendar-files-dialog.slint
 msgid ""
 "Events the calendar already has stay as they are. Guests aren't imported, so "
 "nobody gets an email."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"This device has an Outlook calendar's events from about 3 months before you "
+"added it to about a year ahead. These are saved to an ICS file, with their "
+"guests and notes."
 msgstr ""
 
 #: ui/dialogs/calendar-files-dialog.slint

@@ -6,7 +6,10 @@
 
 use crate::models::{Address, EventAttendee};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 pub mod alarms;
 pub(crate) mod collection;
@@ -227,7 +230,7 @@ pub(crate) fn parse_dt(value: &str) -> Option<(i64, bool)> {
 
 /// One STANDARD/DAYLIGHT observance from a VTIMEZONE: its initial transition,
 /// explicit RDATE transitions and optional yearly transition rule.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct TzObservance {
     offset_from: Option<i32>,
     /// Offset from UTC in seconds (TZOFFSETTO). Wall clock = UTC + this.
@@ -1784,36 +1787,63 @@ pub(crate) fn stored_form(calendar: &str) -> String {
 /// schedules then has no one to invite or answer, whoever the file names
 /// (RFC 6638 §3.1).
 pub(crate) fn own_copies(calendar: &str) -> HashMap<String, String> {
-    let mut parts = CalendarParts::parse(&stored_form(calendar));
+    taken_apart(CalendarParts::parse(&stored_form(calendar)))
+        .into_iter()
+        .map(|(uid, parts)| (uid, parts.render()))
+        .collect()
+}
+
+/// The events of `parts` by UID, in their order, each as [`own_copies`]
+/// describes, with the time zones it names.
+fn taken_apart(mut parts: CalendarParts) -> Vec<(String, CalendarParts)> {
     without_people(&mut parts.properties);
     for component in &mut parts.components {
         without_people(&mut component.lines);
     }
     let zones = parts.zones();
-    let mut copies: HashMap<String, CalendarParts> = HashMap::new();
     let (events, others): (Vec<_>, Vec<_>) = parts
         .components
         .into_iter()
         .partition(|component| component.kind == "VEVENT");
-    let shared = CalendarParts {
-        properties: parts.properties,
-        components: others
-            .into_iter()
-            .filter(|component| component.kind == "VTIMEZONE")
-            .collect(),
-    };
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut copies: Vec<(String, Vec<Component>)> = Vec::new();
     for event in events {
         if let Some(key) = CalendarParts::event_key(&event, &zones) {
-            copies
-                .entry(key.uid)
-                .or_insert_with(|| shared.clone())
-                .components
-                .push(event);
+            let place = *places.entry(key.uid.clone()).or_insert(copies.len());
+            if place == copies.len() {
+                copies.push((key.uid, Vec::new()));
+            }
+            copies[place].1.push(event);
         }
     }
+    let zones: Vec<(String, Component)> = others
+        .into_iter()
+        .filter(|component| component.kind == "VTIMEZONE")
+        .filter_map(|zone| Some((CalendarParts::zone_id(&zone)?, zone)))
+        .collect();
     copies
         .into_iter()
-        .map(|(uid, parts)| (uid, parts.render()))
+        .map(|(uid, events)| {
+            let named: HashSet<String> = events
+                .iter()
+                .flat_map(|event| &event.lines)
+                .filter_map(|line| line_tzid(line))
+                .collect();
+            let components = zones
+                .iter()
+                .filter(|(id, _)| named.contains(id))
+                .map(|(_, zone)| zone.clone())
+                .chain(events)
+                .collect();
+            let properties = parts.properties.clone();
+            (
+                uid,
+                CalendarParts {
+                    properties,
+                    components,
+                },
+            )
+        })
         .collect()
 }
 
@@ -1953,33 +1983,95 @@ pub(crate) fn merge_occurrences(
 
 /// One calendar of the events of `calendars`, as a CalDAV server keeps the
 /// events of one UID in one resource: the properties of the first, every
-/// event of each in turn, and every time zone once, ahead of the events.
-/// None when `calendars` is empty.
+/// event of each in turn, and every time zone once, ahead of the events. A
+/// time zone that has the name of another but other rules gets a name of its
+/// own. None when `calendars` is empty.
 pub(crate) fn combined<'a>(calendars: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let mut calendars = calendars.into_iter();
-    let mut merged = CalendarParts::parse(calendars.next()?);
-    for calendar in calendars {
-        for component in CalendarParts::parse(calendar).components {
-            if component.kind != "VTIMEZONE" {
-                merged.components.push(component);
+    let mut calendars = calendars.into_iter().map(CalendarParts::parse);
+    let first = calendars.next()?;
+    let properties = first.properties.clone();
+    let mut zones: Vec<Component> = Vec::new();
+    // The time zones so far by the name their calendar gives them, each with
+    // its rules and its name in the one calendar.
+    let mut known: HashMap<String, Vec<(Vec<TzObservance>, String)>> = HashMap::new();
+    let mut names: HashSet<String> = HashSet::new();
+    let mut others = Vec::new();
+    for calendar in std::iter::once(first).chain(calendars) {
+        let mut rules = calendar.zones();
+        let mut renamed: HashMap<String, String> = HashMap::new();
+        let (own_zones, mut own_others): (Vec<_>, Vec<_>) = calendar
+            .components
+            .into_iter()
+            .partition(|component| component.kind == "VTIMEZONE");
+        for mut component in own_zones {
+            let Some(id) = CalendarParts::zone_id(&component) else {
                 continue;
-            }
-            let id = CalendarParts::zone_id(&component);
-            let known = merged
-                .components
-                .iter()
-                .any(|c| c.kind == "VTIMEZONE" && CalendarParts::zone_id(c) == id);
-            if !known {
-                let at = merged
-                    .components
-                    .iter()
-                    .position(|c| c.kind != "VTIMEZONE")
-                    .unwrap_or(merged.components.len());
-                merged.components.insert(at, component);
+            };
+            let rules = rules.remove(&id).unwrap_or_default();
+            let same = known.entry(id.clone()).or_default();
+            // Calendars write the rules of a zone everyone knows in more or
+            // less detail.
+            let everyones = jiff::tz::db().get(&id).is_ok();
+            let name = match same.iter().find(|(had, _)| everyones || *had == rules) {
+                Some((_, name)) => name.clone(),
+                None => {
+                    let name = std::iter::once(id.clone())
+                        .chain((2..).map(|count| format!("{id} ({count})")))
+                        .find(|name| !names.contains(name))
+                        .unwrap_or_else(|| id.clone());
+                    names.insert(name.clone());
+                    same.push((rules, name.clone()));
+                    if name != id {
+                        for line in &mut component.lines {
+                            if property_is(line, &["TZID"]) {
+                                *line = format!("TZID:{name}");
+                            }
+                        }
+                    }
+                    zones.push(component);
+                    name
+                }
+            };
+            if name != id {
+                renamed.insert(id, name);
             }
         }
+        if !renamed.is_empty() {
+            for component in &mut own_others {
+                rename_zones(component, &renamed);
+            }
+        }
+        others.append(&mut own_others);
     }
+    zones.append(&mut others);
+    let merged = CalendarParts {
+        properties,
+        components: zones,
+    };
     Some(merged.render())
+}
+
+/// The lines of `component` naming its time zones as `renamed` does.
+fn rename_zones(component: &mut Component, renamed: &HashMap<String, String>) {
+    for line in &mut component.lines {
+        let Some(name) = line_tzid(line).and_then(|id| renamed.get(&id)) else {
+            continue;
+        };
+        let Some((property, segments, value)) = raw_parts(line) else {
+            continue;
+        };
+        let mut head = property.to_owned();
+        for segment in segments {
+            head.push(';');
+            match segment.split_once('=') {
+                Some((key, _)) if key.eq_ignore_ascii_case("TZID") => {
+                    head.push_str(&format!("{key}=\"{name}\""));
+                }
+                _ => head.push_str(segment),
+            }
+        }
+        *line = format!("{head}:{value}");
+    }
 }
 
 /// `calendar` with `attendee`'s participation set to `partstat` in each of

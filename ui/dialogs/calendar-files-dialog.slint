@@ -17,6 +17,7 @@ export component CalendarFilesDialog inherits Rectangle {
     // Kept while it works, when the stage no longer tells.
     private property <bool> importing;
     private property <int> choice: 0;
+    private property <bool> outlook: CalendarFiles.in-outlook[root.choice];
     private property <string> title: root.importing ? @tr("Import events") : @tr("Export a calendar");
     private property <string> confirm-label: root.importing
         ? (root.working ? @tr("Importing…") : @tr("Import"))
@@ -95,10 +96,33 @@ export component CalendarFilesDialog inherits Rectangle {
                     }
                 }
 
+                if root.importing : Text {
+                    height: self.preferred-height;
+                    text: @tr("{n} event" | "{n} events" % CalendarFiles.event-count);
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if root.importing && CalendarFiles.unreadable-count > 0 : Text {
+                    height: self.preferred-height;
+                    text: @tr("{n} event can't be read and is left out" | "{n} events can't be read and are left out" % CalendarFiles.unreadable-count);
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if root.importing && root.outlook && CalendarFiles.not-in-outlook-count > 0 : Text {
+                    height: self.preferred-height;
+                    text: @tr("{n} event can't go to Outlook and stays on this device" | "{n} events can't go to Outlook and stay on this device" % CalendarFiles.not-in-outlook-count);
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
                 Text {
                     height: self.preferred-height;
                     text: root.importing
                         ? @tr("Events the calendar already has stay as they are. Guests aren't imported, so nobody gets an email.")
+                        : root.outlook
+                        ? @tr("This device has an Outlook calendar's events from about 3 months before you added it to about a year ahead. These are saved to an ICS file, with their guests and notes.")
                         : @tr("All events of the calendar are saved to an ICS file, with their guests and notes.");
                     color: AppTheme.body;
                     font-size: TypeScale.secondary;

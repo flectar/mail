@@ -6,6 +6,13 @@ export global CalendarFiles {
     in property <string> stage;
     // The calendars to choose from.
     in property <[string]> calendars;
+    // Which of them are in Outlook.
+    in property <[bool]> in-outlook;
+    // What the picked file has: events, those that can't be read, and those
+    // that can't go to an Outlook calendar.
+    in property <int> event-count;
+    in property <int> unreadable-count;
+    in property <int> not-in-outlook-count;
     callback start-import();
     callback start-export();
     // With the place of the chosen calendar in the list.

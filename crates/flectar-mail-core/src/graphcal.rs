@@ -180,12 +180,21 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
 /// It is made without the series' changed occurrences, which would show the
 /// wrong days there, and Outlook doesn't know every rule.
 pub(crate) fn takes(row: &SyncRow) -> bool {
-    let raw = row.ical_raw.as_deref().unwrap_or_default();
+    takes_copy(
+        row.ical_raw.as_deref().unwrap_or_default(),
+        &row.ical_uid,
+        row.event.rrule.as_deref(),
+        row.event.starts_at,
+    )
+}
+
+/// [`takes`] of the event `uid` in the calendar `raw`.
+pub(crate) fn takes_copy(raw: &str, uid: &str, rrule: Option<&str>, starts_at: i64) -> bool {
     !crate::calendar::changes_occurrences(raw)
         && crate::calendar::editor::graph_recurrence_in(
-            row.event.rrule.as_deref(),
-            row.event.starts_at,
-            crate::calendar::editor::time_zone(raw, &row.ical_uid).as_deref(),
+            rrule,
+            starts_at,
+            crate::calendar::editor::time_zone(raw, uid).as_deref(),
         )
         .is_ok()
 }

@@ -1112,7 +1112,18 @@ fn states() -> Vec<State> {
                 "Work · alex.morgan@example.com".into(),
                 "Local calendar".into(),
             ]));
+            files.set_in_outlook(model(vec![true, false]));
+            files.set_event_count(1_250);
+            files.set_unreadable_count(12);
+            files.set_not_in_outlook_count(34);
             files.set_stage("import".into());
+        }),
+        state("Outlook calendar export", |app| {
+            app.set_active_view("calendar".into());
+            let files = app.global::<CalendarFiles>();
+            files.set_calendars(model(vec!["Work · alex.morgan@example.com".into()]));
+            files.set_in_outlook(model(vec![true]));
+            files.set_stage("export".into());
         }),
         state("calendar event editor", |app| {
             app.set_active_view("calendar".into());
