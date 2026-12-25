@@ -1054,6 +1054,31 @@ fn what_was_found_holds_for_the_bodies_that_were_compared() {
     }
 }
 
+/// Plain text in the other font is another body.
+#[test]
+fn what_was_found_is_looked_for_again_in_the_other_font() {
+    let inbox = inbox();
+    let ben = "Would Tuesday or Wednesday suit you?\n";
+    let ana = format!("Tuesday!\n\n> {ben}");
+    let text = |text: &str| (None, Some(text.to_owned()));
+    let row = reply_row(&inbox, 0, "Re: Plan", [text(ben), text(&ana)]);
+    show(&inbox, &row);
+    let wait = Duration::from_secs(20);
+    let folds = || {
+        let loaded = inbox
+            .runtime
+            .block_on(inbox.core.load_stored_conversation(&row, wait))
+            .unwrap()
+            .unwrap();
+        let message = loaded.messages.last().unwrap();
+        kept_messages::shown_end(message, &message.repeated_end, Default::default()).is_some()
+    };
+    for fixed_width in [false, true, false] {
+        crate::plain_text_view::apply_settings(Default::default(), fixed_width);
+        assert!(folds(), "fixed width: {fixed_width}");
+    }
+}
+
 /// It would take as long the next time.
 #[test]
 fn a_comparison_that_took_too_long_is_not_made_again() {

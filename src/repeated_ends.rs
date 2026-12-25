@@ -195,7 +195,17 @@ impl RepeatedEnds {
             return Search::Found(RepeatedEnd::default());
         };
         let body = reply.number();
-        if let Some(found) = self.found_for(message.id, Some(body)) {
+        // It changes with the settings for plain text, too.
+        let html = readable_message_html(
+            message.html_body.as_deref(),
+            message.text_body.as_deref(),
+            &message.snippet,
+        );
+        let shown = body_number(Some(&html), message.text_body.as_deref());
+        let found = self
+            .found_for(message.id, Some(body))
+            .filter(|found| found.shown == shown);
+        if let Some(found) = found {
             if found.messages.is_empty() {
                 return Search::Found(RepeatedEnd::default());
             }
@@ -209,12 +219,6 @@ impl RepeatedEnds {
         if wait.is_zero() {
             return Search::Found(RepeatedEnd::default());
         }
-        let html = readable_message_html(
-            message.html_body.as_deref(),
-            message.text_body.as_deref(),
-            &message.snippet,
-        );
-        let shown = body_number(Some(&html), message.text_body.as_deref());
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
         Search::Runs(tokio::spawn(async move {
             let _turn = ends.turn.lock().await;
@@ -317,6 +321,7 @@ impl RepeatedEnds {
         for (.., end) in found.iter_mut().filter(|(kept, ..)| *kept == id) {
             *end = RepeatedEnd {
                 look: end.look,
+                shown: end.shown,
                 ..RepeatedEnd::default()
             };
         }
