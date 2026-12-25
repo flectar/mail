@@ -24,6 +24,7 @@ import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MenuMetrics, 
 import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { MenuCommands, Shortcut, Shortcuts } from "../shortcuts.slint";
+import { LabelKeys } from "../label-keys.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
@@ -1335,6 +1336,11 @@ export component MailReadingPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.mark-keys && root.message-key(shortcut);
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
+    }
+    for digit[number] in LabelKeys.digits : KeyBinding {
+        keys: digit.keys;
+        enabled: root.mark-keys && root.message-key(digit);
+        activated => { LabelKeys.press-shown(number); }
     }
 
     // `changed` misses the size a new pane starts with, so it's told as well.

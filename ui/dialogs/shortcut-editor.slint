@@ -198,6 +198,7 @@ export component ShortcutEditor inherits Rectangle {
                 ? @tr("Command-1 to Command-9 go to a tab by its place.")
                 : @tr("Ctrl+1 to Ctrl+9 go to a tab by its place.");
         }
+        if reason == "label-number" { return @tr("0 to 9 put labels on mail and take them off."); }
         if reason == "typing" {
             return KeyboardKeys.apple
                 ? @tr("This works while you type, so it needs Command, Option or Control, or a function key such as F2.")

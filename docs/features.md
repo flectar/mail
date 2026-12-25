@@ -75,13 +75,18 @@ forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
 **Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
 **Shift-Command-L** stars it in place of **Insert**.
 
+**1** to **9** put a label on the message, or take it off again: each stands for
+the label at that place in **Manage labels**, not counting the categories.
+**0** takes all its labels off. With messages checked, they all get the label
+when any of them lacks it, and otherwise all lose it.
+
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
 for each action, and **Reset to default** brings back the ones it came with. A
 key that another action has moves only once you choose **Use instead**, so one
-key never does two things. Keys the app needs for itself, such as Tab, Esc,
-the arrow keys and copy and paste, are refused with the reason. **Reset all
-shortcuts…** puts every key back. Letter keys, such as **A** to archive or
+key never does two things. Keys the app needs for itself, such as Tab, Esc, the
+arrow keys, the numbers and copy and paste, are refused with the reason. **Reset
+all shortcuts…** puts every key back. Letter keys, such as **A** to archive or
 **M**, and **/** for search can be turned off there with **Single-key
 shortcuts**, for when they get pressed by accident, and keys of one character
 you add follow that switch too. With Flectar Mail Sync, the keys you change
