@@ -1793,6 +1793,13 @@ it contains email addresses. **Import…** shows the new addresses and domains
 for you to review before adding them. Restoring a backup can remove allowed
 senders but never adds new ones.
 
+A message can hold more or larger images than the reader shows. It then says
+that some images can't be shown because of their size or number, and marks the
+place of each. Right-click such a place, or press and hold it on a phone, and
+choose **Open image**. An image from the web opens in your browser, and only
+if images may load in that message. One that came with the message opens like
+any other attachment, and **Save image** keeps a copy.
+
 ## Links
 
 Links in mail open and copy without the codes senders add to track your
