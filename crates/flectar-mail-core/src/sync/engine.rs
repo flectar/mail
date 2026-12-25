@@ -4510,7 +4510,9 @@ async fn reconcile_mailbox(
                     if repo::actions::has_pending_for_message(&tx, id)? {
                         continue;
                     }
-                    repo::messages::delete(&tx, id)?;
+                    if !repo::messages::detach_edited_draft(&tx, id)? {
+                        repo::messages::delete(&tx, id)?;
+                    }
                     left.extend(row.message_id);
                     if let Some(tid) = row.thread_id {
                         repo::threads::recompute(&tx, tid)?;
