@@ -37,8 +37,8 @@ use crate::queue;
 use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, watch};
+use std::sync::{Arc, Weak};
+use tokio::sync::{RwLock, mpsc, oneshot, watch};
 
 use super::pacing::{self, Pause};
 
@@ -464,6 +464,20 @@ impl AccountHandle {
         }
     }
 
+    /// A handle with no worker behind it, and what the worker would hear of
+    /// its settings.
+    pub(crate) fn for_test_settings(
+        account_id: i64,
+        settings: AccountSettings,
+    ) -> (Self, watch::Receiver<AccountSettings>) {
+        let (settings_tx, settings_rx) = watch::channel(settings);
+        let handle = Self {
+            settings_tx: Some(settings_tx),
+            ..Self::for_test(account_id, mpsc::channel(1).0)
+        };
+        (handle, settings_rx)
+    }
+
     /// A handle whose body requests go to `body_tx`, with `task` as its
     /// worker.
     pub(crate) fn for_test_bodies(
@@ -535,6 +549,21 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// The accounts' workers.
+    pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
+}
+
+impl SyncCtx {
+    /// Has the account's worker go by `settings` from now on.
+    pub(crate) async fn tell_worker(&self, account_id: i64, settings: AccountSettings) {
+        let Some(workers) = self.workers.upgrade() else {
+            return;
+        };
+        let worker = workers.read().await.get(&account_id).cloned();
+        if let Some(worker) = worker {
+            worker.update_settings(settings);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -571,6 +600,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            workers: Default::default(),
         }
     }
 }
@@ -2927,6 +2957,12 @@ pub(crate) async fn discover_folders(
                 if let Some(config) = repo::accounts::get_config(conn, account_id)? {
                     paths.extend(config.settings.folder_roles.into_values());
                 }
+                // Those of the Archive by date, which this app makes.
+                for folder_id in repo::folders::archived(conn, account_id)? {
+                    let folder = repo::folders::get(conn, folder_id)?;
+                    let folder = folder.filter(|folder| folder.role.is_none());
+                    paths.extend(folder.map(|folder| folder.path));
+                }
                 Ok(paths)
             })
             .await?;
@@ -4589,17 +4625,22 @@ async fn search_server(
     };
     let scope = server::imap_folders(tree);
     let account_id = config.id;
-    let folders = ctx
+    let (folders, archived) = ctx
         .db
-        .read(move |conn| repo::folders::list(conn, Some(account_id)))
-        .await?
+        .read(move |conn| {
+            let folders = repo::folders::list(conn, Some(account_id))?;
+            Ok((folders, repo::folders::archived(conn, account_id)?))
+        })
+        .await?;
+    let folders = folders
         .into_iter()
         .filter(|folder| folder.selectable)
         .filter(|folder| match &scope {
-            Folders::Roles(roles) => folder
-                .role
-                .as_deref()
-                .is_some_and(|role| roles.contains(&role)),
+            Folders::Roles(roles) => {
+                let role = folder.role.as_deref();
+                let role = role.or(archived.contains(&folder.id).then_some(roles::ARCHIVE));
+                role.is_some_and(|role| roles.contains(&role))
+            }
             Folders::All => true,
             Folders::Usual => !matches!(folder.role.as_deref(), Some("trash" | "spam")),
         })

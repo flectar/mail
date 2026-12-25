@@ -913,6 +913,22 @@ pub(crate) async fn refresh_folders(
     sync_folders(ctx, config, client, &known).await
 }
 
+/// Brings the account's folders up to date with its server's tree over a
+/// connection that is open already.
+pub(crate) async fn refresh_tree(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+) -> Result<()> {
+    match client {
+        Mailbox::Ews(client) => refresh_folders(ctx, config, client).await,
+        Mailbox::Graph(client) => {
+            let known = graph_known(client).await?;
+            graph_folders(ctx, config.id, client, &known).await
+        }
+    }
+}
+
 /// Reads the folder tree's changes, or the whole tree the first time, and
 /// makes the account's folders those it places.
 async fn sync_folders(

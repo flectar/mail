@@ -4458,7 +4458,7 @@ async fn subscribed_folders_only_lists_and_syncs_just_those() {
 
 /// A folder chosen for a role such as Sent keeps it each time the folder
 /// list is read, and is listed with subscribed folders only though not
-/// subscribed (#252).
+/// subscribed (#252). So are the folders of the Archive by date.
 #[tokio::test]
 async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4476,6 +4476,9 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
                  * LIST (\\HasNoChildren) \"/\" Gesendet\r\n\
                  * LIST (\\HasNoChildren) \"/\" Projects\r\n\
                  * LIST (\\HasNoChildren) \"/\" Shared\r\n\
+                 * LIST (\\HasChildren \\Archive) \"/\" Archive\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Archive/2026\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Archive/Projects\r\n\
                  {tag} OK list completed\r\n"
             ),
             other => panic!("unexpected command {other}: {command:?}"),
@@ -4490,7 +4493,15 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
                 .settings
                 .folder_roles
                 .insert(roles::SENT.into(), "Gesendet".into());
-            repo::accounts::set_settings(conn, account_id, &config.settings)
+            config.settings.archived_by_date = true;
+            repo::accounts::set_settings(conn, account_id, &config.settings)?;
+            let archive = Some(roles::ARCHIVE);
+            let archive = repo::folders::upsert(conn, account_id, "Archive", Some("/"), archive)?;
+            for path in ["Archive/2026", "Archive/Projects"] {
+                let folder = repo::folders::upsert(conn, account_id, path, Some("/"), None)?;
+                repo::folders::set_parent(conn, folder, Some(archive))?;
+            }
+            Ok(())
         })
         .await
         .unwrap();
@@ -4518,7 +4529,9 @@ async fn folders_chosen_for_roles_keep_them_when_folders_are_listed() {
         .unwrap();
     assert_eq!(sent.as_deref(), Some("Gesendet"));
     paths.sort();
-    assert_eq!(paths, ["Gesendet", "INBOX", "Projects", "Sent"]);
+    let archives = ["Archive", "Archive/2026"];
+    assert_eq!(paths[..2], archives);
+    assert_eq!(paths[2..], ["Gesendet", "INBOX", "Projects", "Sent"]);
 }
 
 /// The folders listed with subscribed folders only from a server that turns

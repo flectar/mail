@@ -67,9 +67,17 @@ fn read(
             if ui.get_account_id() != account_id {
                 return;
             }
-            let error = match (&saved, &current) {
-                (Err(error), _) => Some(UiMessage::detail("Could not save the setting: {}", error)),
-                (_, Err(error)) => Some(UiMessage::detail("Could not read the folders: {}", error)),
+            let refused = current.as_ref().ok().and_then(|it| it.refused.as_ref());
+            let error = match (&saved, &current, refused) {
+                (Err(error), ..) => {
+                    Some(UiMessage::detail("Could not save the setting: {}", error))
+                }
+                (_, Err(error), _) => {
+                    Some(UiMessage::detail("Could not read the folders: {}", error))
+                }
+                (.., Some(refused)) => {
+                    Some(UiMessage::detail("Could not create folder: {}", refused))
+                }
                 _ => None,
             };
             ui.set_error(
@@ -78,7 +86,7 @@ fn read(
                     .unwrap_or_default(),
             );
             if let Ok(current) = current {
-                let place = CHOICES.iter().position(|choice| *choice == current);
+                let place = CHOICES.iter().position(|choice| *choice == current.by);
                 ui.set_choice(
                     place
                         .and_then(|place| i32::try_from(place).ok())

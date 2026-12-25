@@ -4,6 +4,7 @@
 //! that exists only on this device, the queued change is already the result,
 //! and only deletions have work left to finish.
 
+use crate::archive_by_date;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
@@ -2511,6 +2512,9 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod sent_tests;
+
+#[cfg(test)]
+mod archive_folder_tests;
 
 #[cfg(test)]
 mod move_tests;

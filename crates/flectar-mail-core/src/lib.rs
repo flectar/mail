@@ -984,46 +984,6 @@ fn insert_device_folder(
     Ok(folder_id)
 }
 
-/// [`Core::child_folder`], for a transaction under way.
-fn child_folder_in(
-    conn: &rusqlite::Connection,
-    account_id: i64,
-    parent_folder_id: Option<i64>,
-    name: &str,
-) -> Result<Option<i64>> {
-    let protocol = repo::accounts::protocol(conn, account_id)?
-        .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
-    let folders = repo::folders::list(conn, Some(account_id))?;
-    let name = name.trim();
-    let leaf = match protocol {
-        MailProtocol::Imap => imap::encode_mailbox_name(name),
-        _ => name.to_owned(),
-    };
-    let path = match parent_folder_id {
-        Some(id) => {
-            let parent = folders
-                .iter()
-                .find(|folder| folder.id == id)
-                .ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
-            let delimiter = match protocol {
-                MailProtocol::Gmail => "/".to_owned(),
-                // As for a new IMAP folder: its parent's, or the account's.
-                MailProtocol::Imap => std::iter::once(parent)
-                    .chain(&folders)
-                    .find_map(|folder| folder.delimiter.clone().filter(|value| !value.is_empty()))
-                    .unwrap_or_else(|| "/".into()),
-                _ => folder_path_delimiter(protocol, parent),
-            };
-            format!("{}{delimiter}{leaf}", parent.path)
-        }
-        None => leaf,
-    };
-    Ok(folders
-        .iter()
-        .find(|folder| folder.path == path)
-        .map(|folder| folder.id))
-}
-
 /// Gmail mail is only reachable through Google sign-in.
 fn gmail_needs_google_sign_in() -> CoreError {
     CoreError::Auth("Gmail accounts sign in with Google, not with a password".into())
@@ -2286,6 +2246,7 @@ impl Core {
             calendars: self.cal_tasks.clone(),
             body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
+            workers: Arc::downgrade(&self.handles),
         }
     }
 
@@ -8282,9 +8243,42 @@ impl Core {
         parent_folder_id: Option<i64>,
         name: &str,
     ) -> Result<Option<i64>> {
-        let name = name.to_owned();
+        let protocol = self.account_protocol(account_id).await?;
+        let name = name.trim().to_owned();
         self.db
-            .read(move |conn| child_folder_in(conn, account_id, parent_folder_id, &name))
+            .read(move |conn| {
+                let folders = repo::folders::list(conn, Some(account_id))?;
+                let leaf = match protocol {
+                    MailProtocol::Imap => imap::encode_mailbox_name(&name),
+                    _ => name,
+                };
+                let path = match parent_folder_id {
+                    Some(id) => {
+                        let parent = folders
+                            .iter()
+                            .find(|folder| folder.id == id)
+                            .ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
+                        let delimiter = match protocol {
+                            MailProtocol::Gmail => "/".to_owned(),
+                            // As for a new IMAP folder: its parent's, or
+                            // the account's.
+                            MailProtocol::Imap => std::iter::once(parent)
+                                .chain(&folders)
+                                .find_map(|folder| {
+                                    folder.delimiter.clone().filter(|value| !value.is_empty())
+                                })
+                                .unwrap_or_else(|| "/".into()),
+                            _ => folder_path_delimiter(protocol, parent),
+                        };
+                        format!("{}{delimiter}{leaf}", parent.path)
+                    }
+                    None => leaf,
+                };
+                Ok(folders
+                    .iter()
+                    .find(|folder| folder.path == path)
+                    .map(|folder| folder.id))
+            })
             .await
     }
 
@@ -8742,10 +8736,6 @@ impl Core {
                     Ok(ActionResult::default())
                 }
             });
-        }
-        if kind == ActionKind::Archive {
-            let scopes = changes.iter().map(|(_, scope)| scope.clone()).collect();
-            self.make_archive_folders(scopes).await?;
         }
         let mut queued = Vec::new();
         for batch in changes.chunks(CHANGES_AT_ONCE) {
@@ -19101,16 +19091,22 @@ fn mailboxes_after_move(
     source: Option<i64>,
     target: i64,
 ) -> Result<Vec<i64>> {
-    use roles::{ARCHIVE, INBOX, SPAM, TRASH};
+    use roles::{INBOX, SPAM, TRASH};
 
-    let target_role = repo::folders::get(tx, target)?.and_then(|folder| folder.role);
+    let folder = repo::folders::get(tx, target)?;
+    let archived = match &folder {
+        Some(folder) => repo::folders::archived(tx, folder.account_id)?,
+        None => Default::default(),
+    };
+    let target_role = folder.and_then(|folder| folder.role);
     let mut after = vec![target];
     for (id, role) in repo::messages::filed_in(tx, message_id)? {
         let ruled_out = match (target_role.as_deref(), role.as_deref()) {
             // Mail thrown away is nowhere else (RFC 8621 section 4.6).
             (Some(TRASH | SPAM), _) | (_, Some(TRASH | SPAM)) => true,
             // Archiving gets mail out of the Inbox.
-            (Some(ARCHIVE), Some(INBOX)) | (Some(INBOX), Some(ARCHIVE)) => true,
+            (_, Some(INBOX)) => archived.contains(&target),
+            (Some(INBOX), _) => archived.contains(&id),
             _ => false,
         };
         if id != target && Some(id) != source && !ruled_out {
@@ -19126,10 +19122,12 @@ type Filed = Vec<(i64, Option<String>)>;
 /// The folder Archive takes a message out of, one of those it is in, or none
 /// if it stays. It goes on its own (`chosen`) or with its conversation, of
 /// which other mail is in the Inbox (`inbox_first`). `own_folders` are the
-/// user's own (see [`repo::folders::own`]).
+/// user's own (see [`repo::folders::own`]), and `archived` those with archived
+/// mail (see [`repo::folders::archived`]).
 fn archived_from(
     filed: &Filed,
     own_folders: &std::collections::HashSet<i64>,
+    archived: &std::collections::HashSet<i64>,
     from: ArchiveFrom,
     chosen: bool,
     inbox_first: bool,
@@ -19158,11 +19156,12 @@ fn archived_from(
     match from {
         ArchiveFrom::Drafts => drafts(),
         ArchiveFrom::Folder(id) if protocol != MailProtocol::Gmail => {
-            filed_by_user(&|folder| folder == id)
+            filed_by_user(&|folder| folder == id && !archived.contains(&folder))
         }
         ArchiveFrom::Wherever => inbox().or_else(|| drafts().filter(|_| chosen)).or_else(|| {
             filed_by_user(&|folder| own_folders.contains(&folder))
-                .filter(|_| !inbox_first && with_role(roles::ARCHIVE).is_none())
+                .filter(|_| !inbox_first)
+                .filter(|_| !filed.iter().any(|(folder, _)| archived.contains(folder)))
         }),
         ArchiveFrom::Inbox | ArchiveFrom::Folder(_) => {
             inbox().or_else(|| drafts().filter(|_| chosen))
@@ -19631,11 +19630,13 @@ pub(crate) fn apply_thread_action_in(
             let Some(target) = target else {
                 return without_folder(applied, target_role);
             };
-            let by_date = if kind == ActionKind::Archive {
-                let ids = msgs.iter().map(|message| message.0).collect::<Vec<_>>();
-                archive_by_date::folders(tx, account_id, &ids)?
+            let (by_date, archived) = if kind == ActionKind::Archive {
+                (
+                    archive_by_date::Filing::of(tx, account_id)?,
+                    repo::folders::archived(tx, account_id)?,
+                )
             } else {
-                HashMap::new()
+                Default::default()
             };
             let mut places = Vec::with_capacity(msgs.len());
             for (id, f, u, _r, _s, role) in &msgs {
@@ -19656,6 +19657,7 @@ pub(crate) fn apply_thread_action_in(
                     ActionKind::Archive => archived_from(
                         filed,
                         &own_folders,
+                        &archived,
                         from,
                         message_only,
                         inbox_first,
@@ -19675,6 +19677,14 @@ pub(crate) fn apply_thread_action_in(
                     applied.kept.push(*id);
                     continue;
                 }
+                // Mail in several mailboxes can be in one with archived mail
+                // already, and stays in that one.
+                let there = filed.iter().find(|(folder, _)| archived.contains(folder));
+                let (target, wanted) = match (there, &by_date) {
+                    (Some((folder, _)), _) => (*folder, Vec::new()),
+                    (None, Some(by_date)) => by_date.place(tx, *id)?,
+                    (None, None) => (target, Vec::new()),
+                };
                 let aid = enqueue_move(
                     tx,
                     account_id,
@@ -19682,11 +19692,14 @@ pub(crate) fn apply_thread_action_in(
                     *id,
                     Some(source),
                     *u,
-                    by_date.get(id).copied().unwrap_or(target),
+                    target,
                     kind_str,
                     mail_protocol,
                     one_by_one,
                 )?;
+                if let Some(aid) = aid.filter(|_| !wanted.is_empty()) {
+                    archive_by_date::want(tx, aid, &wanted)?;
+                }
                 applied.moved(*id, aid, account_id);
             }
             if applied.nothing_allowed() {
@@ -19714,11 +19727,16 @@ pub(crate) fn apply_thread_action_in(
             } else {
                 roles::SPAM
             };
+            let archived = match kind {
+                ActionKind::Unarchive => repo::folders::archived(tx, account_id)?,
+                _ => Default::default(),
+            };
             for (id, f, u, _r, _s, role) in &msgs {
                 let filed = filed_in(*id, *f, role)?;
-                let source = filed.iter().find(|(_, role)| {
+                let source = filed.iter().find(|(folder, role)| {
                     let role = role.as_deref();
                     role == Some(from_role)
+                        || archived.contains(folder)
                         || (kind == ActionKind::Unarchive && role == Some(roles::ALL))
                 });
                 let Some((source, _)) = source else {

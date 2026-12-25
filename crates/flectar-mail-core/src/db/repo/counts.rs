@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Every unread conversation's messages, one conversation after another
 /// (`CROSS JOIN` keeps the conversations the outer loop), with the extra
@@ -190,6 +190,9 @@ struct Tally<'db> {
     /// The account of the previous item, since items come account by account.
     last_account: Option<(i64, usize)>,
     roles: HashMap<i64, Mailbox>,
+    /// Those of them with a role of their own, unlike an Archive's folders by
+    /// date, which also count by themselves.
+    standard: HashSet<i64>,
     /// Only conversations spanning Spam or Trash and another folder need
     /// their individual read flags checked. Keep the main pass index-only.
     unread_outside: rusqlite::CachedStatement<'db>,
@@ -220,11 +223,13 @@ impl<'db> Tally<'db> {
             .enumerate()
             .map(|(index, counts)| (counts.account_id, index))
             .collect();
+        let mut standard = HashSet::new();
         let roles = conn
-            .prepare(
-                "SELECT id, role FROM folders
-                 WHERE role IN ('inbox', 'sent', 'archive', 'spam', 'trash')",
-            )?
+            .prepare(&format!(
+                "SELECT id, COALESCE(role, 'archive'), role IS NOT NULL FROM folders
+                 WHERE role IN ('inbox', 'sent', 'spam', 'trash') OR id IN {}",
+                super::folders::ARCHIVED
+            ))?
             .query_map([], |row| {
                 let mailbox = match row.get_ref(1)?.as_str()? {
                     roles::INBOX => Mailbox::Inbox,
@@ -233,7 +238,11 @@ impl<'db> Tally<'db> {
                     roles::SPAM => Mailbox::Spam,
                     _ => Mailbox::Trash,
                 };
-                Ok((row.get(0)?, mailbox))
+                let id = row.get(0)?;
+                if row.get(2)? {
+                    standard.insert(id);
+                }
+                Ok((id, mailbox))
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Self {
@@ -244,6 +253,7 @@ impl<'db> Tally<'db> {
             positions,
             last_account: None,
             roles,
+            standard,
             unread_outside: conn.prepare_cached(&format!(
                 "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
                  WHERE m.thread_id = ?1 AND m.is_read = 0 AND m.is_draft = 0 AND {})",
@@ -325,7 +335,7 @@ impl<'db> Tally<'db> {
             overlap.sent += i64::from(sent);
             overlap.archive += i64::from(archive);
             for folder in &item.folders {
-                if !roles.contains_key(folder) {
+                if !self.standard.contains(folder) {
                     *overlap.folders.entry(*folder).or_default() += 1;
                 }
             }

@@ -674,6 +674,14 @@ pub struct AccountSettings {
     /// Archived mail goes to folders by its date, inside the Archive.
     #[serde(default)]
     pub archive_by: crate::archive_by_date::ArchiveBy,
+    /// Archived mail went to folders by its date at some time, so the Archive
+    /// lists what is in those too.
+    #[serde(default)]
+    pub archived_by_date: bool,
+    /// Why the server refused this device one of those folders, until it
+    /// makes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_refused: Option<String>,
     /// A signature goes into a message under the standard `-- ` line, which
     /// lets mail apps tell it from the message and leave it out of quotes.
     #[serde(default = "signature_separator_default")]
@@ -806,6 +814,8 @@ impl AccountSettings {
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
             archive_by: Default::default(),
+            archived_by_date: false,
+            archive_refused: None,
             signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
@@ -1515,6 +1525,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             settings: {
                 let mut settings = config.settings.clone();
                 settings.company_directory = false;
+                settings.archive_refused = None;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;

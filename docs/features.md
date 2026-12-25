@@ -485,11 +485,15 @@ Gmail on the web and your other devices follow.
 
 **Folders** also chooses how archived mail is filed: all in the Archive, or in a
 folder inside it for each year (`2026`), or for each month inside its year
-(`2026/2026-06`), by the date of each message. A folder that isn't there yet is
-made on the server when you archive the first message for it. Mail that a rule
-archives goes to the folder for its date where there is one, and to the Archive
-otherwise. Gmail has no such choice, as archiving there only takes the Inbox
-label off.
+(`2026/2026-06`), by the date of each message in this device's time zone.
+Folders you have already are used, and missing ones are made on the server when
+the first message for them is archived. Without a connection the message waits
+in the Archive until then. If the server refuses the folder, it stays there, and
+**Folders** says why. The Archive also lists the mail in these folders. A
+message whose date is before 1980, or more than a day after it arrived, goes by
+the day it arrived. Rules file mail the same way, but those that run on the
+server itself archive it without folders by date. Gmail has no such choice, as
+archiving there only takes the Inbox label off.
 
 An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and

@@ -39,7 +39,8 @@ pub(super) fn plan(conn: &Connection, account_id: i64) -> Result<Plan> {
     let mut plan = Plan::default();
     let (mut changed, mut deleted) = (Vec::<Changed>::new(), Vec::<Changed>::new());
     let mut place_of = HashMap::new();
-    for action in repo::actions::due(conn, account_id, now_ms(), PLANNED_MOST)? {
+    let due = repo::actions::due(conn, account_id, now_ms(), PLANNED_MOST)?;
+    for action in crate::archive_by_date::without_waiting(due) {
         let deletes = action.kind == "delete_permanently";
         if !(deletes || marks_mail(&action.kind) || files_mail(&action.kind)) {
             if changed.is_empty() && deleted.is_empty() {

@@ -297,6 +297,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "checkInterval",
     "push",
     "security",
+    "archiveRefused",
 ];
 
 /// Connection settings each device keeps to itself, the proxy and how long
@@ -1630,6 +1631,10 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         push: current.push,
         security: current.security.clone(),
         receives_only: current.receives_only,
+        archive_refused: current.archive_refused.clone(),
+        // Mail stays in those folders whatever a device that never had the
+        // choice says.
+        archived_by_date: current.archived_by_date || synced.archived_by_date,
         ..synced.clone()
     };
     merged.connection.proxy = current.connection.proxy.clone();
@@ -2099,6 +2104,45 @@ mod tests {
         let ours = own_record(&conn, id, Some(&theirs));
         assert!(ours.body["color"].is_null());
         assert!(ours.body["settings"].get("keepOnServer").is_none());
+    }
+
+    /// How an account archives goes to its other devices, and a version that
+    /// doesn't know of it keeps it when it writes the account back. What the
+    /// server refused this device is its own.
+    #[test]
+    fn archiving_by_date_travels_and_outlives_older_versions() {
+        use crate::archive_by_date::ArchiveBy;
+        let conn = testutil::conn();
+        let sync_id = "ab".repeat(16);
+        let local = account(&conn, "ada@example.com", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let mut config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        config.settings.archive_by = ArchiveBy::Month;
+        config.settings.archived_by_date = true;
+        config.settings.archive_refused = Some("No folders in here".into());
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let theirs = own_record(&conn, id, None);
+        let settings = theirs.body["settings"].as_object().unwrap();
+        assert_eq!(settings["archiveBy"], "month");
+        assert_eq!(settings["archivedByDate"], true);
+        assert!(!settings.contains_key("archiveRefused"));
+
+        // An older version writes what it knows.
+        let mut older = theirs.clone();
+        older.body["name"] = json!("Ada");
+        let known = older.body["settings"].as_object_mut().unwrap();
+        known.remove("archiveBy");
+        known.remove("archivedByDate");
+        keep_unknown_fields(&mut older, &theirs);
+        assert_eq!(older.body["settings"], theirs.body["settings"]);
+
+        let merged = merged_account_settings(&testutil::account_settings(), &config.settings);
+        assert_eq!(merged.archive_by, ArchiveBy::Month);
+        assert!(merged.archived_by_date);
+        assert_eq!(merged.archive_refused, None);
+        let merged = merged_account_settings(&config.settings, &testutil::account_settings());
+        assert_eq!(merged.archive_by, ArchiveBy::OneFolder);
+        assert!(merged.archived_by_date);
     }
 
     /// The shared accounts a JMAP account declined travel even when none is

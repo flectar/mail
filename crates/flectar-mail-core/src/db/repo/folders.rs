@@ -629,6 +629,55 @@ pub(super) const OWN: &str = "(WITH RECURSIVE plain(id, account_id, role) AS (
        WHERE f.role IS NULL AND f.detected_role IS NOT 'archive' OR f.role = 'inbox')
      SELECT id FROM plain WHERE role IS NULL)";
 
+/// The ids of the folders with archived mail, as a subquery: the Archives,
+/// and in accounts that divide theirs by date, or once did, the folders for
+/// years and months in it (see [`crate::archive_by_date`]). Any others in an
+/// Archive are the user's own division of it.
+pub(super) const ARCHIVED: &str = "(WITH years(id, account_id, path, year) AS (
+       SELECT y.id, y.account_id, y.path, substr(y.path, -4)
+       FROM folders a
+       JOIN accounts c ON c.id = a.account_id
+       JOIN folders y ON y.account_id = a.account_id AND y.parent_id = a.id
+       WHERE a.role = 'archive' AND json_extract(c.settings_json, '$.archivedByDate') = 1
+         AND y.role IS NULL AND substr(y.path, -4) GLOB '[0-9][0-9][0-9][0-9]'
+         AND y.path IN (a.path || COALESCE(y.delimiter, '/') || substr(y.path, -4),
+                        a.path || ' / ' || substr(y.path, -4)))
+     SELECT id FROM folders WHERE role = 'archive'
+     UNION ALL SELECT id FROM years
+     UNION ALL
+     SELECT m.id FROM years y
+     JOIN folders m ON m.account_id = y.account_id AND m.parent_id = y.id
+     WHERE m.role IS NULL AND substr(m.path, -7) GLOB y.year || '-[01][0-9]'
+       AND m.path IN (y.path || COALESCE(m.delimiter, '/') || substr(m.path, -7),
+                      y.path || ' / ' || substr(m.path, -7)))";
+
+/// The account's folders with archived mail (see [`ARCHIVED`]).
+pub fn archived(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN {ARCHIVED}"
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The folder `name` in `parent`, if the server has it. The name is plain
+/// ASCII, which every server writes as it is.
+pub fn child(conn: &Connection, parent: &Folder, name: &str) -> Result<Option<Folder>> {
+    let id = conn
+        .prepare_cached(
+            "SELECT id FROM folders
+             WHERE account_id = ?1 AND parent_id = ?2 AND missing_on_server = 0
+               AND path IN (?3 || COALESCE(delimiter, '/') || ?4, ?3 || ' / ' || ?4)",
+        )?
+        .query_row(
+            params![parent.account_id, parent.id, parent.path, name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    id.map_or(Ok(None), |id| get(conn, id))
+}
+
 /// The account's folders of the user's own (see [`OWN`]).
 pub fn own(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
     let mut stmt = conn.prepare_cached(&format!(
@@ -1155,6 +1204,14 @@ fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
 /// last sync that caught up with each found them; `None` where no sync
 /// could tell.
 pub fn server_only_unseen(conn: &Connection, ids: &[i64]) -> Result<Option<i64>> {
+    // An Archive comes with its folders by date, as its list does.
+    let mut ids = ids.iter().copied().collect::<HashSet<_>>();
+    for id in ids.clone() {
+        let archive = get(conn, id)?;
+        if let Some(archive) = archive.filter(|it| it.role.as_deref() == Some(roles::ARCHIVE)) {
+            ids.extend(archived(conn, archive.account_id)?);
+        }
+    }
     let mut stmt = conn.prepare_cached("SELECT server_only_unseen FROM folders WHERE id = ?1")?;
     let mut total = None;
     for id in ids {
