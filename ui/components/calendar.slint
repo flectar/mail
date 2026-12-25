@@ -638,14 +638,14 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <length> day-list-x;
     private property <length> day-list-y;
     private property <length> day-list-width: min(320px, root.width - 16px);
-    private property <length> day-list-height: min(root.height - 16px, 58px + root.day-list-events.length * 56px);
+    private property <length> day-list-height: min(root.height - WindowChrome.end-inset - 16px, 58px + root.day-list-events.length * 56px);
 
     // List every event of a day, in a card over the day's cell at x, y.
     function show-day(title: string, events: [CalendarEventRow], x: length, y: length) {
         root.day-list-title = title;
         root.day-list-events = events;
         root.day-list-x = max(8px, min(x, root.width - root.day-list-width - 8px));
-        root.day-list-y = max(8px, min(y, root.height - root.day-list-height - 8px));
+        root.day-list-y = max(8px, min(y, root.height - WindowChrome.end-inset - root.day-list-height - 8px));
         day-list.show();
     }
 
