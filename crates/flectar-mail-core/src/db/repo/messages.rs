@@ -1855,24 +1855,33 @@ pub fn vouched(
     )
 }
 
-/// `verification`, found in the topmost Authentication-Results field
-/// `stamp`, as far as the server of message `id`'s account vouches for it.
+/// What `headers` of message `id` say of its sender, as far as the server of
+/// its account vouches for it. It counts for the address they were read with,
+/// so none is left for a message that is stored with another one.
 pub fn vouched_for_message(
     conn: &Connection,
     id: i64,
-    stamp: Option<&crate::mime::AuthenticationStamp>,
-    verification: SenderVerification,
+    headers: &crate::mime::ParsedHeaders,
 ) -> Result<SenderVerification> {
-    let account_id: Option<i64> = conn
+    let sender: Option<(i64, Option<String>)> = conn
         .query_row(
-            "SELECT account_id FROM messages WHERE id = ?1",
+            "SELECT account_id, from_addr FROM messages WHERE id = ?1",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    match account_id {
-        Some(account_id) => vouched(conn, account_id, stamp, verification),
-        None => Ok(SenderVerification::None),
+    match (sender, &headers.from) {
+        (Some((account_id, Some(shown))), Some(from))
+            if from.email.trim().eq_ignore_ascii_case(shown.trim()) =>
+        {
+            vouched(
+                conn,
+                account_id,
+                headers.authentication_stamp.as_ref(),
+                headers.sender_verification,
+            )
+        }
+        _ => Ok(SenderVerification::None),
     }
 }
 

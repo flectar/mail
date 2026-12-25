@@ -6820,12 +6820,8 @@ impl Core {
             let verification = self
                 .db
                 .write(move |conn| {
-                    let verification = repo::messages::vouched_for_message(
-                        conn,
-                        message_id,
-                        headers.authentication_stamp.as_ref(),
-                        headers.sender_verification,
-                    )?;
+                    let verification =
+                        repo::messages::vouched_for_message(conn, message_id, &headers)?;
                     repo::messages::set_sender_verification(conn, message_id, verification)?;
                     Ok(verification)
                 })

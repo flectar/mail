@@ -3363,12 +3363,8 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                 // First, as a code in the body is offered only from a
                 // confirmed sender.
                 if let Some(headers) = &body.headers {
-                    let verification = repo::messages::vouched_for_message(
-                        &tx,
-                        message_id,
-                        headers.authentication_stamp.as_ref(),
-                        headers.sender_verification,
-                    )?;
+                    let verification =
+                        repo::messages::vouched_for_message(&tx, message_id, headers)?;
                     repo::messages::set_sender_verification(&tx, message_id, verification)?;
                 }
                 let own_header = repo::text_readings::has_own_header(&tx, message_id)?;

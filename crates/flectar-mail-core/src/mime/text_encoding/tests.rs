@@ -1,5 +1,7 @@
 use super::*;
-use crate::mime::{ParsedBody, decode_part_text, parse_header_block, parse_message};
+use crate::mime::{
+    ParsedBody, decode_part_text, parse_header_block, parse_header_block_with, parse_message,
+};
 
 /// An encoding, a text and a subject as people write them, and the country
 /// they write from.
@@ -167,6 +169,89 @@ fn issue_883_a_raw_subject_and_sender_read_in_the_encoding_of_the_text() {
         assert_eq!(text(&body), sample.text, "{}", sample.encoding);
         assert!(body.headers.reread);
     }
+}
+
+/// Another encoding is for the names beside them.
+#[test]
+fn addresses_stay_as_they_came() {
+    let japanese = encoded("iso-2022-jp", "請求書");
+    // Without the return to ASCII at its end.
+    let japanese = &japanese[..japanese.len() - 3];
+    let fields = [
+        b"\x1b$B<first@example.com>  \x1b(B <second@example.org>".to_vec(),
+        b"\"\x83\\\" <second@example.org>, \"<first@example.com>".to_vec(),
+        [b"First <first@example.com>, ".as_slice(), japanese].concat(),
+    ];
+    for field in fields {
+        let shown = String::from_utf8_lossy(&field).into_owned();
+        let raw = [
+            b"From: ".as_slice(),
+            &field,
+            b"\r\nTo: ",
+            &field,
+            b"\r\nCc: ",
+            &field,
+            b"\r\nReply-To: ",
+            &field,
+            b"\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\n",
+            &encoded("shift_jis", SAMPLES[5].text),
+        ]
+        .concat();
+        let whole = read(&raw);
+        let repaired = whole.repaired.as_deref().expect("a wrong name");
+        let alone = parse_header_block(&raw).unwrap();
+        for headers in [&whole.headers, &repaired.headers, &alone] {
+            let from = headers.from.as_ref().unwrap();
+            assert_eq!(from.email, "first@example.com", "{shown}");
+            for list in [&headers.to, &headers.cc, &headers.reply_to] {
+                assert_eq!(list[0].email, "first@example.com", "{shown}");
+            }
+        }
+    }
+}
+
+/// The second byte of this letter ends the quoted name for whoever doesn't
+/// know the encoding, and with it the address is part of the name.
+#[test]
+fn an_address_comes_from_the_text_when_there_is_none_without_it() {
+    let raw = [
+        b"From: \"".as_slice(),
+        &encoded("shift_jis", "発表"),
+        b"\" <sender@example.jp>\r\nContent-Type: text/plain; charset=shift_jis\r\n\r\n",
+        &encoded("shift_jis", SAMPLES[5].text),
+    ]
+    .concat();
+    let from = read(&raw).headers.from.unwrap();
+    assert_eq!(from.email, "sender@example.jp");
+    assert_eq!(from.name.as_deref(), Some("発表"));
+}
+
+#[test]
+fn a_field_read_again_ends_where_it_ended() {
+    let raw = b"Subject: \x1b$B@A5a=q\r\nFrom: first@example.com\r\n\
+                From: second@example.org\r\n\
+                Content-Type: text/plain; charset=iso-2022-jp\r\n\r\nHello";
+    let named = TextEncoding::named("iso-2022-jp");
+    for headers in [
+        read(raw).headers,
+        parse_header_block_with(raw, named.as_ref()).unwrap(),
+    ] {
+        assert_eq!(headers.from.unwrap().email, "first@example.com");
+        assert!(headers.subject.contains("請求書"), "{}", headers.subject);
+    }
+    // A folded line stays part of its field.
+    let sample = &SAMPLES[0];
+    let fields = [
+        b"Subject: ".as_slice(),
+        &encoded(sample.encoding, "Zaległa płatność"),
+        b"\r\n\t",
+        &encoded(sample.encoding, "za styczeń"),
+        b"\r\n",
+    ]
+    .concat();
+    let body = read(&message(sample.country, &fields, b"Hello"));
+    let words: Vec<&str> = subject(&body).split_whitespace().collect();
+    assert_eq!(words.join(" "), sample.subject);
 }
 
 #[test]

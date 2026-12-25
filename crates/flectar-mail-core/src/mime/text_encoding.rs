@@ -250,7 +250,9 @@ fn collect_edits(
             let mut with = if names_boundary(header) {
                 None
             } else {
-                fields.reread(value)
+                fields
+                    .reread(value)
+                    .filter(|with| keeps_addresses(header, with))
             };
             if let Some(name) = &name
                 && content_type == Some(at)
@@ -279,6 +281,33 @@ fn names_boundary(header: &mail_parser::Header<'_>) -> bool {
             .value
             .as_content_type()
             .is_some_and(|content_type| content_type.has_attribute("boundary"))
+}
+
+/// Whether header value `with` names the addresses `header` came with, or
+/// `header` came with none. Another encoding is for the names beside them:
+/// addresses are written in ASCII or UTF-8 (RFC 5322 and RFC 6532).
+fn keeps_addresses(header: &mail_parser::Header<'_>, with: &[u8]) -> bool {
+    let came = addresses(header.value.as_address());
+    if !came.iter().any(|address| is_address(address)) {
+        return true;
+    }
+    let field = [b"From:", with, b"\r\n"].concat();
+    let message = mail_parser::MessageParser::default().parse_headers(&field);
+    came == addresses(message.as_ref().and_then(|message| message.from()))
+}
+
+fn addresses<'a>(field: Option<&'a mail_parser::Address<'_>>) -> Vec<&'a str> {
+    let named = field.into_iter().flat_map(|field| field.iter());
+    named.filter_map(|named| named.address()).collect()
+}
+
+fn is_address(address: &str) -> bool {
+    address.rsplit_once('@').is_some_and(|(_, domain)| {
+        !domain.is_empty()
+            && domain
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_' | '[' | ']' | ':'))
+    })
 }
 
 /// The value of the header field that starts at `start`, with its folded
@@ -645,12 +674,20 @@ impl HeaderEncoding {
             .or_else(|| self.alone.as_deref().map(|name| decode(name, bytes)))
     }
 
+    /// Header value `value` in UTF-8 on one line (RFC 5322, section 2.2.3),
+    /// with the line end it came with.
+    fn decode_value(&self, value: &[u8]) -> Option<Vec<u8>> {
+        let (text, line_end) = value.split_at(value.trim_ascii_end().len());
+        let mut decoded = self.decode(text)?.replace(['\r', '\n'], "").into_bytes();
+        decoded.extend_from_slice(line_end);
+        Some(decoded)
+    }
+
     /// Header value `value` in UTF-8. None when it reads as it is.
     fn reread(&self, value: &[u8]) -> Option<Vec<u8>> {
         let decoded = (!reads_as_is(value))
-            .then(|| self.decode(value))
-            .flatten()
-            .map(String::into_bytes);
+            .then(|| self.decode_value(value))
+            .flatten();
         let value = decoded.as_deref().unwrap_or(value);
         let mut out = Vec::new();
         let mut done = 0;
