@@ -901,10 +901,14 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
 /// section 4.5.3.2.6). Sending it again could deliver it twice, so it ends
 /// as one that may have gone out, as when that reply is lost. A change to
 /// mail may have gone through as well, which Undo has to know.
+///
+/// The calendar store has this queue too, but no mail, so what is noted for
+/// mail stays out of the statements that run on both.
 /// Returns how many were recovered.
 pub fn recover_inflight(conn: &Connection) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
     let now = now_ms();
-    let uncertain = conn.execute(
+    let uncertain = tx.execute(
         "UPDATE pending_actions
          SET state = 'failed', last_error = ?2, finished_at = ?1,
              payload = json_set(payload, '$.uncertain', json('true'))
@@ -915,14 +919,22 @@ pub fn recover_inflight(conn: &Connection) -> Result<usize> {
             "the mail server may have accepted the message, but the app stopped before its reply came; check Sent before sending it again"
         ],
     )?;
-    let n = conn.execute(
-        &format!(
-            "UPDATE pending_actions SET state = 'pending', not_before = ?1, payload = {}
-             WHERE state = 'inflight'",
-            may_have_run_sql()
-        ),
+    let changes = tx
+        .prepare(&format!(
+            "SELECT id FROM pending_actions
+             WHERE state = 'inflight' AND ({FILES_MAIL} OR {MARKS_MAIL})"
+        ))?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    for id in changes {
+        note_may_have_run(&tx, id)?;
+    }
+    let n = tx.execute(
+        "UPDATE pending_actions SET state = 'pending', not_before = ?1
+         WHERE state = 'inflight'",
         params![now],
     )?;
+    tx.commit()?;
     Ok(uncertain + n)
 }
 

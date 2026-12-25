@@ -1667,6 +1667,28 @@ mod recover_inflight_tests {
         let send = db.read(move |conn| repo::actions::get(conn, send)).await;
         assert_eq!(send.unwrap().unwrap().state, "pending");
     }
+
+    /// The calendar store has no table of messages.
+    #[tokio::test]
+    async fn a_calendar_change_stopped_halfway_waits_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let answer = db
+            .write(|conn| {
+                let payload = serde_json::json!({ "eventId": 7 });
+                let kind = caldav::task::ANSWER_KIND;
+                let answer = repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, answer)?);
+                Ok(answer)
+            })
+            .await
+            .unwrap();
+        recover_inflight(&db).await;
+        let answer = db.read(move |conn| repo::actions::get(conn, answer)).await;
+        let answer = answer.unwrap().unwrap();
+        assert_eq!(answer.state, "pending");
+        assert_eq!(answer.payload, serde_json::json!({ "eventId": 7 }));
+    }
 }
 
 impl Core {
