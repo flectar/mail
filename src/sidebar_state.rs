@@ -61,6 +61,16 @@ impl Saved {
     }
 }
 
+/// The sections that start closed, before the user opens any.
+pub(crate) fn sections_closed_at_first() -> HashSet<String> {
+    HashSet::from([
+        "categories".into(),
+        "global-labels".into(),
+        // The mailboxes under More wait there, as in Gmail.
+        crate::sidebar_views::UNIFIED_MORE.into(),
+    ])
+}
+
 fn sorted_i64(ids: &HashSet<i64>) -> Vec<i64> {
     let mut ids: Vec<_> = ids.iter().copied().collect();
     ids.sort_unstable();
@@ -141,8 +151,47 @@ pub(crate) fn changed(state: &InboxState) {
         });
 }
 
-/// Write the sidebar now, for an app that is about to exit: timers stop with
-/// the event loop.
+/// An account is gone, and a later one can get its number: forget which of
+/// its sections and folders were open.
+pub(crate) fn forget_account(state: &mut InboxState, account_id: i64) {
+    state.initialized_sidebar_accounts.remove(&account_id);
+    for key in [
+        format!("account:{account_id}"),
+        format!("account-labels:{account_id}"),
+        format!("account-labels-more:{account_id}"),
+        crate::sidebar_views::account_more_key(account_id),
+    ] {
+        state.collapsed_sidebar_sections.remove(&key);
+    }
+    for row in &state.mailboxes {
+        if row.account_id == account_id {
+            state.collapsed_folder_ids.remove(&row.folder_id);
+            state.initialized_sidebar_folders.remove(&row.folder_id);
+        }
+    }
+}
+
+/// Deleting local data also deletes the saved sidebar, which starts over as
+/// on a new device. A pending save is cancelled so it cannot write the old
+/// one back.
+pub(crate) fn reset(state: &mut InboxState) {
+    Saved {
+        collapsed_sections: Some(sorted_strings(&sections_closed_at_first())),
+        ..Saved::default()
+    }
+    .apply(state);
+    let Some(store) = store() else {
+        return;
+    };
+    store.save_timer.stop();
+    let now = Saved::from_state(state);
+    *store.saved.borrow_mut() = now.clone();
+    *store.written.borrow_mut() = now;
+    store.write(None, true);
+}
+
+/// Write the sidebar now, for an app that is about to exit or that the system
+/// may end: timers stop with the event loop.
 pub(crate) fn flush() {
     if let Some(store) = store() {
         store.save_timer.stop();
@@ -157,6 +206,13 @@ impl Store {
             return;
         }
         *self.written.borrow_mut() = saved.clone();
+        self.write(Some(saved), blocking);
+    }
+
+    /// Write the file, or delete it for `None`. Writes run one at a time, and
+    /// one that finds a newer write done skips, so an older sidebar can never
+    /// replace a newer one.
+    fn write(&self, saved: Option<Saved>, blocking: bool) {
         let number = self.writes.get() + 1;
         self.writes.set(number);
         let newest = Arc::clone(&self.newest_write);
@@ -169,8 +225,19 @@ impl Store {
                 return;
             }
             *newest = number;
-            if let Err(error) = write_file(&path, &saved) {
-                eprintln!("could not save sidebar state: {error}");
+            match saved {
+                Some(saved) => {
+                    if let Err(error) = write_file(&path, &saved) {
+                        eprintln!("could not save sidebar state: {error}");
+                    }
+                }
+                None => {
+                    if let Err(error) = std::fs::remove_file(&path)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        eprintln!("could not delete sidebar state: {error}");
+                    }
+                }
             }
         };
         if blocking {
@@ -204,7 +271,9 @@ fn write_file(path: &Path, saved: &Saved) -> Result<(), Box<dyn std::error::Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account_removal_tests::{Headless, account};
     use crate::sidebar_model::{collapse_new_account_sections, collapse_new_folder_sections};
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 
     #[test]
     fn saved_sidebar_round_trip_and_recover_from_bad_files() {
@@ -291,5 +360,187 @@ mod tests {
         assert!(!collapsed_sections.contains("account-labels:1"));
         assert!(!collapsed_sections.contains("categories"));
         assert!(collapsed_sections.contains("account-labels-more:1"));
+    }
+
+    /// The app as it starts with the sidebar saved in `dir`, and with
+    /// `accounts`, each with a folder that holds others: folder 10 in
+    /// account 1, folder 20 in account 2.
+    fn start(
+        app: &AppWindow,
+        runtime: &tokio::runtime::Runtime,
+        dir: &Path,
+        accounts: &[i64],
+    ) -> Rc<RefCell<InboxState>> {
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let mut state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.join("warm.json")),
+        );
+        install(dir, runtime.handle());
+        restore(&mut state);
+        let _ = state.set_connected_accounts(accounts.iter().map(|id| account(*id)).collect());
+        state.set_mailboxes(folders(accounts));
+        let state = Rc::new(RefCell::new(state));
+        refresh_sidebar(&state);
+        state
+    }
+
+    fn folders(accounts: &[i64]) -> Vec<MailboxEntry> {
+        let fixture = fixture_mailboxes(&fixture_messages());
+        let heading = fixture.iter().find(|row| row.is_account).unwrap();
+        let folder = fixture.iter().find(|row| !row.is_account).unwrap();
+        accounts
+            .iter()
+            .flat_map(|account_id| {
+                [
+                    MailboxEntry {
+                        account_id: *account_id,
+                        ..heading.clone()
+                    },
+                    MailboxEntry {
+                        account_id: *account_id,
+                        folder_id: account_id * 10,
+                        has_children: true,
+                        ..folder.clone()
+                    },
+                ]
+            })
+            .collect()
+    }
+
+    fn app() -> (AppWindow, tokio::runtime::Runtime, tempfile::TempDir) {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        (
+            AppWindow::new().unwrap(),
+            runtime,
+            tempfile::tempdir().unwrap(),
+        )
+    }
+
+    /// Close account 1 and open its folder and its labels, as the user would.
+    fn fold(state: &Rc<RefCell<InboxState>>) {
+        {
+            let mut state = state.borrow_mut();
+            state.collapsed_sidebar_sections.insert("account:1".into());
+            state.collapsed_sidebar_sections.remove("account-labels:1");
+            state.collapsed_folder_ids.remove(&10);
+        }
+        refresh_sidebar(state);
+    }
+
+    #[test]
+    fn a_collapsed_account_comes_back_after_a_restart() {
+        let (app, runtime, dir) = app();
+        fold(&start(&app, &runtime, dir.path(), &[1, 2]));
+        flush();
+
+        let state = start(&app, &runtime, dir.path(), &[1, 2]);
+        let state = state.borrow();
+        let open = |key: &str| !state.collapsed_sidebar_sections.contains(key);
+        assert!(!open("account:1"));
+        assert!(open("account-labels:1"));
+        assert!(open("account:2"));
+        assert!(!open("account-labels:2"));
+        assert!(!state.collapsed_folder_ids.contains(&10));
+        assert!(state.collapsed_folder_ids.contains(&20));
+    }
+
+    #[test]
+    fn nothing_comes_back_after_local_data_was_deleted() {
+        let (app, runtime, dir) = app();
+        let state = start(&app, &runtime, dir.path(), &[1]);
+        fold(&state);
+        flush();
+        assert!(dir.path().join(FILE_NAME).exists());
+        // A change whose save still waits must not write the old one back.
+        state
+            .borrow_mut()
+            .collapsed_sidebar_sections
+            .remove("categories");
+        refresh_sidebar(&state);
+
+        {
+            let mut state = state.borrow_mut();
+            state.connected_accounts.clear();
+            state.mailboxes.clear();
+            reset(&mut state);
+        }
+        refresh_sidebar(&state);
+        flush();
+        assert!(!dir.path().join(FILE_NAME).exists());
+
+        // The next account gets the same number, with or without a restart.
+        {
+            let mut state = state.borrow_mut();
+            let _ = state.set_connected_accounts(vec![account(1)]);
+            state.set_mailboxes(folders(&[1]));
+        }
+        refresh_sidebar(&state);
+        for state in [state, start(&app, &runtime, dir.path(), &[1])] {
+            let state = state.borrow();
+            let open = |key: &str| !state.collapsed_sidebar_sections.contains(key);
+            assert!(open("account:1"));
+            assert!(!open("account-labels:1"));
+            assert!(!open("categories"));
+            assert!(state.collapsed_folder_ids.contains(&10));
+        }
+    }
+
+    #[test]
+    fn a_new_account_or_folder_does_not_take_over_what_a_gone_one_left() {
+        let (app, runtime, dir) = app();
+        let state = start(&app, &runtime, dir.path(), &[1, 2]);
+        fold(&state);
+        // A profile that hides account 1 leaves its folders out for a while.
+        state.borrow_mut().set_mailboxes(folders(&[2]));
+        state.borrow_mut().set_mailboxes(folders(&[1, 2]));
+        refresh_sidebar(&state);
+        assert!(!state.borrow().collapsed_folder_ids.contains(&10));
+
+        // Folder 10 is deleted, and the next one gets its number.
+        let mut without = folders(&[1, 2]);
+        without.retain(|row| row.folder_id != 10);
+        state.borrow_mut().set_mailboxes(without);
+        state.borrow_mut().set_mailboxes(folders(&[1, 2]));
+        refresh_sidebar(&state);
+        assert!(state.borrow().collapsed_folder_ids.contains(&10));
+
+        // So does the next account once account 1 is gone.
+        for accounts in [vec![account(2)], vec![account(1), account(2)]] {
+            let _ = state.borrow_mut().set_connected_accounts(accounts);
+            refresh_sidebar(&state);
+        }
+        let state = state.borrow();
+        assert!(!state.collapsed_sidebar_sections.contains("account:1"));
+        assert!(
+            state
+                .collapsed_sidebar_sections
+                .contains("account-labels:1")
+        );
+    }
+
+    #[test]
+    fn removing_an_account_leaves_the_folders_a_profile_hides_as_they_were() {
+        let (app, runtime, dir) = app();
+        let state = start(&app, &runtime, dir.path(), &[1, 2, 3]);
+        fold(&state);
+        // The profile shows accounts 2 and 3, and account 3 is removed.
+        state.borrow_mut().set_mailboxes(folders(&[2, 3]));
+        crate::account_controller::reconcile_removed_account(&mut state.borrow_mut(), 3);
+        let state = state.borrow();
+        assert!(state.initialized_sidebar_folders.contains(&10));
+        assert!(state.collapsed_folder_ids.contains(&20));
+        assert!(!state.collapsed_folder_ids.contains(&30));
     }
 }

@@ -1677,12 +1677,7 @@ impl InboxState {
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
-            collapsed_sidebar_sections: HashSet::from([
-                "categories".into(),
-                "global-labels".into(),
-                // The mailboxes under More wait there, as in Gmail.
-                sidebar_views::UNIFIED_MORE.into(),
-            ]),
+            collapsed_sidebar_sections: sidebar_state::sections_closed_at_first(),
             drag_opened_rows: Default::default(),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
@@ -1801,11 +1796,27 @@ impl InboxState {
             .collect()
     }
 
+    /// Takes the sidebar's mailboxes. A later folder can get the number of
+    /// one that is gone, so what was open goes with the folder. The folders
+    /// of accounts that a profile hides are only out of view, and keep it.
+    fn set_mailboxes(&mut self, mailboxes: Vec<MailboxEntry>) {
+        let before = std::mem::replace(&mut self.mailboxes, mailboxes);
+        let accounts: HashSet<i64> = self.mailboxes.iter().map(|row| row.account_id).collect();
+        let folders: HashSet<i64> = self.mailboxes.iter().map(|row| row.folder_id).collect();
+        for gone in before
+            .iter()
+            .filter(|row| accounts.contains(&row.account_id) && !folders.contains(&row.folder_id))
+        {
+            self.collapsed_folder_ids.remove(&gone.folder_id);
+            self.initialized_sidebar_folders.remove(&gone.folder_id);
+        }
+    }
+
     /// Takes the sidebar's mailboxes and badges from fresh metadata.
     /// Returns whether the end of the list says something else now.
     fn set_mail_metadata(&mut self, metadata: MailMetadata) -> bool {
         let note = self.server_only_note();
-        self.mailboxes = metadata.mailboxes;
+        self.set_mailboxes(metadata.mailboxes);
         self.unified_mailboxes = metadata.unified_mailboxes;
         self.sidebar_badges = metadata.sidebar_badges;
         self.non_empty_views = metadata.non_empty_views;
@@ -1941,7 +1952,16 @@ impl InboxState {
     /// stay visible, in which case the caller must reload the message list.
     #[must_use]
     fn set_connected_accounts(&mut self, accounts: Vec<Account>) -> bool {
-        self.connected_accounts = accounts;
+        let before = std::mem::replace(&mut self.connected_accounts, accounts);
+        for gone in before {
+            if !self
+                .connected_accounts
+                .iter()
+                .any(|kept| kept.id == gone.id)
+            {
+                sidebar_state::forget_account(self, gone.id);
+            }
+        }
         let previous = self.scope;
         self.set_scope(previous);
         self.scope != previous
@@ -6088,7 +6108,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             state.messages = page.messages;
                             state.list_order = page.order;
                             state.labels = page.labels;
-                            state.mailboxes = page.mailboxes;
+                            state.set_mailboxes(page.mailboxes);
                             state.unified_mailboxes = page.unified_mailboxes;
                             state.next_cursor = page.next_cursor;
                             // Preparing the first HTML body can be much more

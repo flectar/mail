@@ -286,6 +286,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state
         .messages
         .retain(|message| message.account_id != account_id);
+    crate::sidebar_state::forget_account(state, account_id);
     state
         .mailboxes
         .retain(|mailbox| mailbox.account_id != account_id);
@@ -315,32 +316,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state.profile_avatar_images.remove(&account_id);
     state.profile_avatar_missing.remove(&account_id);
     state.profile_avatar_pending.remove(&account_id);
-    state.initialized_sidebar_accounts.remove(&account_id);
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account-labels:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&format!("account-labels-more:{account_id}"));
-    state
-        .collapsed_sidebar_sections
-        .remove(&crate::sidebar_views::account_more_key(account_id));
     state.non_empty_views.remove_account(account_id);
-    state.collapsed_folder_ids.retain(|id| {
-        state
-            .mailboxes
-            .iter()
-            .any(|mailbox| mailbox.folder_id == *id)
-    });
-    state.initialized_sidebar_folders.retain(|id| {
-        state
-            .mailboxes
-            .iter()
-            .any(|mailbox| mailbox.folder_id == *id)
-    });
     state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
