@@ -8,7 +8,8 @@ use objc2::runtime::{AnyObject, Sel};
 use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSEventPhase, NSResponder,
-    NSTextInputClient, NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
+    NSTextInputClient, NSTextInputContext, NSTrackingRectTag, NSView,
+    NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSCopying,
@@ -1062,6 +1063,8 @@ impl WinitView {
             if let Some(input_context) = self.inputContext() {
                 input_context.discardMarkedText();
             }
+        } else {
+            self.discard_unmarked_composition();
         }
 
         // Clear markedText
@@ -1115,6 +1118,18 @@ impl WinitView {
         let text = self.ivars().held_text.take();
         if !text.is_empty() {
             self.commit_unmarked(text, None);
+        }
+    }
+
+    /// Tells an input method that replaces text as it composes, and marks none, to drop its
+    /// composition. It would put the last syllable in again at its old place later. A view that
+    /// hasn't got the input has none, and this would take the input away from the one that has.
+    fn discard_unmarked_composition(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let current = unsafe { NSTextInputContext::currentInputContext(mtm) };
+        if let Some(input_context) = self.inputContext().filter(|own| current.as_ref() == Some(own))
+        {
+            input_context.discardMarkedText();
         }
     }
 
@@ -1284,6 +1299,14 @@ impl WinitView {
     }
 
     fn mouse_click(&self, event: &NSEvent, button_state: ElementState) {
+        // A click can put the cursor elsewhere, so AppKit's text views end a composition with it.
+        if button_state == ElementState::Pressed
+            && self.ivars().ime_allowed.get()
+            && self.ivars().marked_text.borrow().length() == 0
+        {
+            self.discard_unmarked_composition();
+        }
+
         let button = mouse_button(event);
 
         self.update_modifiers(event, false);
