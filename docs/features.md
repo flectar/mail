@@ -912,9 +912,14 @@ plain text** in a message's menu switches one message, and **Show formatted
 message** switches it back. A reply to a message shown as plain text quotes
 its text as it was written, quote marks included.
 
-A message that names the wrong text encoding, or none, shows other letters in
-place of the accented ones. **Text encoding** in its menu reads it in the one
-you choose, until you open the message again.
+A message that doesn't say which text encoding it is in is read in the one its
+letters show, and so are its sender, its subject and the names of its files.
+One that names the wrong encoding shows other letters in place of the accented
+ones. **Repair text encoding** in its menu reads it again by its letters alone
+and keeps the result, so the list, search, replies and translations have it too.
+**Undo text encoding repair** in the same place takes that back. The menu has
+the entry only where a repair could change something, and it needs a connection
+when the original message isn't on the device.
 
 To temporarily show the sender's original colors, use the contrast icon between
 Find and Reader mode in the desktop message toolbar, or choose **Show original
