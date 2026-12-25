@@ -4860,7 +4860,36 @@ pub fn extract_attachment(raw: &[u8], part_id: &str) -> Result<(Vec<u8>, Option<
     let msg = mail_parser::MessageParser::default()
         .parse(raw)
         .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
-    let mut message = &msg;
+    let (message, part) = attachment_at(&msg, part_id)?;
+    Ok((
+        part.contents().to_vec(),
+        parameters::attachment_name(message, part),
+    ))
+}
+
+/// The bytes of the attachments of a raw message with these part ids, in
+/// their order, reading the message once.
+pub(crate) fn extract_attachments<'a>(
+    raw: &[u8],
+    part_ids: impl Iterator<Item = &'a str>,
+) -> Result<Vec<Vec<u8>>> {
+    let msg = mail_parser::MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
+    part_ids
+        .map(|part_id| Ok(attachment_at(&msg, part_id)?.1.contents().to_vec()))
+        .collect()
+}
+
+/// The attachment of `message` with this part id, and the message it is a
+/// part of.
+fn attachment_at<'a>(
+    mut message: &'a mail_parser::Message<'a>,
+    part_id: &str,
+) -> Result<(
+    &'a mail_parser::Message<'a>,
+    &'a mail_parser::MessagePart<'a>,
+)> {
     let mut indexes = part_id.split('.').peekable();
     while let Some(index) = indexes.next() {
         let index: usize = index
@@ -4871,16 +4900,37 @@ pub fn extract_attachment(raw: &[u8], part_id: &str) -> Result<(Vec<u8>, Option<
             .nth(index)
             .ok_or_else(|| CoreError::NotFound("attachment".into()))?;
         if indexes.peek().is_none() {
-            return Ok((
-                part.contents().to_vec(),
-                parameters::attachment_name(message, part),
-            ));
+            return Ok((message, part));
         }
         message = part
             .message()
             .ok_or_else(|| CoreError::NotFound("attachment".into()))?;
     }
     Err(CoreError::Mime("bad part id".into()))
+}
+
+/// Whether a raw message is encrypted with S/MIME: all of it is one part of
+/// CMS data, which its smime-type says isn't only signed or compressed (RFC
+/// 8551 section 3.2.2).
+pub(crate) fn is_smime_encrypted(raw: &[u8]) -> bool {
+    let Some(msg) = mail_parser::MessageParser::default().parse_headers(raw) else {
+        return false;
+    };
+    let Some(content_type) = msg.content_type() else {
+        return false;
+    };
+    let is_cms = content_type.ctype().eq_ignore_ascii_case("application")
+        && content_type.subtype().is_some_and(|subtype| {
+            ["pkcs7-mime", "x-pkcs7-mime"]
+                .iter()
+                .any(|cms| subtype.eq_ignore_ascii_case(cms))
+        });
+    is_cms
+        && !content_type.attribute("smime-type").is_some_and(|kind| {
+            ["signed-data", "certs-only", "compressed-data"]
+                .iter()
+                .any(|open| kind.eq_ignore_ascii_case(open))
+        })
 }
 
 /// Whether an attachment of `media_type` named `filename` holds files that

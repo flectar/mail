@@ -103,6 +103,14 @@ impl Core {
     ) -> Vec<(MissingFile, Result<Vec<FetchedFile>>)> {
         let mut found = Vec::with_capacity(files.len());
         for file in files {
+            if self.saved_message(file.message_id).is_some() {
+                let place = match file.attachment_id {
+                    Some(id) => Found::Attachment(id),
+                    None => Found::Message(file.message_id),
+                };
+                found.push((file, Ok(place)));
+                continue;
+            }
             let looked_for = file.clone();
             let place = self
                 .db
@@ -146,6 +154,11 @@ impl Core {
     }
 
     async fn original_attachment(&self, id: i64, file: &MissingFile) -> Result<Vec<FetchedFile>> {
+        // The window of a message opened from a file may close meanwhile.
+        if let Some(message) = self.saved_message(file.message_id) {
+            let path = self.saved_file_copy(&message, id).await?;
+            return whole_message(file, path).await;
+        }
         let listed = if id < 0 {
             Vec::new()
         } else {
