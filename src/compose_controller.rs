@@ -69,9 +69,10 @@ pub(super) fn prepare_message_compose(
         rendered_plain_text
     };
     let sender = format_address(&source.from);
-    let sent_at = chrono::Local
-        .timestamp_millis_opt(source.date)
-        .single()
+    // A message opened from a file may have no date.
+    let sent_at = (source.date != 0)
+        .then(|| chrono::Local.timestamp_millis_opt(source.date).single())
+        .flatten()
         .map(|date| date_format::current().date_time(DateStyle::WeekdayMedium, date.naive_local()));
 
     // Thunderbird's Edit As New Message: the message as it was, to send
@@ -218,8 +219,8 @@ pub(super) fn prepare_message_compose(
         quote: Some(quote),
         intent: ComposeIntent {
             mode: action.to_owned(),
-            in_reply_to_message_id: Some(source.message_id),
-            in_reply_to_header: None,
+            in_reply_to_message_id: (!source.from_file).then_some(source.message_id),
+            in_reply_to_header: source.header_id.clone(),
             draft_id: None,
         },
         plain_original: source.html_body.is_none(),
@@ -749,7 +750,28 @@ mod tests {
             html_body: None,
             attachments: Vec::new(),
             shows_messages: false,
+            from_file: false,
+            header_id: None,
         }
+    }
+
+    #[test]
+    fn a_reply_to_a_message_from_a_file_names_its_message_id() {
+        let mut source = source();
+        source.message_id = -5;
+        source.from_file = true;
+        source.header_id = Some("offer@example.com".to_owned());
+        source.date = 0;
+        let prepared = prepare_message_compose(&source, "reply", "", english).unwrap();
+        assert_eq!(prepared.intent.in_reply_to_message_id, None);
+        assert_eq!(
+            prepared.intent.in_reply_to_header.as_deref(),
+            Some("offer@example.com")
+        );
+        // Without a date the quote says only who wrote.
+        let quote = format!("{:?}", prepared.quote.unwrap());
+        assert!(quote.contains("maya@example.com> wrote:"), "{quote}");
+        assert!(!quote.contains("1970"), "{quote}");
     }
 
     #[test]
