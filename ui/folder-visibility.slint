@@ -4,6 +4,7 @@ import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { IconButton, LineEdit, Switch } from "components/controls.slint";
 import { DialogSurface, FormTitle, Icons } from "look.slint";
+import { ArchiveByDateField } from "archive-by-date.slint";
 
 // One of an account's folders the Folders dialog lists (#253).
 export struct FolderShownRow {
@@ -69,7 +70,7 @@ export component FoldersDialog inherits DialogSurface {
     // The list keeps the height it opens with, so the dialog doesn't jump
     // while a search narrows it.
     private property <int> opened-rows: 0;
-    private property <length> list-height: max(root.row-height, min(root.compact ? 7 : 9, max(1, root.opened-rows)) * root.row-height);
+    private property <length> list-height: max(root.row-height, min(root.compact ? 5 : 7, max(1, root.opened-rows)) * root.row-height);
 
     // Up to the content's height; taller content scrolls.
     out property <length> content-height: content.preferred-height;
@@ -141,6 +142,9 @@ export component FoldersDialog inherits DialogSurface {
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
+
+            // Archiving in Gmail only takes the Inbox label off.
+            if root.account.mail_protocol != "gmail" : ArchiveByDateField { account-id: root.account.id; }
 
             if !root.loaded : Text {
                 text: @tr("Reading the folders…");

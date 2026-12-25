@@ -671,6 +671,9 @@ pub struct AccountSettings {
     /// message as text to answer between its lines (#544).
     #[serde(default)]
     pub reply_below_quote: bool,
+    /// Archived mail goes to folders by its date, inside the Archive.
+    #[serde(default)]
+    pub archive_by: crate::archive_by_date::ArchiveBy,
     /// A signature goes into a message under the standard `-- ` line, which
     /// lets mail apps tell it from the message and leave it out of quotes.
     #[serde(default = "signature_separator_default")]
@@ -802,6 +805,7 @@ impl AccountSettings {
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
+            archive_by: Default::default(),
             signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
