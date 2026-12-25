@@ -615,7 +615,9 @@ declare_class!(
                 && !self.ivars().input_context_called.get()
                 && !unsafe { event.modifierFlags() }
                     .contains(NSEventModifierFlags::NSEventModifierFlagCommand)
-                && (is_repeat || self.ivars().accent_menu.get() == AccentMenu::Open);
+                && (is_repeat
+                    || self.ivars().accent_menu.get() == AccentMenu::Open
+                    || types_text(&event));
             if kept_by_input_context
                 && scancode_to_physicalkey(unsafe { event.keyCode() } as u32)
                     == PhysicalKey::Code(KeyCode::Escape)
@@ -1335,6 +1337,20 @@ fn mouse_button(event: &NSEvent) -> MouseButton {
         4 => MouseButton::Forward,
         n => MouseButton::Other(n as u16),
     }
+}
+
+/// Whether the key types text, or has none yet as part of a sequence, and isn't pressed for a
+/// shortcut.
+fn types_text(event: &NSEvent) -> bool {
+    let is_shortcut = unsafe { event.modifierFlags() }.intersects(
+        NSEventModifierFlags::NSEventModifierFlagCommand
+            | NSEventModifierFlags::NSEventModifierFlagControl,
+    );
+    // AppKit gives the arrows and function keys characters from U+F700 on.
+    let is_text = |c: char| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(&c);
+    !is_shortcut
+        && unsafe { event.characters() }
+            .is_some_and(|characters| characters.to_string().chars().next().map_or(true, is_text))
 }
 
 // NOTE: to get option as alt working we need to rewrite events
