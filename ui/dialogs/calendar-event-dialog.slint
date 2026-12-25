@@ -4,6 +4,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DiscardQuestion } from "discard-question.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
+import { FormFocus } from "../form-focus.slint";
 import { AddressField, CheckBox, LineEdit } from "../components/controls.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
@@ -347,6 +348,8 @@ export component CalendarEventDialog inherits Rectangle {
     // Reads what was typed, as saving does, and closes the editor when that
     // leaves the event as it opened. Otherwise it asks first.
     function request-close() {
+        // A click beside it or Back can come in the middle of a word.
+        FormFocus.finish-word();
         let start-read = start-row.commit();
         let end-read = end-row.commit();
         let until-read = extras.commit-dates();

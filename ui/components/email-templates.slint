@@ -8,6 +8,7 @@ import { DialogBack } from "../dialog-back.slint";
 import { DiscardQuestion } from "../dialogs/discard-question.slint";
 import { TemplateExit, TemplateForm } from "../template-form.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
+import { FormFocus } from "../form-focus.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
 import { InputShield } from "input-shield.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
@@ -57,6 +58,8 @@ export component EmailTemplates inherits Rectangle {
     // Closes the template being written, with the rest that `exit` says, once
     // its changes may go.
     function leave(exit: TemplateExit) {
+        // Back can come in the middle of a word.
+        FormFocus.finish-word();
         if TemplateForm.unsaved() {
             TemplateForm.ask(exit);
         } else {

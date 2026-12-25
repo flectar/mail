@@ -46,7 +46,8 @@ import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slin
 export { ContactEditor, ContactNameForm }
 import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
 export { UnsavedChanges }
-export { FormFocus } from "form-focus.slint";
+import { FormFocus } from "form-focus.slint";
+export { FormFocus }
 import { ProfileEditor } from "profile-editor.slint";
 export { ProfileEditor }
 export { TemplateForm } from "template-form.slint";
@@ -1870,6 +1871,8 @@ export component AppWindow inherits Window {
     // `scope`, or just the list on a phone. Unsaved changes ask first, with
     // the form they are in on screen.
     function leave-contact(exit: ContactExit, id: int, scope: string) {
+        // A click on another one or Back can come in the middle of a word.
+        FormFocus.finish-word();
         if !ContactEditor.unsaved() {
             root.go-from-contact(exit, id, scope);
             return;
