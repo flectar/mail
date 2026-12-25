@@ -149,6 +149,18 @@ Keyboard where available, with suggestions enabled.
 10. Do the same with a word in Arabic or Hebrew. Both handles should hang
     outside the marked text, the one at its start on the right.
 
+## What a finger feels
+
+An emulator can't be felt, so this takes a phone. Hold a message in the list, an
+account in the sidebar and the sender's address in an open message. Each should
+answer with a short vibration, after the time chosen under **Touch & hold delay**
+in Android's accessibility settings. Hold a word in Search, which has no cursor
+yet. The word should be marked and felt while the finger still rests, and the
+keyboard should come as it lifts. Swipe a message aside and pull the list down
+from its top. You should feel it once as letting go would act, and once more if
+the finger goes back. With **Touch feedback** turned off in Android's settings
+nothing vibrates.
+
 ## Sign-in acceptance check
 
 On the reported Pixel/GrapheneOS configuration and a supported stock Android

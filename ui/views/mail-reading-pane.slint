@@ -48,6 +48,7 @@ import { MessageSource } from "../message-source.slint";
 import { FormCard } from "../components/form-card.slint";
 import { FocusRing, FormTitle, Icons, PopoverSurface, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 component ReaderControl inherits ToolbarIconButton {
     tooltip-above: true;
@@ -332,6 +333,7 @@ component MessageDetailPerson inherits FocusVisibleScope {
     private property <bool> long-pressed: false;
     private property <length> touch-x: 0px;
     private property <length> touch-y: 0px;
+    private property <duration> hold-time;
     // As far as the text reaches, so the space after a short name is not
     // them.
     private property <length> text-width: min(label.preferred-width, root.width);
@@ -356,11 +358,12 @@ component MessageDetailPerson inherits FocusVisibleScope {
     }
 
     Timer {
-        interval: 550ms;
+        interval: root.hold-time;
         running: root.touch-pending;
         triggered => {
             root.touch-pending = false;
             root.long-pressed = true;
+            TouchFeedback.held();
             root.open-menu-at(hit.absolute-position.x + root.touch-x, hit.absolute-position.y + root.touch-y);
         }
     }
@@ -408,6 +411,7 @@ component MessageDetailPerson inherits FocusVisibleScope {
                     root.long-pressed = false;
                     root.touch-x = self.mouse-x;
                     root.touch-y = self.mouse-y;
+                    root.hold-time = TouchFeedback.left-to-hold(event, 550ms);
                     root.touch-pending = true;
                 } else if event.kind == PointerEventKind.move && root.touch-pending
                     && (abs(self.mouse-x - root.touch-x) > 8px || abs(self.mouse-y - root.touch-y) > 8px)
@@ -988,13 +992,15 @@ component ThreadMessageHeader inherits Rectangle {
     private property <bool> address-long-pressed: false;
     private property <length> address-touch-x: 0px;
     private property <length> address-touch-y: 0px;
+    private property <duration> address-hold-time;
 
     Timer {
-        interval: 550ms;
+        interval: root.address-hold-time;
         running: root.address-touch-pending;
         triggered => {
             root.address-touch-pending = false;
             root.address-long-pressed = true;
+            TouchFeedback.held();
             address-menu.open-at(header-hit.absolute-position.x + root.address-touch-x, header-hit.absolute-position.y + root.address-touch-y, false);
         }
     }
@@ -1078,6 +1084,7 @@ component ThreadMessageHeader inherits Rectangle {
                     root.address-long-pressed = false;
                     root.address-touch-x = self.mouse-x;
                     root.address-touch-y = self.mouse-y;
+                    root.address-hold-time = TouchFeedback.left-to-hold(event, 550ms);
                     root.address-touch-pending = true;
                 } else if event.kind == PointerEventKind.move && root.address-touch-pending
                     && (abs(self.mouse-x - root.address-touch-x) > 8px || abs(self.mouse-y - root.address-touch-y) > 8px)
@@ -1890,22 +1897,25 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> touch-pending: false;
     private property <float> touch-x: 0;
     private property <float> touch-y: 0;
+    private property <duration> hold-time;
     // The body's menu opened by a long press, which offers only what the
     // press landed on.
     private property <bool> context-by-touch: false;
     Timer {
-        interval: 550ms;
+        interval: root.hold-time;
         running: root.touch-pending;
         triggered => {
             root.touch-pending = false;
             // On an image or a link, a long press offers what to do with it,
             // as a right-click does; on text it selects a word.
             if EmailReader.context-image != "" || EmailReader.context-image-url != "" || EmailReader.context-link != "" {
+                TouchFeedback.held();
                 root.context-by-touch = true;
                 email-context.open-at(email-input.absolute-position.x + root.touch-x * 1px, email-input.absolute-position.y + root.touch-y * 1px, false);
             } else {
                 root.selecting = true;
                 root.email-pointer-event(root.touch-x,root.touch-y,"long-press",false,false,false,false);
+                if EmailReader.selection-end.valid { TouchFeedback.held(); }
             }
         }
     }
@@ -3078,7 +3088,9 @@ export component MailReadingPane inherits FocusScope {
                                                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                                                                 root.drag-kind = "move";
                                                                 if root.compact {
-                                                                    root.touch-x = root.drag-x; root.touch-y = root.drag-y; root.touch-pending = true;
+                                                                    root.touch-x = root.drag-x; root.touch-y = root.drag-y;
+                                                                    root.hold-time = TouchFeedback.left-to-hold(event, 550ms);
+                                                                    root.touch-pending = true;
                                                                 } else { root.selecting = true; }
                                                             }
                                                             if event.kind == PointerEventKind.move && root.touch-pending && (abs(root.drag-x - root.touch-x) > 8 || abs(root.drag-y - root.touch-y) > 8) { root.touch-pending = false; }
