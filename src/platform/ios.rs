@@ -60,6 +60,8 @@ extern "C" fn flectar_suspend_pdf_preview() {
 #[unsafe(no_mangle)]
 extern "C" fn flectar_memory_pressure(critical: bool) {
     if !critical {
+        // iOS may suspend the app as soon as this returns, and end it later.
+        crate::sidebar_state::flush();
         crate::notifications::app_left_the_front();
     }
     crate::memory::memory_pressure(if critical {
