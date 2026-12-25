@@ -416,6 +416,14 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0040-visit-items-without-cloning.patch` backports the core's parts of Slint's
+`8dae287e0956a4c2eb120967fd04548ce131b4b5` and
+`f4f183a949c9943d5ec586daf449d993ce29b80b`. Every frame visits all items, and
+each visit counted a reference to the item's component up and down again. Now
+it borrows the component. An item without children is told apart before its
+component is looked up, which goes together with
+`0040-visit-items-without-children.patch` of `patches/slint-compiler`.
+
 `0041-large-thread-local-values-in-a-box.patch` puts the context that lays out
 text and the font collection waiting for its window in a box. The system gives
 every thread room for all thread-local values and clears it, 2.1 KB for these
@@ -507,6 +515,8 @@ its paragraph in
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth
 and the one that leaves out components only save memory and time, and don't have
 to outlive the others. When a Slint release keeps flings with reduced motion,
+eighteenth, the twenty-second and the fortieth patch. The thirteenth and the fourteenth only
+save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
 scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
 application draws at the size it takes, lets the application choose its own
