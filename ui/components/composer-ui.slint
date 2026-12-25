@@ -36,6 +36,8 @@ export global ComposerUi {
     // the name it was saved with.
     in property <bool> signature-edited: false;
     in property <string> signature-saved-name: "";
+    // Goes up when the app asks about the signature's changes as it ends.
+    in property <int> discard-asks;
     in property <[AccountRow]> accounts: [];
     in-out property <int> account-id: -1;
     in-out property <string> from-label: @tr("No connected account");
@@ -250,6 +252,7 @@ export component BoundComposer inherits EmailComposer {
     review-note: ComposerUi.review-note;
     signature-edited: ComposerUi.signature-edited;
     signature-saved-name: ComposerUi.signature-saved-name;
+    discard-asks: ComposerUi.discard-asks;
     accounts: ComposerUi.accounts;
     selected-account-id <=> ComposerUi.account-id;
     contact-suggestions: ComposerUi.contact-suggestions;

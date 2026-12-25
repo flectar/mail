@@ -149,6 +149,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/118_draft_missing_files.sql")),
     Migration::Plain(include_str!("migrations/119_open_messages.sql")),
     Migration::Plain(include_str!("migrations/120_search_index_again.sql")),
+    Migration::Plain(include_str!("migrations/121_contact_name_changes.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

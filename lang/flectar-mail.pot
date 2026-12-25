@@ -2573,6 +2573,10 @@ msgid "Local contact storage is still starting…"
 msgstr ""
 
 #: ui/app.slint
+msgid "This contact was deleted meanwhile. Save it to add it as a new contact."
+msgstr ""
+
+#: ui/app.slint
 msgid "Loading contacts…"
 msgstr ""
 
@@ -7530,15 +7534,7 @@ msgid "Attach files…"
 msgstr ""
 
 #: ui/components/email-composer.slint
-msgid "Discard changes to this signature?"
-msgstr ""
-
-#: ui/components/email-composer.slint
 msgid "Discard this draft?"
-msgstr ""
-
-#: ui/components/email-composer.slint
-msgid "What you changed since it was last saved won't be kept."
 msgstr ""
 
 #: ui/components/email-composer.slint
@@ -10296,22 +10292,6 @@ msgstr ""
 msgid "Events changed on their own keep those changes."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard event changes?"
-msgstr ""
-
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "The event has not been saved."
-msgstr ""
-
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Discard changes"
-msgstr ""
-
-#: ui/dialogs/calendar-event-dialog.slint
-msgid "Keep editing"
-msgstr ""
-
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
 msgstr ""
@@ -10530,6 +10510,46 @@ msgstr ""
 
 #: ui/dialogs/delete-question.slint
 msgid "Delete “{}” and its contents from the mail server?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard event changes?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this contact?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this template?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this profile?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this rule?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes to this signature?"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "The event has not been saved."
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "What you changed since it was last saved won't be kept."
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Discard changes"
+msgstr ""
+
+#: ui/dialogs/discard-question.slint
+msgid "Keep editing"
 msgstr ""
 
 #: ui/dialogs/folder-dialog.slint
@@ -16256,11 +16276,41 @@ msgid "Keep server version"
 msgstr ""
 
 #: ui/views/contacts-view.slint
+msgid "LAST NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "FIRST NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "MIDDLE NAME"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "SECOND LAST NAME"
+msgstr ""
+
+#. What comes before a person's name, such as "Dr."
+#: ui/views/contacts-view.slint
+msgid "PREFIX"
+msgstr ""
+
+#. What comes after a person's name, such as "Jr."
+#: ui/views/contacts-view.slint
+msgid "SUFFIX"
+msgstr ""
+
+#: ui/views/contacts-view.slint
 msgid "NAME"
 msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "Full name"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "More name fields"
 msgstr ""
 
 #: ui/views/contacts-view.slint

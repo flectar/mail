@@ -13,6 +13,7 @@ mod calendar_mail;
 pub mod carddav;
 mod cleanup;
 pub mod config;
+pub mod contact_name;
 pub mod db;
 pub mod device_sync;
 mod draft_files;
@@ -11288,23 +11289,56 @@ impl Core {
             .await
     }
 
+    /// A contact as an editor needs it, with the parts of its name. None when
+    /// it no longer exists.
+    pub async fn open_contact(&self, id: i64) -> Result<Option<ContactRecord>> {
+        self.db
+            .read(move |conn| repo::contact_entries::open(conn, id))
+            .await
+    }
+
     /// Save a contact. A new contact, or a promoted suggestion, created for a
     /// single account is also uploaded to that account's address book, but a
     /// suggestion from a shared mailbox's mail stays on this device.
     pub async fn save_contact(&self, record: ContactRecord) -> Result<ContactRecord> {
+        self.save_edited_contact(None, record)
+            .await?
+            .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))
+    }
+
+    /// Save a contact that was `opened` to edit, over what a sync changed in
+    /// it since. `None` when it is gone meanwhile. Where the server changed
+    /// the same field, both versions stay for the user to choose
+    /// (`ContactSync::Conflict`).
+    pub async fn save_edited_contact(
+        &self,
+        opened: Option<ContactRecord>,
+        record: ContactRecord,
+    ) -> Result<Option<ContactRecord>> {
         let saved = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                let id = repo::contact_entries::save(&tx, &record)?;
+                let id = match opened.filter(|_| record.id > 0) {
+                    Some(opened) => {
+                        let saved = repo::contact_entries::save_edit(&tx, &opened, &record)?;
+                        let Some(id) = saved else {
+                            return Ok(None);
+                        };
+                        id
+                    }
+                    None => repo::contact_entries::save(&tx, &record)?,
+                };
                 repo::contact_entries::attach_new(&tx, &record, id)?;
                 let saved = repo::contacts::get_record(&tx, id)?
                     .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
                 tx.commit()?;
-                Ok(saved)
+                Ok(Some(saved))
             })
             .await?;
-        self.nudge_card(None).await;
+        if saved.is_some() {
+            self.nudge_card(None).await;
+        }
         Ok(saved)
     }
 
@@ -30354,6 +30388,53 @@ mod contact_import_tests {
             .await
             .unwrap();
         assert_eq!(uploads, 2);
+    }
+
+    /// A file says on purpose that a name has no parts. Clients that show N
+    /// alone would show no name for a contact made here.
+    #[tokio::test]
+    async fn an_imported_name_without_parts_stays_as_the_file_has_it() {
+        let (_temp, core) = core().await;
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                repo::carddav::upsert_addressbook(
+                    conn,
+                    1,
+                    "https://dav.example/books/personal/",
+                    Some("Personal"),
+                    false,
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let card =
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:acme\r\nFN:Acme Widgets\r\nN:;;;;\r\nEND:VCARD\r\n";
+        core.import_contacts(card.into(), Some(1), ImportedDuplicates::Skip)
+            .await
+            .unwrap();
+        let mut made_here = carddav::vcard::parse(card).unwrap();
+        made_here.id = 0;
+        made_here.name = "Front Desk".into();
+        made_here.account_ids = vec![1];
+        core.save_contact(made_here).await.unwrap();
+        let documents = core
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT e.document FROM contact_entries e
+                     JOIN carddav_objects o ON o.entry_id=e.id ORDER BY e.id",
+                )?;
+                Ok(statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(documents.len(), 2);
+        assert!(documents[0].contains("FN:Acme Widgets\r\nN:;;;;\r\n"));
+        assert!(documents[1].contains("FN:Front Desk\r\nN:;Front Desk;;;\r\n"));
     }
 
     #[tokio::test]

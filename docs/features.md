@@ -1158,6 +1158,21 @@ rename and delete them. An account that already syncs its contacts over CardDAV
 keeps doing so until you choose **Switch to JMAP** there, which moves them
 without making copies.
 
+A contact's first and last name have a field each. **More name fields** adds a
+prefix such as "Dr.", a middle name, a suffix such as "Jr." and the full name,
+which follows the others until you type it yourself. Only what you change is
+changed, so everything else in the name stays as your other devices have it.
+When you add someone from your mail or the company directory, the form suggests
+a first and last name where it can tell them, for you to check before saving.
+
+Flectar Mail asks before unsaved changes are lost, when you open another
+contact, choose another list, go back on a phone, or close or quit the app. The
+event editor, email templates, signatures, profiles and rules ask in the same
+way. A search or another view leaves the contact as you left it. When a sync
+changes the contact meanwhile, saving adds your changes to the new version. If
+both changed the same field, you choose which version to keep. A contact that
+was deleted meanwhile can be saved as a new one.
+
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
 next to the contacts search. Flectar Mail reads vCard 2.1, 3.0 and 4.0 files,
