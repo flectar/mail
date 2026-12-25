@@ -148,6 +148,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/117_unfinished_recipients.sql")),
     Migration::Plain(include_str!("migrations/118_draft_missing_files.sql")),
     Migration::Plain(include_str!("migrations/119_open_messages.sql")),
+    Migration::Plain(include_str!("migrations/120_search_index_again.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -492,6 +493,9 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
             "mail database schema {version} requires a newer application; open this profile with a compatible version. Existing data has not been changed."
         )));
     }
+    // A connection of the app's has it; one opened by itself, as tests do,
+    // gets it with the schema whose triggers call it.
+    super::add_search_text(conn)?;
 
     for (index, migration) in MIGRATIONS
         .iter()
@@ -794,6 +798,7 @@ mod tests {
             "message_translations",
             "messages",
             "messages_fts",
+            "messages_to_index_again",
             "notification_outbox",
             "oldest_first_lists",
             "open_message_parts",
@@ -1163,6 +1168,60 @@ mod tests {
                 [],
                 |row| row.get(0),
             )
+            .unwrap();
+        assert_eq!(fresh_notes, 0);
+    }
+
+    #[test]
+    fn search_upgrade_notes_where_indexing_again_starts() {
+        let mut conn = staged(119);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO attachments (id, message_id, filename) VALUES (1, 1, '十二月会议.pdf')",
+        )
+        .unwrap();
+        let named = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM attachment_files_fts WHERE attachment_files_fts MATCH ?1",
+                [crate::search::starting("会议")],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+
+        upgrade_to(&mut conn, 120).unwrap();
+
+        // The upgrade itself indexes nothing: the app does it afterwards.
+        let below: i64 = conn
+            .query_row("SELECT below FROM messages_to_index_again", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!((below, named(&conn)), (2, 0));
+        // Files that come, and changes to their mail, are cut up from now on.
+        conn.execute(
+            "INSERT INTO attachments (id, message_id, filename) VALUES (2, 1, '新会议.pdf')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(named(&conn), 1);
+        conn.execute(
+            "UPDATE attachments SET filename = '下次会议.pdf' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(named(&conn), 2);
+        conn.execute("UPDATE attachments SET filename = 'a.pdf'", [])
+            .unwrap();
+        assert_eq!(named(&conn), 0);
+        conn.execute("UPDATE messages SET subject = '十二月会议'", [])
+            .unwrap();
+        assert_eq!(named(&conn), 2);
+        // Without mail, there is nothing to index again.
+        let fresh_notes: i64 = fresh()
+            .query_row("SELECT COUNT(*) FROM messages_to_index_again", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(fresh_notes, 0);
     }

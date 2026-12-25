@@ -109,6 +109,7 @@ const LEFT: &[&str] = &[
     "message_refs",
     "message_translations",
     "messages",
+    "messages_to_index_again",
     // A new store numbers its messages from the start, and the numbers the
     // calendar store still names are cleared: see `Aftermath::mail_links`.
     "message_id_floor",
@@ -2413,6 +2414,8 @@ mod tests {
                 },
             )
             .unwrap();
+        // The tests open the store by themselves, not as the app does.
+        crate::db::add_search_text(conn).unwrap();
         ingest::store_body(conn, imported.message_id, &file.to_string_lossy(), &parsed).unwrap();
         repo::threads::recompute(conn, imported.thread_id).unwrap();
         drop(importer.finish_unrouted());
