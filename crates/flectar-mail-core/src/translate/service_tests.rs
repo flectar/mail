@@ -14,6 +14,20 @@ fn pieces(texts: &[&str]) -> Vec<Piece> {
         .collect()
 }
 
+impl Service {
+    /// A translation nothing is there of yet.
+    async fn translate(
+        &self,
+        pieces: &[Piece],
+        target: &str,
+        target_name: &str,
+        context: &str,
+    ) -> Result<Translated, TranslationError> {
+        self.translate_rest(pieces, target, target_name, context, &Progress::default())
+            .await
+    }
+}
+
 #[test]
 fn free_keys_go_to_the_free_api() {
     let Service::DeepL { base, .. } = Service::deepl("abc:fx".into()) else {
@@ -429,9 +443,183 @@ async fn a_model_that_puts_entries_outside_the_array_is_read_without_json_mode()
     assert_eq!(first["response_format"]["type"], "json_object");
     let second = requests[1].json();
     assert!(second.get("response_format").is_none());
+    // Only for the two texts the first answer lacks.
     let again: Value =
         serde_json::from_str(second["messages"][1]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(again["texts"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        again["texts"],
+        json!([{ "id": 1, "text": "Drei" }, { "id": 2, "text": "Vier" }])
+    );
+}
+
+fn small_model(url: String) -> Service {
+    Service::Model {
+        url,
+        model: "small".into(),
+        key: String::new(),
+    }
+}
+
+/// An answer to a model request, with this content.
+fn says(content: &str) -> crate::translate::test_server::Answer {
+    ok(json!({ "choices": [{ "message": { "content": content } }] }))
+}
+
+/// The proper answer to a model request, in upper case.
+fn shouted(asked: &[(u64, String)]) -> Value {
+    let texts: Vec<Value> = asked
+        .iter()
+        .map(|(id, text)| json!({ "id": id, "text": text.to_uppercase() }))
+        .collect();
+    json!({ "texts": texts })
+}
+
+/// Lets `progress` look as it will after `minutes`.
+fn later(progress: &Progress, minutes: u64) {
+    progress.so_far().since -= Duration::from_secs(minutes * 60);
+}
+
+/// 100 texts, which go to a model in three requests.
+fn hundred() -> Vec<Piece> {
+    let texts: Vec<String> = (0..100).map(|n| format!("Satz {n}")).collect();
+    pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A server that has every entry in the wrong place still sent them all.
+#[tokio::test]
+async fn a_damaged_answer_with_every_entry_is_not_paid_for_again() {
+    let (origin, requests) = server(|_, request| {
+        // {"texts":[]} and then every entry after it.
+        let entries = shouted(&model_answers(request))["texts"].to_string();
+        says(&format!("{{\"texts\":[]}} {entries}"))
+    })
+    .await;
+    let out = small_model(origin)
+        .translate(&hundred(), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts[99], "SATZ 99");
+    let requests = requests.lock().unwrap();
+    // Three requests for the message, and only the first in JSON mode: the
+    // rest of the message doesn't take the same detour.
+    let json_mode: Vec<bool> = requests
+        .iter()
+        .map(|request| request.json().get("response_format").is_some())
+        .collect();
+    assert_eq!(json_mode, [true, false, false]);
+}
+
+/// Every answer takes four minutes here and brings something, so the message
+/// is translated however long it takes in all.
+#[tokio::test]
+async fn a_slow_model_that_gets_on_may_take_its_time() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, requests) = server(move |_, request| {
+        later(&clock, 4);
+        let asked = model_answers(request);
+        let half = &asked[..asked.len().div_ceil(2)];
+        says(&shouted(half).to_string())
+    })
+    .await;
+    let out = small_model(origin)
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert!(requests.lock().unwrap().len() > 20);
+}
+
+/// A model that writes nothing useful is left alone after a while, and the
+/// next try asks only for what it didn't get to.
+#[tokio::test]
+async fn a_model_that_gets_nowhere_is_left_alone_and_what_it_did_is_kept() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let works = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let works_now = std::sync::Arc::clone(&works);
+    let (origin, requests) = server(move |n, request| {
+        later(&clock, 4);
+        if n == 0 || works_now.load(std::sync::atomic::Ordering::Relaxed) {
+            says(&shouted(&model_answers(request)).to_string())
+        } else {
+            says("I cannot translate this.")
+        }
+    })
+    .await;
+    let service = small_model(origin);
+    let got = service
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+    // One that brought 40 texts, and two that brought nothing in 8 minutes.
+    assert_eq!(requests.lock().unwrap().len(), 3);
+
+    works.store(true, std::sync::atomic::Ordering::Relaxed);
+    progress.begin();
+    let out = service
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    let requests = requests.lock().unwrap();
+    let again: Vec<String> = requests[3..]
+        .iter()
+        .flat_map(model_answers)
+        .map(|(_, text)| text)
+        .collect();
+    let rest: Vec<String> = (40..100).map(|n| format!("Satz {n}")).collect();
+    assert_eq!(again, rest);
+}
+
+/// It answers the connection but not in time: it is there, only too slow.
+#[tokio::test]
+async fn a_service_that_does_not_answer_in_time_is_busy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let short = Duration::from_millis(50);
+    let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, short).await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+
+    // Nobody listens there.
+    drop(listener);
+    let long = Duration::from_secs(30);
+    let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, long).await;
+    assert_eq!(got.unwrap_err(), TranslationError::Unreachable);
+}
+
+/// DeepL bills every text it is sent.
+#[tokio::test]
+async fn deepl_is_asked_only_for_the_rest_after_an_error() {
+    let (origin, requests) = server(|n, request| {
+        if n == 1 {
+            return (456, Vec::new(), "{}".to_owned());
+        }
+        let texts = request.json()["text"].as_array().unwrap().clone();
+        ok(json!({ "translations": texts.iter().map(|text| json!({
+            "detected_source_language": if n == 0 { "DE" } else { "NL" },
+            "text": text.as_str().unwrap().to_uppercase(),
+        })).collect::<Vec<_>>() }))
+    })
+    .await;
+    let service = Service::DeepL {
+        key: "k".into(),
+        base: origin,
+    };
+    let progress = Progress::default();
+    let got = service
+        .translate_rest(&hundred(), "en-GB", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::QuotaUsed);
+    let out = service
+        .translate_rest(&hundred(), "en-GB", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert_eq!(out.source.as_deref(), Some("de"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].json()["text"][0], "Satz 50");
 }
 
 #[test]

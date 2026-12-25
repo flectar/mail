@@ -17,9 +17,9 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::models::{TranslationSettings, now_ms};
 use rusqlite::{Connection, OptionalExtension, params};
-use service::{Service, Target};
+use service::{Progress, Service, Target};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod detect;
@@ -44,6 +44,8 @@ const KEPT_FOR_MS: i64 = 15 * 24 * 60 * 60 * 1000;
 const MOST_CHARACTERS: usize = 100_000;
 /// How long a service's list of languages is kept.
 const TARGETS_KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+/// How many translations that ended early are remembered.
+const UNFINISHED: usize = 4;
 
 /// Where a piece's translation goes in its message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -322,6 +324,37 @@ async fn targets_of(service: &Service) -> std::result::Result<Vec<Target>, Trans
     Ok(targets)
 }
 
+/// What is translated, a message or the text of a draft, into which language
+/// and by which service.
+type Work = (String, String, String);
+
+/// Translations that haven't finished, the latest last. They stay in memory:
+/// the user tries again soon or not at all.
+fn unfinished() -> std::sync::MutexGuard<'static, Vec<(Work, Arc<Progress>)>> {
+    static WORK: Mutex<Vec<(Work, Arc<Progress>)>> = Mutex::new(Vec::new());
+    WORK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Begins `work`, with what an earlier try has of it.
+fn begin(work: &Work) -> Arc<Progress> {
+    let mut unfinished = unfinished();
+    let progress = match unfinished.iter().position(|(other, _)| other == work) {
+        Some(at) => unfinished.remove(at).1,
+        None => Arc::default(),
+    };
+    progress.begin();
+    if unfinished.len() >= UNFINISHED {
+        unfinished.remove(0);
+    }
+    unfinished.push((work.clone(), Arc::clone(&progress)));
+    progress
+}
+
+fn finished(work: &Work) {
+    unfinished().retain(|(other, _)| other != work);
+}
+
 fn check_size(pieces: &[Piece]) -> std::result::Result<(), TranslationError> {
     let characters: usize = pieces.iter().map(|piece| piece.text.chars().count()).sum();
     if characters > MOST_CHARACTERS {
@@ -344,6 +377,7 @@ async fn translate_html(
     target: &str,
     context: &str,
     sanitize: bool,
+    progress: &Progress,
 ) -> std::result::Result<(String, Option<String>), TranslationError> {
     let tags = service.keeps_tags();
     let (document, mut pieces) = tokio::task::spawn_blocking(move || {
@@ -356,7 +390,9 @@ async fn translate_html(
     .ok_or(TranslationError::TooLong)?;
     check_size(&pieces)?;
     let name = languages::english_name(target);
-    let first = service.translate(&pieces, target, &name, context).await?;
+    let first = service
+        .translate_rest(&pieces, target, &name, context, progress)
+        .await?;
     let mut texts = first.texts;
     let (document, misfits) = {
         let (pieces, texts) = (pieces.clone(), texts.clone());
@@ -373,7 +409,9 @@ async fn translate_html(
     };
     if !misfits.is_empty() {
         let more = document.fallback_pieces(&misfits);
-        let again = service.translate(&more, target, &name, context).await?;
+        let again = service
+            .translate_rest(&more, target, &name, context, progress)
+            .await?;
         pieces.extend(more);
         texts.extend(again.texts);
     }
@@ -401,12 +439,15 @@ async fn translate_text(
     text: &str,
     target: &str,
     context: &str,
+    progress: &Progress,
 ) -> std::result::Result<(String, Option<String>), TranslationError> {
     let document = text::TextDocument::parse(text);
     let pieces = document.pieces();
     check_size(&pieces)?;
     let name = languages::english_name(target);
-    let translated = service.translate(&pieces, target, &name, context).await?;
+    let translated = service
+        .translate_rest(&pieces, target, &name, context, progress)
+        .await?;
     Ok((
         document.translated(&pieces, &translated.texts),
         translated.source,
@@ -705,14 +746,17 @@ impl Core {
         if whole.is_some_and(|language| language == detect::primary(&target)) {
             return Err(TranslationError::SameLanguage.into());
         }
+        let work = (format!("message {message_id}"), target.clone(), id.clone());
+        let progress = begin(&work);
         let (html, text, source) = match (html_body, text_body) {
             (Some(html), _) if !html.trim().is_empty() => {
                 let (html, source) =
-                    translate_html(&service, html, &target, &subject, true).await?;
+                    translate_html(&service, html, &target, &subject, true, &progress).await?;
                 (Some(html), None, source)
             }
             (_, Some(text)) if !text.trim().is_empty() => {
-                let (text, source) = translate_text(&service, &text, &target, &subject).await?;
+                let (text, source) =
+                    translate_text(&service, &text, &target, &subject, &progress).await?;
                 (None, Some(text), source)
             }
             _ => {
@@ -737,6 +781,7 @@ impl Core {
                 )
             })
             .await?;
+        finished(&work);
         Ok(MessageTranslation {
             html: self.shown_html(message_id, html).await,
             text,
@@ -768,7 +813,11 @@ impl Core {
             other => targets_of(other).await.unwrap_or_default(),
         };
         let target = service_target(&service, &target, &targets);
-        Ok(translate_html(&service, html, &target, "", false).await?.0)
+        let work = (html.clone(), target, service.id());
+        let progress = begin(&work);
+        let (translated, _) = translate_html(&service, html, &work.1, "", false, &progress).await?;
+        finished(&work);
+        Ok(translated)
     }
 
     /// Plain text being written, translated into `target`.
@@ -780,7 +829,11 @@ impl Core {
             other => targets_of(other).await.unwrap_or_default(),
         };
         let target = service_target(&service, &target, &targets);
-        Ok(translate_text(&service, &text, &target, "").await?.0)
+        let work = (text, target, service.id());
+        let progress = begin(&work);
+        let (translated, _) = translate_text(&service, &work.0, &work.1, "", &progress).await?;
+        finished(&work);
+        Ok(translated)
     }
 }
 

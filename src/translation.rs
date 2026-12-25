@@ -278,11 +278,6 @@ fn render_again(reader: &ReaderRef) {
     });
 }
 
-/// The longest a message translation shows "Translating…". The core stops
-/// asking a service by then; this also stops a provider that ignores every
-/// limit, so the bar never stays in that state.
-const TRANSLATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(195);
-
 /// Translates the message, as the user `asked` or by itself.
 fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
     let ui = reader.global::<Translation>();
@@ -300,14 +295,7 @@ fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
         let weak = env.app.clone();
         let languages = reader_languages();
         env.runtime.spawn(async move {
-            let result = tokio::time::timeout(
-                TRANSLATION_TIMEOUT,
-                core.translate_message(message_id, languages),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                Err(TranslationError::Service("The translation took too long.".into()).into())
-            });
+            let result = core.translate_message(message_id, languages).await;
             let _ = weak.upgrade_in_event_loop(move |_| shown(key, message_id, result));
         });
     });
@@ -331,7 +319,7 @@ pub(super) fn shown(
                     if open && let Some(reader) = reader {
                         let ui = reader.global::<Translation>();
                         ui.set_failure("service".into());
-                        ui.set_detail("The service sent no translation.".into());
+                        ui.set_detail("".into());
                         ui.set_state("failed".into());
                     }
                     return;

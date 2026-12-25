@@ -305,6 +305,54 @@ async fn a_message_is_translated_once_and_then_kept() {
     assert_eq!(left, 0);
 }
 
+/// The server fails in the middle of a message: trying again asks only for
+/// the rest, and once the message is done nothing of it is remembered.
+#[tokio::test]
+async fn a_message_that_failed_goes_on_where_it_stopped() {
+    let directory = tempfile::tempdir().unwrap();
+    let text: Vec<String> = (0..60).map(|n| format!("{GERMAN} {n}")).collect();
+    let (core, message_id) = core_with_message(&directory, Some(&text.join("\n\n")), None).await;
+    let (url, requests) = server(|n, request| {
+        if n == 1 {
+            return (400, Vec::new(), json!({"error": "out of memory"}).to_string());
+        }
+        let body = request.json();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let texts: Vec<Value> = user["texts"].as_array().unwrap().iter()
+            .map(|item| json!({ "id": item["id"], "text": shout(item["text"].as_str().unwrap()) }))
+            .collect();
+        ok(json!({ "choices": [{ "message": { "content": json!({ "texts": texts }).to_string() } }] }))
+    })
+    .await;
+    use_model(&core, &url).await;
+    let ours = || unfinished().iter().any(|((_, _, id), _)| id.contains(&url));
+
+    let failed = core.translate_message(message_id, english_reader()).await;
+    assert!(failed.is_err());
+    assert!(ours());
+    let translation = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap();
+    let all: Vec<String> = text.iter().map(|text| shout(text)).collect();
+    assert_eq!(translation.text.unwrap(), all.join("\n\n"));
+    assert!(!ours());
+
+    let mut answered: Vec<String> = Vec::new();
+    for (n, request) in requests.lock().unwrap().iter().enumerate() {
+        let body = request.json();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        if n != 1 {
+            let texts = user["texts"].as_array().unwrap().iter();
+            answered.extend(texts.map(|item| item["text"].as_str().unwrap().to_owned()));
+        }
+    }
+    let once: std::collections::HashSet<&String> = answered.iter().collect();
+    assert_eq!(once.len(), answered.len(), "no text is translated twice");
+}
+
 #[tokio::test]
 async fn a_text_message_is_translated_as_text() {
     let directory = tempfile::tempdir().unwrap();
