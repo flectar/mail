@@ -14,7 +14,7 @@ export global PopupMenuSpace {
     in-out property <length> window-height: 0px;
     // On a phone or a tablet every menu and every list has rows for a finger,
     // whatever the window's size.
-    out property <bool> touch: Platform.os == OperatingSystemType.android || Platform.os == OperatingSystemType.ios;
+    in property <bool> touch: Platform.os == OperatingSystemType.android || Platform.os == OperatingSystemType.ios;
 }
 
 // A row of the menu: a line above it when it starts another group, then the

@@ -1,12 +1,12 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
-import { InputShield } from "../components/input-shield.slint";
+import { FormCard } from "../components/form-card.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { TypeScale } from "../typography.slint";
 import { ContactImport } from "../contact-import.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 // Tells what a vCard file holds before its contacts are saved, and what to
@@ -42,14 +42,15 @@ export component ContactImportDialog inherits Rectangle {
     }
 
     // Consume pointer input over the scrim.
-    InputShield { }
+    TouchArea { }
 
-    panel := DialogSurface {
+    panel := FormCard {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
-        height: max(196px, dialog-content.preferred-height);
-        foot: root.narrow ? 0px : DialogMetrics.form-foot;
+        height: min(self.form-height, parent.height - 16px);
+        form-height: max(196px, dialog-content.preferred-height);
+        form-foot: root.narrow ? 0px : DialogMetrics.form-foot;
 
         dialog-focus := FocusScope {
             key-pressed(event) => {

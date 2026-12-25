@@ -73,6 +73,8 @@ const VELOCITY_TRACKER_SAMPLES: usize = 20;
 /// How long a pause between two tracked move samples is still considered part of the same
 /// flick
 const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
+/// Content that moves slower than this, in logical pixels per second, has all but stopped.
+const MINIMUM_GLIDE_VELOCITY: f32 = 10.;
 
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/VectorizedAnimationSpec.kt#L801
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/AnimationSpec.kt#L144-L145
@@ -268,9 +270,10 @@ impl Item for Flickable {
     fn render(
         self: Pin<&Self>,
         backend: &mut ItemRendererRef,
-        _self_rc: &ItemRc,
+        self_rc: &ItemRc,
         size: LogicalSize,
     ) -> RenderingResult {
+        self.data.remember_glide(self, self_rc);
         (*backend).combine_clip(
             LogicalRect::new(LogicalPoint::default(), size),
             LogicalBorderRadius::zero(),
@@ -389,10 +392,15 @@ impl Flickable {
         delta: LogicalVector,
         self_rc: &ItemRc,
     ) -> InputEventFilterResult {
-        if self.accepts_pan_event(press) && FlickableData::can_pan(self, self_rc) {
-            self.data.filter_drag(delta, self, self_rc)
-        } else {
+        if !self.accepts_pan_event(press) || !FlickableData::can_pan(self, self_rc) {
             InputEventFilterResult::ForwardAndIgnore
+        } else if {
+            self.data.inner.borrow().tell("asked", press, self, self_rc);
+            self.data.inner.borrow().is_stopped_by(press, self, self_rc)
+        } {
+            InputEventFilterResult::Intercept
+        } else {
+            self.data.filter_drag(delta, self, self_rc)
         }
     }
 
@@ -406,7 +414,7 @@ impl Flickable {
         view_len: Coord,           // w or h
         content_len: Coord,        // cw or ch
         points: impl Iterator<Item = Coord>,
-    ) -> Coord {
+    ) -> Option<Coord> {
         // Feasible translations t such that for all p: cx+t <= p <= cx+t+w
         // -> t in [max_i(p_i - (cx + w)), min_i(p_i - cx)]
         let zero = 0 as Coord;
@@ -419,9 +427,8 @@ impl Flickable {
         }
 
         if lower > upper {
-            // No translation can include all points simultaneously; pick nearest bound direction.
-            // This happens only with NaNs; guard anyway.
-            return zero;
+            // No translation can include all points simultaneously.
+            return None;
         }
 
         // Allowed translation interval due to scroll limits
@@ -432,7 +439,7 @@ impl Flickable {
         let i_min = lower.max(tmin);
         let i_max = upper.min(tmax);
 
-        if i_min <= i_max {
+        Some(if i_min <= i_max {
             if zero < i_min {
                 i_min
             } else if zero > i_max {
@@ -446,24 +453,24 @@ impl Flickable {
             tmax
         } else {
             tmin
-        }
+        })
     }
 
-    /// Scroll the Flickable so that all of the points are visible at the same time (if possible).
+    /// Scroll the Flickable so that all of the points are visible at the same time in `room`.
+    /// Along an axis that they don't fit in, all of `least_pts` are, if possible.
     /// The points have to be in the content's coordinate space.
     /// Returns the `content-x` and `content-y` that the Flickable scrolls to.
     pub(crate) fn reveal_points(
         self: Pin<&Self>,
         self_rc: &ItemRc,
+        room: LogicalSize,
         pts: &[LogicalPoint],
+        least_pts: &[LogicalPoint],
         scroll_behavior: ScrollBehavior,
     ) -> LogicalVector {
         if pts.is_empty() {
             return LogicalVector::from_lengths(self.content_x(), self.content_y());
         }
-
-        // visible viewport size from base Item
-        let geo = Self::geometry_without_virtual_keyboard(self_rc);
 
         // content extents and current content origin
         let cw = Self::FIELD_OFFSETS.content_width().apply_pin(self).get().0;
@@ -472,8 +479,16 @@ impl Flickable {
         let cy = -Self::FIELD_OFFSETS.content_y().apply_pin(self).get().0;
 
         // choose minimal translation along each axis
-        let tx = Self::choose_min_move(cx, geo.width(), cw, pts.iter().map(|p| p.x));
-        let ty = Self::choose_min_move(cy, geo.height(), ch, pts.iter().map(|p| p.y));
+        let min_move = |view_start, view_len, content_len, axis: fn(&LogicalPoint) -> Coord| {
+            [pts, least_pts]
+                .into_iter()
+                .find_map(|pts| {
+                    Self::choose_min_move(view_start, view_len, content_len, pts.iter().map(axis))
+                })
+                .unwrap_or_default()
+        };
+        let tx = min_move(cx, room.width, cw, |p| p.x);
+        let ty = min_move(cy, room.height, ch, |p| p.y);
         if tx == 0 as Coord && ty == 0 as Coord {
             return LogicalVector::from_lengths(self.content_x(), self.content_y());
         }
@@ -578,6 +593,8 @@ struct FlickableDataInner {
     /// This allows us to add the missing delta of the animation to the next scroll event if the user scrolls again
     /// before the animation is finished.
     running_animation: Option<RunningSimulation>,
+    /// Where the last frame showed the content, if it was gliding then.
+    drawn_gliding: Option<LogicalPoint>,
 
     retained_velocity: Velocity,
 
@@ -885,6 +902,70 @@ impl FlickableDataInner {
             .unwrap_or_default();
     }
 
+    /// Whether the content moves by itself between its limits, after a flick or as the application
+    /// scrolls it. The way back from beyond a limit doesn't count, as on iOS.
+    fn is_gliding(&self, flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
+        let Some(running) = &self.running_animation else {
+            return false;
+        };
+        // This also ends a simulation that has arrived since the last frame
+        let position = LogicalPoint::from_lengths(flick.content_x(), flick.content_y());
+        let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        let (inside_bounds_x, inside_bounds_y) = inside_bounds(flick, position, &geo);
+        let now = crate::animations::current_tick();
+        let moves = |simulation: &Option<Rc<RefCell<dyn PositionSimulation>>>| {
+            simulation.as_ref().is_some_and(|simulation| {
+                // The content lets go of one that has arrived, which an edge can bring about early
+                Rc::weak_count(simulation) > 0
+                    && simulation.borrow().remaining_velocity(now).abs() >= MINIMUM_GLIDE_VELOCITY
+            })
+        };
+        inside_bounds_x && moves(&running.x_simulation)
+            || inside_bounds_y && moves(&running.y_simulation)
+    }
+
+    fn tell(&self, what: &str, press: &MouseEvent, flick: Pin<&Flickable>, flick_rc: &ItemRc) {
+        let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        if flick.content_height().get() < geo.height() * 1.5 as Coord {
+            return;
+        }
+        let now = crate::animations::current_tick();
+        let position = LogicalPoint::from_lengths(flick.content_x(), flick.content_y());
+        let describe = |s: &Option<Rc<RefCell<dyn PositionSimulation>>>| {
+            s.as_ref().map(|s| {
+                (Rc::weak_count(s), s.borrow().remaining_velocity(now), s.borrow().remaining_distance(now))
+            })
+        };
+        let event = match press {
+            MouseEvent::Pressed { event_time, touch_finger_id, position, .. } => {
+                std::format!("Pressed finger {touch_finger_id} at {position:?} time {event_time:?}")
+            }
+            _ => std::format!("other"),
+        };
+        std::eprintln!(
+            "GLIDE {what} {:p} {event}; tick {now:?}; content {position:?} of {:?} in {geo:?}; inside {:?}; running {:?}; drawn {:?}; capture {:?}; gliding {} stopped {}",
+            self as *const _,
+            flick.content_height(),
+            inside_bounds(flick, position, &geo),
+            self.running_animation.as_ref().map(|r| (describe(&r.x_simulation), describe(&r.y_simulation))),
+            self.drawn_gliding,
+            self.capture_events.is_some(),
+            self.is_gliding(flick, flick_rc),
+            self.is_stopped_by(press, flick, flick_rc),
+        );
+    }
+
+    /// Whether `press` is a finger that comes down on gliding content. The content can have
+    /// arrived by the clock without a frame that shows it.
+    fn is_stopped_by(&self, press: &MouseEvent, flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
+        let has_moved = |drawn: LogicalPoint| {
+            let moved = LogicalPoint::from_lengths(flick.content_x(), flick.content_y()) - drawn;
+            moved.x.abs() >= 1 as Coord || moved.y.abs() >= 1 as Coord
+        };
+        press.is_from_touch()
+            && (self.drawn_gliding.is_some_and(has_moved) || self.is_gliding(flick, flick_rc))
+    }
+
     fn flick_limits(
         flick_rc: &ItemRc,
         flick_velocity: f32,
@@ -1168,6 +1249,15 @@ impl FlickableDataInner {
             let y_simulation =
                 release_simulation(Dimension::Y, estimated_velocity.map(|v| v.y), inside_bounds_y);
 
+            std::eprintln!(
+                "GLIDE lifts {:p} at {release_time:?} tick {:?} velocity {estimated_velocity:?} content {:?} of {:?}: {} {}",
+                self as *const _,
+                crate::animations::current_tick(),
+                flick.content_y(),
+                flick.content_height(),
+                x_simulation.is_some(),
+                y_simulation.is_some(),
+            );
             if x_simulation.is_some() || y_simulation.is_some() {
                 self.pending_flicked = true;
             }
@@ -1201,6 +1291,7 @@ impl FlickableDataInner {
     ) -> LogicalVector {
         let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
         let target = ensure_in_bound(flick, -position, &geo, false, false);
+        std::eprintln!("GLIDE scroll_to {:p} {position:?} {scroll_behavior:?} running {}", self as *const _, self.running_animation.is_some());
         if scroll_behavior == ScrollBehavior::Instant || Flickable::reduced_motion(flick_rc) {
             self.running_animation = None;
 
@@ -1271,6 +1362,28 @@ pub struct FlickableData {
 }
 
 impl FlickableData {
+    /// Notes whether this frame shows a glide, for a finger that comes down before the next one.
+    fn remember_glide(&self, flick: Pin<&Flickable>, flick_rc: &ItemRc) {
+        let mut inner = self.inner.borrow_mut();
+        let drawn = crate::properties::evaluate_no_tracking(|| {
+            inner
+                .is_gliding(flick, flick_rc)
+                .then(|| LogicalPoint::from_lengths(flick.content_x(), flick.content_y()))
+        });
+        if (inner.running_animation.is_some() || inner.capture_events.is_some() || inner.drawn_gliding.is_some())
+            && flick.content_height().get() > 1500 as Coord
+        {
+            std::eprintln!(
+                "GLIDE frame {:p} tick {:?} content {:?} gliding {}",
+                &*inner as *const _,
+                crate::animations::current_tick(),
+                crate::properties::evaluate_no_tracking(|| flick.content_y()),
+                drawn.is_some(),
+            );
+        }
+        inner.drawn_gliding = drawn;
+    }
+
     fn scroll_delta(
         window_adapter: &Rc<dyn WindowAdapter>,
         delta_x: Coord,
@@ -1306,6 +1419,10 @@ impl FlickableData {
                     return InputEventFilterResult::ForwardAndIgnore;
                 }
 
+                // A finger that stops the content presses nothing in it
+                inner.tell("press", event, flick, flick_rc);
+                let stops_a_glide = inner.is_stopped_by(event, flick, flick_rc);
+                let drawn = inner.drawn_gliding.take();
                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
                 inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
                 inner.capture_momentum();
@@ -1314,8 +1431,13 @@ impl FlickableData {
                 content_x.remove_binding(); // Stop animation by removing the binding
                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
                 content_y.remove_binding(); // Stop animation by removing the binding
+                if let Some(drawn) = drawn.filter(|_| stops_a_glide) {
+                    // It stays where the finger met it
+                    content_x.set(drawn.x_length());
+                    content_y.set(drawn.y_length());
+                }
 
-                if inner.capture_events.is_some() {
+                if inner.capture_events.is_some() || stops_a_glide {
                     InputEventFilterResult::Intercept
                 } else {
                     InputEventFilterResult::DelayForwarding(FORWARD_DELAY.as_millis() as _)
@@ -1323,6 +1445,7 @@ impl FlickableData {
             }
             MouseEvent::Exit | MouseEvent::Released { button: PointerEventButton::Left, .. } => {
                 inner.pressed_mouse_state = None;
+                std::eprintln!("GLIDE filter {:p} {} capture {}", &*inner as *const _, if matches!(event, MouseEvent::Exit) { "exit" } else { "release" }, inner.capture_events.is_some());
                 if inner.capture_events.is_some() {
                     InputEventFilterResult::Intercept
                 } else {

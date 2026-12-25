@@ -19,8 +19,8 @@ import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
-import { InputShield } from "../components/input-shield.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
+import { FormCard } from "../components/form-card.slint";
 import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
@@ -830,7 +830,7 @@ export component FilesView inherits Rectangle {
             background: #00000060;
             opacity: root.navigation-open ? 1 : 0;
             animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-            InputShield {
+            TouchArea {
                 enabled: root.navigation-open;
                 clicked => { root.navigation-open = false; }
             }
@@ -890,7 +890,7 @@ export component FilesView inherits Rectangle {
     if FilesUi.dialog != "" && FilesUi.dialog != "delete" : Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim;
-        InputShield { }
+        TouchArea { }
         DialogSurface {
             x: (parent.width - self.width) / 2; y: max(16px, (parent.height - self.height) / 2);
             width: min(440px, parent.width - 24px); height: min(dialog-layout.preferred-height, parent.height - 32px);
@@ -1013,11 +1013,13 @@ export component FilesView inherits Rectangle {
     if root.setup : Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim; z: 100;
-        InputShield {}
-        DialogSurface {
+        TouchArea {}
+        FormCard {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: min(480px, parent.width - 24px); height: min(storage-column.preferred-height, parent.height - 24px);
-            foot: storage-answers.foot;
+            width: min(480px, parent.width - 24px); height: min(self.form-height, parent.height - 24px);
+            form-height: storage-column.preferred-height;
+            least-height: storage-column.min-height;
+            form-foot: storage-answers.foot;
             flat: true;
             FocusScope {
                 init => { self.focus(); }
@@ -1031,7 +1033,7 @@ export component FilesView inherits Rectangle {
                     FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
                 }
-                ScrollView { vertical-stretch: 1; min-height: 0px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
+                ScrollView { vertical-stretch: 1; min-height: 72px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
             storage-form := VerticalBox {
                 width: parent.visible-width; height: self.preferred-height;
                 alignment: start; padding: 0px; spacing: 10px;
@@ -1064,8 +1066,6 @@ export component FilesView inherits Rectangle {
     if FilesUi.transfers-open : Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.surface;
-        InputShield { }
-        if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
         VerticalBox {
             padding: 16px; padding-bottom: 16px + root.end-cover - root.navigation-cover; spacing: 12px;
             HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}

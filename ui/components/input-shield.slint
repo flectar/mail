@@ -1,7 +1,0 @@
-// Lies behind what is open over the rest of the window, such as a dialog, a
-// picker or a phone's drawer, and keeps the pointer and the wheel from what is
-// under it. A plain TouchArea lets the wheel through, which is right for what
-// shows inside a page that scrolls, such as the suggestions of a field.
-export component InputShield inherits TouchArea {
-    scroll-event(event) => { return accept; }
-}

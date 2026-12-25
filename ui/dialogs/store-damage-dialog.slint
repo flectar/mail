@@ -3,7 +3,6 @@ import { ScrollView } from "../scroll-view.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
-import { InputShield } from "../components/input-shield.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { StartOverKept, StoreDamage } from "../store-damage.slint";
 import { TypeScale } from "../typography.slint";
@@ -34,7 +33,7 @@ component RepairProgress inherits Rectangle {
     init => { panel-focus.focus(); }
 
     // Consume pointer input over the entire scrim.
-    InputShield { }
+    TouchArea { }
 
     panel := DialogSurface {
         x: (parent.width - self.width) / 2;

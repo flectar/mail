@@ -3,7 +3,6 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
 import { ThreeAnswers } from "../look-parts.slint";
-import { InputShield } from "../components/input-shield.slint";
 
 // Explains the browser fallback without hiding the privacy implications of
 // attaching real-world email HTML to a public issue.
@@ -66,7 +65,7 @@ export component RenderingInfoDialog inherits Rectangle {
 
     // Treat this as a modal decision surface; only an explicit close action or
     // Escape dismisses it, so an accidental scrim click does not lose context.
-    InputShield { enabled: root.open; }
+    TouchArea { enabled: root.open; }
 
     panel := DialogSurface {
         x: (parent.width - self.width) / 2;

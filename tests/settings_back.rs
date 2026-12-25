@@ -1,7 +1,6 @@
 //! Back closes what is open over Settings, a form, a picker, a question or a
 //! Sync dialog, one at a time as Escape closes it, and leaves Settings only
-//! once nothing is (#965). Until then the wheel scrolls nothing behind it, as a
-//! click does nothing there (#1525).
+//! once nothing is (#965).
 
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, CalendarConnectionRow,
@@ -13,10 +12,10 @@ use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 struct Headless(Rc<MinimalSoftwareWindow>);
@@ -203,51 +202,6 @@ fn phone_back_closes_each_form_and_dialog_over_settings() {
     assert!(app.invoke_navigate_back(), "Back leaves Settings");
     draw();
     assert_eq!(app.get_active_view(), "mail");
-    app.hide().unwrap();
-}
-
-/// Whether the wheel scrolls Settings' page there, down and back up.
-fn page_scrolls(app: &AppWindow, x: f32) -> bool {
-    let turn = |delta_y| {
-        app.window().dispatch_event(WindowEvent::PointerScrolled {
-            position: LogicalPosition::new(x, 400.0),
-            delta_x: 0.0,
-            delta_y,
-        });
-        let tab = labelled(app, "Composing").expect("General has a tab for writing mail");
-        tab.map_to_window(tab.geometry().origin).y
-    };
-    turn(-60.0) < turn(60.0)
-}
-
-/// The wheel stops at each of them, on the card and beside it (#1525).
-#[test]
-fn the_wheel_scrolls_nothing_behind_a_form_or_a_dialog() {
-    let (app, draw) = settings(1320, 800);
-    // Both lie over the page, the first under a card.
-    let scrolls = || [688.0, 1200.0].map(|x| page_scrolls(&app, x));
-    for (name, open, _) in OVERLAYS {
-        assert_eq!(scrolls(), [true, true], "with nothing over the page");
-        open(&app);
-        draw();
-        assert_eq!(scrolls(), [false, false], "behind the {name}");
-        assert!(app.invoke_navigate_back());
-        draw();
-        assert_eq!(app.get_active_view(), "settings", "the {name} was open");
-    }
-    app.hide().unwrap();
-}
-
-/// Beside the menu of a phone's sections it stops too.
-#[test]
-fn the_wheel_scrolls_nothing_beside_the_sections_menu() {
-    let (app, draw) = settings(390, 844);
-    assert!(page_scrolls(&app, 380.0));
-    shown(&app, "Settings sections")
-        .expect("a phone opens the sections from a menu")
-        .accessible_action(&AccessibilityAction::Default);
-    draw();
-    assert!(!page_scrolls(&app, 380.0));
     app.hide().unwrap();
 }
 

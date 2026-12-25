@@ -1,0 +1,55 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 1be76547d..d9c3b2249 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1286,6 +1286,7 @@ impl Item for TextInput {
+                     2 => self.select_paragraph(window_adapter, self_rc),
+                     _ => unreachable!(),
+                 };
++                self.tell_press(window_adapter);
+ 
+                 return InputEventResult::GrabMouse;
+             }
+@@ -1297,7 +1298,10 @@ impl Item for TextInput {
+                 self.as_ref().pressed.set(0);
+                 self.copy_clipboard(window_adapter, Clipboard::SelectionClipboard);
+                 #[cfg(any(target_os = "android", target_os = "ios"))]
+-                self.ensure_focus_and_ime(window_adapter, self_rc);
++                {
++                    self.ensure_focus_and_ime(window_adapter, self_rc);
++                    self.tell_press(window_adapter);
++                }
+             }
+             MouseEvent::Released { position, button: PointerEventButton::Middle, .. } => {
+                 if self.read_only() {
+@@ -2719,6 +2723,15 @@ impl TextInput {
+         }
+     }
+ 
++    /// Tells the window that the cursor is where this input was pressed, if it has the focus.
++    fn tell_press(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>) {
++        if self.has_focus()
++            && let Some(w) = window_adapter.internal(crate::InternalToken)
++        {
++            w.text_pressed();
++        }
++    }
++
+     fn add_undo_item(self: Pin<&Self>, item: UndoItem) {
+         let mut items = self.undo_items.take();
+         // try to merge with the last item
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index f96255664..05acd59b0 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -267,6 +267,10 @@ pub trait WindowAdapterInternal: core::any::Any {
+     /// This method allow editable input field to communicate with the platform about input methods
+     fn input_method_request(&self, _: InputMethodRequest) {}
+ 
++    /// This function is called when the focused text input has taken a press, once its cursor is
++    /// where that was. A long press can then select the word at the cursor.
++    fn text_pressed(&self) {}
++
+     /// Handle focus change
+     // used for accessibility
+     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}

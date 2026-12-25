@@ -73,8 +73,8 @@ import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
 import { EventReminderSettings } from "../components/event-reminder-settings.slint";
-import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
+import { FormCard } from "../components/form-card.slint";
 import { CardSurface, DialogSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
@@ -5603,7 +5603,7 @@ export component SettingsDialog inherits Rectangle {
                 background: #00000055;
                 opacity: root.compact-nav-open ? 1 : 0;
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-                InputShield {
+                TouchArea {
                     enabled: root.compact-nav-open;
                     accessible-role: button;
                     accessible-label: @tr("Close settings sections");
@@ -5662,16 +5662,18 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
 
-            InputShield { clicked => { root.close-caldav-settings(); } }
+            TouchArea { clicked => { root.close-caldav-settings(); } }
 
-            caldav-panel := DialogSurface {
+            caldav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(caldav-column.preferred-height, parent.height - 24px);
-                foot: caldav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: caldav-column.preferred-height;
+                least-height: caldav-column.min-height;
+                form-foot: caldav-answers.foot;
                 edge: root.border-subtle;
 
                 caldav-focus := FocusScope {
@@ -5717,7 +5719,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         caldav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: caldav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5806,16 +5809,18 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
 
-            InputShield { clicked => { root.close-carddav-settings(); } }
+            TouchArea { clicked => { root.close-carddav-settings(); } }
 
-            carddav-panel := DialogSurface {
+            carddav-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
                 // As tall as the form; a wrapped error or the Android
                 // keyboard makes the fields scroll instead.
-                height: min(carddav-column.preferred-height, parent.height - 24px);
-                foot: carddav-answers.foot;
+                height: min(self.form-height, parent.height - 24px);
+                form-height: carddav-column.preferred-height;
+                least-height: carddav-column.min-height;
+                form-foot: carddav-answers.foot;
                 edge: root.border-subtle;
 
                 // Catches clicks on the card so they don't close it.
@@ -5864,7 +5869,8 @@ export component SettingsDialog inherits Rectangle {
                         // shrinks the window or a connection error wraps.
                         carddav-scroll := ScrollView {
                             vertical-stretch: 1;
-                            min-height: 0px;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: carddav-fields.preferred-height;
                             content-width: self.visible-width;
                             horizontal-scrollbar-policy: always-off;
@@ -5951,16 +5957,18 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
 
-            InputShield { clicked => { root.account_form_open = false; } }
+            TouchArea { clicked => { root.account_form_open = false; } }
 
-            account-panel := DialogSurface {
+            account-panel := FormCard {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(640px, parent.width - 24px);
                 // As tall as the form, up to a height from which its fields
                 // scroll.
-                height: min(root.compact || root.account_has_servers ? 520px : 480px, account-content.preferred-height, parent.height - 24px);
-                foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
+                height: min(max(root.compact || root.account_has_servers ? 520px : 480px, self.least-height), self.form-height, parent.height - 24px);
+                form-height: account-content.preferred-height;
+                least-height: account-content.min-height;
+                form-foot: self.buttons-stacked ? 0px : DialogMetrics.form-foot + (root.compact ? LayoutMetrics.touch-target - LayoutMetrics.medium-control-height : 0px);
                 edge: root.border-subtle;
                 // Phone-width dialogs stack the buttons when a label does not
                 // fit in half the row.
@@ -6017,6 +6025,8 @@ export component SettingsDialog inherits Rectangle {
                                 self.content-y = 0px;
                             }
                             vertical-stretch: 1;
+                            // Room for a field with its name.
+                            min-height: 72px;
                             preferred-height: account-fields.preferred-height;
                             content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
@@ -6269,7 +6279,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Edit profile");
 
-            InputShield { clicked => { root.close-profile-editor(); } }
+            TouchArea { clicked => { root.close-profile-editor(); } }
 
             profile-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -6414,7 +6424,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-label: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
 
             // A click beside the editor keeps what is written.
-            InputShield { }
+            TouchArea { }
             RuleEditor {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6434,7 +6444,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Choose a profile for {}", root.account-profile-picker-account.name);
 
-            InputShield { clicked => { root.close-account-profile-picker(); } }
+            TouchArea { clicked => { root.close-account-profile-picker(); } }
             AccountProfilePicker {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6498,7 +6508,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Folders of {}", root.folders-account.email);
 
-            InputShield { clicked => { root.close-folders(); } }
+            TouchArea { clicked => { root.close-folders(); } }
             FoldersDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6518,7 +6528,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Shortcut for {}", Shortcuts.title(root.shortcut-action));
 
-            InputShield { clicked => { root.close-shortcut-editor(true); } }
+            TouchArea { clicked => { root.close-shortcut-editor(true); } }
             ShortcutEditor {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6540,7 +6550,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Special folders of {}", root.folder-roles-account.email);
 
-            InputShield { clicked => { root.close-folder-roles(); } }
+            TouchArea { clicked => { root.close-folder-roles(); } }
             FolderRolesDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6561,7 +6571,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Address books of {}", root.address-books-account.email);
 
-            InputShield { clicked => { root.close-address-books(); } }
+            TouchArea { clicked => { root.close-address-books(); } }
             AddressBooksDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6607,7 +6617,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Calendars of {}", root.calendars-account.email);
 
-            InputShield { clicked => { root.close-calendars(); } }
+            TouchArea { clicked => { root.close-calendars(); } }
             CalendarsDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6660,7 +6670,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Add a shared mailbox");
 
-            InputShield { clicked => { root.close-shared-mailbox(); } }
+            TouchArea { clicked => { root.close-shared-mailbox(); } }
             SharedMailboxDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;

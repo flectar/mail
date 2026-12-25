@@ -4,11 +4,11 @@ import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../desig
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { FormCard } from "../components/form-card.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
-import { InputShield } from "../components/input-shield.slint";
 import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 import { ThreeAnswers } from "../look-parts.slint";
 
 export struct ImportFindingRow {
@@ -310,13 +310,15 @@ component MailRow inherits Rectangle {
 }
 
 // What a step lists. On phones, where the import is a page, it reaches the
-// screen's sides, so that a finger beside the rows scrolls them too.
+// screen's sides, so that a finger beside the rows scrolls them too. On a page
+// too low for a few rows the card scrolls with all of them in it.
 component StepScroll inherits Rectangle {
     in property <bool> compact;
     // The page's margin.
     private property <length> beside: root.compact ? 22px : 0px;
     vertical-stretch: 1;
-    min-height: 50px;
+    min-height: min(144px, rows.preferred-height);
+    preferred-height: rows.preferred-height;
 
     ScrollView {
         x: -root.beside;
@@ -325,7 +327,7 @@ component StepScroll inherits Rectangle {
         height: parent.height;
         mouse-drag-pan-enabled: root.compact;
 
-        VerticalLayout {
+        rows := VerticalLayout {
             padding-left: root.beside;
             padding-right: root.beside;
             @children
@@ -343,7 +345,7 @@ export component ImportDialog inherits Rectangle {
     accessible-label: @tr("Import accounts and mail");
 
     // The scrim does not dismiss: an in-progress choice ends explicitly.
-    InputShield { }
+    TouchArea { }
 
     // The buttons of each step: the one that leaves the dialog, another way or
     // the way back, and the way on. Reading can be abandoned; its result is
@@ -438,15 +440,17 @@ export component ImportDialog inherits Rectangle {
             reject
         }
 
-        card := DialogSurface {
+        card := FormCard {
             width: root.compact ? parent.width : min(600px, parent.width - 32px);
-            height: root.compact ? parent.height : min(640px, parent.height - 48px);
+            height: root.compact ? parent.height : min(max(640px, self.least-height), parent.height - 48px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             fills-window: root.compact;
-            foot: root.compact ? 0px : DialogMetrics.form-foot;
+            form-height: content.preferred-height;
+            least-height: content.min-height;
+            form-foot: root.compact ? 0px : DialogMetrics.form-foot;
 
-            VerticalLayout {
+            content := VerticalLayout {
                 padding: 22px;
                 padding-top: root.compact ? 28px : 22px;
                 spacing: 14px;
@@ -480,8 +484,11 @@ export component ImportDialog inherits Rectangle {
                         font-weight: 600;
                     }
                     if AccountImport.profiles.length > 0 : ScrollView {
-                        // Several profiles scroll instead of pushing the buttons out.
-                        height: min(AccountImport.profiles.length, 3) * 64px - 8px;
+                        // Several profiles scroll instead of pushing the buttons out,
+                        // unless the page is so low that the card scrolls.
+                        min-height: min(AccountImport.profiles.length, 3) * 64px - 8px;
+                        preferred-height: AccountImport.profiles.length * 64px - 8px;
+                        max-height: self.preferred-height;
                         mouse-drag-pan-enabled: root.compact;
                         VerticalLayout {
                             spacing: 8px;

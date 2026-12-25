@@ -267,6 +267,10 @@ pub trait WindowAdapterInternal: core::any::Any {
     /// This method allow editable input field to communicate with the platform about input methods
     fn input_method_request(&self, _: InputMethodRequest) {}
 
+    /// This function is called when the focused text input has taken a press, once its cursor is
+    /// where that was. A long press can then select the word at the cursor.
+    fn text_pressed(&self) {}
+
     /// Handle focus change
     // used for accessibility
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}
@@ -1411,6 +1415,11 @@ impl WindowInner {
             TouchPhase::Moved => self.touch_state.borrow().press_of_remaining_finger(id),
             _ => None,
         };
+        std::eprintln!(
+            "GLIDE touch {id} {phase:?} at {position:?} time {event_time:?} tick {:?} remaining {}",
+            crate::animations::current_tick(),
+            press.is_some(),
+        );
         let dragging = match &press {
             Some(press) => self.takes_drag(press, position),
             None => self.is_dragging(),
@@ -1858,7 +1867,8 @@ impl WindowInner {
         );
     }
 
-    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes.
+    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes,
+    /// or where it can show there.
     /// The tracking is reset when the item loses focus.
     ///
     /// This is called by the item itself (e.g. TextInput) rather than from `track_focus_item`,
@@ -1873,7 +1883,10 @@ impl WindowInner {
             (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
             |(item, _, _)| {
                 let Some(item) = item.upgrade() else { return Default::default() };
-                Some(item.map_to_native_window(item.geometry().origin))
+                Some((
+                    item.map_to_native_window(item.geometry().origin),
+                    item.clip_rect_in_native_window(),
+                ))
             },
             |(item, window_adapter, on_moved), _| {
                 let (Some(item), Some(window_adapter)) = (item.upgrade(), window_adapter.upgrade())
@@ -2841,10 +2854,40 @@ impl WindowInner {
         let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item) else {
             return;
         };
+        // A keyboard that goes hides nothing, so the content stays where it was scrolled to.
+        let covers_more = size.height > 0.
+            && self.window_item_virtual_keyboard().is_none_or(|(old_origin, old_size)| {
+                origin.y < old_origin.y || size.width != old_size.width
+            });
         window_item.virtual_keyboard_position.set(origin);
         window_item.virtual_keyboard_size.set(size);
-        if let Some(focus_item) = self.focus_item.borrow().upgrade() {
-            focus_item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+        if covers_more {
+            self.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Smooth);
+        }
+    }
+
+    /// Brings the focused item into view after the room for the content has changed.
+    pub(crate) fn scroll_focus_item_into_visible(
+        &self,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let focus_item = || self.focus_item.borrow().upgrade();
+        let has_keyboard = self.window_item_virtual_keyboard().is_some();
+        if has_keyboard && focus_item().is_some() {
+            // The application can lay out its content for the keyboard in a `changed` callback.
+            self.ensure_tree_instantiated();
+        }
+        let Some(focus_item) = focus_item() else {
+            return;
+        };
+        match focus_item.downcast::<crate::items::TextInput>().filter(|_| has_keyboard) {
+            // It may be higher than the room that is left.
+            Some(text_input) => text_input.as_pin_ref().scroll_into_visible(
+                &self.window_adapter(),
+                &focus_item,
+                scroll_behavior,
+            ),
+            None => focus_item.try_scroll_into_visible(scroll_behavior),
         }
     }
 

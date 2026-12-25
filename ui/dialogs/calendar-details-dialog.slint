@@ -5,7 +5,6 @@ import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
-import { InputShield } from "../components/input-shield.slint";
 import { ReminderRow } from "../components/reminder-row.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { TextLinks } from "../text-links.slint";
@@ -440,7 +439,7 @@ export component CalendarDetailsDialog inherits Rectangle {
         }
     }
 
-    InputShield {
+    TouchArea {
         accessible-role: button;
         accessible-label: @tr("Close calendar details");
         clicked => { root.open = false; }

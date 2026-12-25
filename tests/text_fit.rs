@@ -1043,6 +1043,16 @@ fn states() -> Vec<State> {
             desktop_only: true,
             ..state("mail labels", |app| press(app, "Manage labels"))
         },
+        State {
+            dismiss: Some("Close"),
+            phone_only: true,
+            ..state("mail labels", |app| {
+                app.global::<TabsUi>().set_shown_conversation(true);
+                app.global::<TabsUi>().set_shown(1);
+                slint::platform::update_timers_and_animations();
+                press(app, "Manage labels");
+            })
+        },
         // The tab strip with the sidebar closed, its pill before the tabs.
         State {
             desktop_only: true,

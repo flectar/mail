@@ -1,5 +1,4 @@
 import { AppTheme } from "../design-system.slint";
-import { InputShield } from "input-shield.slint";
 import { WindowDragArea } from "../window-chrome.slint";
 
 // The part of the window that an open dialog's own scrim dims, in window
@@ -24,7 +23,9 @@ export struct DialogArea {
 export component BackdropPiece inherits Rectangle {
     background: AppTheme.scrim;
 
-    InputShield { }
+    TouchArea {
+        scroll-event(event) => { return accept; }
+    }
 }
 
 // Dims the rest of the window around an open dialog's scrim, so the whole
