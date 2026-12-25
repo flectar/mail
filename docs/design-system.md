@@ -336,6 +336,8 @@ round it with Tab. `scripts/check-looks.py` asks for a `FormSurface` where it se
 a `DialogSurface`, and for the form's title in that test. It can't see a form
 drawn on a plain `Rectangle` or another card, or whether the test has one whose
 title comes from what uses it, such as a picker's, so look for those yourself.
+Nor does it notice a new step with a title of its own in a form whose other
+title is in the test.
 Before a form that asks about its changes compares them, it calls
 `FormFocus.finish-word`, since a word that an input method hasn't finished isn't
 in its field yet.
