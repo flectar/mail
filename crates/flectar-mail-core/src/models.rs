@@ -2201,6 +2201,20 @@ pub enum CalendarChange {
     },
 }
 
+impl CalendarChange {
+    /// The calendar it changes, by its id on the server. None for a new one.
+    pub fn calendar(&self) -> Option<&str> {
+        match self {
+            Self::Create { .. } => None,
+            Self::Rename { id, .. }
+            | Self::Recolor { id, .. }
+            | Self::Subscribe { id, .. }
+            | Self::MakeDefault { id }
+            | Self::Delete { id } => Some(id),
+        }
+    }
+}
+
 /// Why a contacts file can't be imported at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

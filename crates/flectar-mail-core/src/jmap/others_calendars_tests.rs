@@ -4,8 +4,9 @@
 
 use super::shared_mailbox_tests::{mailbox_fixture, opened, two_accounts};
 use super::*;
+use crate::caldav::discovery::Rights;
 use crate::jmap::calendars::{self, Asked, Place};
-use crate::models::{CalendarChange, CalendarOwner, JmapCalendars};
+use crate::models::{CalendarChange, CalendarConnectionKind, CalendarOwner, JmapCalendars};
 use repo::jmap_calendars::JmapConnection;
 
 const ALICE: &str = "alice@example.test";
@@ -909,6 +910,288 @@ async fn others_calendars_wait_with_the_accounts_own_for_caldav() {
         assert_eq!(others(&ctx, 1).await.len(), 1);
     }
     mock.task.abort();
+}
+
+/// Switches the calendars of `account_id` to the mock's server from a CalDAV
+/// server on its site, which lists those of others, `theirs`, among the
+/// user's own, Mine: each by where it is, its name and whether it shows.
+/// All have the same meeting. Returns the account's JMAP connection.
+async fn switched_from_caldav(
+    ctx: &SyncCtx,
+    mock: &Mock,
+    account_id: i64,
+    theirs: &'static [(&'static str, &'static str, bool)],
+) -> i64 {
+    let base_url = mock.connected.base_url.clone();
+    ctx.calendar_db
+        .write(move |conn| {
+            let mut connection = repo::caldav::ConnectionConfig {
+                id: 0,
+                account_id,
+                kind: CalendarConnectionKind::Generic,
+                base_url: format!("{base_url}/dav/cal/"),
+                username: "me".into(),
+                principal_url: None,
+                home_set_url: None,
+                enabled: true,
+                last_error: None,
+            };
+            connection.id = repo::caldav::insert_connection(conn, &connection)?;
+            let mine = ("me%40test.dev/default", "Mine", true);
+            for (path, name, shows) in theirs.iter().copied().chain([mine]) {
+                let own = name == "Mine";
+                let url = format!("{}{path}/", connection.base_url);
+                let calendar = repo::caldav::upsert_calendar_with_initial_enabled(
+                    conn,
+                    &connection,
+                    &url,
+                    Some(name),
+                    Some("#abcdef"),
+                    false,
+                    shows,
+                )?;
+                repo::caldav::set_calendar_color(conn, calendar, "#123456", true)?;
+                let rights = Rights {
+                    writable: Some(true),
+                    shared_in: Some(!own),
+                };
+                repo::caldav::set_calendar_rights(conn, calendar, rights)?;
+                let title = if own { "Dentist" } else { "Theirs" };
+                let ics = caldav_copy("e-b@calendar.example", title);
+                let event = crate::calendar::parse_ics(&ics).remove(0);
+                let href = format!("{url}e-b.ics");
+                repo::calendar::upsert_remote(
+                    conn, account_id, calendar, &href, "\"1\"", &ics, &event,
+                )?;
+            }
+            repo::jmap_calendars::stand_by(conn, account_id, &base_url, "mail-account")?;
+            let offer = repo::jmap_calendars::offer_of(conn, account_id)?.unwrap();
+            let tx = conn.transaction()?;
+            let own = calendars::take_over(&tx, &offer, &[connection])?;
+            tx.commit()?;
+            Ok(own)
+        })
+        .await
+        .unwrap()
+}
+
+/// What a test had the user subscribe to in `account`, once for each time.
+fn turned_on(mock: &Mock, account: &str) -> Vec<Value> {
+    mock.calls("Calendar/set")
+        .into_iter()
+        .filter(|call| call["accountId"] == account)
+        .map(|call| call["update"].clone())
+        .collect()
+}
+
+/// A CalDAV server lists others' calendars among the user's. Those that
+/// showed are turned on once the user switches, and look as they did.
+#[tokio::test]
+async fn others_calendars_come_along_from_caldav() {
+    let (_dir, ctx, _) = fixture().await;
+    let off = |name: &str| Some(vec![turned_off(jmap_calendar("b", name, 1))]);
+    let holidays = jmap_calendar("Default", "Holidays", 1);
+    let mut carol = on_stalwart("d", "carol@example.test", Some("Carol"), off("Travel"));
+    carol.down = true;
+    let mut dan = on_stalwart("e", "dan@example.test", None, off("Garden"));
+    dan.calendars.as_mut().unwrap().refuse_calendars = Some(json!({"type": "forbidden"}));
+    let (server, sharing) = sharing_with_me(vec![
+        ("c", alice()),
+        ("d", carol),
+        ("e", dan),
+        (
+            "user2",
+            on_cyrus("user2", "bob@example.test", vec![holidays]),
+        ),
+    ]);
+    turn(&sharing, false);
+    let mock = server.start().await;
+    let theirs = &[
+        ("alice%40example.test/planning", "Planning", true),
+        ("alice%40example.test/drafts", "Drafts", false),
+        ("carol%40example.test/default", "Travel", true),
+        ("dan%40example.test/default", "Garden", true),
+        ("me/user2.Default", "Holidays", false),
+        // Shared no longer.
+        ("erin%40example.test/default", "Erin", true),
+    ];
+    let own = switched_from_caldav(&ctx, &mock, 1, theirs).await;
+    // The user's own event waits for its server's, and not a copy of it in
+    // someone else's calendar.
+    let dentist = event_id(&ctx, "Dentist").await;
+    assert_eq!(events_here(&ctx).await.len(), 1);
+
+    let mut asked = None;
+    follow(&ctx, &mock, &mut asked).await;
+    let on = [json!({"b": {"isSubscribed": true}})];
+    assert_eq!(turned_on(&mock, "c"), on);
+    assert_eq!(turned_on(&mock, "e"), on);
+    assert_eq!(mock.calls("Calendar/set").len(), 2);
+    let alice = person("Alice Example", ALICE, "c");
+    let bob = person("user2", "bob@example.test", "user2");
+    assert_eq!(people(&ctx).await, [alice, bob.clone()]);
+    calendar_sync(&ctx, &mock, own).await;
+    sync_others(&ctx, &mock).await;
+    assert_eq!(event_id(&ctx, "Dentist").await, dentist);
+    let looks = ctx
+        .calendar_db
+        .read(|conn| repo::caldav::list_calendars(conn, Some(1)))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|calendar| {
+            let name = calendar.display_name.unwrap();
+            (name, calendar.color.unwrap(), calendar.enabled)
+        })
+        .collect::<Vec<_>>();
+    let look = |name: &str, shows| (name.to_owned(), "#123456".to_owned(), shows);
+    let expected = [
+        look("Mine", true),
+        look("Planning", true),
+        look("Holidays", false),
+    ];
+    assert_eq!(looks, expected);
+    let everything = showing(&[("Dentist", "Mine"), ("In Planning", "Planning")]);
+    assert_eq!(shown_events(&ctx).await, everything);
+
+    // Whoever's account couldn't answer is asked again soon. What the user
+    // turned off meanwhile stays off, and what was refused is theirs to try.
+    let soon = std::time::Instant::now() + Duration::from_secs(600);
+    assert!(asked.as_ref().unwrap().again < soon);
+    turn(&sharing, false);
+    sharing.lock().unwrap().get_mut("d").unwrap().down = false;
+    asked.as_mut().unwrap().again = std::time::Instant::now();
+    follow(&ctx, &mock, &mut asked).await;
+    assert_eq!(turned_on(&mock, "d"), on);
+    assert_eq!(mock.calls("Calendar/set").len(), 3);
+    let carol = person("Carol", "carol@example.test", "d");
+    assert_eq!(people(&ctx).await, [carol, bob]);
+    assert!(asked.unwrap().again > soon);
+    mock.task.abort();
+}
+
+/// Once the user turned one of those on or off here, how it was before the
+/// switch no longer counts, whenever its account answers again. A mailbox has
+/// its calendars in a list of its own.
+#[tokio::test]
+async fn a_change_here_ends_what_a_switch_left() {
+    for in_mailbox in [false, true] {
+        let (_dir, ctx, _) = if in_mailbox {
+            mailbox_fixture().await
+        } else {
+            fixture().await
+        };
+        let switched = if in_mailbox { 2 } else { 1 };
+        open_mailbox(&ctx, in_mailbox.then_some("c")).await;
+        let mut alice = alice();
+        alice.down = true;
+        let (server, sharing) = sharing_with_me(vec![("c", alice)]);
+        turn(&sharing, false);
+        let mock = server.start().await;
+        let theirs = &[
+            ("alice%40example.test/planning", "Planning", true),
+            ("alice%40example.test/drafts", "Drafts", true),
+        ];
+        switched_from_caldav(&ctx, &mock, switched, theirs).await;
+        let mut asked = None;
+        calendars::offer_others(&ctx, switched, &mock.connected, &mut asked).await;
+        let left = async || {
+            let left = ctx
+                .calendar_db
+                .read(move |conn| repo::jmap_calendars::others_carried(conn, switched))
+                .await
+                .unwrap();
+            left.into_iter().map(|left| left.name).collect::<Vec<_>>()
+        };
+        assert_eq!(left().await, ["Drafts", "Planning"]);
+        sharing.lock().unwrap().get_mut("c").unwrap().down = false;
+        for subscribed in [true, false] {
+            let planning = CalendarChange::Subscribe {
+                id: "b".into(),
+                subscribed,
+            };
+            if in_mailbox {
+                let mailbox = opened(&mock, client::SessionAccount::Shared("c")).await;
+                let (db, calendar_db) = (&ctx.db, &ctx.calendar_db);
+                calendars::Listing::changed(db, calendar_db, 1, &mailbox, None, planning)
+                    .await
+                    .unwrap();
+            } else {
+                let changed = change_calendars_of(&ctx, &mock, Some("c"), planning).await;
+                assert!(changed.unwrap().0);
+            }
+            assert_eq!(left().await, ["Drafts"]);
+        }
+        calendars::offer_others(&ctx, switched, &mock.connected, &mut asked).await;
+        let on = |id: &str, on: bool| json!({id: {"isSubscribed": on}});
+        let changes = [on("b", true), on("b", false), on("c", true)];
+        assert_eq!(turned_on(&mock, "c"), changes);
+        assert!(left().await.is_empty());
+        mock.task.abort();
+    }
+}
+
+/// So are those of someone whose mailbox opens here, which shows them then
+/// as they were, whether it or the account that opens it is first to know.
+#[tokio::test]
+async fn a_mailboxs_calendars_come_along_from_caldav() {
+    for mailbox_first in [false, true] {
+        let (_dir, ctx, _) = mailbox_fixture().await;
+        open_mailbox(&ctx, Some("c")).await;
+        let (server, sharing) = sharing_with_me(vec![("c", alice())]);
+        turn(&sharing, false);
+        let mock = server.start().await;
+        let theirs = &[
+            ("alice%40example.test/planning", "Planning", true),
+            ("alice%40example.test/drafts", "Drafts", false),
+        ];
+        switched_from_caldav(&ctx, &mock, 2, theirs).await;
+        let mut mailbox_task = ctx.calendars.watch(1).await;
+        let mailbox = opened(&mock, client::SessionAccount::Shared("c")).await;
+        let place = Place::of(&mailbox).unwrap();
+        let mailbox_syncs = async || {
+            calendars::offer(&ctx, 1, &mailbox, &mut None).await;
+            let connection = jmap_connection(&ctx).await.unwrap().id;
+            let (db, bus) = (&ctx.calendar_db, &ctx.bus);
+            calendars::sync(db, bus, &place, connection, &[], "me@test.dev")
+                .await
+                .unwrap();
+        };
+        if mailbox_first {
+            mailbox_syncs().await;
+            while mailbox_task.try_recv().is_ok() {}
+        }
+        let mut asked = None;
+        for _ in 0..2 {
+            calendars::offer_others(&ctx, 2, &mock.connected, &mut asked).await;
+            asked.as_mut().unwrap().again = std::time::Instant::now();
+        }
+        let on = json!({"b": {"isSubscribed": true}});
+        assert_eq!(turned_on(&mock, "c"), [on]);
+        assert!(others(&ctx, 2).await.is_empty());
+        assert!(mailbox_task.try_recv().is_ok());
+        mailbox_syncs().await;
+        let looks = ctx
+            .calendar_db
+            .read(|conn| repo::caldav::list_calendars(conn, Some(1)))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|calendar| (calendar.display_name, calendar.color, calendar.enabled))
+            .collect::<Vec<_>>();
+        let planning = Some("Planning".to_owned());
+        let color = Some("#123456".to_owned());
+        assert_eq!(looks, [(planning, color, true)], "first {mailbox_first}");
+        let shown = shown_events(&ctx).await;
+        assert!(shown.contains(&("In Planning".to_owned(), "Planning".to_owned())));
+        // From then on they are the mailbox's business.
+        let asks = json!({
+            "accountId": "c", "ids": null, "properties": ["id", "name", "isSubscribed"]
+        });
+        let asked = mock.calls("Calendar/get");
+        assert_eq!(asked.iter().filter(|call| **call == asks).count(), 1);
+        mock.task.abort();
+    }
 }
 
 /// Pushes of the accounts whose calendars sync here wake the account's

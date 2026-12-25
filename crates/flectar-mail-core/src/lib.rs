@@ -15989,9 +15989,10 @@ impl Core {
             let _ = tokio::time::timeout(LAST_CALDAV_SYNC, calendars.sync_now()).await;
         }
         // As found after the last sync, which ran without the user.
-        let Syncing::Caldav(offer, connections) = self
+        let names = logins.clone();
+        let Syncing::Caldav(_, connections) = self
             .calendar_db
-            .read(move |conn| syncing(conn, &logins))
+            .read(move |conn| syncing(conn, &names))
             .await?
         else {
             return Ok(());
@@ -15999,17 +16000,28 @@ impl Core {
         for connection in &connections {
             self.delete_connection_password(connection).await?;
         }
-        self.calendar_db
+        let switched = self
+            .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                // Another tap may have switched meanwhile, and what that
+                // carried over is still to be taken.
+                let Syncing::Caldav(offer, connections) = syncing(&tx, &logins)? else {
+                    return Ok(false);
+                };
                 jmap::calendars::take_over(&tx, &offer, &connections)?;
                 tx.commit()?;
-                Ok(())
+                Ok(true)
             })
             .await?;
+        if !switched {
+            return Ok(());
+        }
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        // The account's mail finds those that others share.
+        self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         self.check_opened_mailboxes(account_id).await
     }
 
@@ -30239,8 +30251,11 @@ mod jmap_calendar_switch_tests {
         // team's beside it stays.
         let listed = core.list_calendar_connections().await.unwrap();
         assert_eq!(switches(listed), [(mine, true), (team, false)]);
-        core.use_jmap_calendars(1).await.unwrap();
-        let (connections, events) = core
+        // Two taps are one switch.
+        let (switched, again) =
+            tokio::join!(core.use_jmap_calendars(1), core.use_jmap_calendars(1));
+        switched.and(again).unwrap();
+        let (connections, events, carried) = core
             .calendar_db
             .read(|conn| {
                 let connections = repo::caldav::account_connections(conn, 1)?
@@ -30254,7 +30269,12 @@ mod jmap_calendar_switch_tests {
                     )?
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect::<rusqlite::Result<Vec<(String, bool, Option<i64>)>>>()?;
-                Ok((connections, events))
+                let carried: Option<String> = conn.query_row(
+                    "SELECT carried FROM jmap_calendar_offers WHERE account_id = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok((connections, events, carried.unwrap_or_default()))
             })
             .await
             .unwrap();
@@ -30275,6 +30295,8 @@ mod jmap_calendar_switch_tests {
                 ("team".to_owned(), true, None)
             ]
         );
+        // So does what the user chose for its calendar.
+        assert!(carried.contains(r#""name":"mine""#), "{carried}");
         // A second tap finds them switched.
         core.use_jmap_calendars(1).await.unwrap();
         let listed = core.list_calendar_connections().await.unwrap();

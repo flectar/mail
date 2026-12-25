@@ -479,11 +479,52 @@ pub struct Carried {
     pub color: Option<String>,
     pub shows: bool,
     pub default: bool,
+    /// Its CalDAV address when someone else shares it, which names them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
+}
+
+impl Carried {
+    /// Each of `carried` with the one of `calendars` that `name` calls the
+    /// same, each name being one calendar on both sides.
+    pub fn matched<'a, T>(
+        carried: &'a [Self],
+        calendars: &'a [T],
+        name: impl Fn(&T) -> Option<&str>,
+    ) -> Vec<(&'a Self, &'a T)> {
+        carried
+            .iter()
+            .filter(|chosen| carried.iter().filter(|o| o.name == chosen.name).count() == 1)
+            .filter_map(|chosen| {
+                let mut named = calendars
+                    .iter()
+                    .filter(|calendar| name(calendar).map(str::trim) == Some(chosen.name.as_str()));
+                let calendar = named.next()?;
+                named.next().is_none().then_some((chosen, calendar))
+            })
+            .collect()
+    }
+
+    /// Gives `calendar` the color, and shows or hides it, as the user chose.
+    /// Whether that changed it.
+    fn apply(&self, conn: &Connection, calendar: &Calendar) -> Result<bool> {
+        let has_it = calendar.color_here && calendar.color == self.color;
+        let color = self.color.as_deref().filter(|_| !has_it);
+        if let Some(color) = color {
+            caldav::set_calendar_color(conn, calendar.id, color, true)?;
+        }
+        let shows = self.shows != calendar.enabled;
+        if shows {
+            caldav::set_calendar_enabled(conn, calendar.id, self.shows)?;
+        }
+        Ok(color.is_some() || shows)
+    }
 }
 
 /// Keeps what the user chose here for `calendars`, which a switch to the
 /// account's JMAP server leaves, until its calendars first arrive (see
-/// [`put_calendars`]). Calendars without a name can't be told apart.
+/// [`put_calendars`]), and what others share there (see [`others_carried`]).
+/// Calendars without a name can't be told apart.
 pub fn carry(conn: &Connection, account_id: i64, calendars: &[Calendar]) -> Result<()> {
     let mut carried = Vec::new();
     for calendar in calendars {
@@ -496,19 +537,26 @@ pub fn carry(conn: &Connection, account_id: i64, calendars: &[Calendar]) -> Resu
             color: calendar.color.clone().filter(|_| calendar.color_here),
             shows: calendar.enabled,
             default: calendar.is_default,
+            shared: calendar.shared_in.then(|| calendar.url.clone()),
         });
     }
+    set_carried(conn, account_id, &carried)
+}
+
+fn set_carried(conn: &Connection, account_id: i64, carried: &[Carried]) -> Result<()> {
+    let carried = (!carried.is_empty())
+        .then(|| serde_json::to_string(carried))
+        .transpose()?;
     conn.execute(
         "UPDATE jmap_calendar_offers SET carried = ?2 WHERE account_id = ?1",
-        params![account_id, serde_json::to_string(&carried)?],
+        params![account_id, carried],
     )?;
     Ok(())
 }
 
-/// What a switch carried over for the account's calendars (see [`carry`]),
-/// which is then no longer kept.
-fn take_carried(conn: &Connection, account_id: i64) -> Result<Vec<Carried>> {
-    // Read first: RETURNING gives the row as the update left it.
+/// What a switch carried over (see [`carry`]) and is still kept: for the
+/// account's own calendars, and for those of others.
+fn carried(conn: &Connection, account_id: i64) -> Result<(Vec<Carried>, Vec<Carried>)> {
     let carried: Option<String> = conn
         .query_row(
             "SELECT carried FROM jmap_calendar_offers WHERE account_id = ?1",
@@ -517,56 +565,105 @@ fn take_carried(conn: &Connection, account_id: i64) -> Result<Vec<Carried>> {
         )
         .optional()?
         .flatten();
-    let Some(carried) = carried else {
-        return Ok(Vec::new());
-    };
-    conn.execute(
-        "UPDATE jmap_calendar_offers SET carried = NULL WHERE account_id = ?1",
-        [account_id],
-    )?;
-    Ok(serde_json::from_str(&carried).unwrap_or_default())
+    let carried: Vec<Carried> = carried
+        .and_then(|carried| serde_json::from_str(&carried).ok())
+        .unwrap_or_default();
+    Ok(carried
+        .into_iter()
+        .partition(|calendar| calendar.shared.is_none()))
 }
 
-/// Gives the connection's calendars what a switch carried over for those
-/// of their names, each name being one calendar on both sides: the color
-/// and whether it shows, as the user had them, and the default. Whether a
-/// calendar changed.
+/// What a switch carried over for the calendars that others share with the
+/// account, until the server said which they are (see
+/// [`crate::jmap::calendars::offer_others`]).
+pub fn others_carried(conn: &Connection, account_id: i64) -> Result<Vec<Carried>> {
+    Ok(carried(conn, account_id)?.1)
+}
+
+/// Keeps `waiting` alone of [`others_carried`].
+pub fn keep_carried(conn: &Connection, account_id: i64, waiting: &[Carried]) -> Result<()> {
+    let (own, others) = carried(conn, account_id)?;
+    if others != waiting {
+        set_carried(conn, account_id, &[&own[..], waiting].concat())?;
+    }
+    Ok(())
+}
+
+/// Has the calendar `id` of the server of `connection` as the user had it
+/// before a switch, in its color, and shown or not. One that isn't here yet
+/// comes so, and the connection's next sync brings the rest of it. Whether
+/// anything changed.
+pub fn add_carried(
+    conn: &Connection,
+    connection: &JmapConnection,
+    id: &str,
+    chosen: &Carried,
+) -> Result<bool> {
+    let here = caldav::connection_calendars(conn, connection.id)?
+        .into_iter()
+        .find(|calendar| calendar.url == id);
+    if let Some(calendar) = here {
+        let changed = chosen.apply(conn, &calendar)?;
+        if chosen.shows != calendar.enabled {
+            rehome(conn, calendar.id)?;
+        }
+        return Ok(changed);
+    }
+    conn.execute(
+        "INSERT INTO calendars
+           (account_id, connection_id, url, display_name, own_color, read_only, enabled)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+        params![
+            connection.account_id,
+            connection.id,
+            id,
+            chosen.name,
+            chosen.color,
+            chosen.shows,
+        ],
+    )?;
+    Ok(true)
+}
+
+/// Keeps `chosen`, what a switch of another account carried over for one of
+/// the calendars that the server at `base_url` has in its account
+/// `remote_account_id`, until the account `account_id` first gets them from
+/// there (see [`put_calendars`]).
+pub fn carry_to(
+    conn: &Connection,
+    account_id: i64,
+    base_url: &str,
+    remote_account_id: &str,
+    chosen: &Carried,
+) -> Result<()> {
+    note_offer(conn, account_id, base_url, remote_account_id)?;
+    let (mut own, others) = carried(conn, account_id)?;
+    own.retain(|kept| kept.name != chosen.name);
+    own.push(Carried {
+        default: false,
+        shared: None,
+        ..chosen.clone()
+    });
+    set_carried(conn, account_id, &[own, others].concat())
+}
+
+/// Gives the account's own calendars, those of `connection`, what a switch
+/// carried over for those of their names: the color and whether it shows,
+/// as the user had them, and the default. It is then no longer kept.
+/// Whether a calendar changed.
 fn apply_carried(conn: &Connection, connection: &JmapConnection) -> Result<bool> {
-    let carried = take_carried(conn, connection.account_id)?;
+    let (carried, others) = carried(conn, connection.account_id)?;
     if carried.is_empty() {
         return Ok(false);
     }
+    set_carried(conn, connection.account_id, &others)?;
     let calendars = caldav::connection_calendars(conn, connection.id)?;
-    let named = |name: &str| {
-        calendars
-            .iter()
-            .filter(|calendar| calendar.display_name.as_deref().map(str::trim) == Some(name))
-            .count()
-    };
     let mut changed = false;
-    for chosen in &carried {
-        let once = carried
-            .iter()
-            .filter(|other| other.name == chosen.name)
-            .count()
-            == 1;
-        let Some(calendar) = calendars
-            .iter()
-            .find(|calendar| {
-                calendar.display_name.as_deref().map(str::trim) == Some(chosen.name.as_str())
-            })
-            .filter(|_| once && named(&chosen.name) == 1)
-        else {
-            continue;
-        };
-        if let Some(color) = &chosen.color {
-            caldav::set_calendar_color(conn, calendar.id, color, true)?;
-            changed = true;
-        }
-        if chosen.shows != calendar.enabled {
-            caldav::set_calendar_enabled(conn, calendar.id, chosen.shows)?;
-            changed = true;
-        }
+    let matched = Carried::matched(&carried, &calendars, |calendar| {
+        calendar.display_name.as_deref()
+    });
+    for (chosen, calendar) in matched {
+        changed |= chosen.apply(conn, calendar)?;
         if chosen.default && !calendar.is_default && !calendar.read_only {
             caldav::set_default_calendar(conn, connection.account_id, calendar.id)?;
             changed = true;
@@ -763,7 +860,8 @@ pub struct CalendarsPut {
     /// event moved.
     pub changed: bool,
     /// The calendars that came here, by their ids on the server: new ones,
-    /// and those the user subscribed to that were left out before.
+    /// and those the user subscribed to that were left out before. So did
+    /// one that [`add_carried`] put here ahead of its events.
     pub arrived: HashSet<String>,
     /// The calendars whose default alerts changed, so that the events
     /// taking them read differently.
@@ -856,8 +954,10 @@ pub fn put_calendars(
             )?;
             put.changed = true;
         }
-        let Some(local) = local else {
+        if local.is_none() || !before.get(id).is_some_and(subscribed) {
             put.arrived.insert(id.clone());
+        }
+        let Some(local) = local else {
             continue;
         };
         // What the user may do with its events shows with them.
@@ -872,11 +972,13 @@ pub fn put_calendars(
             reordered.insert(id.clone());
         }
         // So is its color, as the user chose it on another device (see
-        // `chosen_here` for this one).
+        // `chosen_here` for this one). One that `add_carried` put here ahead
+        // of its events has yet to get its server's.
         let colored = before
             .get(id)
+            .filter(|before| subscribed(before))
             .map(|before| before["color"].as_str().and_then(color));
-        if colored.is_some_and(|colored| colored != rgb) {
+        if colored.is_none_or(|colored| colored != rgb) {
             put.changed |= caldav::take_server_color(conn, local.id, rgb.as_deref())?;
         }
         if order_of(before.get(id)) != order_of(Some(calendar)) {
@@ -2743,6 +2845,104 @@ mod tests {
         };
         assert_eq!(found(&["b"]), [json!("e1")]);
         assert!(found(&["c"]).is_empty());
+    }
+
+    #[test]
+    fn a_switch_tells_calendars_by_the_names_that_only_one_has() {
+        let carried = ["Work", "Home", "Twice", "Twice", "Here twice", "Gone"];
+        let carried = carried.map(|name| Carried {
+            name: name.into(),
+            color: None,
+            shows: true,
+            default: false,
+            shared: None,
+        });
+        let here = [" Home", "Work", "Twice", "Here twice", "Here twice", "New"];
+        let matched = Carried::matched(&carried, &here, |name| Some(*name))
+            .into_iter()
+            .map(|(chosen, calendar)| (chosen.name.as_str(), *calendar))
+            .collect::<Vec<_>>();
+        assert_eq!(matched, [("Work", "Work"), ("Home", " Home")]);
+    }
+
+    /// How a calendar looks here: by its id on the server, its color, and
+    /// whether it shows.
+    type Look = (String, Option<String>, bool);
+
+    fn looks(conn: &Connection, connection: &JmapConnection) -> Vec<Look> {
+        let mut looks: Vec<_> = caldav::connection_calendars(conn, connection.id)
+            .unwrap()
+            .into_iter()
+            .map(|calendar| (calendar.url, calendar.color, calendar.enabled))
+            .collect();
+        looks.sort();
+        looks
+    }
+
+    fn look(id: &str, color: Option<&str>, shows: bool) -> Look {
+        (id.to_owned(), color.map(str::to_owned), shows)
+    }
+
+    fn chosen(name: &str, shows: bool) -> Carried {
+        Carried {
+            name: name.into(),
+            color: Some("#123456".into()),
+            shows,
+            default: true,
+            shared: Some("https://dav.example.com/someone/".into()),
+        }
+    }
+
+    /// A calendar takes how a switch left it whether it is here by then or
+    /// not. Its events come with the first list that has it.
+    #[test]
+    fn a_calendar_looks_as_a_switch_left_it_when_it_comes_later() {
+        let conn = testutil::calendar_conn();
+        let connection = connected(&conn);
+        let red = |subscribed| {
+            let mut calendar = calendar("c", 3, subscribed);
+            calendar["color"] = json!("#ff0000");
+            calendar
+        };
+        put_calendars(&conn, &connection, &[red(false)], Removed::Destroyed(&[])).unwrap();
+        let (plain, blue) = (None, Some("#123456"));
+        let here = [look("a", plain, true), look("b", plain, true)];
+        assert_eq!(looks(&conn, &connection), here);
+        assert!(add_carried(&conn, &connection, "c", &chosen("C", false)).unwrap());
+        let [a, b] = here;
+        let with = |c| [a.clone(), b.clone(), c];
+        assert_eq!(looks(&conn, &connection), with(look("c", blue, false)));
+        let all = [calendar("a", 1, true), calendar("b", 2, true), red(true)];
+        let put = put_calendars(&conn, &connection, &all, Removed::Unlisted).unwrap();
+        assert_eq!(put.arrived, HashSet::from(["c".to_owned()]));
+        assert_eq!(looks(&conn, &connection), with(look("c", blue, false)));
+        // One that is here changes as far as it looks another way.
+        assert!(!add_carried(&conn, &connection, "c", &chosen("C", false)).unwrap());
+        assert!(add_carried(&conn, &connection, "c", &chosen("C", true)).unwrap());
+        assert_eq!(looks(&conn, &connection), with(look("c", blue, true)));
+        let put = put_calendars(&conn, &connection, &all, Removed::Unlisted).unwrap();
+        assert!(!put.changed && put.arrived.is_empty());
+        // Its server's color is there to go back to.
+        caldav::drop_own_color(&conn, local(&conn, &connection, "c")).unwrap();
+        let red = Some("#ff0000");
+        assert_eq!(looks(&conn, &connection), with(look("c", red, true)));
+    }
+
+    /// The calendars of a shared mailbox look as they did among those of the
+    /// account that opens it, once they first come over JMAP.
+    #[test]
+    fn a_mailboxs_calendars_look_as_its_openers_switch_left_them() {
+        let conn = testutil::calendar_conn();
+        carry_to(&conn, 1, URL, "u1", &chosen("A", true)).unwrap();
+        carry_to(&conn, 1, URL, "u1", &chosen("B", true)).unwrap();
+        carry_to(&conn, 1, URL, "u1", &chosen("B", false)).unwrap();
+        assert!(others_carried(&conn, 1).unwrap().is_empty());
+        let connection = connected(&conn);
+        let blue = Some("#123456");
+        let expected = [look("a", blue, true), look("b", blue, false)];
+        assert_eq!(looks(&conn, &connection), expected);
+        let calendars = caldav::connection_calendars(&conn, connection.id).unwrap();
+        assert!(calendars.iter().all(|calendar| !calendar.is_default));
     }
 
     #[test]

@@ -275,11 +275,12 @@ transaction.
 - An edit that never reached the CalDAV server becomes a conflict copy, and
   its row goes back to the server's copy, as the server's event is the JMAP
   server's too.
-- The other events stay without a calendar, marked with the connection they
-  go to (`calendar_events.switched_to`), and the names, shown state and
-  default the user chose for the calendars go to the offer (`carried`), with
-  the colors that only this device had.
-- The CalDAV connections go, and the JMAP connection comes.
+- The other events in the user's own calendars stay without a calendar, marked
+  with the connection they go to (`calendar_events.switched_to`), and the names,
+  shown state and default the user chose for the calendars go to the offer
+  (`carried`), with the colors that only this device had.
+- The CalDAV connections go, with the events in other people's calendars, which
+  aren't in the user's own account, and the JMAP connection comes.
 
 The first listing gives what was carried to the calendars of the same names,
 where a name matches one carried calendar only. The event listing then takes
@@ -287,6 +288,16 @@ each marked event over by its UID, keeping its row, so its reminders, their
 dismissals and its links to mail stay, and no reminder or new event notice
 comes again. Marked events the server doesn't have go once the listing
 finishes.
+
+A CalDAV server lists other people's calendars among the user's. Cyrus leaves
+out those the user isn't subscribed to over JMAP, and Stalwart doesn't. So that
+those shown before still show, the mail worker looks for each of them when it
+next asks for what others share, by its owner, whom its CalDAV address names as
+above, and its name. It subscribes the user to the ones that were shown, and
+gives each its shown state and the color that only this device had, also those
+of a mailbox that opens here. When an account can't answer, its calendars wait
+in `carried` for the next time, unless the user changes them first. One the
+server refuses stays off.
 
 ## Managing calendars
 

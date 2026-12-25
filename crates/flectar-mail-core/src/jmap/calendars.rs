@@ -17,7 +17,7 @@ use super::methods::{
     self, Changes, Kind, PAGE, SetAnswer, done, failure, list, objects, page_size, read_changes,
     set_answer, set_limits, state_after, strings, text, took,
 };
-use crate::caldav::discovery::Scheduling;
+use crate::caldav::discovery::{Scheduling, belongs_to};
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
@@ -28,7 +28,8 @@ use crate::db::repo::{
     self,
     calendar::SyncRow,
     jmap_calendars::{
-        CalendarsPut, JmapConnection, Offered, Removed, RowEvents, Settled, Sharer, StoredEvent,
+        CalendarsPut, Carried, JmapConnection, Offered, Removed, RowEvents, Settled, Sharer,
+        StoredEvent,
     },
 };
 use crate::error::{CoreError, Result};
@@ -53,6 +54,7 @@ const MAX_CHANGE_PAGES: usize = 10_000;
 /// How many times a sync uploads its changes when the server's events
 /// changed since they synced.
 const MAX_UPLOADS: usize = 3;
+const CALENDAR_SET: &str = "Calendar/set";
 const QUERY: &str = "CalendarEvent/query";
 const SET: &str = "CalendarEvent/set";
 
@@ -544,6 +546,8 @@ pub(crate) struct Asked {
 struct Here {
     /// The connections to them.
     others: Vec<i64>,
+    /// What a switch from CalDAV left of them.
+    carried: Vec<Carried>,
     /// Those whose own calendars are here.
     present: Present,
     /// How often the user changed them on this device.
@@ -562,6 +566,7 @@ impl Here {
         let others = repo::jmap_calendars::others(conn, account_id)?;
         Ok(Some(Self {
             others: others.iter().map(|theirs| theirs.id).collect(),
+            carried: repo::jmap_calendars::others_carried(conn, account_id)?,
             present: Present::of(conn, account_id, base_url)?,
             changed: repo::jmap_calendars::others_changed(conn, account_id)?,
         }))
@@ -615,7 +620,8 @@ impl Present {
 /// asked again once that changes, as when someone shares a calendar or
 /// stops, once what is here does, as when a mailbox opens or closes, and
 /// every few hours, as no server tells of a calendar the user subscribed to
-/// on another device.
+/// on another device. The first time after a switch from CalDAV, the user is
+/// subscribed to those that showed here (see [`turn_on_again`]).
 pub(crate) async fn offer_others(
     ctx: &SyncCtx,
     account_id: i64,
@@ -663,8 +669,14 @@ async fn follow_others(
         return Ok(false);
     }
     let present = here.present.accounts_in(c);
-    let properties = json!(["id", "isSubscribed"]);
-    let mut listed = listed_by_others(c, &present, properties).await;
+    let mut left_out = present.clone();
+    if !here.carried.is_empty() {
+        // A switch from CalDAV left the calendars of those mailboxes too.
+        left_out.retain(|account| !mailboxes.contains_key(account));
+    }
+    let properties = json!(["id", "name", "isSubscribed"]);
+    let mut listed = listed_by_others(c, &left_out, properties).await;
+    let Again { on, waiting } = turn_on_again(c, &mut listed, &here.carried).await;
     // A mailbox opened here brings its calendars once its mail first synced,
     // and those that sync here already stay until then.
     let sync_here = |account: &String| {
@@ -684,14 +696,18 @@ async fn follow_others(
         .collect();
     let (mut sharing, named) = sharers(c, subscribed, &others).await;
     // Whoever's account couldn't say shares what they did.
-    let all = named && listed.silent.is_empty();
+    let all = named && listed.silent.is_empty() && waiting.is_empty();
     sharing.extend(
         others
             .iter()
             .filter(|theirs| listed.silent.contains(&theirs.remote_account_id))
             .filter_map(JmapConnection::sharer),
     );
-    let (base_url, before) = (c.base_url.clone(), here);
+    let (base_url, before, opened) = (c.base_url.clone(), here, mailboxes.clone());
+    let in_mailboxes: HashSet<i64> = on
+        .iter()
+        .filter_map(|found| mailboxes.get(&found.account).copied())
+        .collect();
     let left = ctx
         .calendar_db
         .write(move |conn| {
@@ -701,12 +717,20 @@ async fn follow_others(
             if Here::of(&tx, account_id, &base_url)?.as_ref() != Some(&before) {
                 return Ok(None);
             }
-            let changed = repo::jmap_calendars::keep_others(&tx, account_id, &sharing)?;
+            let mut changed = repo::jmap_calendars::keep_others(&tx, account_id, &sharing)?;
+            for found in &on {
+                changed |= found.keep(&tx, account_id, &base_url, &opened)?;
+            }
+            repo::jmap_calendars::keep_carried(&tx, account_id, &waiting)?;
             let here = Here::of(&tx, account_id, &base_url)?;
             tx.commit()?;
             Ok(here.map(|here| (here, changed)))
         })
         .await?;
+    // A mailbox's calendars sync in a task of its own.
+    for mailbox in in_mailboxes {
+        ctx.calendars.nudge(Some(mailbox)).await;
+    }
     let Some((here, changed)) = left else {
         *asked = None;
         return Ok(false);
@@ -730,6 +754,17 @@ async fn opened_mailboxes(db: &Db, account_id: i64) -> Result<HashMap<String, i6
             .into_iter()
             .filter_map(|mailbox| Some((mailbox.jmap_account_id?, mailbox.id)))
             .collect())
+    })
+    .await
+}
+
+/// The account whose sign-in opens the shared mailbox `account_id`.
+async fn opener(db: &Db, account_id: i64) -> Result<Option<i64>> {
+    db.read(move |conn| {
+        let Some(config) = repo::accounts::get_config(conn, account_id)? else {
+            return Ok(None);
+        };
+        Ok(repo::accounts::sign_in_owner(conn, &config)?.map(|opener| opener.id))
     })
     .await
 }
@@ -787,6 +822,165 @@ async fn listed_by_others(
         }
     }
     listed
+}
+
+/// What a switch from CalDAV left of others' calendars, once their server
+/// was asked for them (see [`turn_on_again`]).
+struct Again {
+    /// Those the user is subscribed to there.
+    on: Vec<FoundAgain>,
+    /// Those of whoever's account can't answer now.
+    waiting: Vec<Carried>,
+}
+
+/// A calendar that someone shares, as a switch from CalDAV left it.
+struct FoundAgain {
+    /// The account on the server that holds it, and its id there.
+    account: String,
+    id: String,
+    chosen: Carried,
+}
+
+impl FoundAgain {
+    /// Has it here as the user had it, beside the calendars of the account
+    /// `account_id`, whose server is at `base_url`, or with those of its
+    /// mailbox when that is one of `mailboxes`. Whether that changed
+    /// anything.
+    fn keep(
+        &self,
+        conn: &Connection,
+        account_id: i64,
+        base_url: &str,
+        mailboxes: &HashMap<String, i64>,
+    ) -> Result<bool> {
+        let mailbox = mailboxes.get(&self.account).copied();
+        let connection = match mailbox {
+            Some(mailbox) => repo::jmap_calendars::of_account(conn, mailbox)?,
+            None => repo::jmap_calendars::other(conn, account_id, &self.account)?,
+        };
+        match (connection, mailbox) {
+            (Some(connection), _) => {
+                repo::jmap_calendars::add_carried(conn, &connection, &self.id, &self.chosen)
+            }
+            // The mailbox's calendars have yet to come over JMAP.
+            (None, Some(mailbox)) => {
+                let account = &self.account;
+                repo::jmap_calendars::carry_to(conn, mailbox, base_url, account, &self.chosen)?;
+                Ok(false)
+            }
+            (None, None) => Ok(false),
+        }
+    }
+}
+
+/// Whether what a switch from CalDAV left is of a calendar in the account
+/// that its server calls `owner`.
+fn left_of(carried: &Carried, owner: Option<&String>) -> bool {
+    let named = carried.shared.as_deref().zip(owner);
+    named.is_some_and(|(url, owner)| belongs_to(url, std::slice::from_ref(owner)))
+}
+
+/// Subscribes the user of the session `c` to the calendars of others that
+/// showed here over CalDAV before a switch to its server, as `carried` has
+/// them (see [`take_over`]). They are found among those `listed`, which then
+/// has them so, by whose they are and their names. One that the server
+/// refuses, or no longer has, is given up.
+async fn turn_on_again(
+    c: &ConnectedClient,
+    listed: &mut ListedByOthers,
+    carried: &[Carried],
+) -> Again {
+    let of = |account: &str| -> Vec<Carried> {
+        let owner = session_name(c, account);
+        let left = carried
+            .iter()
+            .filter(|chosen| left_of(chosen, owner.as_ref()));
+        left.cloned().collect()
+    };
+    let mut again = Again {
+        on: Vec::new(),
+        waiting: listed
+            .silent
+            .iter()
+            .flat_map(|account| of(account))
+            .collect(),
+    };
+    for (account, calendars) in &mut listed.calendars {
+        let chosen = of(account);
+        let found: Vec<(FoundAgain, bool)> =
+            Carried::matched(&chosen, calendars, |calendar| calendar["name"].as_str())
+                .into_iter()
+                .filter_map(|(chosen, calendar)| {
+                    let found = FoundAgain {
+                        account: account.clone(),
+                        id: calendar["id"].as_str()?.to_owned(),
+                        chosen: chosen.clone(),
+                    };
+                    Some((found, repo::jmap_calendars::subscribed(calendar)))
+                })
+                .collect();
+        let off: Vec<&str> = found
+            .iter()
+            .filter(|(found, on)| found.chosen.shows && !on)
+            .map(|(found, _)| found.id.as_str())
+            .collect();
+        let taken = subscribe(c, account, &off).await;
+        for calendar in calendars.iter_mut() {
+            let id = calendar["id"].as_str().unwrap_or_default();
+            if taken.as_ref().is_some_and(|taken| taken.contains(id)) {
+                calendar["isSubscribed"] = json!(true);
+            }
+        }
+        for (found, on) in found {
+            match &taken {
+                _ if on => again.on.push(found),
+                Some(taken) if taken.contains(&found.id) => again.on.push(found),
+                None if found.chosen.shows => again.waiting.push(found.chosen),
+                _ => {}
+            }
+        }
+    }
+    again
+}
+
+/// Subscribes the user to the calendars `ids` in someone else's `account`.
+/// Those the server took, none when it couldn't answer.
+async fn subscribe(c: &ConnectedClient, account: &str, ids: &[&str]) -> Option<HashSet<String>> {
+    let mut taken = HashSet::new();
+    if ids.is_empty() {
+        return Some(taken);
+    }
+    let update: Map<String, Value> = ids
+        .iter()
+        .map(|id| ((*id).to_owned(), json!({"isSubscribed": true})))
+        .collect();
+    let set = json!({"accountId": account, "update": update});
+    let answer = match c.calls(&USING, vec![(CALENDAR_SET, set)]).await {
+        Ok(mut answers) => answers.remove(0),
+        Err(error) => {
+            tracing::warn!(%error, "JMAP: shared calendars couldn't be turned on");
+            return None;
+        }
+    };
+    match answer {
+        Answer::Done(response) => {
+            for id in ids {
+                if took(&response, "updated", id) {
+                    taken.insert((*id).to_owned());
+                } else {
+                    let reason = reason(&response["notUpdated"][*id]);
+                    tracing::warn!(%reason, "JMAP: a shared calendar stays off");
+                }
+            }
+            Some(taken)
+        }
+        answer => {
+            let settled = answer.settles();
+            let error = failure(CALENDAR_SET, answer);
+            tracing::warn!(%error, "JMAP: shared calendars couldn't be turned on");
+            settled.then_some(taken)
+        }
+    }
 }
 
 /// Who owns each of `accounts`, which others share with the user of the
@@ -909,7 +1103,7 @@ impl Opened {
 
     /// Whether the calendar or address book at `url` is the mailbox's.
     pub fn has(&self, url: &str) -> bool {
-        crate::caldav::discovery::belongs_to(url, &self.names)
+        belongs_to(url, &self.names)
     }
 }
 
@@ -970,7 +1164,9 @@ pub(crate) fn give_way(
 /// their links to mail. An edit that never reached the CalDAV server stays
 /// as a conflict copy, as the server's event is the JMAP server's too. What
 /// the user chose for the calendars here goes to those of the same names
-/// (see [`repo::jmap_calendars::carry`]).
+/// (see [`repo::jmap_calendars::carry`]). The events of others' calendars
+/// go, as those are in accounts of their own there, and come again with
+/// them (see [`offer_others`]).
 pub(crate) fn take_over(
     conn: &Connection,
     offer: &repo::jmap_calendars::JmapOffer,
@@ -993,7 +1189,9 @@ pub(crate) fn take_over(
             keep_conflict_copy(conn, &row)?;
             back_to_server_copy(conn, account_id, calendar.id, &row)?;
         }
-        repo::caldav::hand_over_calendar(conn, calendar.id, to)?;
+        if !calendar.shared_in {
+            repo::caldav::hand_over_calendar(conn, calendar.id, to)?;
+        }
     }
     for connection in connections {
         repo::caldav::remove_connection(conn, connection.id)?;
@@ -1179,7 +1377,8 @@ impl Listing {
     /// [`repo::jmap_calendars::chosen_here`]), and so does turning on the
     /// first calendar of someone's or turning off the last: whether what is
     /// here changed so. A color the server refuses stays on this device, when
-    /// the calendar syncs here.
+    /// the calendar syncs here. What a switch from CalDAV left of someone's
+    /// calendar no longer counts then (see [`turn_on_again`]).
     pub async fn changed(
         db: &Db,
         calendar_db: &Db,
@@ -1191,6 +1390,12 @@ impl Listing {
         let own = Place::of(c)?;
         // Read first, so that nothing the server took ends in an error.
         let mut others = shared_by_others(db, calendar_db, account_id, c).await?;
+        // A switch left a mailbox's with the account that opens it.
+        let switched = match sharer {
+            Some(sharer) => Some((account_id, sharer.to_owned())),
+            None if c.shared => opener(db, account_id).await?.zip(Some(own.remote.clone())),
+            None => None,
+        };
         let (own, theirs, refusal) = match sharer {
             None => {
                 let (own, refusal) = set_or_refused(&own, &change).await?;
@@ -1213,6 +1418,7 @@ impl Listing {
             Some((sharer, listed)) => (Some(sharer), listed),
             None => (None, own.calendars.clone()),
         };
+        let switched = switched.map(|(by, account)| (by, session_name(c, &account)));
         let changed = calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -1236,6 +1442,18 @@ impl Listing {
                 if let Some(sharer) = &sharer {
                     let syncs = listed.iter().any(repo::jmap_calendars::subscribed);
                     changed |= repo::jmap_calendars::keep_other(&tx, account_id, sharer, syncs)?;
+                }
+                if let Some((by, owner)) = switched {
+                    let name = listed
+                        .iter()
+                        .find(|calendar| calendar["id"].as_str() == change.calendar())
+                        .and_then(|calendar| calendar["name"].as_str())
+                        .map(str::trim);
+                    let mut waiting = repo::jmap_calendars::others_carried(&tx, by)?;
+                    waiting.retain(|chosen| {
+                        Some(&*chosen.name) != name || !left_of(chosen, owner.as_ref())
+                    });
+                    repo::jmap_calendars::keep_carried(&tx, by, &waiting)?;
                 }
                 tx.commit()?;
                 Ok(changed)
@@ -1392,7 +1610,6 @@ async fn set_or_refused(
 /// one. Events removed with a calendar send no scheduling messages (draft
 /// section 4.3).
 async fn set_calendars(place: &Place<'_>, change: &CalendarChange) -> Result<Listed> {
-    const CALENDAR_SET: &str = "Calendar/set";
     let mut set = Map::new();
     set.insert("accountId".into(), json!(place.remote));
     let update = |set: &mut Map<String, Value>, id: &str, patch: Value| {
