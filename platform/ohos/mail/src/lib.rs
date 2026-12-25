@@ -182,7 +182,10 @@ mod observability {
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 write_log(&format!("PANIC: {}", flectar_mail::said_of_panic(info)));
-                previous(info);
+                // This one writes all of the panic to stderr.
+                if cfg!(debug_assertions) {
+                    previous(info);
+                }
             }));
             flectar_mail::log_to_system(write_log);
         });
