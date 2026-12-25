@@ -63,6 +63,117 @@ pub fn interrupted_draft(
         .optional()?)
 }
 
+/// Another draft here with the Message-ID of one, which may be the same draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copy {
+    pub id: i64,
+    /// Its Email, once the server has it.
+    pub email: Option<String>,
+    /// Changes with each save.
+    date: i64,
+    /// Whether it was saved or sent here, so its text here is all there is of
+    /// it. Otherwise it is as the server has it.
+    pub written_here: bool,
+}
+
+/// The copies of the draft in Drafts, as each upload whose answer was lost, or
+/// that couldn't be stored here, left one for a sync to add. Without those that
+/// more than the text tells apart, that an agent wrote, or that wait to be
+/// sent.
+pub fn copies_of(conn: &Connection, draft_id: i64) -> Result<Vec<Copy>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT o.id, o.jmap_id, o.date,
+                    o.internal_date IS NOT o.date
+                    OR EXISTS (SELECT 1 FROM pending_actions a
+                               WHERE a.message_id = o.id AND a.kind IN ('save_draft', 'send'))
+             FROM messages d
+             JOIN messages o ON o.account_id = d.account_id AND o.message_id = d.message_id
+             JOIN folders f ON f.id = o.folder_id AND f.role = 'drafts'
+             WHERE d.id = ?1 AND d.message_id <> '' AND o.id <> d.id AND o.is_draft = 1
+               AND o.body_state = 'cached' AND o.is_starred = d.is_starred
+               AND NOT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id IN (o.id, d.id))
+               AND NOT EXISTS (SELECT 1 FROM unfinished_recipients
+                               WHERE draft_id IN (o.id, d.id))
+               AND NOT EXISTS (SELECT 1 FROM draft_missing_files
+                               WHERE draft_id IN (o.id, d.id))
+               AND NOT EXISTS (SELECT 1 FROM message_labels WHERE message_id IN (o.id, d.id)
+                               GROUP BY label_id HAVING COUNT(*) = 1)
+               AND NOT EXISTS (SELECT 1 FROM pending_actions pa WHERE pa.message_id = o.id
+                               AND ({WAITING_SEND}
+                                    OR json_extract(pa.payload, '$.jmapImporting') = 1))
+             ORDER BY o.id",
+            WAITING_SEND = actions::WAITING_SEND
+        ))?
+        .query_map(params![draft_id], |row| {
+            Ok(Copy {
+                id: row.get(0)?,
+                email: row.get(1)?,
+                date: row.get(2)?,
+                written_here: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// What went with a message removed here.
+#[derive(Debug, Default)]
+pub struct Removed {
+    pub thread: Option<i64>,
+    /// The downloaded original.
+    pub original: Option<String>,
+    /// Copies of the files attached to it here.
+    pub staged: Vec<String>,
+}
+
+/// Remove the `copy` of the draft from this device, unless something of either
+/// changed since it was found.
+pub fn remove_copy(conn: &Connection, draft_id: i64, copy: &Copy) -> Result<Option<Removed>> {
+    if !copies_of(conn, draft_id)?.contains(copy) {
+        return Ok(None);
+    }
+    let row = super::messages::get_row(conn, copy.id)?;
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+         WHERE message_id = ?1 AND kind = 'save_draft' AND state = 'pending'",
+        params![copy.id, crate::models::now_ms()],
+    )?;
+    let staged = super::messages::take_draft_attachment_paths(conn, copy.id)?;
+    super::messages::delete(conn, copy.id)?;
+    let (thread, original) = row.map_or((None, None), |row| (row.thread_id, row.raw_path));
+    if let Some(thread_id) = thread {
+        super::threads::recompute(conn, thread_id)?;
+    }
+    Ok(Some(Removed {
+        thread,
+        original,
+        staged,
+    }))
+}
+
+/// Whether a message here other than the draft stands for the Email.
+pub fn is_anothers(
+    conn: &Connection,
+    account_id: i64,
+    draft_id: i64,
+    email_id: &str,
+) -> Result<bool> {
+    Ok(super::messages::by_jmap_id(conn, account_id, email_id)?
+        .is_some_and(|row| row.id != draft_id))
+}
+
+/// Whether a message with the draft's Message-ID is here that is no draft.
+pub fn went_out(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM messages d
+           JOIN messages o ON o.account_id = d.account_id AND o.message_id = d.message_id
+           WHERE d.id = ?1 AND d.message_id <> '' AND o.id <> d.id AND o.is_draft = 0)",
+        params![draft_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Link the draft to its version on the server, Email `email_id`. When that
 /// `replaces` the one it was linked to, queue the removal of that, and return
 /// it with the action that removes it.

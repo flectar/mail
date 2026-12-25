@@ -473,3 +473,484 @@ async fn a_draft_joins_the_conversation_the_server_puts_it_in() {
         mock.task.abort();
     }
 }
+
+/// A draft that joins another conversation leaves the snooze of its own to the
+/// mail that stays there.
+#[tokio::test]
+async fn a_conversation_a_draft_leaves_stays_snoozed() {
+    let (_dir, ctx, config, mock, draft, save) = with_save(MockJmap::default()).await;
+    beside(&ctx, roles::INBOX, "E-question").await;
+    let wake_at = now_ms() + 86_400_000;
+    let left = ctx.db.write(move |conn| {
+        let left = repo::messages::get_row(conn, draft)?.unwrap().thread_id;
+        let inbox = repo::folders::by_jmap_role(conn, 1, roles::INBOX)?.unwrap();
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                                   from_addr, date, is_read, jmap_id)
+             VALUES (?1, 1, ?2, 'other@mail.example', 'Plans', 'alice@mail.example', 1, 1,
+                     'E-other')",
+            params![left, inbox.id],
+        )?;
+        repo::snoozes::set(conn, left.unwrap(), 1, wake_at, Some(inbox.id))?;
+        Ok(left.unwrap())
+    });
+    let left = left.await.unwrap();
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, save).await.0, "done");
+    let after = ctx.db.read(move |conn| {
+        let joined = repo::messages::get_row(conn, draft)?.unwrap().thread_id;
+        let mut snoozes = conn.prepare("SELECT thread_id, wake_at FROM snoozes")?;
+        let snoozes = snoozes
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+        Ok((joined, snoozes))
+    });
+    assert_eq!(after.await.unwrap(), (Some(41), vec![(left, wake_at)]));
+    mock.task.abort();
+}
+
+/// The draft of [`with_draft`] twice, as a lost answer left it: linked to no
+/// Email, and the server's copy, Email `E1`, that a sync added and whose body
+/// is here. Returns the draft and that copy.
+async fn with_copy(
+    server: MockJmap,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64, i64) {
+    let mut emails = server.emails.clone();
+    emails.push(plans_draft("E1"));
+    let (dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails,
+        places: draft_e1(),
+        imported: Some(Arc::default()),
+        ..server
+    })
+    .await;
+    let written = ctx.db.write(move |conn| {
+        conn.execute(
+            "INSERT INTO message_bodies (message_id, text_body, html_body)
+             VALUES (?1, 'Lunch at noon?', '<div>Lunch at <b>noon</b>?</div>')",
+            [draft],
+        )?;
+        conn.execute(
+            "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+            [draft],
+        )?;
+        repo::messages::forget_jmap_remote(conn, draft)
+    });
+    written.await.unwrap();
+    let (_, raw) = build_draft_message(&ctx, &config, &mock.connected, draft)
+        .await
+        .unwrap();
+    let copy = beside(&ctx, roles::DRAFTS, "E1").await;
+    let path = dir.path().join("copy.eml");
+    std::fs::write(&path, &raw).unwrap();
+    let parsed = crate::mime::parse_message(&raw).unwrap();
+    let stored = ctx.db.write(move |conn| {
+        conn.execute(
+            "UPDATE messages SET internal_date = date,
+                    bcc_json = (SELECT bcc_json FROM messages WHERE id = ?2) WHERE id = ?1",
+            [copy, draft],
+        )?;
+        crate::sync::ingest::store_body(conn, copy, path.to_str().unwrap(), &parsed)
+    });
+    stored.await.unwrap();
+    (dir, ctx, config, mock, draft, copy)
+}
+
+async fn run_sql(ctx: &SyncCtx, sql: &'static str, id: i64) {
+    let ran = ctx.db.write(move |conn| Ok(conn.execute(sql, [id])?));
+    ran.await.unwrap();
+}
+
+async fn queue(ctx: &SyncCtx, sends: bool, draft: i64) -> i64 {
+    match sends {
+        true => send_of(ctx, draft, json!({})).await,
+        false => save(ctx, draft).await,
+    }
+}
+
+/// The Emails that were submitted.
+fn submitted(mock: &Mock) -> Vec<Value> {
+    let sent = mock.submissions.lock().unwrap();
+    sent.iter().map(|sent| sent["emailId"].clone()).collect()
+}
+
+fn emails(ids: &[&str]) -> Vec<Option<String>> {
+    ids.iter().map(|id| Some((*id).to_owned())).collect()
+}
+
+/// A draft that is here twice, both the same, becomes one when either is
+/// saved or sent, here and on the server.
+#[tokio::test]
+async fn a_draft_that_is_here_twice_becomes_one() {
+    for sends in [false, true] {
+        for from_copy in [false, true] {
+            let case = format!("sends: {sends}, from the copy: {from_copy}");
+            let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+            let stays = if from_copy { copy } else { draft };
+            let queued = queue(&ctx, sends, stays).await;
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, queued).await.0, "done", "{case}");
+            assert_eq!(there(&mock), ["E-uploaded-1"], "{case}");
+            let (messages, threads) = shown(&ctx).await;
+            let conversation = Some("t-imported".to_owned());
+            let email = Some("E-uploaded-1".to_owned());
+            assert_eq!(messages, [(stays, email, "Plans".to_owned(), conversation)]);
+            assert_eq!(threads, 1, "{case}");
+            assert_eq!(submitted(&mock).len(), usize::from(sends), "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
+/// Whatever someone changed in one of two copies of a draft, both stay, here
+/// and on the server, when either is saved or sent.
+#[tokio::test]
+async fn copies_that_differ_both_stay() {
+    for change in [
+        "UPDATE messages SET subject = 'Newer plans', date = 2 WHERE id = ?1",
+        "UPDATE messages SET to_json = '[]', date = 2 WHERE id = ?1",
+        "UPDATE messages SET bcc_json = '[]', date = 2 WHERE id = ?1",
+        "UPDATE message_bodies SET html_body = '<div>Dinner at <b>noon</b>?</div>'
+         WHERE message_id = ?1",
+        "UPDATE message_bodies SET text_body = 'Dinner?' WHERE message_id = ?1",
+        "UPDATE messages SET is_starred = 1 WHERE id = ?1",
+        "UPDATE messages SET importance = 1, date = 2 WHERE id = ?1",
+        "INSERT INTO unfinished_recipients VALUES (?1, '[\"ali\"]', '[]', '[]')",
+        "INSERT INTO draft_missing_files VALUES (?1, '[]')",
+        "INSERT INTO agent_drafts (draft_id, agent, saved_at) VALUES (?1, 'Test agent', 1)",
+    ] {
+        for (of_copy, from_copy) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("{change}, of the copy: {of_copy}, from it: {from_copy}");
+            let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+            run_sql(&ctx, change, if of_copy { copy } else { draft }).await;
+            let sends = !change.contains("INSERT");
+            let queued = queue(&ctx, sends, if from_copy { copy } else { draft }).await;
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, queued).await.0, "done", "{case}");
+            let (left, server): (_, &[&str]) = match from_copy {
+                true => (
+                    vec![None, Some("E-uploaded-1".to_owned())],
+                    &["E-uploaded-1"],
+                ),
+                false => (emails(&["E-uploaded-1", "E1"]), &["E-uploaded-1", "E1"]),
+            };
+            assert_eq!(here(&ctx).await, left, "{case}");
+            assert_eq!(there(&mock), server, "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
+/// A file that only one of the copies has keeps both.
+#[tokio::test]
+async fn copies_with_other_files_both_stay() {
+    let (_dir, ctx, config, mock, draft, _) = with_copy(MockJmap::default()).await;
+    let folder = ctx.paths.draft_attachments_dir();
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("menu.txt");
+    std::fs::write(&file, "Soup").unwrap();
+    let path = file.to_str().unwrap().to_owned();
+    let attached = ctx.db.write(move |conn| {
+        Ok(conn.execute(
+            "INSERT INTO draft_attachments (draft_id, file_path, filename)
+             VALUES (?1, ?2, 'menu.txt')",
+            params![draft, path],
+        )?)
+    });
+    attached.await.unwrap();
+    let save = save(&ctx, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(here(&ctx).await, emails(&["E-uploaded-1", "E1"]));
+    assert!(file.exists());
+    mock.task.abort();
+}
+
+/// A copy that waits to be sent stays, also after its time came and it failed.
+#[tokio::test]
+async fn a_copy_that_waits_to_be_sent_stays() {
+    for failed in [false, true] {
+        let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+        let later = send_of(&ctx, copy, json!({"scheduled": true})).await;
+        let waits = ctx.db.write(move |conn| {
+            repo::actions::bump_attempt(conn, later, now_ms() + 3_600_000, "waits")?;
+            if failed {
+                repo::actions::set_state(conn, later, "failed", Some("refused"))?;
+            }
+            Ok(())
+        });
+        waits.await.unwrap();
+        let save = save(&ctx, draft).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, save).await.0, "done", "failed: {failed}");
+        let state = if failed { "failed" } else { "pending" };
+        assert_eq!(action(&ctx, later).await.0, state);
+        assert_eq!(here(&ctx).await, emails(&["E-uploaded-1", "E1"]));
+        mock.task.abort();
+    }
+}
+
+/// Nor does a copy go that someone has open.
+#[tokio::test]
+async fn a_copy_that_is_open_stays() {
+    let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+    let hold = ctx
+        .open_drafts
+        .hold(copy, ctx.paths.draft_attachments_dir());
+    let first = save(&ctx, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    drop(hold);
+    assert_eq!(action(&ctx, first).await.0, "done");
+    assert_eq!(here(&ctx).await, emails(&["E-uploaded-1", "E1"]));
+    mock.task.abort();
+}
+
+/// The server doesn't take the new version, so the copy stays as well.
+#[tokio::test]
+async fn a_copy_stays_until_the_draft_is_up() {
+    let (_dir, ctx, config, mock, draft, _) = with_copy(MockJmap {
+        refuse_imports: true,
+        ..MockJmap::default()
+    })
+    .await;
+    let save = save(&ctx, draft).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_ne!(action(&ctx, save).await.0, "done");
+    assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())]);
+    assert_eq!(there(&mock), ["E1"]);
+    mock.task.abort();
+}
+
+/// Both copies are sent, one after the other. The second send ends with the
+/// question whether it went out, and goes out when it's sent again.
+#[tokio::test]
+async fn a_second_send_of_a_draft_asks_first() {
+    let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+    let changed = "UPDATE messages SET subject = 'Newer plans' WHERE id = ?1";
+    run_sql(&ctx, changed, draft).await;
+    send_of(&ctx, copy, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    let second = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, second).await.0, "failed");
+    assert_eq!(submitted(&mock), ["E-uploaded-1"]);
+    let again = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, again).await.0, "done");
+    assert_eq!(submitted(&mock), ["E-uploaded-1", "E-uploaded-2"]);
+    mock.task.abort();
+}
+
+/// Another device sent the server's copy, which no sync has told of yet.
+#[tokio::test]
+async fn a_copy_sent_from_another_device_is_not_sent_again() {
+    let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap::default()).await;
+    run_sql(&ctx, "DELETE FROM messages WHERE id = ?1", copy).await;
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    put(&mock, "E1", sent);
+    let send = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, send).await.0, "failed");
+    assert!(submitted(&mock).is_empty());
+    assert_eq!(there(&mock), ["E1"]);
+    mock.task.abort();
+}
+
+/// The same on a server that can't search for a Message-ID, where it shows
+/// only once the new version is up.
+#[tokio::test]
+async fn a_copy_sent_meanwhile_is_not_sent_again() {
+    let (_dir, ctx, config, mock, draft, _) = with_copy(MockJmap {
+        no_header_search: true,
+        ..MockJmap::default()
+    })
+    .await;
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    put(&mock, "E1", sent);
+    let send = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, send).await.0, "failed");
+    assert!(submitted(&mock).is_empty());
+    assert_eq!(there(&mock), ["E1"]);
+    assert_eq!(here(&ctx).await, [None]);
+    mock.task.abort();
+}
+
+/// Another device replaced the draft's Email with a text that isn't here yet,
+/// whether the draft here is linked to the one before it or to none. What goes
+/// up, or out, is the text here, and the other one stays on the server.
+#[tokio::test]
+async fn a_version_nobody_here_has_seen_stays() {
+    for sends in [false, true] {
+        for linked in [false, true] {
+            let case = format!("sends: {sends}, linked: {linked}");
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E2")],
+                imported: Some(Arc::default()),
+                ..MockJmap::default()
+            })
+            .await;
+            put(&mock, "E1", Value::Null);
+            put(&mock, "E2", draft_in("drafts-remote"));
+            if !linked {
+                let unlink = "UPDATE messages SET jmap_id = NULL WHERE id = ?1";
+                run_sql(&ctx, unlink, draft).await;
+            }
+            let queued = queue(&ctx, sends, draft).await;
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, queued).await.0, "done", "{case}");
+            assert_eq!(there(&mock), ["E-uploaded-1", "E2"], "{case}");
+            assert_eq!(here(&ctx).await, emails(&["E-uploaded-1"]), "{case}");
+            let sent = submitted(&mock);
+            assert_eq!(sent.len(), usize::from(sends), "{case}");
+            assert!(sent.iter().all(|id| id == "E-uploaded-1"), "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
+/// A draft goes back to the Email it had before, which a sync has added as a
+/// message of its own since. That message stays.
+#[tokio::test]
+async fn a_message_added_meanwhile_stays_when_a_draft_goes_back() {
+    let (_dir, ctx, _config, mock, draft, _) = with_copy(MockJmap::default()).await;
+    let new = "UPDATE messages SET jmap_id = 'E2' WHERE id = ?1";
+    run_sql(&ctx, new, draft).await;
+    drafts::take_back(&ctx, &mock.connected, draft, "E2", "E1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(here(&ctx).await, [None, Some("E1".to_owned())]);
+    mock.task.abort();
+}
+
+/// Another Email with the draft's Message-ID, `email` in the mailbox `role`,
+/// as an earlier try to send left it. It is as the server's `copy` is, or with
+/// another text.
+async fn one_more(ctx: &SyncCtx, copy: i64, email: &'static str, role: &str, same: bool) -> i64 {
+    let role = role.to_owned();
+    let added = ctx.db.write(move |conn| {
+        let folder = match repo::folders::by_role(conn, 1, &role)? {
+            Some(folder) => folder.id,
+            None => repo::folders::upsert(conn, 1, "Trash", Some("/"), Some(&role))?,
+        };
+        conn.execute(
+            "INSERT INTO threads (account_id, jmap_id, subject_norm, last_message_at)
+             VALUES (1, 't-' || ?1, 'plans', 1)",
+            [email],
+        )?;
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                                   from_addr, to_json, bcc_json, date, internal_date, is_read,
+                                   is_draft, jmap_id)
+             SELECT ?2, account_id, ?3, message_id, subject, from_addr, to_json, bcc_json, date,
+                    date, 1, 1, ?4
+             FROM messages WHERE id = ?1",
+            params![copy, conn.last_insert_rowid(), folder, email],
+        )?;
+        let id = conn.last_insert_rowid();
+        let original = repo::messages::get_row(conn, copy)?
+            .unwrap()
+            .raw_path
+            .unwrap();
+        let mut raw = std::fs::read_to_string(&original).unwrap();
+        if !same {
+            assert!(raw.contains("Lunch at"));
+            raw = raw.replace("Lunch at", "Dinner at");
+        }
+        let path = format!("{original}.{email}");
+        std::fs::write(&path, &raw).unwrap();
+        let parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+        crate::sync::ingest::store_body(conn, id, &path, &parsed)?;
+        Ok(id)
+    });
+    added.await.unwrap()
+}
+
+/// A profile that was stuck for a while has a copy from each try to send. The
+/// equal ones become one, also when the one saved or sent is one that the
+/// server has. The others stay, one in Trash too, and can be saved and sent.
+#[tokio::test]
+async fn of_many_copies_the_equal_ones_become_one() {
+    for sends in [false, true] {
+        for from_copy in [false, true] {
+            let case = format!("sends: {sends}, from the copy: {from_copy}");
+            let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap {
+                emails: ["E2", "E3", "E4"].map(plans_draft).to_vec(),
+                ..MockJmap::default()
+            })
+            .await;
+            let other = one_more(&ctx, copy, "E2", roles::DRAFTS, false).await;
+            let equal = one_more(&ctx, copy, "E3", roles::DRAFTS, true).await;
+            one_more(&ctx, copy, "E4", roles::TRASH, true).await;
+            put(&mock, "E2", draft_in("drafts-remote"));
+            put(&mock, "E3", draft_in("drafts-remote"));
+            put(&mock, "E4", draft_in("trash-remote"));
+
+            let first = queue(&ctx, sends, if from_copy { equal } else { draft }).await;
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, first).await.0, "done", "{case}");
+            assert_eq!(there(&mock), ["E-uploaded-1", "E2", "E4"], "{case}");
+            let left = match from_copy {
+                true => ["E2", "E-uploaded-1", "E4"],
+                false => ["E-uploaded-1", "E2", "E4"],
+            };
+            assert_eq!(here(&ctx).await, emails(&left), "{case}");
+
+            let mut second = queue(&ctx, sends, other).await;
+            run_due(&ctx, &config, &mock).await;
+            if sends {
+                assert_eq!(action(&ctx, second).await.0, "failed", "{case}");
+                assert_eq!(submitted(&mock), ["E-uploaded-1"], "{case}");
+                second = queue(&ctx, sends, other).await;
+                run_due(&ctx, &config, &mock).await;
+                assert_eq!(submitted(&mock), ["E-uploaded-1", "E-uploaded-2"], "{case}");
+            }
+            assert_eq!(action(&ctx, second).await.0, "done", "{case}");
+            assert_eq!(
+                there(&mock),
+                ["E-uploaded-1", "E-uploaded-2", "E4"],
+                "{case}"
+            );
+            mock.task.abort();
+        }
+    }
+}
+
+/// The server has several versions that no sync has told of, and a save that
+/// was interrupted may have made any of them. The draft goes up beside them,
+/// and they stay when it is deleted.
+#[tokio::test]
+async fn several_versions_nobody_here_has_seen_stay() {
+    for deletes in [false, true] {
+        let (_dir, ctx, config, mock, draft, copy) = with_copy(MockJmap {
+            emails: vec![plans_draft("E2")],
+            ..MockJmap::default()
+        })
+        .await;
+        put(&mock, "E2", draft_in("drafts-remote"));
+        run_sql(&ctx, "DELETE FROM messages WHERE id = ?1", copy).await;
+        let stopped = save(&ctx, draft).await;
+        let noted = ctx.db.write(move |conn| {
+            let note = json!({"draftId": draft, "jmapImporting": true});
+            repo::actions::set_payload(conn, stopped, &note)?;
+            repo::actions::set_state(conn, stopped, "cancelled", None)?;
+            if deletes {
+                let named = Some("plans@mail.example");
+                repo::draft_versions::remove(conn, 1, None, None, named)?;
+                repo::messages::delete(conn, draft)?;
+            }
+            Ok(())
+        });
+        noted.await.unwrap();
+        if !deletes {
+            save(&ctx, draft).await;
+        }
+        run_due(&ctx, &config, &mock).await;
+        let left: &[&str] = match deletes {
+            true => &["E1", "E2"],
+            false => &["E-uploaded-1", "E1", "E2"],
+        };
+        assert_eq!(there(&mock), left);
+        mock.task.abort();
+    }
+}

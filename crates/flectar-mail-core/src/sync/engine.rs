@@ -535,6 +535,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// The drafts that a composer or an agent's call has open.
+    pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
 }
 
 #[cfg(test)]
@@ -571,6 +573,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            open_drafts: Default::default(),
         }
     }
 }

@@ -2245,6 +2245,7 @@ impl Core {
             calendars: self.cal_tasks.clone(),
             body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
+            open_drafts: self.open_drafts.clone(),
         }
     }
 
