@@ -58,10 +58,13 @@ A word that is held in Android's own text fields is selected while the finger
 still rests, and that can be felt. In a field without the focus Slint selected
 it only as the finger lifted, and nothing was felt in any field.
 
+A finger on a handle covers the letters it goes past. Android's own text fields
+show them above it, which Slint doesn't.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirteen local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fourteen local patches
 and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -239,6 +242,15 @@ pressed when none with the focus is. The input still gets the focus and the
 keyboard as the finger lifts, as in Android, where the handles and the menu show
 as well. It needs the core's `0032-what-a-finger-holds.patch`.
 
+`0017-magnify-the-letters-at-a-handle.patch` shows the letters at a dragged
+handle in Android's own
+[Magnifier](https://developer.android.com/reference/android/widget/Magnifier),
+which there is since Android 9. As in Android's text fields it follows the
+finger along the middle of the line, stops at the line's ends and leaves out
+letters that are too large for it. A long press that opens the text menu can be
+felt, and so can each letter a handle goes past on the few phones whose own text
+fields do that (`config_enableHapticTextHandle`).
+
 ## Verification and removal
 
 ```sh
@@ -278,8 +290,9 @@ first and a long press goes by the text that was pressed,
 `0014-handles-at-the-text-that-shows.patch` together with the core's
 `0030-a-text-the-application-draws.patch`. Drop
 `0015-handles-beside-right-to-left-text.patch` when one turns the handles for
-such text, and `0016-a-held-word-without-the-focus.patch` when one selects a
-held word before the finger lifts. When no patch is left, because Flectar Mail
+such text, `0016-a-held-word-without-the-focus.patch` when one selects a held
+word before the finger lifts, and `0017-magnify-the-letters-at-a-handle.patch`
+when one shows a magnifier. When no patch is left, because Flectar Mail
 also takes Back as a key itself, remove the vendored crate, this directory, the
 manifest patch, the root workspace exclusion, the `.gitignore` and
 `.gitattributes` entries, the verifier, its CI step, and its paragraph in

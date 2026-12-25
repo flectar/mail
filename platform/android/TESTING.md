@@ -148,6 +148,8 @@ Keyboard where available, with suggestions enabled.
    event's description.
 10. Do the same with a word in Arabic or Hebrew. Both handles should hang
     outside the marked text, the one at its start on the right.
+11. On Android 9 or later, drag a handle once more. The letters it goes past
+    should show above the finger until it lifts.
 
 ## What a finger feels
 
