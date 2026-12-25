@@ -57,7 +57,7 @@ did nothing when it was tapped.
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eleven local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twelve local patches
 and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -224,6 +224,12 @@ handle from the text that shows. An application can draw that itself, and then
 says which letter is where (the core's
 `0030-a-text-the-application-draws.patch`).
 
+`0015-handles-beside-right-to-left-text.patch` hangs the handles of a selection
+outside it in Arabic and Hebrew too, as Android's own do. Such letters start on
+the right, and both handles hung under the word that was marked, one over the
+other where it is short. As in Android, a handle goes by the letter at its end
+of the selection and doesn't turn under a finger.
+
 ## Verification and removal
 
 ```sh
@@ -261,10 +267,12 @@ first and a long press goes by the text that was pressed,
 `0013-handles-as-in-android.patch` together with the core's
 `0027-visible-part-of-a-text-input.patch`, and
 `0014-handles-at-the-text-that-shows.patch` together with the core's
-`0030-a-text-the-application-draws.patch`. When no patch is left, because
-Flectar Mail also takes Back as a key itself, remove the vendored crate, this
-directory, the manifest patch, the root workspace exclusion, the `.gitignore`
-and `.gitattributes` entries, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the Android lockfile. The
-`android:enableOnBackInvokedCallback` attribute in `AndroidManifest.xml` stays
-until a Slint release takes one Back press once on Android 16.
+`0030-a-text-the-application-draws.patch`. Drop
+`0015-handles-beside-right-to-left-text.patch` when one turns the handles for
+such text. When no patch is left, because Flectar Mail also takes Back as a key
+itself, remove the vendored crate, this directory, the manifest patch, the root
+workspace exclusion, the `.gitignore` and `.gitattributes` entries, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the Android lockfile. The `android:enableOnBackInvokedCallback` attribute
+in `AndroidManifest.xml` stays until a Slint release takes one Back press once
+on Android 16.

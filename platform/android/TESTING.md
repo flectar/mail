@@ -146,6 +146,8 @@ Keyboard where available, with suggestions enabled.
    few lines. Each should hang from the letter under the finger, and the menu
    should come back as the finger lifts. Try the same in Subject and in an
    event's description.
+10. Do the same with a word in Arabic or Hebrew. Both handles should hang
+    outside the marked text, the one at its start on the right.
 
 ## Sign-in acceptance check
 
