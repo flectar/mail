@@ -12203,10 +12203,6 @@ msgid "Hide Dock icon in the background"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "dock icon menu bar only"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
 msgstr ""
 

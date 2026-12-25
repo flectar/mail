@@ -1265,7 +1265,7 @@ export component SettingsDialog inherits Rectangle {
                 : @tr("System integration")
                     + (root.tray_supported ? " " + root.tray-icon-title : "")
                     + " " + @tr("Keep running in the background") + " " + @tr("Quit Flectar Mail")
-                    + (WindowChrome.platform == "macos" ? " " + @tr("Hide Dock icon in the background") + " " + @tr("dock icon menu bar only") : "")
+                    + (WindowChrome.platform == "macos" ? " " + @tr("Hide Dock icon in the background") : "")
                     + (root.launch_at_login_available ? " " + @tr("Start automatically") + " " + @tr("Start in the background") : "")
                     + (DefaultEmailApp.status != "" ? " " + @tr("Default email app") : "")
                     + " " + @tr("system integration tray icon notification area close window minimized start automatically default email app mailto links"))
