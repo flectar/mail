@@ -517,14 +517,12 @@ declare_class!(
             trace_scope!("doCommandBySelector:");
             self.input_context_called();
             self.commit_held_text();
-            // We shouldn't forward any character from just committed text, since we'll end up sending
-            // it twice with some IMEs like Korean one. We'll also always send `Enter` in that case,
-            // which is not desired given it was used to confirm IME input.
+            // The command comes with the key also after the input method committed text, as Return
+            // does that ends a Korean syllable. The key follows the committed text then.
+            self.ivars().forward_key_to_app.set(true);
             if self.ivars().ime_state.get() == ImeState::Committed {
                 return;
             }
-
-            self.ivars().forward_key_to_app.set(true);
 
             if unsafe { self.hasMarkedText() } && self.ivars().ime_state.get() == ImeState::Preedit
             {
@@ -626,7 +624,10 @@ declare_class!(
                 self.close_accent_menu();
             }
 
-            if !kept_by_input_context && (!had_ime_input || self.ivars().forward_key_to_app.get()) {
+            // A command sends the key after committed text, unless the key would type text again.
+            let sent_by_command = self.ivars().forward_key_to_app.get()
+                && !(self.ivars().committed_in_key_down.get() && types_text(&event));
+            if !kept_by_input_context && (!had_ime_input || sent_by_command) {
                 let key_event = create_key_event(&event, true, is_repeat);
                 self.queue_event(WindowEvent::KeyboardInput {
                     device_id: DEVICE_ID,
