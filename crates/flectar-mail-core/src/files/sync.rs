@@ -410,11 +410,17 @@ pub async fn run(core: Core) {
     let (wake, mut events) = tokio::sync::mpsc::channel::<i64>(16);
     let mut watches = tokio::task::JoinSet::new();
     let mut handles = std::collections::HashMap::<i64, tokio::task::AbortHandle>::new();
+    let mut writes = core.files_db.writes();
+    // Without a storage there is nothing to check until one is connected.
+    let mut connected = true;
     loop {
         tokio::select! {
-            _=interval.tick()=>{
+            Ok(())=writes.changed(),if !connected=>{connected=true;interval.reset_immediately();}
+            _=interval.tick(),if connected=>{
+                writes.mark_unchanged();
                 let accounts=core.files_db.read(|c|{let mut q=c.prepare("SELECT account_id FROM connections")?;Ok(q.query_map([],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)}).await;
                 if let Ok(accounts)=accounts {
+                    connected = !accounts.is_empty();
                     handles.retain(|id,handle|{if !accounts.contains(id){handle.abort();false}else{true}});
                     for id in accounts {
                         handles.entry(id).or_insert_with(||{
@@ -447,6 +453,44 @@ pub async fn run(core: Core) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_storage_connected_later_is_checked_at_once() {
+        use crate::accounts::credentials::{DevelopmentFileCredentialStore, Slot};
+        let root = tempfile::tempdir().unwrap();
+        let credentials = root.path().join("credentials.json");
+        let core = Core::start_mail_ui_with_credentials(
+            crate::config::Paths::for_tests(root.path()),
+            std::sync::Arc::new(DevelopmentFileCredentialStore::new(credentials)),
+        )
+        .await
+        .unwrap();
+        core.db
+            .write(|c| {
+                crate::db::testutil::seed_account(c);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.credentials.store(1, Slot::Password, "secret").unwrap();
+        let worker = tokio::spawn(run(core.clone()));
+        // It finds nothing connected and rests.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings = super::super::ConnectionSettings {
+            endpoint: format!("http://{}", server.local_addr().unwrap()),
+            webdav: false,
+            onedrive: false,
+        };
+        core.save_file_connection_settings(1, settings)
+            .await
+            .unwrap();
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(20), server.accept());
+        asked.await.expect("the storage is asked").unwrap();
+        worker.abort();
+    }
+
     #[tokio::test]
     async fn interrupted_scan_keeps_committed_tree_and_cursor_together() {
         let root = tempfile::tempdir().unwrap();
