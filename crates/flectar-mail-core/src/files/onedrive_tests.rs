@@ -503,6 +503,7 @@ impl Drive {
 }
 
 type Shared = Arc<Mutex<Drive>>;
+type Later = fn(&mut Drive);
 
 /// Starts a drive that has `fill` in it.
 async fn drive(fill: impl FnOnce(&mut Drive)) -> Shared {
@@ -2248,7 +2249,7 @@ async fn a_resumed_upload_replaces_nothing() {
 
 #[tokio::test]
 async fn a_waiting_change_never_undoes_a_later_name_or_place() {
-    let later: [(&str, fn(&mut Drive)); 3] = [
+    let later: [(&str, Later); 3] = [
         ("nothing", |_| {}),
         ("a name", |drive| {
             let item = drive.items.get_mut("a").unwrap();
@@ -2314,7 +2315,7 @@ async fn a_waiting_deletion_of_what_is_gone_is_done() {
 
 #[tokio::test]
 async fn a_waiting_deletion_of_a_folder_never_takes_what_came_later() {
-    let later: [(&str, bool, fn(&mut Drive)); 5] = [
+    let later: [(&str, bool, Later); 5] = [
         ("nothing", true, |_| {}),
         ("a tag of its own", true, |drive| {
             drive.items.get_mut("reports").unwrap().version += 1;
