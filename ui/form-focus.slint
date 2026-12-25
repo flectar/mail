@@ -13,4 +13,13 @@ export global FormFocus {
     // when it is called off. `place` is what the first one answered.
     callback question-opened() -> int;
     callback question-closed(place: int, give-back: bool);
+    // A form opens. The control that has the focus is the one that opened it,
+    // unless the form is over another.
+    callback form-opened();
+    // The last form or question over a page closed. With `to-opener` it gives
+    // the focus back to the control that opened the form, as a question does
+    // by itself. Says whether a control on the page got it back.
+    callback page-returned(to-opener: bool) -> bool;
+    // Whether a control that shows has the focus.
+    callback page-has-focus() -> bool;
 }

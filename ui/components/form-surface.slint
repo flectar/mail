@@ -20,6 +20,7 @@ export component FormSurface inherits DialogSurface {
     in property <bool> typing: false;
     // Closing it gives the focus back to the control that had it before. The
     // others leave that to what opened them, which may go on somewhere else.
+    // Settings does it for those over its pages (`FormFocus.page-returned`).
     in property <bool> gives-back: false;
     private property <int> taken: -1;
     // Give the control that starts with the focus the focus.
@@ -36,6 +37,7 @@ export component FormSurface inherits DialogSurface {
     // Also for a step that removes the control that had the focus.
     public function start() {
         if root.open {
+            FormFocus.form-opened();
             if root.gives-back && root.taken < 0 { root.taken = FormFocus.question-opened(); }
             scope.focus();
             if root.typing || !FormFocus.on-screen-keyboard { root.enter(); }

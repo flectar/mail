@@ -22,6 +22,7 @@ import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
 import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
+import { FormFocus } from "../form-focus.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
@@ -1902,14 +1903,27 @@ export component SettingsDialog inherits Rectangle {
         || SharedMailboxes.account-id >= 0
         || root.question-open
         || root.oauth-setup-open;
-    // A closed overlay takes the focus with it, and a hidden focused item
-    // drops keys, so the page takes it back for Escape to keep working. The
-    // shortcut editor gives it to the row it was opened from instead.
+    // The focus goes back to the control that opened the overlay. Where that is
+    // gone too, the page takes the focus, since a hidden focused item drops
+    // keys and Escape has to keep working. The shortcut editor gives it to the
+    // row it was opened from itself.
     changed overlay-open => {
         if root.overlay-open {
             root.shortcut-return = "";
-        } else if root.shortcut-return == "" {
-            settings-keys.focus();
+        } else {
+            let returned = FormFocus.page-returned(root.shortcut-return == "");
+            if !returned && root.shortcut-return == "" { settings-keys.focus(); }
+            returned-check.running = true;
+        }
+    }
+    // What the form saved can replace the control that opened it, along with
+    // the rest of the page. That is seen once the page is laid out again.
+    returned-check := Timer {
+        interval: 100ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.overlay-open && !FormFocus.page-has-focus() { settings-keys.focus(); }
         }
     }
 
