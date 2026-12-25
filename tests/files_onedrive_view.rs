@@ -1,7 +1,7 @@
 //! A Microsoft account's OneDrive in the Files view: connecting it, opening
 //! folders with a double click, and what its dialogs say and offer.
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -29,13 +29,14 @@ slint::slint! {
         in property <[AccountRow]> accounts;
         in property <string> address;
         in property <bool> phone: false;
+        in property <length> wide: 1200px;
         in property <bool> dark: false;
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
         background: AppTheme.surface;
         FilesView {
-            width: root.phone ? 390px : 1200px;
+            width: root.phone ? 390px : root.wide;
             height: root.phone ? 780px : 800px;
-            available-width: root.phone ? 390px : 1200px;
+            available-width: root.phone ? 390px : root.wide;
             compact: root.phone;
             account-model: root.accounts;
             oauth-authorization-url: root.address;
@@ -137,6 +138,39 @@ impl Stage {
         self.app
             .window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// The middle and the width of the first box around this text that reaches
+    /// the right edge of the window, and the middle of the text.
+    fn middles(&self, text: &str) -> (f32, f32, f32) {
+        let mut found = None;
+        let root = ItemRc::new_root(WindowInner::from_pub(self.app.window()).component());
+        root.visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|label| label == text)
+            {
+                found = Some(item.clone());
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        let span = |item: &ItemRc| {
+            let area = item.geometry();
+            (item.map_to_window(area.origin).x, area.width())
+        };
+        let title = found.unwrap_or_else(|| panic!("no “{text}” in {:?}", self.labels()));
+        let (left, width) = span(&title);
+        let edge = self.app.window().size().width as f32;
+        let mut parent = title.parent_item(ParentItemTraversalMode::StopAtPopups);
+        while let Some(item) = parent {
+            let (start, wide) = span(&item);
+            if (start + wide - edge).abs() < 1.0 {
+                return (start + wide / 2.0, wide, left + width / 2.0);
+            }
+            parent = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        panic!("nothing around “{text}” reaches the edge");
     }
 
     /// For a look at the view: FLECTAR_SCREENSHOT_DIR=<folder>.
@@ -272,6 +306,17 @@ fn onedrive_is_connected_opened_and_changed() {
         row("plan.txt", false),
     ])));
     stage.draw();
+
+    // The words of the empty preview stand in the middle of its pane.
+    for wide in [1500.0, 1200.0] {
+        app.set_wide(wide);
+        app.window()
+            .set_size(slint::PhysicalSize::new(wide as u32, 800));
+        stage.draw();
+        let (middle, width, text) = stage.middles("Select a file to preview");
+        assert!(width > 400.0 && width < wide, "{width}");
+        assert!((middle - text).abs() < 1.0, "{middle} {text}");
+    }
 
     // The first click of a double click shows the folder's details, which
     // keeps the view busy, and the second one still opens the folder.
