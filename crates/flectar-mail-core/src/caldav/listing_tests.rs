@@ -33,6 +33,8 @@ pub(crate) struct Server {
     seen: Mutex<Vec<String>>,
     /// What was PUT.
     pub(crate) puts: Mutex<Vec<String>>,
+    /// How long it takes over each answer, where it is served.
+    pub(crate) takes: Mutex<std::time::Duration>,
 }
 
 impl Server {
@@ -77,6 +79,16 @@ impl Server {
     /// The requests since the last look, as method and path.
     pub(crate) fn seen(&self) -> Vec<String> {
         std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+
+    /// Its lists leave out the property `tag`.
+    pub(crate) fn leaves_out(&self, tag: &'static str) {
+        self.unlisted.lock().unwrap().push(tag);
+    }
+
+    /// How many requests came since the last look.
+    pub(crate) fn requests(&self) -> usize {
+        self.seen.lock().unwrap().len()
     }
 
     fn homes(&self) -> Vec<&'static str> {
@@ -1259,6 +1271,8 @@ pub(crate) async fn serve(server: Arc<Server>) -> String {
             let (method, path) = (words.next().unwrap(), words.next().unwrap());
             let sent = String::from_utf8_lossy(&request[body..]);
             let (status, body) = server.answer(method, path, &sent);
+            let takes = *server.takes.lock().unwrap();
+            tokio::time::sleep(takes).await;
             let answer = format!(
                 "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()

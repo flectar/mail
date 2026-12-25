@@ -14549,6 +14549,15 @@ impl Core {
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
     }
 
+    /// As [`Self::sync_calendars_now`], but a sync that runs already counts
+    /// unless something nudged it since: calendars that began to sync as the
+    /// app started for a check in the background sync once for it.
+    pub async fn check_calendars_now(&self) {
+        self.credentials.ask_again();
+        let handles = self.cal_tasks.handles().await;
+        futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::synced)).await;
+    }
+
     /// Check every account's address books with their servers now, and
     /// return once each has finished a check that started after this call.
     pub async fn sync_contacts_now(&self) {

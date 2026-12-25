@@ -289,6 +289,21 @@ impl CalTaskHandle {
         let _ = self.tx.try_send(());
     }
 
+    /// Return once the calendars synced: with the cycle that runs now, unless
+    /// a nudge came since it started, or with the next.
+    pub async fn synced(&self) {
+        let mut cycles = self.cycles.clone();
+        let now = *cycles.borrow_and_update();
+        // A nudge that waits may be for a change the cycle didn't see.
+        let next = if now.started > now.finished && self.tx.capacity() > 0 {
+            now.started
+        } else {
+            self.nudge();
+            now.started + 1
+        };
+        let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
+    }
+
     /// Nudge, and return once a cycle that started after the nudge has
     /// finished, or the task has stopped.
     pub async fn sync_now(&self) {
@@ -1754,6 +1769,7 @@ mod tests {
     use super::*;
     use crate::accounts::credentials::CredentialStore;
     use crate::db::repo::caldav::tests::add_connection;
+    use std::time::Duration;
 
     #[test]
     fn a_saved_connection_reaches_its_server_and_home_set() {
@@ -1868,6 +1884,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cycle_that_runs_counts_for_a_check_unless_a_nudge_waits() {
+        let (handle, mut nudges, cycles) = handle();
+        cycles.send_modify(|cycles| cycles.started += 1);
+        let mut check = std::pin::pin!(handle.synced());
+        assert!(futures::poll!(check.as_mut()).is_pending());
+        assert!(nudges.try_recv().is_err(), "the task isn't nudged");
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(check.as_mut()).is_ready());
+
+        // Between cycles it asks for one.
+        let mut check = std::pin::pin!(handle.synced());
+        assert!(futures::poll!(check.as_mut()).is_pending());
+        assert!(nudges.try_recv().is_ok(), "the task is nudged");
+        cycles.send_modify(|cycles| cycles.started += 1);
+        // A change came meanwhile, which this cycle may not have seen.
+        handle.nudge();
+        let mut after = std::pin::pin!(handle.synced());
+        assert!(futures::poll!(after.as_mut()).is_pending());
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(check.as_mut()).is_ready());
+        assert!(futures::poll!(after.as_mut()).is_pending());
+        cycles.send_modify(|cycles| cycles.started += 1);
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(after.as_mut()).is_ready());
+    }
+
+    #[tokio::test]
     async fn the_task_counts_the_cycles_a_sync_now_waits_for() {
         let dir = tempfile::tempdir().unwrap();
         let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
@@ -1942,6 +1985,68 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(cfg.last_error.is_some(), "the cycle ran");
+    }
+
+    /// The app starts for a check, and its calendars begin to sync by
+    /// themselves: the check waits for that sync alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_check_in_the_background_syncs_the_calendars_once() {
+        use crate::caldav::listing::tests::{Server, connected, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::config::Paths::for_tests(dir.path());
+        paths.ensure().unwrap();
+        Db::open(&paths.db_file())
+            .unwrap()
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let server = Arc::new(Server::with(&["work", "family"]));
+        connected(
+            &Db::open_calendar(&paths.calendar_db_file()).unwrap(),
+            &serve(server.clone()).await,
+        )
+        .await;
+        let credentials = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let core = crate::Core::start_mail_ui_with_credentials(paths, credentials)
+            .await
+            .unwrap();
+        core.start_accounts_now().await;
+        // The second asks how the server schedules, as once a day.
+        core.sync_calendars_now().await;
+        core.sync_calendars_now().await;
+
+        // Each calendar is asked itself.
+        server.leaves_out("ctag");
+        *server.takes.lock().unwrap() = Duration::from_millis(150);
+        let mut took = Vec::new();
+        for joins in [true, false] {
+            server.seen();
+            // As the start does.
+            core.calendar_sync_now(None).await;
+            while server.requests() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let started = std::time::Instant::now();
+            if joins {
+                core.check_calendars_now().await;
+            } else {
+                core.sync_calendars_now().await;
+            }
+            took.push((server.seen().len(), started.elapsed()));
+        }
+        println!("a check that joins the start's sync, and one that syncs again: {took:?}");
+        let [(once, short), (twice, long)] = took[..] else {
+            unreachable!()
+        };
+        assert!(once > 0);
+        assert_eq!(twice, 2 * once);
+        assert!(short < long);
     }
 
     #[tokio::test]
