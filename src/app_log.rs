@@ -903,6 +903,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_import_that_could_not_start_leaves_a_line() {
+        let failed = |code, detail: &str| {
+            let (_, file) = logged(None, false, || {
+                crate::import_controller::log_not_started(code, detail);
+            });
+            let said = file.split_once("an import could not start").unwrap().1;
+            said.trim_end().to_owned()
+        };
+        assert_eq!(failed("unknown-format", ""), " kind=unknown-format");
+        assert_eq!(
+            failed(
+                "unreadable",
+                "/home/ana/Offer.mbox: Permission denied (os error 13)"
+            ),
+            format!(
+                " kind=unreadable error=\"{}\"",
+                log_words::known("Permission denied (os error 13)")
+            )
+        );
+    }
+
+    #[test]
     fn rust_log_sets_the_level_of_the_apps_own_events_only() {
         let events = || {
             tracing::debug!("ours");

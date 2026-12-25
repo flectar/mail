@@ -312,6 +312,17 @@ const PHRASES: &[&str] = &[
     "org.freedesktop.DBus.Error.NoReply",
     "org.freedesktop.Secret.Error.IsLocked",
     "org.freedesktop.Secret.Error.NoSuchObject",
+    // Restoring a backup.
+    "larger than the 1 MB safety limit",
+    "invalid JSON",
+    "not a Flectar Mail account backup",
+    "backup version is not supported",
+    "backups containing credentials",
+    "backup has no accounts list",
+    "backup contains more than 100 accounts",
+    "invalid account data",
+    "invalid account email address",
+    "an account field is too long",
     // Showing a message.
     "exceeds rendering limits",
     "could not be laid out",
@@ -691,6 +702,26 @@ mod tests {
         ];
         for (error, said) in cases {
             assert_eq!(known(&error.to_string()), said, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_refused_backup_says_why() {
+        for (error, said) in [
+            (
+                "invalid account email address: ana.lopez",
+                "invalid account email address",
+            ),
+            (
+                "invalid account data: missing field `ana`",
+                "invalid account data, missing field",
+            ),
+            (
+                "invalid JSON: expected value at line 1 column 1",
+                "invalid JSON, expected value",
+            ),
+        ] {
+            assert_eq!(known(error), said);
         }
     }
 

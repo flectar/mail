@@ -307,6 +307,17 @@ fn source_error(error: SourceError) -> (&'static str, String) {
     }
 }
 
+/// Say why an import could not start, in the log as well.
+fn could_not_start(app: &AppWindow, code: &'static str, detail: String) {
+    log_not_started(code, &detail);
+    show_error(app, code, detail);
+}
+
+pub(crate) fn log_not_started(code: &'static str, detail: &str) {
+    let error = (!detail.is_empty()).then_some(detail);
+    tracing::warn!(kind = code, error, "an import could not start");
+}
+
 fn show_error(app: &AppWindow, code: &str, detail: String) {
     let ui = app.global::<AccountImport>();
     ui.set_error_code(code.into());
@@ -960,8 +971,8 @@ pub(super) fn register_import_callbacks(
                     }
                     let inspected = match result {
                         Ok(Ok(inspected)) => inspected,
-                        Ok(Err((code, detail))) => return show_error(&app, code, detail),
-                        Err(error) => return show_error(&app, "failed", error),
+                        Ok(Err((code, detail))) => return could_not_start(&app, code, detail),
+                        Err(error) => return could_not_start(&app, "failed", error),
                     };
                     let ui = app.global::<AccountImport>();
                     match inspected {
@@ -1163,7 +1174,7 @@ pub(super) fn register_import_callbacks(
                         };
                         inspect(read, label, documents);
                     }
-                    Err(error) => show_error(&app, "unreadable", error),
+                    Err(error) => could_not_start(&app, "unreadable", error),
                 }
             },
         );
@@ -1213,7 +1224,7 @@ pub(super) fn register_import_callbacks(
                         );
                     }
                     Ok(None) => {}
-                    Err(error) => show_error(&app, "unreadable", error),
+                    Err(error) => could_not_start(&app, "unreadable", error),
                 }
             });
         });
@@ -1459,9 +1470,21 @@ pub(super) fn register_import_callbacks(
                         let error = &account.error;
                         tracing::warn!(%error, "an account could not be brought over");
                     }
-                    if let Some(error) = outcome.mail.as_ref().and_then(|mail| mail.error.as_ref())
-                    {
-                        tracing::warn!(%error, "bringing over mail stopped");
+                    if let Some(mail) = &outcome.mail {
+                        for (_, error) in &mail.unreadable {
+                            tracing::warn!(%error, "some mail could not be read");
+                        }
+                        if mail.refused > 0 {
+                            let reply = mail.refusal.as_deref();
+                            tracing::warn!(
+                                refused = mail.refused,
+                                reply,
+                                "a server refused some mail"
+                            );
+                        }
+                        if let Some(error) = &mail.error {
+                            tracing::warn!(%error, "bringing over mail stopped");
+                        }
                     }
                 }
                 Err(error) => tracing::warn!(%error, "an import failed"),
