@@ -19,10 +19,8 @@ fn marked() -> usize {
 #[test]
 fn checked_conversations_are_ignored_together_and_undone_together() {
     let (inbox, events) = inbox_with_events();
-    write(
-        &inbox,
-        "UPDATE messages SET message_id = 'mail-' || id || '@example.test'",
-    );
+    let named = "UPDATE messages SET message_id = 'mail-' || id || '@example.test'";
+    write(&inbox, named);
     let (app, state) = (&inbox.app, &inbox.state);
     crate::undo::install(
         app,
@@ -62,6 +60,18 @@ fn checked_conversations_are_ignored_together_and_undone_together() {
     menu.invoke_ignore_row(row, false);
     until(&inbox, &events, || marked() == 0);
     assert!(ignored(&inbox).is_empty());
+
+    // Nothing would know the replies to mail without a Message-ID.
+    write(
+        &inbox,
+        "UPDATE messages SET message_id = NULL WHERE thread_id = 2",
+    );
+    menu.invoke_ignore_checked(true);
+    until(&inbox, &events, || marked() == 1);
+    assert_eq!(notice.get_message().argument, "1");
+    menu.invoke_ignore_checked(false);
+    until(&inbox, &events, || marked() == 0);
+    write(&inbox, named);
 
     // The menu of a row that isn't checked takes that one alone.
     state.borrow_mut().checked_ids.clear();

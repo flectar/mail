@@ -170,9 +170,8 @@ impl Env {
                 core.stop_ignoring_threads(threads).await?;
                 return Ok(None);
             }
-            let count = threads.len();
             let done = core.ignore_threads(threads).await?;
-            let told = UiMessage::detail("{} conversations ignored.", count);
+            let told = UiMessage::detail("{} conversations ignored.", done.conversations);
             Ok(Some((told, done)))
         });
     }

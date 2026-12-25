@@ -76,6 +76,8 @@ pub struct IgnoredMail {
 /// What a command to ignore mail did, for [`Core::undo_ignore`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ignoring {
+    /// How many conversations it ignored, with those that were already.
+    pub conversations: usize,
     choices: Vec<i64>,
     /// The messages that `$followed` was taken off.
     followed: Vec<i64>,
@@ -101,11 +103,10 @@ impl Core {
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let mut done = Ignoring::default();
-                let mut any = false;
                 for thread_id in threads {
-                    any |= ignore_thread(&tx, thread_id, &mut done)?;
+                    done.conversations += usize::from(ignore_thread(&tx, thread_id, &mut done)?);
                 }
-                if !any {
+                if done.conversations == 0 {
                     return Err(nameless());
                 }
                 tx.commit()?;
@@ -1120,3 +1121,4 @@ mod tests {
         }
     }
 }
+        assert_eq!(done.conversations, 3);
