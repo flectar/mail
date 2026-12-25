@@ -509,7 +509,10 @@ With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
-and **More** rows; accounts still start expanded.
+and **More** rows. A new account starts expanded.
+
+The next start shows the accounts, folders and sections expanded or collapsed
+as you left them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
