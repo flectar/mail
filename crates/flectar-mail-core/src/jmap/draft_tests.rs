@@ -835,7 +835,12 @@ async fn a_second_send_of_a_draft_asks_first() {
     run_due(&ctx, &config, &mock).await;
     let second = send_of(&ctx, draft, json!({})).await;
     run_due(&ctx, &config, &mock).await;
-    assert_eq!(action(&ctx, second).await.0, "failed");
+    let (state, _, payload) = action(&ctx, second).await;
+    // The user reads that it may already have been sent.
+    assert_eq!(
+        (state.as_str(), &payload["uncertain"]),
+        ("failed", &json!(true))
+    );
     assert_eq!(submitted(&mock), ["E-uploaded-1"]);
     let again = send_of(&ctx, draft, json!({})).await;
     run_due(&ctx, &config, &mock).await;
