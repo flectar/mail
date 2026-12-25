@@ -218,14 +218,11 @@ component ColorPicker inherits Rectangle {
     }
 
     palette-popup := PopupWindow {
-        x: !root.fit-popup-to-window || PopupMenuSpace.window-width <= 0px ? 0px
-            : clamp(0px, 8px - root.absolute-position.x,
-                max(8px - root.absolute-position.x, PopupMenuSpace.window-width - root.absolute-position.x - root.popup-width - 8px));
-        y: !root.fit-popup-to-window || PopupMenuSpace.window-height <= 0px ? root.height + 4px
-            : clamp(root.absolute-position.y + root.height + 4px + root.popup-height <= PopupMenuSpace.window-height
-                    ? root.height + 4px : -root.popup-height - 4px,
-                8px - root.absolute-position.y,
-                max(8px - root.absolute-position.y, PopupMenuSpace.window-height - root.absolute-position.y - root.popup-height - 8px));
+        x: PopupMenuSpace.clear-x(0px, root.popup-width, root.absolute-position.x, root.fit-popup-to-window ? 8px : 0px);
+        y: PopupMenuSpace.clear-y(!root.fit-popup-to-window || PopupMenuSpace.window-height <= 0px
+                || root.absolute-position.y + root.height + 4px + root.popup-height <= PopupMenuSpace.bottom
+                ? root.height + 4px : -root.popup-height - 4px,
+            root.popup-height, root.absolute-position.y, root.fit-popup-to-window ? 8px : 0px);
         width: root.popup-width;
         height: root.popup-height;
         close-policy: close-on-click-outside;
