@@ -751,6 +751,7 @@ impl Core {
         if whole.is_some_and(|language| language == detect::primary(&target)) {
             return Err(TranslationError::SameLanguage.into());
         }
+        let service = service.seeming(detected, &targets);
         let (html, text, source) = match (html_body, text_body) {
             (Some(html), _) if !html.trim().is_empty() => {
                 let (html, source) =

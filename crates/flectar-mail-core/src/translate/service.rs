@@ -27,16 +27,19 @@ use super::parts::{self, Measure, Part};
 use super::{Piece, TranslationError};
 use crate::http_body;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// DeepL takes at most 50 texts and 128 KiB in one request. Some room is
 /// left for the rest of the request.
 const DEEPL_TEXTS: usize = 50;
 const DEEPL_BYTES: usize = 100 * 1024;
-/// Azure Translator v3 allows up to 1,000 texts and 50,000 characters per
-/// request.
+/// Microsoft takes 1,000 texts and 50,000 characters in one request, but
+/// recommends shorter ones. A free resource also gets only about 33,300
+/// characters a minute, which one long request would use up
+/// (learn.microsoft.com/azure/ai-services/translator/service-limits).
 const MICROSOFT_TEXTS: usize = 100;
-const MICROSOFT_CHARACTERS: usize = 45_000;
+const MICROSOFT_CHARACTERS: usize = 10_000;
 const LIBRE_TEXTS: usize = 25;
 /// Bytes of text in one request to a model. Ollama's default context is
 /// 4,096 tokens, and the answer has to fit too. Bytes tell the tokens of a
@@ -59,6 +62,9 @@ pub(crate) enum Service {
         key: String,
         /// The Azure resource region, or "" for a global resource.
         region: String,
+        /// The language the text seems to be in, by the code Microsoft has
+        /// for it, or "". It counts where Microsoft can't tell.
+        seems: String,
         /// The API's address, or a test server's.
         base: String,
     },
@@ -115,8 +121,21 @@ impl Service {
             } else {
                 region
             },
+            seems: String::new(),
             base: "https://api.cognitive.microsofttranslator.com".to_owned(),
         }
+    }
+
+    /// The service told which of its `targets` the text's `language`, found
+    /// on the device, is. Microsoft refuses one it doesn't have.
+    pub(crate) fn seeming(mut self, language: Option<&str>, targets: &[Target]) -> Self {
+        let code = language.map(|language| super::service_target(&self, language, targets));
+        if let Service::Microsoft { seems, .. } = &mut self {
+            *seems = code
+                .filter(|code| targets.iter().any(|target| target.code == *code))
+                .unwrap_or_default();
+        }
+        self
     }
 
     /// Whether the service keeps the numbered tags around words, so links
@@ -170,22 +189,25 @@ impl Service {
             _ => limit,
         };
         let mut texts = Vec::with_capacity(parts.len());
-        let mut source = None;
+        let mut found = Found::new();
         for batch in batches(&parts, most, request, measure) {
             let batch: Vec<&str> = batch.iter().map(|part| part.text.as_str()).collect();
-            let (translated, found) = match self {
+            let (translated, languages) = match self {
                 Service::DeepL { key, base } => {
                     deepl_translate(base, key, &batch, target, context).await?
                 }
-                Service::Microsoft { key, region, base } => {
-                    microsoft_translate(base, key, region, &batch, target).await?
-                }
+                Service::Microsoft {
+                    key,
+                    region,
+                    seems,
+                    base,
+                } => microsoft_translate(base, key, region, seems, &batch, target).await?,
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
                 }
                 Service::Model { url, model, key } => (
                     model_translate(url, model, key, &batch, target_name, context).await?,
-                    None,
+                    Found::new(),
                 ),
             };
             if translated.len() != batch.len() {
@@ -194,11 +216,13 @@ impl Service {
                 ));
             }
             texts.extend(translated);
-            source = source.or(found);
+            for (language, characters) in languages {
+                *found.entry(language).or_default() += characters;
+            }
         }
         Ok(Translated {
             texts: parts::join(pieces.len(), &parts, &texts),
-            source,
+            source: most_of(&found),
         })
     }
 
@@ -215,7 +239,9 @@ impl Service {
     /// Checks that the service accepts its address and credentials.
     pub(crate) async fn check(&self) -> Result<(), TranslationError> {
         match self {
-            Service::Microsoft { key, region, base } => {
+            Service::Microsoft {
+                key, region, base, ..
+            } => {
                 microsoft_check(base, key, region).await?;
                 microsoft_targets(base).await.map(|_| ())
             }
@@ -223,6 +249,27 @@ impl Service {
             other => other.targets().await.map(|_| ()),
         }
     }
+}
+
+/// The languages a service found texts in, with the characters of each.
+type Found = BTreeMap<String, usize>;
+
+/// `language` has the one for the text at an index, where the service told.
+fn found<'a>(texts: &[&str], language: impl Fn(usize) -> Option<&'a str>) -> Found {
+    let mut found = Found::new();
+    for (at, text) in texts.iter().enumerate() {
+        if let Some(language) = language(at) {
+            *found.entry(super::detect::primary(language)).or_default() += text.chars().count();
+        }
+    }
+    found
+}
+
+/// The language most of the text is in. Services tell it for each text, and a
+/// greeting or a name alone is often taken for another one.
+fn most_of(found: &Found) -> Option<String> {
+    let most = found.iter().max_by_key(|(_, characters)| **characters);
+    most.map(|(language, _)| language.clone())
 }
 
 /// The parts in requests of at most `texts` of them and `limit` of text.
@@ -391,7 +438,7 @@ async fn deepl_translate(
     texts: &[&str],
     target: &str,
     context: &str,
-) -> Result<(Vec<String>, Option<String>), TranslationError> {
+) -> Result<(Vec<String>, Found), TranslationError> {
     let mut body = json!({
         "text": texts,
         "target_lang": target,
@@ -419,10 +466,9 @@ async fn deepl_translate(
     let translations = value["translations"]
         .as_array()
         .ok_or_else(|| TranslationError::Service("DeepL sent no translations.".into()))?;
-    let source = translations
-        .iter()
-        .find_map(|item| item["detected_source_language"].as_str())
-        .map(super::detect::primary);
+    let source = found(texts, |at| {
+        translations.get(at)?["detected_source_language"].as_str()
+    });
     Ok((
         translations
             .iter()
@@ -504,22 +550,37 @@ fn microsoft_error(status: u16, body: &str) -> TranslationError {
     }
 }
 
+/// Azure's regions are letters and digits only, so anything else is refused
+/// without asking.
+fn microsoft_auth<'a>(key: &'a str, region: &'a str) -> Result<Auth<'a>, TranslationError> {
+    if region.chars().all(|c| c.is_ascii_alphanumeric()) {
+        Ok(Auth::Microsoft { key, region })
+    } else {
+        Err(TranslationError::KeyRefused)
+    }
+}
+
 async fn microsoft_translate(
     base: &str,
     key: &str,
     region: &str,
+    seems: &str,
     texts: &[&str],
     target: &str,
-) -> Result<(Vec<String>, Option<String>), TranslationError> {
+) -> Result<(Vec<String>, Found), TranslationError> {
     let mut url = join(base, "translate")?;
     url.query_pairs_mut()
         .append_pair("api-version", "3.0")
         .append_pair("to", target)
         .append_pair("textType", "html");
-    let body = Value::Array(texts.iter().map(|text| json!({ "Text": text })).collect());
+    if !seems.is_empty() {
+        url.query_pairs_mut().append_pair("suggestedFrom", seems);
+    }
+    let closed = |text: &&str| json!({ "Text": super::document::with_closing_tags(text) });
+    let body = Value::Array(texts.iter().map(closed).collect());
     let (status, text) = send(
         url,
-        Auth::Microsoft { key, region },
+        microsoft_auth(key, region)?,
         Some(&body),
         Duration::from_secs(120),
     )
@@ -531,17 +592,14 @@ async fn microsoft_translate(
     let list = value.as_array().ok_or_else(|| {
         TranslationError::Service("Microsoft Translator sent no translations.".into())
     })?;
-    let source = list
-        .iter()
-        .find_map(|item| item["detectedLanguage"]["language"].as_str())
-        .map(super::detect::primary);
+    let source = found(texts, |at| {
+        list.get(at)?["detectedLanguage"]["language"].as_str()
+    });
     Ok((
         list.iter()
             .map(|item| {
-                item["translations"][0]["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
+                let text = item["translations"][0]["text"].as_str();
+                super::document::without_closing_tags(text.unwrap_or_default())
             })
             .collect(),
         source,
@@ -556,7 +614,7 @@ async fn microsoft_check(base: &str, key: &str, region: &str) -> Result<(), Tran
     let body = json!([{ "Text": "hello" }]);
     let (status, text) = send(
         join(base, "detect?api-version=3.0")?,
-        Auth::Microsoft { key, region },
+        microsoft_auth(key, region)?,
         Some(&body),
         Duration::from_secs(30),
     )
@@ -620,7 +678,7 @@ async fn libre_translate(
     key: &str,
     texts: &[&str],
     target: &str,
-) -> Result<(Vec<String>, Option<String>), TranslationError> {
+) -> Result<(Vec<String>, Found), TranslationError> {
     let plain: Vec<String> = texts
         .iter()
         .map(|text| super::document::unescape(text))
@@ -666,11 +724,10 @@ async fn libre_translate(
             ));
         }
     };
-    let source = match &value["detectedLanguage"] {
-        Value::Array(list) => list.first().and_then(|item| item["language"].as_str()),
+    let source = found(texts, |at| match &value["detectedLanguage"] {
+        Value::Array(list) => list.get(at)?["language"].as_str(),
         other => other["language"].as_str(),
-    }
-    .map(super::detect::primary);
+    });
     let escaped = translated.iter().map(|text| {
         let mut escaped = String::with_capacity(text.len());
         super::document::escape_piece(text.trim(), &mut escaped);

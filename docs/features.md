@@ -1902,7 +1902,9 @@ a message, or ask for a language to be translated always.
 For Microsoft Translator, create a Translator resource in the Azure portal and
 copy one of its keys. Azure has a free tier. Enter the resource's region too,
 such as `eastus`, unless the resource is global. **Save** checks both with the
-word "hello", which Microsoft doesn't count toward your characters.
+word "hello", which Microsoft doesn't count toward your characters. Azure in
+China, Azure for the US government and resources with network rules aren't
+supported, as they need an address of their own.
 
 When a message is in a language you don't read, a bar above it offers to
 translate it. Flectar Mail finds the language on your device, and counts the
