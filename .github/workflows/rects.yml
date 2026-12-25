@@ -1,0 +1,31 @@
+name: Where the edit menu lands
+
+# Temporary, on a throwaway branch: the places of UIKit's edit menu. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-rects]
+permissions:
+  contents: read
+concurrency:
+  group: probe-ios-rects
+  cancel-in-progress: true
+jobs:
+  rects:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: bash rects/rects.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: rects-${{ matrix.os }}
+          path: out
+          retention-days: 5
