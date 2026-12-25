@@ -70,6 +70,7 @@ const CARRIED: &[&str] = &[
     "server_rule_mirrors",
     "server_rules",
     "snippets",
+    "text_repairs",
 ];
 
 /// The tables that start as a new store has them: mail and what hangs off
@@ -129,6 +130,8 @@ const LEFT: &[&str] = &[
     "synced_send_files_gone",
     "synced_sends",
     "synced_snoozes",
+    "text_readings",
+    "text_readings_kept_from",
     "threads",
     "unfinished_recipients",
     "written_bodies",

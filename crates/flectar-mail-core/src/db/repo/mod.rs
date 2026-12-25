@@ -42,6 +42,7 @@ pub mod snippets;
 pub mod snoozes;
 pub mod sync_failures;
 pub mod synced_sends;
+pub mod text_readings;
 pub mod threads;
 pub mod transfers;
 

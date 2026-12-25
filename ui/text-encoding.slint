@@ -1,5 +1,9 @@
-// Reading the open message in another text encoding (src/text_encoding.rs).
+// Repairing the text encoding of the open message (src/text_encoding.rs).
 export global TextEncoding {
-    // An encoding's name, or "" for the one the message names.
-    callback read-in(string);
+    // Its text may read another way, or was repaired already.
+    in property <bool> offered;
+    in property <bool> repaired;
+    in-out property <bool> working;
+    // Repair it, or take the repair back.
+    callback change();
 }

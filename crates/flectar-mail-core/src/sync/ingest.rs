@@ -341,12 +341,28 @@ pub(crate) fn parse_or_text(raw: &[u8]) -> ParsedBody {
 /// attachments, sender verification, list fields, the search index, and what
 /// a read receipt reports. Returns the threads holding the message such a
 /// receipt is about, which now show it.
+///
+/// A message whose text encoding the user had repaired is stored as a repair
+/// reads it, whichever way it comes here again.
 pub(crate) fn store_body(
     conn: &Connection,
     message_id: i64,
     raw_path: &str,
     parsed: &ParsedBody,
 ) -> Result<Vec<i64>> {
+    let repaired = repo::text_readings::is_repaired(conn, message_id)?;
+    let repairable = parsed.repaired.is_some();
+    let parsed = match &parsed.repaired {
+        Some(other) if repaired => other.as_ref(),
+        _ => parsed,
+    };
+    // The message itself says best what a server or its header alone left
+    // open. A repair that was taken back is undone here as well.
+    let own_header = repaired || parsed.headers.reread;
+    if own_header || repo::text_readings::has_own_header(conn, message_id)? {
+        repo::text_readings::store_header(conn, message_id, &parsed.headers)?;
+    }
+    repo::text_readings::note(conn, message_id, repairable, own_header)?;
     // First, as a code in the body is offered only from a confirmed sender.
     let verification = repo::messages::vouched_for_message(
         conn,

@@ -149,6 +149,8 @@ pub struct MailMessage {
     pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
+    /// What its menu offers for the encoding of its text (#883).
+    pub text_repair: flectar_mail_core::models::TextRepair,
     /// The calendar the message carries, as the card above it shows it
     /// (#228). Loaded with the message's body.
     pub invitation: Option<flectar_mail_core::models::InvitationCard>,
@@ -223,6 +225,7 @@ impl MailMessage {
             can_block: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -5437,6 +5440,7 @@ fn summary_to_message(
         can_block: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        text_repair: Default::default(),
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -5575,6 +5579,7 @@ fn message_summary_to_message(
         can_block: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        text_repair: Default::default(),
         invitation: None,
         receipt: None,
         returned_receipts: Vec::new(),
@@ -5734,6 +5739,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
+        text_repair: message.text_repair,
         invitation: None,
         receipt: message
             .receipt_request
@@ -5774,9 +5780,7 @@ pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<
         .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
 }
 
-/// The HTML a message shows as: its own, or its text's, or its preview's
-/// while neither is here.
-pub(crate) fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
+fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
     own_html(html, text)
         .map(str::to_owned)
         .or_else(|| {
@@ -6032,6 +6036,7 @@ mod tests {
                 receipt_request: None,
                 returned_receipts: Vec::new(),
                 shows_messages_inside: false,
+                text_repair: Default::default(),
             };
             change(&mut message);
             detail_to_message(&row, &message, true)

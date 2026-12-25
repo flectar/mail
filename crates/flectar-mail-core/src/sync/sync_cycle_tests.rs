@@ -6001,3 +6001,136 @@ async fn a_blocked_senders_other_copy_stays_out_of_the_inbox() {
     account.assert_in_step().await;
     assert!(notified_messages(&account.ctx).await.is_empty());
 }
+
+const POLISH: &str = "Dzień dobry, przesyłam zaległą fakturę za styczeń. Proszę o potwierdzenie, \
+                      że wszystko się zgadza, i życzę miłego dnia.";
+const POLISH_SUBJECT: &str = "Zaległa płatność";
+
+/// The header of a message, whose sender and subject are in Windows-1250
+/// without saying so, and its plan with a text that names `charset`.
+fn polish_header(charset: Option<&str>) -> FetchedHeader {
+    let raw = |text: &str| encoding_rs::WINDOWS_1250.encode(text).0.into_owned();
+    FetchedHeader {
+        header_bytes: [
+            b"Message-ID: <bill@example.test>\r\nFrom: ".as_slice(),
+            &raw("Łucja"),
+            b" <lucja@example.test>\r\nTo: reader@example.test\r\nSubject: ",
+            &raw(POLISH_SUBJECT),
+            b"\r\n\r\n",
+        ]
+        .concat(),
+        mime_plan: Some(crate::mime::MimePlan {
+            text_sections: vec![crate::mime::PlannedTextSection {
+                section: "1".into(),
+                kind: crate::mime::TextSectionKind::Plain,
+                mime_type: "text/plain".into(),
+                transfer_encoding: "8bit".into(),
+                charset: charset.map(str::to_owned),
+                size: 200,
+                message: None,
+                whole_body: false,
+            }],
+            ..Default::default()
+        }),
+        ..deletion_header(7, false)
+    }
+}
+
+/// Store the header of a Polish message that names `charset` as IMAP lists
+/// it, and then its text as IMAP hands it over. Returns its subject, its
+/// sender, and its text.
+async fn polish_message(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    charset: Option<&str>,
+) -> crate::models::MessageDetail {
+    let header = polish_header(charset);
+    let plan = header.mime_plan.clone().unwrap();
+    store_headers(ctx, config, folder, vec![header], None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    let folder_id = folder.id;
+    let message_id = ctx
+        .db
+        .write(move |conn| {
+            let id = repo::messages::by_folder_uid(conn, folder_id, 7)?
+                .unwrap()
+                .id;
+            conn.execute(
+                "UPDATE messages SET body_state = 'fetching' WHERE id = ?1",
+                [id],
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let named = charset.map_or(String::new(), |charset| format!("; charset={charset}"));
+    let content = decode_selective_content(
+        PlannedBodyFetch {
+            message_id,
+            uid: 7,
+            plan,
+            country: Some("pl".into()),
+        },
+        vec![imap::FetchedSection {
+            section: "1".into(),
+            mime_header: format!("Content-Type: text/plain{named}\r\n\r\n").into_bytes(),
+            body: encoding_rs::WINDOWS_1250.encode(POLISH).0.into_owned(),
+        }],
+    )
+    .unwrap();
+    persist_selective_batch(
+        ctx,
+        config.id,
+        SelectivePersistGuard::Priority { folder_id },
+        vec![content],
+        None,
+    )
+    .await
+    .unwrap();
+    ctx.db
+        .read(move |conn| repo::messages::detail(conn, message_id))
+        .await
+        .unwrap()
+}
+
+/// The header comes before the text, which says what encoding both are in
+/// (#883).
+#[tokio::test]
+async fn a_raw_sender_and_subject_read_as_the_text_that_comes_later() {
+    for charset in [None, Some("windows-1250")] {
+        let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+        let shown = polish_message(&ctx, &config, &folder, charset).await;
+        assert_eq!(shown.subject, POLISH_SUBJECT, "{charset:?}");
+        assert_eq!(shown.from.name.as_deref(), Some("Łucja"), "{charset:?}");
+        assert_eq!(shown.text_body.as_deref().map(str::trim), Some(POLISH));
+        assert_eq!(shown.text_repair, crate::models::TextRepair::None);
+    }
+}
+
+/// A message whose encoding was repaired reads so when the server lists it
+/// anew, as after a move or when its folder is read from the start.
+#[tokio::test]
+async fn a_repaired_message_stays_repaired_when_it_is_listed_anew() {
+    use crate::models::TextRepair;
+    let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+    let shown = polish_message(&ctx, &config, &folder, Some("iso-8859-1")).await;
+    assert_eq!(shown.text_repair, TextRepair::Offered);
+    assert_ne!(shown.text_body.as_deref().map(str::trim), Some(POLISH));
+    let id = shown.id;
+    ctx.db
+        .write(move |conn| {
+            repo::text_readings::set_repaired(conn, id, true)?;
+            conn.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let again = polish_message(&ctx, &config, &folder, Some("iso-8859-1")).await;
+    assert_eq!(again.text_repair, TextRepair::Repaired);
+    assert_eq!(again.subject, POLISH_SUBJECT);
+    assert_eq!(again.from.name.as_deref(), Some("Łucja"));
+    assert_eq!(again.text_body.as_deref().map(str::trim), Some(POLISH));
+}

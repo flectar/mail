@@ -5895,7 +5895,9 @@ fn flowed_text_parts_read_back_into_paragraphs() {
         }}
     }))
     .unwrap();
-    let (plain, html) = body_text(&email).unwrap();
+    let BodyText {
+        text: plain, html, ..
+    } = body_text(&email, &HashMap::new()).unwrap();
     assert_eq!(plain.as_deref(), Some("A paragraph that goes on.\r\n"));
     assert!(html.is_none());
     // A part whose Content-Type didn't come stays as it is.
@@ -5908,7 +5910,7 @@ fn flowed_text_parts_read_back_into_paragraphs() {
         }}
     }))
     .unwrap();
-    let (plain, _) = body_text(&email).unwrap();
+    let plain = body_text(&email, &HashMap::new()).unwrap().text;
     assert_eq!(plain.as_deref(), Some("A paragraph that \r\ngoes on.\r\n"));
 }
 
@@ -5927,7 +5929,9 @@ fn html_only_mail_reads_its_text_from_its_html() {
         }}
     }))
     .unwrap();
-    let (plain, html) = body_text(&email).unwrap();
+    let BodyText {
+        text: plain, html, ..
+    } = body_text(&email, &HashMap::new()).unwrap();
     // Search reads all of it, not just the preview.
     assert_eq!(plain.as_deref(), Some("Your order\nhas shipped\n"));
     assert_eq!(
@@ -11477,4 +11481,77 @@ async fn empty_trash_leaves_mail_whose_move_out_of_trash_waits() {
     assert_eq!(action(&ctx, moved).await.0, "pending");
     assert_eq!(action(&ctx, emptied).await.0, "done");
     assert_eq!(destroyed(&refusing), [json!("old")]);
+}
+
+const JAPANESE: &str =
+    "お世話になっております。一月分の請求書をお送りしますので、ご確認をお願いいたします。";
+
+/// An email in ISO-2022-JP without saying so, which its server couldn't
+/// decode: it leaves U+FFFD in place of the letters.
+fn undecoded(id: &str, at: chrono::DateTime<chrono::Utc>) -> Value {
+    let mut email = with_bodies(
+        received(email(id, &format!("thread-{id}")), at),
+        "\u{fffd}\u{fffd}\u{fffd}",
+        None,
+    );
+    email["bodyValues"]["10"]["isEncodingProblem"] = json!(true);
+    email
+}
+
+/// Where the server couldn't decode a text, the part's own bytes say it (RFC
+/// 8621, section 4.1.4). They are fetched for new mail, and for older mail
+/// once it's opened.
+#[tokio::test]
+async fn text_the_server_could_not_decode_is_read_from_its_own_bytes() {
+    let (_dir, ctx, config) = fixture().await;
+    let bytes = encoding_rs::ISO_2022_JP.encode(JAPANESE).0.into_owned();
+    let bytes: &'static str = String::leak(String::from_utf8(bytes).unwrap());
+    let now = chrono::Utc::now();
+    let mock = MockJmap {
+        emails: vec![
+            undecoded("email-new", now - chrono::Duration::minutes(1)),
+            undecoded("email-old", now - chrono::Duration::days(3)),
+        ],
+        max_objects_in_get: 500,
+        blobs: vec![("text-blob", bytes)],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert!(download_once(&ctx, &config, &mock.connected).await);
+
+    // The new one alone, and only its text, not the whole message.
+    assert_eq!(*mock.downloads.lock().unwrap(), ["text-blob"]);
+    let texts: Vec<_> = stored_bodies(&ctx)
+        .await
+        .into_iter()
+        .map(|(id, _, text, _, _)| (id, text.unwrap_or_default().trim().to_owned()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("email-new".to_owned(), JAPANESE.to_owned()),
+            (
+                "email-old".to_owned(),
+                "\u{fffd}\u{fffd}\u{fffd}".to_owned()
+            ),
+        ]
+    );
+    let (new, old) = (
+        message_with(&ctx, "email-new").await.id,
+        message_with(&ctx, "email-old").await.id,
+    );
+    let waiting = ctx
+        .db
+        .read(move |conn| {
+            Ok([
+                repo::messages::body_to_read_again(conn, new)?.is_some(),
+                repo::messages::body_to_read_again(conn, old)?.is_some(),
+            ])
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting, [false, true]);
+    mock.task.abort();
 }

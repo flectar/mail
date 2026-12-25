@@ -1466,6 +1466,24 @@ pub fn written_body(conn: &Connection, id: i64) -> Result<Option<crate::mime::Wr
         .optional()?)
 }
 
+/// The country of message `id`'s sender ([`crate::mime::country_of`]).
+pub fn sender_country(conn: &Connection, id: i64) -> Result<Option<String>> {
+    let sender = conn
+        .prepare_cached("SELECT from_addr FROM messages WHERE id = ?1")?
+        .query_row([id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten();
+    Ok(sender.as_deref().and_then(crate::mime::country_of))
+}
+
+/// Read message `id`'s body again when it's next opened
+/// ([`body_to_read_again`]).
+pub fn read_body_again_later(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached("INSERT OR IGNORE INTO bodies_to_read_again (message_id) VALUES (?1)")?
+        .execute([id])?;
+    Ok(())
+}
+
 /// A message whose kept body is to be read again (#455), with its account
 /// and the original kept on this device, if any.
 pub fn body_to_read_again(conn: &Connection, id: i64) -> Result<Option<(i64, Option<String>)>> {
@@ -2151,12 +2169,24 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let subject: String = row.get("subject")?;
     let prefix: String = row.get("local_subject_prefix")?;
     let automation_note = row.get::<_, String>("local_body_note")?;
+    let from_name: Option<String> = row.get("from_name")?;
+    let text_body: Option<String> = row.get("text_body")?;
+    let html_body: Option<String> = row.get("html_body")?;
+    let text_repair = super::text_readings::text_repair(
+        row.get("text_repair")?,
+        &[
+            Some(subject.as_str()),
+            from_name.as_deref(),
+            text_body.as_deref(),
+            html_body.as_deref(),
+        ],
+    );
     Ok(MessageDetail {
         id: row.get("id")?,
         thread_id: row.get::<_, Option<i64>>("thread_id")?.unwrap_or(0),
         account_id: row.get("account_id")?,
         from: Address {
-            name: row.get("from_name")?,
+            name: from_name,
             email: row
                 .get::<_, Option<String>>("from_addr")?
                 .unwrap_or_default(),
@@ -2180,8 +2210,8 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         snippet: row.get("snippet")?,
         body_state: row.get("body_state")?,
         body_failure: None,
-        text_body: row.get("text_body")?,
-        html_body: row.get("html_body")?,
+        text_body,
+        html_body,
         automation_note: (!automation_note.trim().is_empty()).then_some(automation_note),
         attachments: Vec::new(),
         list_unsubscribe: row.get("list_unsubscribe")?,
@@ -2198,6 +2228,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         receipt_request: receipt_request_from_row(row)?,
         returned_receipts: Vec::new(),
         shows_messages_inside: row.get("shows_messages_inside")?,
+        text_repair,
     })
 }
 
@@ -2339,7 +2370,9 @@ fn detail_message_cols() -> String {
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked,
     EXISTS (SELECT 1 FROM written_bodies w WHERE w.message_id = m.id)
-        AS shows_messages_inside"
+        AS shows_messages_inside,
+    {} AS text_repair",
+        super::text_readings::state_column()
     )
 }
 
