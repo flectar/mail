@@ -41,6 +41,7 @@ export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agen
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
+export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
@@ -741,6 +742,8 @@ export global I18n {
         if (key == "Copied the message source") { return @tr("Copied the message source"); }
         if (key == "Could not read the message source: {}") { return @tr("Could not read the message source: {}", argument); }
         if (key == "Could not save the message: {}") { return @tr("Could not save the message: {}", argument); }
+        // A sender name past what the app saves, under its field (#1520).
+        if (key == "This name is too long. Use up to {} characters.") { return @tr("This name is too long. Use up to {} characters.", argument); }
         // Automatic Cc and Bcc (#252).
         if (key == "Copies saved.") { return @tr("Copies saved."); }
         if (key == "Could not save the copies: {}") { return @tr("Could not save the copies: {}", argument); }
