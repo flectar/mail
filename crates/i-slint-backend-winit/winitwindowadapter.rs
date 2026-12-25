@@ -2061,8 +2061,14 @@ impl WinitWindowAdapter {
                         self.wheel_distance(*lx, *ly)
                     }
                     winit::event::MouseScrollDelta::PixelDelta(d) => {
-                        let d = d.to_logical(runtime_window.scale_factor() as f64);
-                        (d.x, d.y)
+                        let d: winit::dpi::LogicalPosition<f32> =
+                            d.to_logical(runtime_window.scale_factor() as f64);
+                        // A touchpad under Wayland. On X11 it arrives in parts of a step.
+                        #[cfg(xdg_desktop_settings)]
+                        let scale = self.shared_backend_data.desktop_settings.touchpad_scale();
+                        #[cfg(not(xdg_desktop_settings))]
+                        let scale = 1.;
+                        (d.x * scale, d.y * scale)
                     }
                 };
                 let phase = winit_touch_phase(*phase);

@@ -30,6 +30,8 @@ pub(crate) struct DesktopSettings {
     pub(crate) click_interval: Cell<Duration>,
     /// How far a step of the mouse wheel scrolls.
     pub(crate) wheel_step: Cell<WheelStep>,
+    /// Whether this is KDE's desktop, where a touchpad scrolls as in Qt.
+    kde: bool,
     /// True while the appearance query is in flight; the backend holds the first
     /// windows in `inactive_windows` until it clears, to avoid a default flash.
     appearance_pending: Cell<bool>,
@@ -43,6 +45,8 @@ impl DesktopSettings {
             kde_cursor_blink_time: Cell::new(None),
             click_interval: Cell::new(i_slint_core::input::DEFAULT_CLICK_INTERVAL),
             wheel_step: Default::default(),
+            kde: std::env::var("XDG_CURRENT_DESKTOP")
+                .is_ok_and(|desktops| desktops.split(':').any(|desktop| desktop == "KDE")),
             appearance_pending: Cell::new(false),
         }
     }
@@ -56,6 +60,11 @@ impl DesktopSettings {
                 Duration::ZERO
             }
         })
+    }
+
+    /// How far the content goes for each pixel of a touchpad.
+    pub(crate) fn touchpad_scale(&self) -> f32 {
+        self.wheel_step.get().touchpad_scale(self.kde)
     }
 
     /// Whether the first windows must still wait for the appearance query.

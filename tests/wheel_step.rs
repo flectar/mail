@@ -1,6 +1,7 @@
 //! How far a step of the mouse wheel scrolls: what the system's setting comes
 //! to in pixels (patches/slint-winit, 0026), and that it is never more than
-//! what the list shows (patches/slint-core, 0024).
+//! what the list shows (patches/slint-core, 0024). And how far a swipe on a
+//! touchpad scrolls under Wayland (patches/slint-winit, 0030).
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -33,6 +34,16 @@ fn the_systems_number_of_lines_counts() {
     assert_eq!(WheelStep::Page.distance(-1.0, 800.0), -800.0);
 }
 
+#[test]
+fn a_touchpad_goes_as_far_as_in_other_apps() {
+    // GTK 4, whatever the number of lines
+    assert_eq!(WheelStep::default().touchpad_scale(false), 2.5);
+    assert_eq!(WheelStep::Lines(5).touchpad_scale(false), 2.5);
+    // Qt, by the number of lines set in KDE
+    assert_eq!(WheelStep::default().touchpad_scale(true), 6.0);
+    assert_eq!(WheelStep::Lines(5).touchpad_scale(true), 10.0);
+}
+
 slint::slint! {
     #[edition = "1.19"]
     export component Scrolling inherits Window {
@@ -62,49 +73,75 @@ impl Platform for Test {
     }
 }
 
+/// The window over which the wheel turns and fingers swipe.
+struct Screen {
+    ui: Scrolling,
+    window: Rc<MinimalSoftwareWindow>,
+    time: Rc<std::cell::Cell<Duration>>,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        let time = Rc::new(std::cell::Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Test {
+            window: window.clone(),
+            time: time.clone(),
+        }))
+        .unwrap();
+        let ui = Scrolling::new().unwrap();
+        ui.show().unwrap();
+        window.set_size(PhysicalSize::new(200, 300));
+        Self { ui, window, time }
+    }
+
+    fn scroll(&self, delta_y: f32, phase: TouchPhase) {
+        let position = LogicalPosition::new(50.0, 150.0);
+        self.window
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.window
+            .dispatch_event(WindowEvent::internal(BackendMouseEvent::Wheel {
+                position: LogicalPoint::new(position.x, position.y),
+                delta_x: 0.0,
+                delta_y,
+                phase,
+            }));
+    }
+
+    fn wait(&self, ms: u64) {
+        self.time.set(self.time.get() + Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        self.ui.get_place();
+    }
+
+    fn rest(&self) {
+        for _ in 0..40 {
+            self.wait(16);
+        }
+    }
+
+    fn place(&self) -> f32 {
+        self.ui.get_place().round()
+    }
+}
+
 #[test]
 fn a_step_is_never_more_than_the_list_shows() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
-    let time = Rc::new(std::cell::Cell::new(Duration::ZERO));
-    slint::platform::set_platform(Box::new(Test {
-        window: window.clone(),
-        time: time.clone(),
-    }))
-    .unwrap();
-    let ui = Scrolling::new().unwrap();
-    ui.show().unwrap();
-    window.set_size(PhysicalSize::new(200, 300));
-
-    let wheel = |delta_y: f32| {
-        let position = LogicalPosition::new(50.0, 150.0);
-        window.dispatch_event(WindowEvent::PointerMoved { position });
-        window.dispatch_event(WindowEvent::internal(BackendMouseEvent::Wheel {
-            position: LogicalPoint::new(position.x, position.y),
-            delta_x: 0.0,
-            delta_y,
-            phase: TouchPhase::Moved,
-        }));
-    };
-    let rest = || {
-        for _ in 0..40 {
-            time.set(time.get() + Duration::from_millis(16));
-            slint::platform::update_timers_and_animations();
-            ui.get_place();
-        }
-    };
+    let screen = Screen::new();
+    let wheel = |delta_y| screen.scroll(delta_y, TouchPhase::Moved);
 
     wheel(-100.0);
-    rest();
-    assert_eq!(ui.get_place().round(), -100.0);
+    screen.rest();
+    assert_eq!(screen.place(), -100.0);
 
     // One screen at a time, for which the window's height comes in.
     wheel(WheelStep::Page.distance(-1.0, 300.0));
-    rest();
-    assert_eq!(ui.get_place().round(), -250.0);
+    screen.rest();
+    assert_eq!(screen.place(), -250.0);
 
     // Two steps in a row go two pages.
     wheel(-300.0);
     wheel(-300.0);
-    rest();
-    assert_eq!(ui.get_place().round(), -550.0);
+    screen.rest();
+    assert_eq!(screen.place(), -550.0);
 }

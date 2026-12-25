@@ -416,6 +416,13 @@ software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
 window that a frame creates can change its background, so the IOSurface
 presenter asks whether the frame keeps its alpha once it is drawn.
 
+`0030-scroll-as-far-as-other-apps-with-a-touchpad.patch` does the same for a
+touchpad under Wayland, which arrives in pixels and scrolled one to one. The
+content now goes 2.5 pixels for each, as in
+[GTK 4](https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/gtkscrolledwindow.c).
+On KDE it goes as far as in Qt and Kirigami, where ten pixels are a step of the
+wheel with lines of 20 pixels, so 6 pixels with the usual three lines.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -493,5 +500,7 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 `tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
-`tests/wheel_step.rs` and one in `tests/kde_settings.rs`.
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0030 stays
+until a Slint release scrolls as far as GTK and Qt with a touchpad. Its test is
+in `tests/wheel_step.rs` too.
 Remove the vendored crate when none is left.

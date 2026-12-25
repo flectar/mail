@@ -1,0 +1,76 @@
+diff --git a/crates/i-slint-backend-winit/wheel_step.rs b/crates/i-slint-backend-winit/wheel_step.rs
+index 9f44849ac..fc1dbaa7e 100644
+--- a/crates/i-slint-backend-winit/wheel_step.rs
++++ b/crates/i-slint-backend-winit/wheel_step.rs
+@@ -33,4 +33,16 @@ impl WheelStep {
+             Self::Page => steps * window,
+         }
+     }
++
++    /// How far the content goes for each pixel that a Wayland compositor reports for a touchpad.
++    ///
++    /// GTK 4 goes 2.5 pixels. Qt counts ten as a step of the wheel, with lines of 20 pixels, and so
++    /// follows the number of lines that is set in KDE.
++    #[cfg_attr(target_os = "windows", allow(dead_code))]
++    pub fn touchpad_scale(self, kde: bool) -> f32 {
++        match self {
++            Self::Lines(lines) if kde => lines as f32 * 20. / 10.,
++            _ => 2.5,
++        }
++    }
+ }
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index d5e70dc26..830d31cf3 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -2059,8 +2059,14 @@ impl WinitWindowAdapter {
+                         self.wheel_distance(*lx, *ly)
+                     }
+                     winit::event::MouseScrollDelta::PixelDelta(d) => {
+-                        let d = d.to_logical(runtime_window.scale_factor() as f64);
+-                        (d.x, d.y)
++                        let d: winit::dpi::LogicalPosition<f32> =
++                            d.to_logical(runtime_window.scale_factor() as f64);
++                        // A touchpad under Wayland. On X11 it arrives in parts of a step.
++                        #[cfg(xdg_desktop_settings)]
++                        let scale = self.shared_backend_data.desktop_settings.touchpad_scale();
++                        #[cfg(not(xdg_desktop_settings))]
++                        let scale = 1.;
++                        (d.x * scale, d.y * scale)
+                     }
+                 };
+                 let phase = winit_touch_phase(*phase);
+diff --git a/crates/i-slint-backend-winit/xdg_desktop_settings.rs b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+index f66da13ae..67beac342 100644
+--- a/crates/i-slint-backend-winit/xdg_desktop_settings.rs
++++ b/crates/i-slint-backend-winit/xdg_desktop_settings.rs
+@@ -30,6 +30,8 @@ pub(crate) struct DesktopSettings {
+     pub(crate) click_interval: Cell<Duration>,
+     /// How far a step of the mouse wheel scrolls.
+     pub(crate) wheel_step: Cell<WheelStep>,
++    /// Whether this is KDE's desktop, where a touchpad scrolls as in Qt.
++    kde: bool,
+     /// True while the appearance query is in flight; the backend holds the first
+     /// windows in `inactive_windows` until it clears, to avoid a default flash.
+     appearance_pending: Cell<bool>,
+@@ -43,6 +45,8 @@ impl DesktopSettings {
+             kde_cursor_blink_time: Cell::new(None),
+             click_interval: Cell::new(i_slint_core::input::DEFAULT_CLICK_INTERVAL),
+             wheel_step: Default::default(),
++            kde: std::env::var("XDG_CURRENT_DESKTOP")
++                .is_ok_and(|desktops| desktops.split(':').any(|desktop| desktop == "KDE")),
+             appearance_pending: Cell::new(false),
+         }
+     }
+@@ -58,6 +62,11 @@ impl DesktopSettings {
+         })
+     }
+ 
++    /// How far the content goes for each pixel of a touchpad.
++    pub(crate) fn touchpad_scale(&self) -> f32 {
++        self.wheel_step.get().touchpad_scale(self.kde)
++    }
++
+     /// Whether the first windows must still wait for the appearance query.
+     pub(crate) fn is_appearance_pending(&self) -> bool {
+         self.appearance_pending.get()

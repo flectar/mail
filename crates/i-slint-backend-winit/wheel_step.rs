@@ -33,4 +33,16 @@ impl WheelStep {
             Self::Page => steps * window,
         }
     }
+
+    /// How far the content goes for each pixel that a Wayland compositor reports for a touchpad.
+    ///
+    /// GTK 4 goes 2.5 pixels. Qt counts ten as a step of the wheel, with lines of 20 pixels, and so
+    /// follows the number of lines that is set in KDE.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn touchpad_scale(self, kde: bool) -> f32 {
+        match self {
+            Self::Lines(lines) if kde => lines as f32 * 20. / 10.,
+            _ => 2.5,
+        }
+    }
 }
