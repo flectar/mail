@@ -425,10 +425,34 @@ export component CalendarDetailsDialog inherits Rectangle {
     // The response, and whether it answers the whole event.
     callback answer(string, bool);
     callback remove-event;
+    // A question covers the details, such as deleting the event. Escape then
+    // belongs to that question.
+    in property <bool> covered: false;
 
     visible: root.open;
     background: AppTheme.scrim;
     z: 900;
+
+    function close() {
+        root.open = false;
+    }
+
+    // The details take the keyboard as they open, so Escape closes them and
+    // Tab stays inside. A dialog that `if` creates is open from the start,
+    // and `changed` is not called for a starting value.
+    init => { root.take-focus(); }
+    changed open => { root.take-focus(); }
+    changed covered => {
+        if !root.covered {
+            root.take-focus();
+        }
+    }
+
+    public function take-focus() {
+        if root.open && !root.covered {
+            key-scope.focus();
+        }
+    }
 
     // Scroll the details so that the part from `top` down `height` shows,
     // or its top if it is taller than the view.
@@ -443,179 +467,232 @@ export component CalendarDetailsDialog inherits Rectangle {
     InputShield {
         accessible-role: button;
         accessible-label: @tr("Close calendar details");
-        clicked => { root.open = false; }
+        clicked => { root.close(); }
     }
 
-    panel := DialogSurface {
-        accessible-role: groupbox;
-        accessible-label: root.kind == "calendar" ? @tr("Calendar details") : @tr("Event details");
-        x: root.compact ? 0px : (parent.width - 520px) / 2;
-        y: root.compact ? 0px : max(24px, (parent.height - 640px) / 2);
-        width: root.compact ? parent.width : 520px;
-        height: root.compact ? parent.height : min(640px, parent.height - 48px);
-        fills-window: root.compact;
-        foot: details-answers.foot;
-        edge: root.border;
-        corner: LayoutMetrics.corner-base * 1.4;
-        flat: true;
-        clip: true;
+    // Tab never leaves the details for the calendar behind them: focus moving
+    // back past the first control lands on the end marker, and focus moving
+    // on past the last one returns to the start.
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                tab-end.focus();
+            }
+        }
+    }
 
-        // Consume clicks so the backdrop never closes a dialog interaction.
-        TouchArea { }
+    // The scope wraps the card so Escape reaches it from any control inside.
+    // It takes focus only when the details give it, not as a Tab stop.
+    key-scope := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape
+                && !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.meta && !event.modifiers.shift {
+                if root.covered {
+                    return reject;
+                }
+                root.close();
+                return accept;
+            }
+            reject
+        }
 
-        details-header := Rectangle {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: provider-pill.y + provider-pill.height + 7px;
-            background: root.accent-soft;
+        panel := DialogSurface {
+            accessible-role: groupbox;
+            accessible-label: root.kind == "calendar" ? @tr("Calendar details") : @tr("Event details");
+            x: root.compact ? 0px : (parent.width - 520px) / 2;
+            y: root.compact ? 0px : max(24px, (parent.height - 640px) / 2);
+            width: root.compact ? parent.width : 520px;
+            height: root.compact ? parent.height : min(640px, parent.height - 48px);
+            fills-window: root.compact;
+            foot: details-answers.foot;
+            edge: root.border;
+            corner: LayoutMetrics.corner-base * 1.4;
+            flat: true;
+            clip: true;
 
-            Image {
+            // Consume clicks so the backdrop never closes a dialog interaction.
+            TouchArea { }
+
+            details-header := Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: provider-pill.y + provider-pill.height + 7px;
+                background: root.accent-soft;
+
+                Image {
+                    x: 24px;
+                    y: 24px;
+                    width: 36px;
+                    height: 36px;
+                    source: root.provider == "gmail" ? @image-url("../icons/brand/gmail.svg")
+                        : root.provider == "microsoft" ? @image-url("../icons/brand/outlook.svg")
+                        : Icons.calendar;
+                    // The brand marks keep their own colors.
+                    colorize: root.provider == "gmail" || root.provider == "microsoft" ? transparent : root.accent;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+                details-title := FormTitle {
+                    x: 74px;
+                    y: 19px;
+                    width: parent.width - 128px;
+                    height: max(30px, min(self.preferred-height, panel.height / 3));
+                    text: root.title;
+                    color: root.title-color;
+                    size: TypeScale.title-small;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                details-subtitle := Text {
+                    x: 74px;
+                    y: details-title.y + details-title.height;
+                    width: parent.width - 98px;
+                    height: max(22px, self.preferred-height);
+                    text: root.subtitle;
+                    color: root.muted-text;
+                    font-size: TypeScale.secondary;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                provider-pill := Badge {
+                    x: 74px;
+                    y: details-subtitle.y + details-subtitle.height + 4px;
+                    width: self.preferred-width;
+                    text: root.provider == "gmail" ? @tr("Gmail")
+                        : root.provider == "microsoft" ? @tr("Outlook")
+                        : root.provider == "local" ? @tr("Local")
+                        : root.provider == "jmap" ? @tr("JMAP")
+                        : root.provider == "exchange" ? @tr("Exchange") : @tr("CalDAV");
+                    tone: "solid";
+                }
+            }
+
+            // The view reaches past the details on the sides, where a finger
+            // scrolls them too, and the details end a little above its bottom, so
+            // that the focus rings of their links and buttons aren't cut off.
+            details-scroll := ScrollView {
+                private property <length> end-room: root.compact ? 24px : LayoutMetrics.focus-ring-width + 1px;
+                x: 0px;
+                y: details-header.height + 16px;
+                width: parent.width - 24px + self.end-room;
+                height: max(0px, details-answers.y - details-answers.above - self.y);
+                content-width: self.visible-width;
+                horizontal-scrollbar-policy: always-off;
+
+                VerticalBox {
+                    width: details-scroll.visible-width;
+                    padding: 0px;
+                    padding-left: 24px;
+                    padding-right: details-scroll.end-room;
+                    padding-bottom: LayoutMetrics.focus-ring-width + 1px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    DetailField { label: @tr("WHEN"); value: root.date-time; label-color: root.muted-text; value-color: root.title-color; }
+                    if root.join-url != "" && !root.cancelled : JoinField {
+                        url: root.join-url;
+                        compact: root.compact;
+                        text-color: root.muted-text;
+                        join => { root.open-link(root.join-url); }
+                    }
+                    if root.kind == "event" && !root.cancelled
+                        && (EventReminderChoice.changeable || EventReminderChoice.chosen.length > 0) : RemindersField {
+                        compact: root.compact;
+                        repeats: root.recurrence != "";
+                        label-color: root.muted-text;
+                        text-color: root.title-color;
+                    }
+                    DetailField { label: @tr("CALENDAR"); value: root.calendar; label-color: root.muted-text; value-color: root.title-color; }
+                    DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }
+                    LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
+                    if root.url != "" && root.url != root.join-url : LinkedField { label: @tr("LINK"); value: root.url; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
+                    if root.message-link != "" : EmailField { link: root.message-link; compact: root.compact; label-color: root.muted-text; }
+                    DetailField { label: @tr("ORGANIZER"); value: root.organizer; label-color: root.muted-text; value-color: root.title-color; }
+                    DetailField { label: @tr("ACCESS"); value: root.access; label-color: root.muted-text; value-color: root.title-color; }
+                    DetailField { label: @tr("SYNC"); value: root.sync; label-color: root.muted-text; value-color: root.title-color; }
+                    DetailField { label: @tr("STATUS"); value: root.status; label-color: root.muted-text; value-color: root.title-color; }
+                    if !root.answerable : DetailField { label: root.answer-label; value: root.rsvp; label-color: root.muted-text; value-color: root.title-color; }
+                    if root.answerable : AnswerField {
+                        label: root.answer-label;
+                        my-answer: root.my-answer;
+                        repeats: root.repeats;
+                        compact: root.compact;
+                        label-color: root.muted-text;
+                        text-color: root.title-color;
+                        answer(response, whole) => { root.answer(response, whole); }
+                    }
+                    DetailField { label: @tr("RECURRENCE"); value: root.recurrence; label-color: root.muted-text; value-color: root.title-color; }
+                    DetailField { label: @tr("ATTENDEES"); value: root.attendees; multiline: true; label-color: root.muted-text; value-color: root.title-color; }
+                    LinkedField { label: @tr("DESCRIPTION"); value: root.description; min-value-height: 57px; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
+                }
+            }
+
+            // Above the buttons. A card that draws a line there itself needs none.
+            Rectangle {
+                x: 0px;
+                y: details-answers.y - details-answers.below;
+                width: parent.width;
+                height: 1px;
+                background: DialogMetrics.form-foot > 0px ? transparent : root.border-subtle;
+            }
+            details-answers := ThreeAnswers {
                 x: 24px;
-                y: 24px;
-                width: 36px;
-                height: 36px;
-                source: root.provider == "gmail" ? @image-url("../icons/brand/gmail.svg")
-                    : root.provider == "microsoft" ? @image-url("../icons/brand/outlook.svg")
-                    : Icons.calendar;
-                // The brand marks keep their own colors.
-                colorize: root.provider == "gmail" || root.provider == "microsoft" ? transparent : root.accent;
-                image-fit: contain;
-                accessible-role: none;
-            }
-            details-title := FormTitle {
-                x: 74px;
-                y: 19px;
-                width: parent.width - 128px;
-                height: max(30px, min(self.preferred-height, panel.height / 3));
-                text: root.title;
-                color: root.title-color;
-                size: TypeScale.title-small;
-                wrap: word-wrap;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            details-subtitle := Text {
-                x: 74px;
-                y: details-title.y + details-title.height;
-                width: parent.width - 98px;
-                height: max(22px, self.preferred-height);
-                text: root.subtitle;
-                color: root.muted-text;
-                font-size: TypeScale.secondary;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            provider-pill := Badge {
-                x: 74px;
-                y: details-subtitle.y + details-subtitle.height + 4px;
-                width: self.preferred-width;
-                text: root.provider == "gmail" ? @tr("Gmail")
-                    : root.provider == "microsoft" ? @tr("Outlook")
-                    : root.provider == "local" ? @tr("Local")
-                    : root.provider == "jmap" ? @tr("JMAP")
-                    : root.provider == "exchange" ? @tr("Exchange") : @tr("CalDAV");
-                tone: "solid";
+                y: parent.height - self.height - self.below;
+                width: parent.width - 48px;
+                height: self.preferred-height;
+                // Centered in the 64 px band under the line, which the details end
+                // 6 px above.
+                above: self.below + 6px;
+                below: (64px - self.button-height) / 2;
+                button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                other-starts: true;
+                confirm-leads: true;
+                confirm-label: root.kind == "event" && root.editable ? @tr("Edit") : "";
+                confirm-room: 82px;
+                other-label: root.kind != "event" ? "" : root.deletable ? @tr("Delete") : root.removable ? @tr("Remove from calendar") : "";
+                other-room: 90px;
+                other-destroys: root.deletable;
+                cancel-label: @tr("Close");
+                cancel-room: 82px;
+                answered(answer) => {
+                    if answer == 2 {
+                        root.edit-event();
+                    } else if answer == 0 {
+                        root.close();
+                    } else if root.deletable {
+                        root.delete-event();
+                    } else {
+                        root.remove-event();
+                    }
+                }
             }
         }
 
-        // The view reaches past the details on the sides, where a finger
-        // scrolls them too, and the details end a little above its bottom, so
-        // that the focus rings of their links and buttons aren't cut off.
-        details-scroll := ScrollView {
-            private property <length> end-room: root.compact ? 24px : LayoutMetrics.focus-ring-width + 1px;
-            x: 0px;
-            y: details-header.height + 16px;
-            width: parent.width - 24px + self.end-room;
-            height: max(0px, details-answers.y - details-answers.above - self.y);
-            content-width: self.visible-width;
-            horizontal-scrollbar-policy: always-off;
-
-            VerticalBox {
-                width: details-scroll.visible-width;
-                padding: 0px;
-                padding-left: 24px;
-                padding-right: details-scroll.end-room;
-                padding-bottom: LayoutMetrics.focus-ring-width + 1px;
-                spacing: 8px;
-                alignment: start;
-
-                DetailField { label: @tr("WHEN"); value: root.date-time; label-color: root.muted-text; value-color: root.title-color; }
-                if root.join-url != "" && !root.cancelled : JoinField {
-                    url: root.join-url;
-                    compact: root.compact;
-                    text-color: root.muted-text;
-                    join => { root.open-link(root.join-url); }
+        tab-end := FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation {
+                    key-scope.focus();
                 }
-                if root.kind == "event" && !root.cancelled
-                    && (EventReminderChoice.changeable || EventReminderChoice.chosen.length > 0) : RemindersField {
-                    compact: root.compact;
-                    repeats: root.recurrence != "";
-                    label-color: root.muted-text;
-                    text-color: root.title-color;
-                }
-                DetailField { label: @tr("CALENDAR"); value: root.calendar; label-color: root.muted-text; value-color: root.title-color; }
-                DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }
-                LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
-                if root.url != "" && root.url != root.join-url : LinkedField { label: @tr("LINK"); value: root.url; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
-                if root.message-link != "" : EmailField { link: root.message-link; compact: root.compact; label-color: root.muted-text; }
-                DetailField { label: @tr("ORGANIZER"); value: root.organizer; label-color: root.muted-text; value-color: root.title-color; }
-                DetailField { label: @tr("ACCESS"); value: root.access; label-color: root.muted-text; value-color: root.title-color; }
-                DetailField { label: @tr("SYNC"); value: root.sync; label-color: root.muted-text; value-color: root.title-color; }
-                DetailField { label: @tr("STATUS"); value: root.status; label-color: root.muted-text; value-color: root.title-color; }
-                if !root.answerable : DetailField { label: root.answer-label; value: root.rsvp; label-color: root.muted-text; value-color: root.title-color; }
-                if root.answerable : AnswerField {
-                    label: root.answer-label;
-                    my-answer: root.my-answer;
-                    repeats: root.repeats;
-                    compact: root.compact;
-                    label-color: root.muted-text;
-                    text-color: root.title-color;
-                    answer(response, whole) => { root.answer(response, whole); }
-                }
-                DetailField { label: @tr("RECURRENCE"); value: root.recurrence; label-color: root.muted-text; value-color: root.title-color; }
-                DetailField { label: @tr("ATTENDEES"); value: root.attendees; multiline: true; label-color: root.muted-text; value-color: root.title-color; }
-                LinkedField { label: @tr("DESCRIPTION"); value: root.description; min-value-height: 57px; label-color: root.muted-text; value-color: root.title-color; link-color: AppTheme.accent-text; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
             }
         }
+    }
 
-        // Above the buttons. A card that draws a line there itself needs none.
-        Rectangle {
-            x: 0px;
-            y: details-answers.y - details-answers.below;
-            width: parent.width;
-            height: 1px;
-            background: DialogMetrics.form-foot > 0px ? transparent : root.border-subtle;
-        }
-        details-answers := ThreeAnswers {
-            x: 24px;
-            y: parent.height - self.height - self.below;
-            width: parent.width - 48px;
-            height: self.preferred-height;
-            // Centered in the 64 px band under the line, which the details end
-            // 6 px above.
-            above: self.below + 6px;
-            below: (64px - self.button-height) / 2;
-            button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-            other-starts: true;
-            confirm-leads: true;
-            confirm-label: root.kind == "event" && root.editable ? @tr("Edit") : "";
-            confirm-room: 82px;
-            other-label: root.kind != "event" ? "" : root.deletable ? @tr("Delete") : root.removable ? @tr("Remove from calendar") : "";
-            other-room: 90px;
-            other-destroys: root.deletable;
-            cancel-label: @tr("Close");
-            cancel-room: 82px;
-            answered(answer) => {
-                if answer == 2 {
-                    root.edit-event();
-                } else if answer == 0 {
-                    root.open = false;
-                } else if root.deletable {
-                    root.delete-event();
-                } else {
-                    root.remove-event();
-                }
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                key-scope.focus();
             }
         }
     }
