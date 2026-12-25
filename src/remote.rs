@@ -940,6 +940,27 @@ mod tests {
         );
     }
     #[test]
+    fn a_file_over_the_byte_limit_is_limited_and_not_failed() {
+        use base64::Engine as _;
+        let mut bytes = load_data_image(PIXEL).unwrap();
+        let mut load = |length: usize| {
+            bytes.resize(length, 0);
+            let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            load_data_image_checked(&format!("data:image/png;base64,{data}")).map(|_| ())
+        };
+        assert_eq!(load(MAX_EMBEDDED_RESOURCE_BYTES), Ok(()));
+        for length in [
+            MAX_EMBEDDED_RESOURCE_BYTES + 1,
+            MAX_EMBEDDED_RESOURCE_BYTES * 2,
+        ] {
+            assert_eq!(load(length), Err(ImageRejection::Limited));
+        }
+        assert_eq!(
+            load_data_image_checked("data:image/png;base64,%"),
+            Err(ImageRejection::Failed)
+        );
+    }
+    #[test]
     fn blocked_trackers_leave_embedded_budget_available_and_cancelled_requests_do_not_decode() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1031,27 +1052,33 @@ mod tests {
             .unwrap();
         // Only this transport fixture uses localhost; the provider and its
         // production resolver are tested separately with their policy intact.
-        for (header, body, accepted) in [
+        let failed = Err(ImageRejection::Failed);
+        for (header, body, expected) in [
             (
                 "200 OK\r\nContent-Type: image/png",
                 load_data_image(PIXEL).unwrap(),
-                true,
+                Ok(()),
             ),
             (
                 "200 OK\r\nContent-Type: application/octet-stream",
                 load_data_image(PIXEL).unwrap(),
-                true,
+                Ok(()),
             ),
-            ("200 OK", load_data_image(PIXEL).unwrap(), true),
-            ("200 OK\r\nContent-Type: image/png", vec![1, 2, 3], false),
+            ("200 OK", load_data_image(PIXEL).unwrap(), Ok(())),
+            ("200 OK\r\nContent-Type: image/png", vec![1, 2, 3], failed),
             (
                 "200 OK\r\nContent-Type: application/octet-stream",
                 b"<svg/>".to_vec(),
-                false,
+                failed,
             ),
-            ("404 Not Found\r\nContent-Type: image/png", vec![1], false),
-            ("200 OK\r\nContent-Type: text/html", vec![1], false),
-            ("200 OK\r\nContent-Type: image/svg+xml", vec![1], false),
+            ("404 Not Found\r\nContent-Type: image/png", vec![1], failed),
+            ("200 OK\r\nContent-Type: text/html", vec![1], failed),
+            ("200 OK\r\nContent-Type: image/svg+xml", vec![1], failed),
+            (
+                "200 OK\r\nContent-Type: image/png",
+                vec![0; MAX_REMOTE_RESOURCE_BYTES + 1],
+                Err(ImageRejection::Limited),
+            ),
         ] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
@@ -1068,7 +1095,8 @@ mod tests {
                     body.len()
                 )
                 .unwrap();
-                stream.write_all(&body).unwrap();
+                // The client hangs up on one it finds too large.
+                let _ = stream.write_all(&body);
             });
             let actual = rt.block_on(async {
                 let response = flectar_mail_core::net::tls::client_builder()
@@ -1080,10 +1108,10 @@ mod tests {
                     .send()
                     .await
                     .unwrap();
-                consume_http_image(response, None).await.is_ok()
+                consume_http_image(response, None).await.map(|_| ())
             });
             server.join().unwrap();
-            assert_eq!(actual, accepted);
+            assert_eq!(actual, expected, "{header}");
         }
     }
 }
