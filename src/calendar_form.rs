@@ -1026,10 +1026,12 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     document.update_selection(selected.start, selected.end);
                 }
                 state.apply(&app);
+                drop(state);
                 #[cfg(mobile)]
-                if kind == "up" {
-                    drop(state);
-                    crate::input_method::show_keyboard_again(app.window());
+                match kind.as_str() {
+                    "down" => crate::input_method::text_pressed(app.window()),
+                    "up" => crate::input_method::show_keyboard_again(app.window()),
+                    _ => {}
                 }
             }
         });

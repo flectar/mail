@@ -44,10 +44,15 @@ keyboard for example, Android gives a view of a new window the focus without a
 touch, and Android 8 always does. It could then open the keyboard over the mail
 list as the app started.
 
+Slint runs the timers that are due before it takes the touches that have come
+in. After a slow frame a finger that had long moved on still counted as resting.
+The long press then selected the word at the old cursor while a message
+scrolled.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine local patches
 and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -184,6 +189,17 @@ Chinese. Of several quick changes of the window's focus, which a turn can bring,
 Android tells only the last, so a loss that it left out is made up for. Before
 Android 11 a keyboard is known only by what it leaves of the window, and the
 system's bars alone no longer count as one.
+
+`0012-touches-before-timers.patch` takes the touches that wait before the timers
+that are due, as Android's own
+[`MessageQueue`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-14.0.0_r1/core/java/android/os/MessageQueue.java#335)
+does. The change handlers run in between, since those stop the timers that the
+touches have ended. A long press waits until the text says that it was pressed
+(the core's `0026-tell-when-a-text-is-pressed.patch`), as the word it selects is
+the one at the cursor. Slint went by the place of the text input, which says
+little where an app draws the text itself and keeps a transparent input at the
+cursor. A finger that rests beside a field someone types in selects nothing. One
+that moves 8 px ends the press, for from there on it scrolls.
 
 ## Verification and removal
 
