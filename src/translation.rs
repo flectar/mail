@@ -445,14 +445,7 @@ pub(super) fn draft_choices(
     answered: Option<&str>,
 ) -> (Vec<SharedString>, i32) {
     let language = app_language();
-    let mut named: Vec<(String, String)> = targets
-        .into_iter()
-        .map(|(code, name)| {
-            let shown = names::menu_name(&language, &code, &name);
-            (code, shown)
-        })
-        .collect();
-    named.sort_by(|a, b| a.1.cmp(&b.1));
+    let named = names::menu_names(&language, targets);
     let position = |wanted: &str| {
         named
             .iter()
@@ -531,14 +524,7 @@ fn project_settings(app: &AppWindow) {
 fn project_targets(app: &AppWindow, targets: Vec<(String, String)>) {
     let language = app_language();
     let fallback = reader_languages().fallback_target;
-    let mut named: Vec<(String, String)> = targets
-        .into_iter()
-        .map(|(code, name)| {
-            let shown = names::menu_name(&language, &code, &name);
-            (code, shown)
-        })
-        .collect();
-    named.sort_by(|a, b| a.1.cmp(&b.1));
+    let named = names::menu_names(&language, targets);
     let first = translated(
         app,
         &UiMessage::detail(
