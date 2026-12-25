@@ -104,14 +104,20 @@ impl Phone {
         Picture(pixels)
     }
 
-    /// Opens a keyboard of that height, or closes it with 0.
+    /// Opens a keyboard of that height, or closes it with 0, and waits until
+    /// the page has scrolled to the field with the cursor.
     fn keyboard(&self, height: u32) {
         self.app.window().set_virtual_keyboard(
             LogicalPosition::new(0.0, (self.height - height) as f32),
             LogicalSize::new(self.width as f32, height as f32),
             InternalToken,
         );
-        self.picture();
+        for _ in 0..100 {
+            self.picture();
+            if !self.app.window().has_active_animations() {
+                break;
+            }
+        }
     }
 
     /// Opens Android's own keyboard as high as it is on a small phone held

@@ -1611,6 +1611,24 @@ impl Item for TextInput {
                         self.select_all(window_adapter, self_rc);
                     }
                 }
+                // A press puts the cursor where it is seen. Otherwise the application can still
+                // move it, as after a press that it handles itself, so this waits for that.
+                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation) {
+                    let item = self_rc.downgrade();
+                    self_rc.slint_context().single_shot(Default::default(), move || {
+                        let Some(item) = item.upgrade() else { return };
+                        let Some(window_adapter) = item.window_adapter() else { return };
+                        if let Some(text_input) = item.downcast::<TextInput>()
+                            && text_input.as_pin_ref().has_focus()
+                        {
+                            text_input.as_pin_ref().scroll_into_visible(
+                                &window_adapter,
+                                &item,
+                                crate::items::ScrollBehavior::Smooth,
+                            );
+                        }
+                    });
+                }
             }
             FocusEvent::FocusOut(reason) => {
                 self.has_focus.set(false);
@@ -2121,8 +2139,10 @@ impl TextInput {
                     .apply_pin(self)
                     .call(&(crate::api::LogicalPosition::from_euclid(pos),));
                 if self.has_focus() {
+                    let cursor_rect = cursor_rect.translate(self_rc.geometry().origin.to_vector());
                     self_rc.try_scroll_rect_into_visible(
-                        cursor_rect.translate(self_rc.geometry().origin.to_vector()),
+                        cursor_rect,
+                        cursor_rect,
                         crate::items::ScrollBehavior::Instant,
                     );
                     WindowInner::from_pub(window_adapter.window()).restart_cursor_blink();
@@ -2620,6 +2640,20 @@ impl TextInput {
             window_adapter,
             self_rc,
         )
+    }
+
+    /// Brings the input into view, and where it doesn't fit, the line with the cursor,
+    /// as Android's `ScrollView` and `TextView` do together.
+    pub(crate) fn scroll_into_visible(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let geometry = self_rc.geometry();
+        let cursor_rect =
+            self.cursor_rect(window_adapter, self_rc).translate(geometry.origin.to_vector());
+        self_rc.try_scroll_rect_into_visible(geometry, cursor_rect, scroll_behavior);
     }
 
     pub fn byte_offset_for_position(
