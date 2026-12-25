@@ -1103,6 +1103,33 @@ fn css_images_for_dense_screens_load_only_there() {
 }
 
 #[test]
+fn a_css_image_with_an_absurd_density_keeps_its_size() {
+    for density in ["1e-38x", "0x"] {
+        let html = format!(
+            "<style>#logo{{content:image-set(url(https://example.com/logo.png) {density})}}</style><body style='margin:0'><div id='logo'>Brand</div></body>"
+        );
+        let (mut r, images) = deferred(&html, 520, 1.0);
+        images.deliver("logo.png", png(100, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(size_of(&r, "logo"), (100.0, 40.0), "{density}");
+    }
+}
+
+#[test]
+fn a_table_gives_way_to_a_css_image_that_arrives_late() {
+    let html = "<style>#logo{content:url(https://example.com/logo.png)}</style><body style='margin:0'><table id='logo'><tr><td>Brand</td></tr></table></body>";
+    let (mut r, images) = deferred(html, 520, 1.0);
+    assert!(r.text_at(10.0, 10.0));
+    images.deliver("logo.png", png(200, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+    assert!(!r.text_at(10.0, 10.0));
+    assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+    let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+    let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+    assert!(logo.all(|p| p.r < 10 && p.g > 150 && p.b < 10));
+}
+
+#[test]
 fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
     let cell = |css: &str, content: &str| {
         let html = format!(

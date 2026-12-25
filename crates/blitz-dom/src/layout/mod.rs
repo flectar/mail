@@ -631,10 +631,17 @@ impl LayoutPassState<'_> {
                     };
 
                     // The denser image of an `image-set()` shows as large as the others.
+                    // A density that makes the size infinite doesn't count.
                     let density = shows_content_image
                         .then(|| node.primary_styles())
                         .flatten()
                         .and_then(|style| Some(crate::stylo::content_image(&style)?.1))
+                        .filter(|density| {
+                            [intrinsic_sizes.width, intrinsic_sizes.height]
+                                .into_iter()
+                                .flatten()
+                                .all(|side| (side / density).is_finite())
+                        })
                         .unwrap_or(1.0);
                     let intrinsic_sizes = IntrinsicSizes {
                         width: intrinsic_sizes.width.map(|width| width / density),
