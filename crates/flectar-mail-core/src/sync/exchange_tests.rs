@@ -356,6 +356,13 @@ impl<T> Fixture<T> {
             Ok::<_, CoreError>(misplaced)
         };
         let mut work = std::pin::pin!(work);
+        self.has_one_in_hand(work.as_mut()).await;
+        assert!(self.undo().await);
+        work.await
+    }
+
+    /// Goes on with `work` until it has a queued action in hand.
+    async fn has_one_in_hand(&self, mut work: Pin<&mut impl Future>) {
         loop {
             // It only goes on while it is polled.
             assert!(futures::poll!(work.as_mut()).is_pending());
@@ -363,11 +370,77 @@ impl<T> Fixture<T> {
             self.ctx.db.write(|_| Ok(())).await.unwrap();
             let states = self.unfinished().await;
             if states.iter().any(|(_, state, _)| state == "inflight") {
-                break;
+                return;
             }
         }
-        assert!(self.undo().await);
-        work.await
+    }
+
+    /// The user sends the draft `id`.
+    async fn send_draft(&self, id: i64) {
+        let thread_id = self.thread_of(id).await;
+        let account_id = self.config.id;
+        let queued = self.ctx.db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET from_addr = 'ana@example.com', body_state = 'cached',
+                                     to_json = '[{\"name\":\"Jo\",\"email\":\"jo@example.com\"}]'
+                 WHERE id = ?1",
+                [id],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO message_bodies (message_id, text_body) VALUES (?1, 'Hi Jo')",
+                [id],
+            )?;
+            let payload = serde_json::json!({ "draftId": id });
+            let thread_id = Some(thread_id);
+            repo::actions::enqueue(conn, account_id, "send", Some(id), thread_id, &payload, None)
+        });
+        queued.await.unwrap();
+    }
+
+    /// Carries out the queued sends, as the submission worker does. Returns
+    /// how many it got to.
+    async fn sends(&self) -> usize {
+        let sent = crate::queue::execute_due_sends(&self.ctx, &self.config);
+        sent.await.unwrap().processed
+    }
+
+    /// Sends a draft whose move to Drafts is queued, while that goes out. Or
+    /// the move comes due while the draft is being sent.
+    async fn send_beside_the_move(&self, id: i64, move_first: bool) {
+        if move_first {
+            self.send_draft(id).await;
+            let mut moves = std::pin::pin!(self.actions());
+            self.has_one_in_hand(moves.as_mut()).await;
+            self.sends().await;
+            moves.await;
+        } else {
+            self.moves_wait_until(Some(now_ms() + 3_600_000)).await;
+            self.send_draft(id).await;
+            let mut sends = std::pin::pin!(self.sends());
+            self.has_one_in_hand(sends.as_mut()).await;
+            self.moves_wait_until(None).await;
+            self.actions().await;
+            sends.await;
+        }
+        // The workers wake each other.
+        self.sends().await;
+        self.actions().await;
+        let left = self.unfinished().await;
+        let left = left.iter().filter(|(_, state, _)| state != "cancelled");
+        assert_eq!(left.count(), 0);
+    }
+
+    /// Lets the waiting moves go out only from `at` on.
+    async fn moves_wait_until(&self, at: Option<i64>) {
+        let write = self.ctx.db.write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET not_before = ?1
+                 WHERE kind = 'move' AND state = 'pending'",
+                [at],
+            )?;
+            Ok(())
+        });
+        write.await.unwrap();
     }
 
     /// The queued work not done, as (kind, state, error).
@@ -1282,6 +1355,7 @@ async fn pushed_mail_comes_in_without_a_check() {
         body_rx,
         settings_rx,
         FolderChecks::default(),
+        mpsc::channel(1).0.downgrade(),
     );
     let patience = std::time::Duration::from_secs(20);
     // The first pass, the subscription, and the pass of everything after it.
@@ -1374,6 +1448,7 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
         body_rx,
         settings_rx,
         FolderChecks::default(),
+        mpsc::channel(1).0.downgrade(),
     );
     server
         .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
@@ -1404,6 +1479,9 @@ async fn at_this_moment<T>(work: impl Future<Output = T>) -> T {
 /// The account's worker until it is dropped, which checks only when asked.
 struct Worker {
     commands: mpsc::Sender<SyncCmd>,
+    /// Hears when the submission worker is to look for sends.
+    sends: mpsc::Receiver<()>,
+    _wake: mpsc::Sender<()>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _bodies: mpsc::Sender<PriorityFetchCmd>,
     _settings: watch::Sender<AccountSettings>,
@@ -1419,9 +1497,20 @@ impl Worker {
         let (_settings, settings_rx) = watch::channel(config.settings.clone());
         let ctx = fixture.ctx.clone();
         let checks = FolderChecks::default();
+        let (wake, sends) = mpsc::channel(1);
         Self {
             commands,
-            tasks: spawn(ctx, config, rx, body_rx, settings_rx, checks),
+            sends,
+            tasks: spawn(
+                ctx,
+                config,
+                rx,
+                body_rx,
+                settings_rx,
+                checks,
+                wake.downgrade(),
+            ),
+            _wake: wake,
             _bodies,
             _settings,
         }
@@ -1629,6 +1718,7 @@ async fn a_pass_widened_to_every_folder_stays_so_after_a_wait() {
         signed_in: watch::channel(false).0,
         woken,
         pushed: Arc::clone(&pushed),
+        sends: mpsc::channel(1).0.downgrade(),
     };
     let mut events = fixture.ctx.bus.subscribe();
     // A stand-in for the calendars' task, which would take the refusal below.

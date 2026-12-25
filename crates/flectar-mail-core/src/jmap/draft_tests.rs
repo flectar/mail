@@ -1314,3 +1314,37 @@ async fn a_saved_draft_that_is_deleted_elsewhere_goes() {
         mock.task.abort();
     }
 }
+
+/// A draft goes out while its move to Drafts waits for another try: the move
+/// then leaves the sent message where it is.
+#[tokio::test]
+async fn a_move_that_waited_leaves_the_sent_draft_in_sent() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        imported: Some(Arc::default()),
+        ..MockJmap::default()
+    })
+    .await;
+    put(&mock, "E1", draft_in("inbox-remote"));
+    let moved = ctx.db.write(move |conn| {
+        let folder = |role| repo::folders::by_jmap_role(conn, 1, role);
+        let payload = json!({
+            "srcFolderId": folder(roles::INBOX)?.unwrap().id,
+            "targetFolderId": folder(roles::DRAFTS)?.unwrap().id,
+        });
+        let later = Some(now_ms() + 3_600_000);
+        repo::actions::enqueue(conn, 1, "move", Some(draft), Some(40), &payload, later)
+    });
+    moved.await.unwrap();
+    let send = send_of(&ctx, draft, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, send).await.0, "done");
+    try_all_again(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock), ["E-uploaded-1"]);
+    let place = mock.places.lock().unwrap()["E-uploaded-1"].clone();
+    assert_eq!(place["mailboxIds"], json!({"sent-remote": true}));
+    let folder = folder_role_of(&ctx, draft).await;
+    assert_eq!(folder.as_deref(), Some(roles::SENT));
+    mock.task.abort();
+}

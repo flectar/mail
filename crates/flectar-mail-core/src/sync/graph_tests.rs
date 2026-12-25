@@ -1096,3 +1096,116 @@ async fn a_draft_the_server_refuses_to_show_holds_up_no_other() {
     assert!(messages.contains(&kept("Deleted Items", "Plan", true, true)));
     f._server.finish().await;
 }
+
+/// A draft goes out while its move to Drafts is under way, or the move comes
+/// due while it goes out: it ends in Sent, and no draft is left in Drafts.
+#[tokio::test]
+async fn a_send_and_the_move_of_its_draft_take_turns_on_graph() {
+    for move_first in [true, false] {
+        let replies = if move_first {
+            vec![
+                Response::json(graph_draft("deleteditems", "one", "Plan")),
+                Response {
+                    status: 201,
+                    body: graph_draft("drafts", "two", "Plan"),
+                },
+                status(202),
+                Response::json(graph_draft("drafts", "two", "Plan")),
+                status(204),
+            ]
+        } else {
+            vec![
+                status(202),
+                Response::json(graph_draft("deleteditems", "one", "Plan")),
+                status(204),
+            ]
+        };
+        let (mut f, id) = graph_draft_in_trash(replies).await;
+        let target = f.folder_id("Drafts").await;
+        f.act(id, ActionKind::Move, Some(target)).await;
+        f.send_beside_the_move(id, move_first).await;
+        assert_eq!(
+            f.messages().await,
+            [kept("Sent Items", "Plan", true, true)],
+            "{move_first}"
+        );
+        let expected: &[_] = if move_first {
+            &[
+                "messages/stable/move",
+                "sendMail",
+                "mailFolders/drafts/messages/stable",
+            ]
+        } else {
+            &["sendMail", "mailFolders/deleteditems/messages/stable"]
+        };
+        assert_eq!(changes(&mut f).await, expected);
+    }
+}
+
+/// What Graph was asked to change, in order.
+async fn changes(f: &mut Fixture<MockGraph>) -> Vec<String> {
+    let requests = f._server.finish().await;
+    let asked = requests.iter().filter(|request| request.method != "GET");
+    let asked = asked.map(|request| request.path.trim_start_matches("/v1.0/me/").to_owned());
+    asked.collect()
+}
+
+/// A draft in Trash with the version "one" on Graph, and what that answers from
+/// then on.
+async fn graph_draft_in_trash(then: Vec<Response>) -> (Fixture<MockGraph>, i64) {
+    let sent = "https://graph.microsoft.com/v1.0/me/mailFolders/sentitems/messages/delta?sent";
+    let folders = vec![
+        folder("inbox", "Inbox"),
+        folder("drafts", "Drafts"),
+        folder("deleteditems", "Deleted Items"),
+        folder("sentitems", "Sent Items"),
+    ];
+    let mut replies = vec![
+        delta(FOLDERS, folders),
+        delta(INBOX, vec![]),
+        delta(TRASH, vec![graph_draft("deleteditems", "one", "Plan")]),
+        delta(DRAFTS, vec![]),
+        delta(sent, vec![]),
+    ];
+    replies.extend((0..4).map(|_| count(0)));
+    replies.extend(then);
+    let mut f = graph_fixture(replies).await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    (f, id)
+}
+
+fn status(status: u16) -> Response {
+    Response {
+        status,
+        body: json!({}),
+    }
+}
+
+/// A move and a star that never went out hold up no send on Graph either.
+#[tokio::test]
+async fn a_draft_goes_out_before_changes_that_wait_on_graph() {
+    let (mut f, id) = graph_draft_in_trash(vec![
+        status(202),
+        // The sent message, and its star.
+        Response::json(json!({"value": [{"id": "sent"}]})),
+        Response::json(json!({"id": "sent"})),
+        Response::json(graph_draft("deleteditems", "one", "Plan")),
+        status(204),
+    ])
+    .await;
+    f.act(id, ActionKind::Unstar, None).await;
+    let target = f.folder_id("Drafts").await;
+    f.act(id, ActionKind::Move, Some(target)).await;
+    f.send_draft(id).await;
+    assert_eq!(f.sends().await, 1);
+    f.actions().await;
+    assert_eq!(
+        changes(&mut f).await,
+        [
+            "sendMail",
+            "messages/sent",
+            "mailFolders/deleteditems/messages/stable"
+        ]
+    );
+}

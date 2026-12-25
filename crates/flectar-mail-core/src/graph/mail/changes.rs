@@ -172,10 +172,10 @@ impl Mail {
         })
     }
 
-    /// Another client might have sent the draft, keeping its immutable ID.
-    pub(crate) async fn delete_draft(&self, id: &str) -> Result<()> {
-        self.delete(&["mailFolders", "drafts", "messages", id])
-            .await
+    /// Another client might have sent the draft, keeping its immutable ID. So
+    /// it goes only from `folder`.
+    pub(crate) async fn delete_draft(&self, folder: &str, id: &str) -> Result<()> {
+        self.delete(&["mailFolders", folder, "messages", id]).await
     }
 
     /// The folder each message is in. A mailbox-wide lookup distinguishes a

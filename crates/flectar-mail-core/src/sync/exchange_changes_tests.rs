@@ -547,3 +547,119 @@ async fn the_draft_of_a_sent_message_goes_unless_it_was_edited() {
         assert_eq!(fixture.messages().await.len(), left);
     }
 }
+
+/// A draft goes out while its move to Drafts is under way, or the move comes
+/// due while it goes out: it ends in Sent alone, and no draft is left.
+#[tokio::test]
+async fn a_send_and_the_move_of_its_draft_take_turns() {
+    for move_first in [true, false] {
+        let mailbox = Mailbox::new();
+        let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+        to_drafts(&fixture, draft).await;
+        fixture.send_beside_the_move(draft, move_first).await;
+        assert_eq!(mailbox.sent().len(), 1, "{move_first}");
+        for _ in 0..2 {
+            for (folder, holds) in [("f-sent", 1), ("f-drafts", 0), ("f-deleted", 0)] {
+                let items = mailbox.items_in(folder);
+                assert_eq!(items.len(), holds, "{move_first} {folder}");
+            }
+            let messages = fixture.messages().await;
+            assert_eq!(messages, [kept("Sent Items", "Plans", true, false)]);
+            fixture.pass().await;
+        }
+    }
+}
+
+/// A move and a star that never went out hold up no send. The server's draft
+/// goes from Trash then, and the star goes to the sent message.
+#[tokio::test]
+async fn a_draft_goes_out_before_changes_that_wait() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    fixture.act(draft, ActionKind::Star, None).await;
+    to_drafts(&fixture, draft).await;
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert!(mailbox.requests("MoveItem").is_empty());
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    let [sent] = <[Mail; 1]>::try_from(mailbox.items_in("f-sent")).unwrap();
+    assert!(sent.flagged);
+    fixture.pass().await;
+    let messages = fixture.messages().await;
+    assert_eq!(messages, [kept("Sent Items", "Plans", true, true)]);
+    let left = fixture.unfinished().await;
+    assert!(
+        left.iter().all(|(_, state, _)| state == "cancelled"),
+        "{left:?}"
+    );
+}
+
+/// While the server is out of reach the send is tried all the same, so what
+/// keeps it is told.
+#[tokio::test]
+async fn a_send_beside_a_waiting_move_tells_that_the_server_is_away() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft) = draft_in_trash(&mailbox).await;
+    to_drafts(&fixture, draft).await;
+    fixture.send_draft(draft).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let config = at_port(&fixture.config, port);
+    let away = super::super::Mailbox::open(&fixture.ctx, &config)
+        .await
+        .unwrap();
+    let error = run_actions(&fixture.ctx, &config, &away, &mut false).await;
+    assert!(error.unwrap_err().never_connected());
+    let error = crate::queue::execute_due_sends(&fixture.ctx, &config).await;
+    let error = error.err().expect("the server is away");
+    assert!(error.never_connected(), "{error:?}");
+    let left = fixture.unfinished().await;
+    let send = left.iter().find(|(kind, ..)| kind == "send").unwrap();
+    assert_eq!(send.2, Some(error.to_string()));
+}
+
+/// A move that the server refuses for good holds up the send of its draft no
+/// longer, and the draft goes from where it is.
+#[tokio::test]
+async fn a_send_goes_out_after_the_move_of_its_draft_failed() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft) = draft_in_trash(&mailbox).await;
+    to_drafts(&fixture, draft).await;
+    mailbox.hang_up_on("MoveItem");
+    fixture.actions().await;
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 0);
+    mailbox.refuse_item("d-1", "ErrorMoveCopyFailed");
+    fixture.try_again().await;
+    assert_eq!(fixture.sends().await, 1);
+    fixture.actions().await;
+    assert_eq!(mailbox.sent().len(), 1);
+    assert!(mailbox.items_in("f-drafts").is_empty());
+    assert!(mailbox.items_in("f-deleted").is_empty());
+}
+
+/// A send that waited for a move of its draft goes out as soon as the move is
+/// over, not with the next look for sends.
+#[tokio::test]
+async fn the_end_of_a_move_wakes_the_sends() {
+    let mailbox = Mailbox::new();
+    let (fixture, draft) = draft_in_trash(&mailbox).await;
+    let mut events = fixture.ctx.bus.subscribe();
+    let mut worker = Worker::start(&fixture);
+    a_pass(&mut events, true).await;
+    while worker.sends.try_recv().is_ok() {}
+    to_drafts(&fixture, draft).await;
+    mailbox.lose_answer_to("MoveItem");
+    fixture.actions().await;
+    fixture.send_draft(draft).await;
+    assert_eq!(fixture.sends().await, 0);
+    fixture.due_later("move", None).await;
+    worker.run_actions();
+    let woken = tokio::time::timeout(A_LONG_TIME, worker.sends.recv()).await;
+    assert_eq!(woken, Ok(Some(())));
+    assert_eq!(fixture.sends().await, 1);
+    assert_eq!(mailbox.sent().len(), 1);
+}

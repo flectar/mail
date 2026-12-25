@@ -99,8 +99,9 @@ pub(crate) async fn server_id(
     Ok(adopted.then_some(id))
 }
 
-/// Deletes the copy in Drafts of a draft that this device sent, unless it's
-/// gone already. The message here is the sent one now. A draft edited there
+/// Deletes the server's copy of a draft that this device sent, unless it's
+/// gone already. It can still be in Trash, if its move out of there never went
+/// out. The message here is the sent one now. A draft edited there
 /// since it was last read here has a text that wasn't sent, so it stays.
 async fn delete_sent_draft(ctx: &SyncCtx, client: &Mailbox, action: &PendingAction) -> Result<()> {
     let Some(id) = action.payload["ewsId"].as_str() else {
@@ -109,6 +110,7 @@ async fn delete_sent_draft(ctx: &SyncCtx, client: &Mailbox, action: &PendingActi
     // A draft that an earlier version of the app kept can have no version.
     let version = action.payload["version"].as_str();
     let size = action.payload["size"].as_i64();
+    let mut folder = None;
     if version.is_some() || size.is_some() {
         let Some(item) = item_now(client, id).await? else {
             return Ok(());
@@ -131,9 +133,13 @@ async fn delete_sent_draft(ctx: &SyncCtx, client: &Mailbox, action: &PendingActi
             }
             return Ok(());
         }
+        folder = item.folder_id;
     }
     let client = match client {
-        Mailbox::Graph(graph) => return graph.delete_draft(id).await,
+        Mailbox::Graph(graph) => {
+            let folder = folder.as_deref().unwrap_or("drafts");
+            return graph.delete_draft(folder, id).await;
+        }
         Mailbox::Ews(client) => client,
     };
     match first(client.delete_items(&[id.to_owned()]).await?)? {

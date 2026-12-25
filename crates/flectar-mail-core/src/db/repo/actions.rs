@@ -50,6 +50,15 @@ const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jma
 /// SQL for the accounts whose folders are labels.
 const GMAIL_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'gmail')";
 
+/// SQL for the accounts whose sends go out beside the changes to their mail,
+/// and whose server keeps a draft as a message of its own.
+const EXCHANGE_ACCOUNTS: &str =
+    "(SELECT id FROM accounts WHERE mail_protocol IN ('exchange', 'graph'))";
+
+/// How soon a send that waits for a change to its draft is looked at again, if
+/// nothing tells of the change's end.
+const HELD_SEND_CHECK_MS: i64 = 30_000;
+
 /// Why Empty Trash ends when mail goes to Trash while it waits.
 pub const TRASH_GREW: &str =
     "mail was moved to Trash before it was emptied. Empty Trash again to delete everything in it";
@@ -113,21 +122,52 @@ fn behind_older_sql(account: &str, waits: &str) -> String {
     )
 }
 
+/// SQL over a send in `pending_actions`: a change to its draft is under way on
+/// the Exchange server, or may have gone through without an answer (see
+/// [`may_have_run_sql`]). The server's draft goes once the message is sent, and
+/// such a change gives it another id or version, which only its answer or its
+/// next try tells. One that never went out holds up no send, due or not: the
+/// draft is still the one known here.
+fn send_waits_sql() -> String {
+    format!(
+        "(pending_actions.account_id IN {EXCHANGE_ACCOUNTS} AND EXISTS (
+          SELECT 1 FROM pending_actions change INDEXED BY idx_pending_actions_message
+          WHERE change.message_id = pending_actions.message_id
+            AND (change.{FILES_MAIL} OR change.{MARKS_MAIL})
+            AND (change.state = 'inflight' OR (change.state = 'pending'
+              AND (json_extract(change.payload, '$.lookFirst') = 1
+                OR json_extract(change.payload, '$.serverMarked') = 1)))))"
+    )
+}
+
+/// SQL over `pending_actions`: the action changes a draft that is being sent
+/// from an Exchange account (see [`send_waits_sql`]).
+fn being_sent_sql() -> String {
+    format!(
+        "(pending_actions.account_id IN {EXCHANGE_ACCOUNTS} AND ({FILES_MAIL} OR {MARKS_MAIL}) AND EXISTS (
+          SELECT 1 FROM pending_actions send INDEXED BY idx_pending_actions_message
+          WHERE send.message_id = pending_actions.message_id
+            AND send.kind = 'send' AND send.state = 'inflight'))"
+    )
+}
+
 /// SQL over `pending_actions` of `account` at the time `now` (SQL expressions):
-/// the action has nothing to wait for (see [`leaving_trash_sql`] and
-/// [`behind_older_sql`]) but what was queued before it and is due too. That
-/// runs in the same pass, so Empty Trash keeps its place between what was
-/// queued before and after it, and [`claim`] checks how it ended. A move out of
-/// Trash queued after it, as Undo does, has to go first, though.
+/// the action has nothing to wait for (see [`leaving_trash_sql`],
+/// [`behind_older_sql`] and [`being_sent_sql`]) but what was queued before it
+/// and is due too. That runs in the same pass, so Empty Trash keeps its place
+/// between what was queued before and after it, and [`claim`] checks how it
+/// ended. A move out of Trash queued after it, as Undo does, has to go first,
+/// though.
 fn may_run_sql(account: &str, now: &str) -> String {
     let moves = format!(
         "(mv.state = 'inflight' OR (mv.state = 'pending' AND (mv.not_before > {now}
            OR (mv.created_at, mv.id) > (pending_actions.created_at, pending_actions.id))))"
     );
     format!(
-        "(kind <> 'empty_trash' OR NOT {}) AND NOT {}",
+        "(kind <> 'empty_trash' OR NOT {}) AND NOT {} AND NOT {}",
         leaving_trash_sql(account, &moves),
-        behind_older_sql(account, &format!("older.not_before > {now}"))
+        behind_older_sql(account, &format!("older.not_before > {now}")),
+        being_sent_sql()
     )
 }
 
@@ -254,7 +294,8 @@ pub fn due_except_send(
     Ok(rows)
 }
 
-/// Due SMTP submissions for one account, oldest first. Only the dedicated
+/// Due SMTP submissions for one account, oldest first, without those that wait
+/// for a change to their draft (see [`send_waits_sql`]). Only the dedicated
 /// outbound worker calls this query.
 pub fn due_sends(
     conn: &Connection,
@@ -262,14 +303,15 @@ pub fn due_sends(
     now: i64,
     limit: i64,
 ) -> Result<Vec<PendingAction>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
                 attempts, not_before, created_at
          FROM pending_actions
          WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
-           AND (not_before IS NULL OR not_before <= ?2)
+           AND (not_before IS NULL OR not_before <= ?2) AND NOT {}
          ORDER BY created_at ASC, id ASC LIMIT ?3",
-    )?;
+        send_waits_sql()
+    ))?;
     let rows = stmt
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -373,11 +415,14 @@ pub fn any_under_way(conn: &Connection, now: i64) -> Result<bool> {
 
 pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM pending_actions
-             WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
-               AND (not_before IS NULL OR not_before <= ?2)
-         )",
+        &format!(
+            "SELECT EXISTS(
+                 SELECT 1 FROM pending_actions
+                 WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
+                   AND (not_before IS NULL OR not_before <= ?2) AND NOT {}
+             )",
+            send_waits_sql()
+        ),
         params![account_id, now],
         |row| row.get(0),
     )?)
@@ -590,13 +635,20 @@ pub fn next_due_after(conn: &Connection, now: i64) -> Result<Option<i64>> {
     )?)
 }
 
-pub fn next_send_due_at(conn: &Connection, account_id: i64) -> Result<Option<i64>> {
+/// When the account's next send is to be looked at. One that waits for a change
+/// to its draft (see [`send_waits_sql`]) goes out as soon as the worker hears
+/// that the change is over, and is looked at again after a while anyway.
+pub fn next_send_due_at(conn: &Connection, account_id: i64, now: i64) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
-            "SELECT MIN(COALESCE(not_before, created_at)) FROM pending_actions
-             WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
-               AND COALESCE(not_before, 0) < ?2",
-            params![account_id, HELD],
+            &format!(
+                "SELECT MIN(MAX(COALESCE(not_before, created_at), IIF({}, ?3 + ?4, 0)))
+                 FROM pending_actions
+                 WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
+                   AND COALESCE(not_before, 0) < ?2",
+                send_waits_sql()
+            ),
+            params![account_id, HELD, now, HELD_SEND_CHECK_MS],
             |r| r.get::<_, Option<i64>>(0),
         )
         .optional()?
@@ -862,7 +914,9 @@ pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> R
 ///
 /// Empty Trash waits while mail is on its way out of Trash, also when that
 /// began after the executor read what is due. So does a change to a message
-/// when an older one failed since (see [`behind_older_sql`]).
+/// when an older one failed since (see [`behind_older_sql`]). On Exchange, a
+/// send and the changes to its draft wait for each other (see
+/// [`send_waits_sql`]).
 pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
     Ok(claim(conn, id)?.is_some())
 }
@@ -897,8 +951,19 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
         .is_some_and(|kind| files_mail(kind) || marks_mail(kind))
         && conn
             .prepare_cached(&format!(
+                "SELECT {} OR {} FROM pending_actions WHERE id = ?1",
+                behind_older_sql("pending_actions.account_id", "TRUE"),
+                being_sent_sql()
+            ))?
+            .query_row(params![id], |row| row.get(0))?
+    {
+        return Ok(None);
+    }
+    if send
+        && conn
+            .prepare_cached(&format!(
                 "SELECT {} FROM pending_actions WHERE id = ?1",
-                behind_older_sql("pending_actions.account_id", "TRUE")
+                send_waits_sql()
             ))?
             .query_row(params![id], |row| row.get(0))?
     {
@@ -2586,7 +2651,91 @@ mod tests {
         );
         assert!(has_due_sends(&conn, 1, 1_000).unwrap());
         assert!(has_due_except_send(&conn, 1, 1_000).unwrap());
-        assert_eq!(next_send_due_at(&conn, 1).unwrap(), Some(1_000));
+        assert_eq!(next_send_due_at(&conn, 1, 1_000).unwrap(), Some(1_000));
+    }
+
+    #[test]
+    fn a_send_and_a_change_to_its_draft_take_turns() {
+        let later = now_ms() + 60_000;
+        for (protocol, provider, sign_in, ews_url, waits) in [
+            (
+                "exchange",
+                "generic",
+                "password",
+                "https://test.dev/ews",
+                true,
+            ),
+            ("graph", "microsoft", "oauth2", "", true),
+            ("imap", "generic", "password", "", false),
+        ] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1, provider = ?2, auth_kind = ?3,
+                                     ews_url = ?4",
+                [protocol, provider, sign_in, ews_url],
+            )
+            .unwrap();
+            let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "report", false);
+            let payload = serde_json::json!({ "draftId": draft });
+            let moved = enqueue(&conn, 1, "move", Some(draft), None, &payload, None).unwrap();
+            let send = enqueue(&conn, 1, "send", Some(draft), None, &payload, None).unwrap();
+            // Another message's send waits for nothing.
+            let other = enqueue(&conn, 1, "send", None, None, &payload, None).unwrap();
+            let sends = |now| {
+                let due = due_sends(&conn, 1, now, 20).unwrap();
+                due.iter().map(|action| action.id).collect::<Vec<_>>()
+            };
+            let now = now_ms();
+            if !waits {
+                assert_eq!(sends(now), [send, other]);
+                assert!(try_claim(&conn, moved).unwrap() && try_claim(&conn, send).unwrap());
+                continue;
+            }
+            // A move that never went out holds nothing up.
+            assert_eq!(sends(now), [send, other]);
+            set_state(&conn, other, "done", None).unwrap();
+            let held = || {
+                assert!(sends(later).is_empty());
+                assert!(!has_due_sends(&conn, 1, later).unwrap());
+                assert!(!try_claim(&conn, send).unwrap());
+                let next = next_send_due_at(&conn, 1, later).unwrap();
+                assert_eq!(next, Some(later + HELD_SEND_CHECK_MS));
+            };
+            // One under way does, and so does one whose answer never came,
+            // until its next try and during that.
+            assert!(try_claim(&conn, moved).unwrap());
+            held();
+            note_may_have_run(&conn, moved).unwrap();
+            bump_attempt(&conn, moved, later, "no answer").unwrap();
+            held();
+            assert!(try_claim(&conn, moved).unwrap());
+            held();
+            // Once it's known where the draft is, the send goes. Should the
+            // move come due meanwhile, it waits.
+            forget_unsure(&conn, moved).unwrap();
+            bump_attempt(&conn, moved, later, "busy").unwrap();
+            assert_eq!(sends(now), [send]);
+            assert!(try_claim(&conn, send).unwrap());
+            assert!(due_except_send(&conn, 1, later, 20).unwrap().is_empty());
+            assert!(!has_due_except_send(&conn, 1, later).unwrap());
+            assert!(!try_claim(&conn, moved).unwrap());
+            bump_attempt(&conn, send, later, "busy").unwrap();
+            assert!(has_due_except_send(&conn, 1, later).unwrap());
+            assert!(try_claim(&conn, moved).unwrap());
+            // Nor does one that failed for good hold it up.
+            note_may_have_run(&conn, moved).unwrap();
+            set_state(&conn, moved, "failed", Some("refused")).unwrap();
+            assert_eq!(sends(later), [send]);
+            // A mark gives the draft another version, as a move does.
+            let star = enqueue(&conn, 1, "star", Some(draft), None, &payload, None).unwrap();
+            assert_eq!(sends(later), [send]);
+            assert!(try_claim(&conn, star).unwrap());
+            held();
+            note_may_have_run(&conn, star).unwrap();
+            bump_attempt(&conn, star, later, "no answer").unwrap();
+            held();
+        }
     }
 
     #[test]

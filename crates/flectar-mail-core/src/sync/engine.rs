@@ -737,6 +737,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
+                    send_tx.downgrade(),
                 ));
                 (joins, Some(send_tx), None)
             }
@@ -799,6 +800,20 @@ async fn run_send_dispatcher(
                 }
             }
             Err(error) => {
+                // A change to an Exchange draft may have waited for this.
+                if matches!(
+                    config.mail_protocol,
+                    MailProtocol::Exchange | MailProtocol::Graph
+                ) && ctx
+                    .db
+                    .read(move |conn| {
+                        repo::actions::has_due_except_send(conn, account_id, now_ms())
+                    })
+                    .await
+                    .unwrap_or(true)
+                {
+                    let _ = action_tx.try_send(SyncCmd::RunActions);
+                }
                 // The executor already persisted retry/failure state. Keep the
                 // worker alive. A short floor also prevents corrupt queue data
                 // or a database read failure from creating a hot retry loop.
@@ -812,7 +827,7 @@ async fn run_send_dispatcher(
 
         let next_due = ctx
             .db
-            .read(move |conn| repo::actions::next_send_due_at(conn, account_id))
+            .read(move |conn| repo::actions::next_send_due_at(conn, account_id, now_ms()))
             .await;
         match next_due {
             Ok(Some(due_at)) if due_at <= now_ms() => {

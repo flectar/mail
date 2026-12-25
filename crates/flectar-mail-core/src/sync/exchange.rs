@@ -93,6 +93,7 @@ pub(crate) fn spawn(
     body_rx: mpsc::Receiver<PriorityFetchCmd>,
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
+    sends: mpsc::WeakSender<()>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     debug_assert!(matches!(
         config.mail_protocol,
@@ -119,6 +120,7 @@ pub(crate) fn spawn(
         signed_in: signed_in_tx,
         woken: woken_rx,
         pushed,
+        sends,
     };
     tasks.push(crate::net::timeouts::spawn(actor(
         ctx.clone(),
@@ -144,6 +146,9 @@ struct Signal {
     /// `pushed` holds.
     woken: mpsc::Receiver<()>,
     pushed: push::Shared,
+    /// Wakes the submission worker, whose sends can wait for a change to their
+    /// drafts.
+    sends: mpsc::WeakSender<()>,
 }
 
 /// The two Exchange transports share the offline store, scheduling and
@@ -364,7 +369,7 @@ async fn actor(
             set_state(&ctx, config.id, "syncing").await;
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
-            if make_changes(&ctx, &config, &mut session).await? {
+            if make_changes(&ctx, &config, &mut session, &signal.sends).await? {
                 this = Scope::Everything;
             }
             let mut pass = sync_mail(
@@ -383,7 +388,7 @@ async fn actor(
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
             // Those that rules queued on mail the pass brought, and those
             // made meanwhile.
-            pass.misplaced = make_changes(&ctx, &config, &mut session).await?;
+            pass.misplaced = make_changes(&ctx, &config, &mut session, &signal.sends).await?;
             Ok::<_, CoreError>((session, pass))
         })
         .await;
@@ -544,7 +549,7 @@ async fn actor(
                 // which starts with them.
                 Wake::Actions => match &mut connected {
                     Some(session) => {
-                        let actions = make_changes(&ctx, &config, session);
+                        let actions = make_changes(&ctx, &config, session, &signal.sends);
                         let made = large_step(actions).await;
                         match made {
                             // One got no answer. A pass asks the server for
@@ -590,10 +595,16 @@ async fn make_changes(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    sends: &mpsc::WeakSender<()>,
 ) -> Result<bool> {
     known_folders(session).await?;
     let mut misplaced = false;
-    match run_actions(ctx, config, &session.client, &mut misplaced).await {
+    let ran = run_actions(ctx, config, &session.client, &mut misplaced).await;
+    // One wake that waits stands for every newer one.
+    if let Some(sends) = sends.upgrade() {
+        let _ = sends.try_send(());
+    }
+    match ran {
         Err(error @ CoreError::Network(_)) => {
             tracing::warn!(account_id = config.id, %error, "Exchange changes got no answer");
             session.folders = None;
