@@ -25,7 +25,7 @@ use tokio::time::Instant;
 /// The first wait after a failure that isn't the server asking to wait.
 const FAILURE_FIRST: Duration = Duration::from_secs(1);
 /// The longest wait after such failures.
-const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
+pub(crate) const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
 /// How soon after a failed try something that wants the server, such as a
 /// queued change or a check someone asks for, may have the next one.
 pub(crate) const SOONEST: Duration = Duration::from_secs(5);
@@ -322,6 +322,9 @@ pub struct Pace {
     /// back, for its workers that hold a connection. Kept when the account is
     /// forgotten, as those that run go on listening.
     returns: Mutex<HashMap<i64, watch::Sender<u64>>>,
+    /// Counts the times someone asked for a check of each account, for its
+    /// push connection.
+    asks: Mutex<HashMap<i64, watch::Sender<u64>>>,
     /// Counts the times the network came back, for what connects only when
     /// asked or has no account.
     network_returns: watch::Sender<u64>,
@@ -355,6 +358,20 @@ impl Pace {
                 .or_default()
                 .subscribe(),
         )
+    }
+
+    /// Tells each time from now on that someone asked for a check of the
+    /// account.
+    pub(crate) fn asked(&self, account_id: i64) -> Returned {
+        Returned(lock(&self.asks).entry(account_id).or_default().subscribe())
+    }
+
+    /// Someone asked for a check of the account.
+    pub(crate) fn note_asked(&self, account_id: i64) {
+        lock(&self.asks)
+            .entry(account_id)
+            .or_default()
+            .send_modify(|count| *count += 1);
     }
 
     /// Tells each time from now on that the network came back, before any

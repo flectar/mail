@@ -80,7 +80,7 @@ const TIMING: Timing = Timing {
     steady: Duration::from_secs(60),
     reconnect: Duration::from_secs(2),
     failed_first: Duration::from_secs(30),
-    failed_most: Duration::from_secs(30 * 60),
+    failed_most: pacing::FAILURE_MOST,
     refused_first: pacing::REFUSED_FIRST,
     refused_most: pacing::REFUSED_MOST,
 };
@@ -213,6 +213,7 @@ async fn run_with(
     timing: Timing,
 ) {
     let account_id = config.id;
+    let mut asks = ctx.pace.asked(account_id);
     let mut failures = 0u32;
     let mut refusals = 0u32;
     loop {
@@ -220,8 +221,10 @@ async fn run_with(
             return;
         }
         let started = Instant::now();
-        // A return during the attempt has the next one made at once.
+        // A return or a check someone asks for during the attempt brings the
+        // next one.
         actor.returned.take();
+        asks.take();
         actor.back = false;
         let end = match open(&ctx, &config, server).await {
             Ok(session) => {
@@ -262,7 +265,7 @@ async fn run_with(
         };
         // Accounts that failed together don't try again together.
         let wait = pacing::spread(wait, rand::random());
-        if !pause(wait, turned_down, &mut settings, &mut actor).await {
+        if !pause(wait, turned_down, &mut settings, &mut actor, &mut asks).await {
             return;
         }
     }
@@ -295,17 +298,24 @@ async fn wait_until_on(settings: &mut watch::Receiver<AccountSettings>, actor: &
 /// Wait `wait`, or less when the push setting goes off or the account needs
 /// a new sign-in. The app leaving the front doesn't cut the wait short:
 /// each return to it would try a refused sign-in again. The network's return
-/// does, unless Gmail `turned_down` the sign-in. False when the sync stopped.
+/// does, and a check someone asked for, unless Gmail `turned_down` the
+/// sign-in. The checks at the interval don't: a network that blocks the port
+/// would be tried at each. False when the sync stopped.
 async fn pause(
     wait: Duration,
     turned_down: bool,
     settings: &mut watch::Receiver<AccountSettings>,
     actor: &mut Actor,
+    asks: &mut Returned,
 ) -> bool {
-    let until = Instant::now() + wait;
+    let failed = Instant::now();
+    let mut until = failed + wait;
     loop {
         tokio::select! {
             () = tokio::time::sleep_until(until) => return true,
+            () = asks.wait(), if !turned_down => {
+                until = until.min(failed + pacing::SOONEST);
+            }
             more = changed(settings, actor) => {
                 if !more {
                     return false;

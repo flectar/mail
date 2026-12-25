@@ -664,7 +664,8 @@ fn waits_after_failures_grow_to_a_limit() {
         .map(|_| retry_wait(TIMING.failed_first, TIMING.failed_most, &mut failures))
         .map(|wait| wait.as_secs())
         .collect();
-    assert_eq!(waits, [30, 60, 120, 240, 480, 960, 1800, 1800]);
+    // No longer than an IMAP account waits.
+    assert_eq!(waits, [30, 60, 120, 240, 300, 300, 300, 300]);
     let mut refusals = 0;
     let waits: Vec<_> = (0..8)
         .map(|_| retry_wait(TIMING.refused_first, TIMING.refused_most, &mut refusals))
@@ -730,6 +731,57 @@ async fn the_network_s_return_does_not_try_a_refused_sign_in_again() {
     assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 0);
     signal.returns.note_return(1);
     assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 0);
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
+}
+
+/// Waits until the first connection ended and the wait after it began.
+async fn first_failed(server: &Server) {
+    let tried = tokio::time::timeout(Duration::from_secs(5), async {
+        while server.connections() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    tried.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.connections(), 1);
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_ends_the_wait_after_a_failure() {
+    use crate::sync::outage::{settle, until};
+    let server = Server::start(false).await;
+    server.seen.lock().unwrap().turn_away = 1;
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&server, |_| {}, true, timing).await;
+    first_failed(&server).await;
+    tokio::time::pause();
+    // Other accounts' checks don't.
+    signal.ctx.pace.note_asked(2);
+    settle().await;
+    tokio::time::advance(pacing::SOONEST).await;
+    settle().await;
+    assert_eq!(server.connections(), 1);
+    signal.ctx.pace.note_asked(1);
+    until(|| server.connections() == 2).await;
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_does_not_try_a_refused_sign_in_again() {
+    use crate::sync::outage::settle;
+    let server = Server::start(true).await;
+    let signal = Signal::start(&server, |_| {}).await;
+    first_failed(&server).await;
+    tokio::time::pause();
+    signal.ctx.pace.note_asked(1);
+    settle().await;
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
     assert_eq!(server.connections(), 1);
     signal.task.abort();
 }

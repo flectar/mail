@@ -327,7 +327,8 @@ impl Connectivity {
     }
 }
 
-/// Tells one worker that the network came back.
+/// Tells one worker that the network came back, or as [`pacing::Pace::asked`]
+/// that someone wants a check.
 pub(crate) struct Returned(pub(crate) watch::Receiver<u64>);
 
 impl Returned {

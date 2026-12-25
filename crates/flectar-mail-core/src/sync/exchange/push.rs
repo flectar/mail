@@ -71,7 +71,7 @@ const TIMING: Timing = Timing {
     steady: Duration::from_secs(60),
     reconnect: Duration::from_secs(2),
     failed_first: Duration::from_secs(30),
-    failed_most: Duration::from_secs(30 * 60),
+    failed_most: pacing::FAILURE_MOST,
     refused_first: pacing::REFUSED_FIRST,
     refused_most: pacing::REFUSED_MOST,
 };
@@ -300,6 +300,7 @@ async fn run_with(
 ) {
     let account_id = config.id;
     let mut subscription: Option<Subscription> = None;
+    let mut asks = ctx.pace.asked(account_id);
     let mut failures = 0u32;
     let mut refusals = 0u32;
     loop {
@@ -310,14 +311,16 @@ async fn run_with(
         // account.
         if let Some(asked) = ctx.pace.account(account_id).paused() {
             let left = asked.until.saturating_duration_since(Instant::now());
-            if !pause(left, false, &mut settings, &mut actor).await {
+            if !pause(left, false, &mut settings, &mut actor, &mut asks).await {
                 return;
             }
             continue;
         }
         let started = Instant::now();
-        // A return during the attempt has the next one made at once.
+        // A return or a check someone asks for during the attempt brings the
+        // next one.
         actor.returned.take();
+        asks.take();
         actor.back = false;
         let (end, heard) = connect_and_listen(
             &ctx,
@@ -386,7 +389,7 @@ async fn run_with(
         };
         // Accounts that failed together don't try again together.
         let wait = pacing::spread(wait, rand::random());
-        if !pause(wait, turned_down, &mut settings, &mut actor).await {
+        if !pause(wait, turned_down, &mut settings, &mut actor, &mut asks).await {
             return;
         }
     }
@@ -439,18 +442,23 @@ async fn wait_until_on(
 }
 
 /// Wait `wait`, or less when the push setting goes off or the account needs
-/// a new sign-in. So does the network's return, unless the server
-/// `turned_down` the sign-in. False when the sync stopped.
+/// a new sign-in. So do the network's return and a check someone asked for,
+/// unless the server `turned_down` the sign-in. False when the sync stopped.
 async fn pause(
     wait: Duration,
     turned_down: bool,
     settings: &mut watch::Receiver<AccountSettings>,
     actor: &mut Actor,
+    asks: &mut Returned,
 ) -> bool {
-    let until = Instant::now() + wait;
+    let failed = Instant::now();
+    let mut until = failed + wait;
     loop {
         tokio::select! {
             () = tokio::time::sleep_until(until) => return true,
+            () = asks.wait(), if !turned_down => {
+                until = until.min(failed + pacing::SOONEST);
+            }
             more = changed(settings, actor) => {
                 if !more {
                     return false;

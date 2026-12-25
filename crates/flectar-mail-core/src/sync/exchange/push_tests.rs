@@ -416,3 +416,36 @@ async fn once_the_network_is_back_the_server_s_next_word_is_waited_for() {
     assert_eq!(mailbox.requests("Subscribe").len(), 2);
     signal.task.abort();
 }
+
+#[test]
+fn waits_after_failures_grow_as_long_as_the_account_s() {
+    let mut failures = 0;
+    let waits: Vec<_> = (0..6)
+        .map(|_| retry_wait(TIMING.failed_first, TIMING.failed_most, &mut failures))
+        .map(|wait| wait.as_secs())
+        .collect();
+    assert_eq!(waits, [30, 60, 120, 240, 300, 300]);
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_ends_the_wait_after_a_failure() {
+    use crate::sync::outage::{settle, until as at_once};
+    let mailbox = Mailbox::new();
+    mailbox.refuse("Subscribe", "ErrorExceededSubscriptionCount");
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&mailbox, true, timing).await;
+    let tries = || mailbox.requests("Subscribe").len();
+    until("a try", || tries() == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(pacing::SOONEST).await;
+    settle().await;
+    assert_eq!(tries(), 1);
+    signal.fixture.ctx.pace.note_asked(1);
+    at_once(|| tries() == 2).await;
+    signal.task.abort();
+}

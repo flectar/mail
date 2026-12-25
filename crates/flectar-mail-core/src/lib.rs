@@ -6248,6 +6248,11 @@ impl Core {
         events::sync_diagnostic("refresh", account_id, "requested");
         let receivers = {
             let handles = self.handles.read().await;
+            for id in handles.keys() {
+                if account_ids.is_none_or(|ids| ids.contains(id)) {
+                    self.pace.note_asked(*id);
+                }
+            }
             match account_ids {
                 Some(ids) => {
                     let receivers = ids
@@ -19853,10 +19858,14 @@ mod sync_accounts_tests {
             asked
         };
 
+        // Their push connections learn of it too.
+        let (mut first, mut second) = (core.pace.asked(1), core.pace.asked(2));
         core.sync_accounts(Some(&[2])).await.unwrap();
         assert_eq!(take(), [2]);
+        assert!(!first.take() && second.take());
         core.sync_accounts(None).await.unwrap();
         assert_eq!(take(), [1, 2]);
+        assert!(first.take() && second.take());
         // An account still waiting for its sign-in has no worker to ask.
         core.sync_accounts(Some(&[1, 9])).await.unwrap();
         assert_eq!(take(), [1]);
