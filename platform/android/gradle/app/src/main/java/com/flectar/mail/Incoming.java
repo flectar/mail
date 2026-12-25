@@ -66,10 +66,7 @@ final class Incoming {
 
     /** What {@code intent} asks to write, or null when it is about something else. */
     static Incoming read(Intent intent) {
-        // Opened again from the list of recent apps, the app gets the intent
-        // that once started it. Its message has been opened.
-        if (intent == null || intent.getAction() == null
-                || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+        if (intent == null || intent.getAction() == null) {
             return null;
         }
         switch (intent.getAction()) {

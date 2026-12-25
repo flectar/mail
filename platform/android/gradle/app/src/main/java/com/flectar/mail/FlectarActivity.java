@@ -360,29 +360,6 @@ public final class FlectarActivity extends NativeActivity {
         if(uris.isEmpty()){deliverDocuments(id,limit,"");return;}
         if(uris.size()>Math.max(1,limit)){deliverDocuments(id,limit,"Choose at most "+Math.max(1,limit)+" files.");return;}
         if(!exportPath.isEmpty()){exportDocument(id,exportPath,uris.get(0));return;}
-        importDocuments(id,limit,uris,false);
-    }
-
-    /**
-     * Called from Rust: copy the files another app shared, as documents
-     * picked for a message are. Those that can't be read are left out.
-     */
-    public void copyShared(long requestId, String[] files, int limit) {
-        if(files.length>limit){deliverDocuments(requestId,limit,"Choose at most "+limit+" files.");return;}
-        List<Uri> uris=new ArrayList<>();
-        for(String file:files) {
-            Uri uri=Uri.parse(file);
-            if(Incoming.readable(this,uri))uris.add(uri);
-        }
-        importDocuments(requestId,limit,uris,true);
-    }
-
-    /** Ends a transfer, also one that leaves out what it can't read. */
-    private static final class TransferEnded extends java.io.IOException {
-        TransferEnded(String message) {super(message);}
-    }
-
-    private void importDocuments(long id,int limit,List<Uri> uris,boolean leaveOut) {
         new Thread(() -> {
             List<java.io.File> copies=new ArrayList<>();
             try {
@@ -396,18 +373,12 @@ public final class FlectarActivity extends NativeActivity {
                 List<String> paths=new ArrayList<>();
                 List<String> names=new ArrayList<>();
                 for(Uri uri:uris) {
-                    if(!nativeDocumentRequestActive(id))throw new TransferEnded("Document transfer cancelled");
+                    if(!nativeDocumentRequestActive(id))throw new java.io.IOException("Document transfer cancelled");
                     // The provider's name never names a file here.
                     java.io.File imported=new java.io.File(dir,java.util.UUID.randomUUID().toString());
                     copies.add(imported);
                     String name=documentName(uri);
                     try(java.io.InputStream in=getContentResolver().openInputStream(uri);java.io.OutputStream out=new java.io.FileOutputStream(imported)) {copyDocument(id,in,out,maxBytes,true);}
-                    catch(java.io.IOException|RuntimeException error) {
-                        if(!leaveOut||error instanceof TransferEnded)throw error;
-                        Log.w("flectar-mail","a shared file can't be read: "+error.getClass().getSimpleName());
-                        imported.delete();
-                        continue;
-                    }
                     paths.add(imported.getAbsolutePath());
                     names.add(name);
                 }
@@ -418,6 +389,29 @@ public final class FlectarActivity extends NativeActivity {
             }
         },"flectar-documents").start();
     }
+    /**
+     * Called from Rust: copy the files another app shared. Those that can't be
+     * read are left out.
+     */
+    public void copyShared(long requestId, String[] files, int limit) {
+        List<Uri> uris = new ArrayList<>();
+        for (String file : files) {
+            Uri uri = Uri.parse(file);
+            if (uris.size() < limit && Incoming.readable(this, uri)) uris.add(uri);
+        }
+        SharedCopies.start(this, uris, SharedCopies.PATIENCE_MS, new SharedCopies.Request() {
+            @Override
+            public boolean active() {
+                return nativeDocumentRequestActive(requestId);
+            }
+
+            @Override
+            public void done(List<String> paths, List<String> names, String error) {
+                deliverDocuments(requestId, limit, paths, names, error);
+            }
+        });
+    }
+
     private void exportDocument(long id,String exportPath,Uri uri) {
         new Thread(() -> {
             try {
@@ -451,14 +445,14 @@ public final class FlectarActivity extends NativeActivity {
         if(in==null||out==null)throw new java.io.IOException("Document provider did not open a stream");
         byte[] buffer=new byte[65536];long total=0;long checked=0;int count;
         while((count=in.read(buffer))!=-1){
-            if(!nativeDocumentRequestActive(id))throw new TransferEnded("Document transfer cancelled");
+            if(!nativeDocumentRequestActive(id))throw new java.io.IOException("Document transfer cancelled");
             total+=count;
             if(total>maxBytes)throw new java.io.IOException("File exceeds the transfer limit");
             // Providers may report no size, or a wrong one.
-            if(importing&&total-checked>=16L*1024*1024){checked=total;if(getCacheDir().getUsableSpace()<FREE_SPACE_RESERVE)throw new TransferEnded("There is not enough free space on this device.");}
+            if(importing&&total-checked>=16L*1024*1024){checked=total;if(getCacheDir().getUsableSpace()<FREE_SPACE_RESERVE)throw new java.io.IOException("There is not enough free space on this device.");}
             out.write(buffer,0,count);
         }
-        if(!nativeDocumentRequestActive(id))throw new TransferEnded("Document transfer cancelled");
+        if(!nativeDocumentRequestActive(id))throw new java.io.IOException("Document transfer cancelled");
         out.flush();
     }
 
@@ -476,6 +470,7 @@ public final class FlectarActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
+        SharedCopies.sweep(this);
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
@@ -485,8 +480,7 @@ public final class FlectarActivity extends NativeActivity {
             // Rust keeps the tap until the mail store opens, and so what
             // another app asks to write. An activity made again has a saved
             // state, and both have been opened.
-            openNotification(getIntent());
-            Incoming.open(getIntent());
+            openIntent(getIntent());
         }
     }
 
@@ -544,8 +538,22 @@ public final class FlectarActivity extends NativeActivity {
                 && "com.flectar.mail".equals(intent.getData().getHost())) {
             nativeMicrosoftRedirect(intent.getData().toString());
         }
-        openNotification(intent);
-        Incoming.open(intent);
+        openIntent(intent);
+    }
+
+    private static void openIntent(Intent intent) {
+        if (!isFromRecentApps(intent)) {
+            openNotification(intent);
+            Incoming.open(intent);
+        }
+    }
+
+    /**
+     * Opened again from the list of recent apps, the app gets the intent that
+     * once started it, and what that asked for has been opened.
+     */
+    static boolean isFromRecentApps(Intent intent) {
+        return (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
     }
 
     /**

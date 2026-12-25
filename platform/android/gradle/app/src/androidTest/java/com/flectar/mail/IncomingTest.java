@@ -132,9 +132,15 @@ public final class IncomingTest {
         assertNull(Incoming.read(new Intent(Intent.ACTION_VIEW)));
         assertNull(Incoming.read(link(Intent.ACTION_VIEW, "msauth://com.flectar.mail/abc?code=1")));
         assertNull(Incoming.read(link(Intent.ACTION_SENDTO, "smsto:123")));
-        // Opened again from the list of recent apps.
-        assertNull(Incoming.read(link(Intent.ACTION_VIEW, "mailto:ann@example.com")
-                .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)));
+    }
+
+    @Test
+    public void theListOfRecentAppsOpensNothingAgain() {
+        Intent intent = link(Intent.ACTION_VIEW, "mailto:ann@example.com")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        assertFalse(FlectarActivity.isFromRecentApps(intent));
+        intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY);
+        assertTrue(FlectarActivity.isFromRecentApps(intent));
     }
 
     @Test
