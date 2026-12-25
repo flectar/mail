@@ -23,6 +23,8 @@ pub(crate) struct Server {
     calendars: Mutex<Vec<(String, String)>>,
     /// The home sets its principal names, only [`HOME`] while empty.
     homes: Mutex<Vec<&'static str>>,
+    /// The principals its home sets name as their owners, by home set.
+    owners: Mutex<HashMap<&'static str, &'static str>>,
     /// What it answers instead to a PROPFIND, by path. A calendar that isn't
     /// found has no events either.
     instead: Mutex<HashMap<String, (u16, String)>>,
@@ -127,7 +129,13 @@ impl Server {
             .filter(|(path, _)| path.starts_with(home))
             .map(|(path, name)| self.calendar(path, name, true))
             .collect();
-        multistatus(&format!("{}{entries}", collection(home, "")))
+        let owner = self.owners.lock().unwrap().get(home).map(|owner| {
+            format!("</d:resourcetype><d:owner><d:href>{owner}</d:href></d:owner><d:resourcetype>")
+        });
+        multistatus(&format!(
+            "{}{entries}",
+            collection(home, &owner.unwrap_or_default())
+        ))
     }
 
     fn calendar(&self, path: &str, name: &str, listed: bool) -> String {
@@ -291,6 +299,9 @@ pub(crate) fn later(known: &mut Known, ms: i64) {
     known.missing.values_mut().for_each(|at| *at -= ms);
     if let Some(last) = &mut known.last {
         last.at -= ms;
+    }
+    if let Some((at, _)) = &mut known.last_of_all {
+        *at -= ms;
     }
 }
 
@@ -1024,6 +1035,74 @@ async fn the_users_own_home_set_joins_one_that_was_kept_alone() {
     server.seen();
     device.check(&server).await;
     assert_eq!(server.seen(), ["PROPFIND /me/", "PROPFIND /home/"]);
+}
+
+/// The home set to keep is the one the server calls the user's own, in
+/// whatever order the principal names them.
+#[tokio::test]
+async fn the_kept_home_set_is_the_users_own() {
+    let server = Server::with(&["work"]);
+    server.names_homes(&["/kim/", "/lee/", HOME]);
+    server.owners.lock().unwrap().extend([
+        ("/kim/", "/kims-principal/"),
+        ("/lee/", "/lees-principal/"),
+        (HOME, PRINCIPAL),
+    ]);
+    server.add_in("/kim/", "plans");
+    server.answer_instead("/", 207, &multistatus(&signed_in("/")));
+    let found = discovery::discover(&server, "https://dav.example.com/")
+        .await
+        .unwrap();
+    assert_eq!(found.home_set_url, "https://dav.example.com/home/");
+    assert_eq!(found.calendars[0].url, "https://dav.example.com/home/work/");
+
+    let mut device = Device::synced(&server).await;
+    device
+        .run("UPDATE calendar_connections SET home_set_url = 'https://dav.example.com/lee/'")
+        .await;
+    device.further = true;
+    device.check(&server).await;
+    let kept = device
+        .db
+        .read(|conn| repo::caldav::get_connection(conn, 1))
+        .await
+        .unwrap()
+        .unwrap()
+        .home_set_url;
+    assert_eq!(kept.as_deref(), Some("https://dav.example.com/home/"));
+}
+
+/// Whoever shares nothing that is shown here costs no request at each
+/// check.
+#[tokio::test]
+async fn a_check_reads_the_home_sets_with_a_calendar_that_is_shown() {
+    let server = Server::with(&["work"]);
+    server.names_homes(&[HOME, "/kim/", "/lee/"]);
+    server.add_in("/kim/", "plans");
+    server.add_in("/lee/", "trips");
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["work", "plans", "trips"]);
+    device.further = false;
+    device
+        .run("UPDATE calendars SET enabled = 0 WHERE display_name = 'trips'")
+        .await;
+    server.seen();
+    device.check(&server).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/", "PROPFIND /kim/"]);
+
+    // A calendar that is missing has them all read, which moved it may be.
+    server.remove("plans");
+    server.add_in("/lee/", "visits");
+    device.check(&server).await;
+    let seen = server.seen();
+    let asked = |home: &str| seen.iter().filter(|request| *request == home).count();
+    assert_eq!(asked("PROPFIND /home/"), 1, "{seen:?}");
+    assert_eq!(asked("PROPFIND /lee/"), 1, "{seen:?}");
+    assert_eq!(device.names().await, ["work", "plans", "trips", "visits"]);
+    device.check_later(&server, 20).await;
+    assert_eq!(device.names().await, ["work", "trips", "visits"]);
 }
 
 #[tokio::test]

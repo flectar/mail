@@ -4,7 +4,11 @@ use super::{
     http::{Transport, validated_url},
     xml,
 };
-use crate::caldav::{collection_identity, origins::may_hold_home_set};
+use crate::caldav::{
+    collection_identity,
+    discovery::{same_origin, same_resource},
+    origins::may_hold_home_set,
+};
 use crate::error::{CoreError, Result};
 use crate::models::CardDavKind;
 use std::collections::HashSet;
@@ -143,21 +147,33 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     }
     let principal = principal.ok_or_else(|| super::err("no current-user-principal found"))?;
     let homes = home_sets(t, &principal).await?;
-    let home = homes
+    let first = homes
         .first()
         .cloned()
         .ok_or_else(|| super::err("no addressbook-home-set found"))?;
-    t.follow_home_set(&home)?;
-    let mut addressbooks = list_home_set(t, &home).await?;
+    t.follow_home_set(&first)?;
+    let mut listed = Vec::new();
+    for home in homes {
+        let books = list_home_set(t, &home, &principal).await;
+        if let Err(
+            error @ (CoreError::NeedsReauth | CoreError::Offline | CoreError::RateLimited { .. }),
+        ) = books
+        {
+            return Err(error);
+        }
+        listed.push((home, books));
+    }
+    // The user's own is the one to have. Its books come first, as the first
+    // is where new contacts go.
+    let own = listed.iter().position(|(home, books)| {
+        same_origin(home, &first) && books.as_ref().is_ok_and(|books| books.own)
+    });
+    let (home, books) = listed.remove(own.unwrap_or(0));
+    let mut addressbooks = books?.books;
     let mut unread = Vec::new();
-    for further in homes.into_iter().skip(1) {
-        match list_home_set(t, &further).await {
-            Ok(books) => addressbooks.extend(books),
-            Err(
-                error @ (CoreError::NeedsReauth
-                | CoreError::Offline
-                | CoreError::RateLimited { .. }),
-            ) => return Err(error),
+    for (further, books) in listed {
+        match books {
+            Ok(listing) => addressbooks.extend(listing.books),
             Err(error) => {
                 tracing::warn!(%error, "a further home set did not list its address books");
                 unread.push(further);
@@ -177,9 +193,10 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     })
 }
 
-/// The home sets the principal at `principal` names (RFC 6352 §7.1.1), the
-/// first one first. Others count only on the principal's host or the first
-/// one's, as the password goes to no more than those two.
+/// The home sets the principal at `principal` names, in its order, which
+/// means nothing (RFC 6352 §7.1.1). Those after the first count only on the
+/// principal's host or the first one's, as the password goes to no more than
+/// those two.
 async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>> {
     let answer = propfind(t, "principal", principal, "0", xml::home_set()).await?;
     let mut homes: Vec<String> = Vec::new();
@@ -198,11 +215,27 @@ async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>> {
     Ok(homes)
 }
 
-/// The address books in the home set at `home`.
-async fn list_home_set(t: &dyn Transport, home: &str) -> Result<Vec<DiscoveredAddressBook>> {
-    propfind(t, "home set", home, "1", xml::collections())
+/// What a home set lists.
+struct Listed {
+    books: Vec<DiscoveredAddressBook>,
+    /// The server says it is the user's own.
+    own: bool,
+}
+
+/// The address books in the home set at `home` of the principal at
+/// `principal`.
+async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Result<Listed> {
+    let items = propfind(t, "home set", home, "1", xml::collections())
         .await?
-        .items
+        .items;
+    let own = items.iter().any(|item| {
+        same_resource(home, &item.href, home)
+            && item
+                .owner
+                .as_deref()
+                .is_some_and(|owner| same_resource(home, owner, principal))
+    });
+    let books = items
         .iter()
         .filter(|item| item.is_addressbook && !item.href.is_empty())
         .map(|item| {
@@ -212,7 +245,8 @@ async fn list_home_set(t: &dyn Transport, home: &str) -> Result<Vec<DiscoveredAd
                 read_only: item.can_write == Some(false),
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(Listed { books, own })
 }
 
 #[cfg(test)]
@@ -284,6 +318,58 @@ mod tests {
                 r#"<resourcetype><collection/><addressbook xmlns="urn:ietf:params:xml:ns:carddav"/></resourcetype>"#,
             ),
         ])
+    }
+
+    /// The books of the user's own home set come first, in whatever order
+    /// the principal names the home sets.
+    #[tokio::test]
+    async fn the_kept_home_set_is_the_users_own() {
+        let answer = |items: &[(&str, &str)]| {
+            let items: String = items
+                .iter()
+                .map(|(path, props)| {
+                    format!(
+                        "<d:response><d:href>{path}</d:href><d:propstat><d:prop>{props}</d:prop>\
+                         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    )
+                })
+                .collect();
+            response(&format!(
+                "<d:multistatus xmlns:d=\"DAV:\" \
+                 xmlns:c=\"urn:ietf:params:xml:ns:carddav\">{items}</d:multistatus>"
+            ))
+        };
+        let book = "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>";
+        let transport = MockTransport::new(vec![
+            answer(&[("/", "")]),
+            answer(&[(
+                "/",
+                "<d:current-user-principal><d:href>/me/</d:href></d:current-user-principal>",
+            )]),
+            answer(&[(
+                "/me/",
+                "<c:addressbook-home-set><d:href>/card/kim/</d:href><d:href>/card/me/</d:href>\
+                 </c:addressbook-home-set>",
+            )]),
+            answer(&[
+                ("/card/kim/", "<d:owner><d:href>/kim/</d:href></d:owner>"),
+                ("/card/kim/team/", book),
+            ]),
+            answer(&[
+                ("/card/me/", "<d:owner><d:href>/me/</d:href></d:owner>"),
+                ("/card/me/own/", book),
+            ]),
+        ]);
+        let found = discover(&transport, "https://dav.test/").await.unwrap();
+        assert_eq!(found.home_set_url, "https://dav.test/card/me/");
+        let books: Vec<&str> = found.addressbooks.iter().map(|b| b.url.as_str()).collect();
+        assert_eq!(
+            books,
+            [
+                "https://dav.test/card/me/own/",
+                "https://dav.test/card/kim/team/"
+            ]
+        );
     }
 
     #[tokio::test]

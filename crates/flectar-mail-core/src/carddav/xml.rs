@@ -16,6 +16,8 @@ pub struct Item {
     pub principal: Option<String>,
     /// Every address the principal's `addressbook-home-set` holds.
     pub home_sets: Vec<String>,
+    /// The principal it belongs to (DAV:owner).
+    pub owner: Option<String>,
     pub is_addressbook: bool,
     /// `None` when the server omitted privilege information.
     pub can_write: Option<bool>,
@@ -61,6 +63,9 @@ fn merge_props(item: &mut Item, props: Item) {
         item.principal = props.principal;
     }
     item.home_sets.extend(props.home_sets);
+    if props.owner.is_some() {
+        item.owner = props.owner;
+    }
     item.is_addressbook |= props.is_addressbook;
     if props.can_write.is_some() {
         item.can_write = props.can_write;
@@ -115,6 +120,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                     "current-user-principal" => href_target = Some("principal"),
                     "addressbook-home-set" => href_target = Some("home"),
                     "add-member" => href_target = Some("add-member"),
+                    "owner" => href_target = Some("owner"),
                     "current-user-privilege-set" => {
                         if let Some(item) = props.as_mut().or(current.as_mut()) {
                             item.can_write = Some(false);
@@ -215,6 +221,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                             match href_target {
                                 Some("principal") => item.principal = Some(value.to_owned()),
                                 Some("home") => item.home_sets.push(value.to_owned()),
+                                Some("owner") => item.owner = Some(value.to_owned()),
                                 Some("add-member") => item.add_member = Some(value.to_owned()),
                                 _ if !in_propstat && item.href.is_empty() => {
                                     item.href = value.to_owned()
@@ -223,7 +230,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                             }
                         }
                     }
-                    "current-user-principal" | "addressbook-home-set" | "add-member" => {
+                    "current-user-principal" | "addressbook-home-set" | "owner" | "add-member" => {
                         href_target = None
                     }
                     "status" => {
@@ -306,7 +313,7 @@ pub fn home_set() -> String {
     r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><c:addressbook-home-set/></d:prop></d:propfind>"#.into()
 }
 pub fn collections() -> String {
-    r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><d:resourcetype/><d:displayname/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/></d:prop></d:propfind>"#.into()
+    r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><d:resourcetype/><d:displayname/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/></d:prop></d:propfind>"#.into()
 }
 pub fn state() -> String {
     r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/><d:sync-token/></d:prop></d:propfind>"#.into()

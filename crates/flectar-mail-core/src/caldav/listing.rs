@@ -3,6 +3,9 @@
 //! each would say on its own: whether it changed, and what the user may do
 //! with it. There may be several, as for the calendars each other person
 //! shares, and together they are one list, whole once every one was read.
+//! Each check reads the user's own and those with a calendar that is shown,
+//! the first after a start and one every few hours the others too, as does
+//! one that misses a calendar.
 //! Calendars that are new in the list are added. One the server no longer
 //! has goes only after two checks some time apart found so, both in a whole
 //! list and at the calendar's own address: a server may lose calendars for a
@@ -40,10 +43,12 @@ fn clock() -> i64 {
 /// What the checks of one connection remember of its calendars.
 #[derive(Debug, Default)]
 pub struct Known {
-    /// The home sets the principal named last, the user's own first. Empty
-    /// until it was asked, when only the one the connection keeps is known.
+    /// The home sets the principal named last, the one the connection keeps
+    /// first. Empty until it was asked, when only that one is known.
     homes: Vec<String>,
     last: Option<LastList>,
+    /// When every home set was last read, and whether that was a whole list.
+    last_of_all: Option<(i64, bool)>,
     /// Calendars found missing, and when that was first, by [`clock`].
     missing: HashMap<i64, i64>,
     /// Calendars not found at their own address, on the list or not.
@@ -70,7 +75,6 @@ impl Known {
 struct LastList {
     at: i64,
     size: usize,
-    whole: bool,
     failed: bool,
     /// How many requests it took.
     requests: usize,
@@ -83,7 +87,6 @@ impl LastList {
         Self {
             at,
             size: 0,
-            whole: false,
             failed: true,
             requests: 1,
             replaced: 0,
@@ -117,6 +120,14 @@ enum Asked {
     Unknown,
 }
 
+/// Which home sets to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Homes {
+    /// The one the connection keeps, and those with a calendar that is shown.
+    InUse,
+    All,
+}
+
 /// One check of a connection's calendars.
 pub(super) struct Calendars<'a> {
     db: &'a Db,
@@ -131,7 +142,14 @@ pub(super) struct Calendars<'a> {
     check: ListCheck<'a>,
     now: i64,
     listing: Option<Listing>,
-    tried: bool,
+    /// The home sets this check asked for their calendars.
+    tried: Vec<String>,
+    /// One of them didn't say.
+    failed: bool,
+    /// The home set the principal named first in this check.
+    named_first: Option<String>,
+    /// The user's own home set, once a server said whose one is.
+    own: Option<Option<String>>,
     /// The list didn't come. Whether that is the list's fault shows once the
     /// calendars answered.
     timed_out: bool,
@@ -189,7 +207,10 @@ impl<'a> Calendars<'a> {
             check,
             now: clock(),
             listing: None,
-            tried: false,
+            tried: Vec::new(),
+            failed: false,
+            named_first: None,
+            own: None,
             timed_out: false,
             replaced: 0,
             found: HashSet::new(),
@@ -205,7 +226,15 @@ impl<'a> Calendars<'a> {
             self.ask_for_homes().await?;
         }
         if self.due() {
-            self.read().await?;
+            // The second look at a calendar that was missing needs them all.
+            let confirms = |&since: &i64| self.now - since >= GONE_AFTER_MS;
+            let missing = self.check.known.missing.values().any(confirms);
+            let homes = if self.check.further || missing {
+                Homes::All
+            } else {
+                Homes::InUse
+            };
+            self.read(homes).await?;
         }
         Ok(())
     }
@@ -220,15 +249,15 @@ impl<'a> Calendars<'a> {
                 && (!self.check.metered || last.replaced > last.requests))
     }
 
-    /// Ask the principal for its home sets. The connection keeps the first
-    /// one, the user's own. When no calendar known here is in any of them the
-    /// calendars moved, which only a new discovery follows: nothing changes.
+    /// Ask the principal for its home sets. When no calendar known here is in
+    /// any of them the calendars moved, which only a new discovery follows:
+    /// nothing changes.
     async fn ask_for_homes(&mut self) -> Result<()> {
         let Some(principal) = &self.principal else {
             return Ok(());
         };
         self.asked = Some(Asked::Unknown);
-        let homes = match discovery::home_sets(self.t, principal).await {
+        let mut homes = match discovery::home_sets(self.t, principal).await {
             Ok(homes) => homes,
             Err(error @ (CoreError::NeedsReauth | CoreError::RateLimited { .. })) => {
                 return Err(error);
@@ -254,10 +283,13 @@ impl<'a> Calendars<'a> {
             );
             return Ok(());
         }
-        if !same(&first) {
+        if !homes.iter().any(|home| same(home)) {
             self.keep_home(&first).await?;
+        } else if let Some(kept) = homes.iter().position(|home| same(home)) {
+            homes[..=kept].rotate_right(1);
         }
         self.asked = Some(Asked::Homes);
+        self.named_first = Some(first);
         self.check.known.homes = homes;
         Ok(())
     }
@@ -274,12 +306,10 @@ impl<'a> Calendars<'a> {
             .any(|calendar| homes.iter().any(|home| lies_in(&calendar.url, home))))
     }
 
-    /// Have the connection keep the home set at `home`, which the principal
-    /// named first.
+    /// Have the connection keep the home set at `home`.
     async fn keep_home(&mut self, home: &str) -> Result<()> {
-        let origin = |url: &str| url::Url::parse(url).ok().map(|url| url.origin());
         let kept = self.connection.home_set_url.as_deref().unwrap_or_default();
-        if origin(home) != origin(kept) {
+        if !discovery::same_origin(home, kept) {
             self.t.follow_home_set(home)?;
         }
         let connection = self.connection.clone();
@@ -303,33 +333,87 @@ impl<'a> Calendars<'a> {
         }
     }
 
-    /// Read the list and add what is new in it. Without the user's own home
-    /// set each calendar is asked itself. A further one that can't be read
-    /// leaves the list incomplete.
-    async fn read(&mut self) -> Result<()> {
-        self.tried = true;
-        self.listing = None;
+    /// The home sets of [`Homes::InUse`].
+    async fn homes_in_use(&self) -> Result<Vec<String>> {
+        let id = self.connection.id;
+        let calendars = self
+            .db
+            .read(move |conn| repo::caldav::connection_calendars(conn, id))
+            .await?;
+        let shown = |home: &str| {
+            calendars
+                .iter()
+                .any(|calendar| calendar.enabled && lies_in(&calendar.url, home))
+        };
+        let mut homes = self.homes();
+        let mut first = true;
+        homes.retain(|home| std::mem::take(&mut first) || shown(home));
+        Ok(homes)
+    }
+
+    /// Whether this check asked every home set there is.
+    fn asked_all(&self) -> bool {
+        self.homes().iter().all(|home| self.tried.contains(home))
+    }
+
+    /// Whether what the home sets this check asked list is all they have. A
+    /// server that lost its data lists no calendar at all.
+    fn whole(&self) -> bool {
+        !self.failed
+            && self
+                .listing
+                .as_ref()
+                .is_some_and(|listing| listing.whole && !listing.calendars.is_empty())
+    }
+
+    /// Read the lists of `which` that this check doesn't have yet and add
+    /// what is new in them. Without the one the connection keeps, each
+    /// calendar is asked itself. Another that can't be read leaves the list
+    /// incomplete.
+    async fn read(&mut self, which: Homes) -> Result<()> {
         let Some(principal) = self.principal.clone() else {
             return Ok(());
         };
-        let homes = self.homes();
-        let mut last = LastList {
-            requests: homes.len(),
-            ..LastList::failed(self.now)
+        let in_use = self.homes_in_use().await?;
+        let mut homes = self.homes();
+        homes.retain(|home| {
+            !self.tried.contains(home) && (which == Homes::All || in_use.contains(home))
+        });
+        let mut last = match self.check.known.last {
+            Some(last) if !self.tried.is_empty() => last,
+            _ => LastList {
+                requests: 0,
+                ..LastList::failed(self.now)
+            },
         };
-        let mut list: Option<Listing> = None;
-        let mut timed_out = false;
-        for home in &homes {
-            match discovery::list_home_set(self.t, home, &principal).await {
-                Ok(listing) => match &mut list {
-                    Some(list) => list.go_on(listing),
-                    None => list = Some(listing),
-                },
+        let mut slow = false;
+        for home in homes {
+            // What is read only now and then doesn't make each check costly.
+            let each_time = in_use.contains(&home);
+            last.requests += usize::from(each_time);
+            self.tried.push(home.clone());
+            match discovery::list_home_set(self.t, &home, &principal).await {
+                Ok(listing) => {
+                    if each_time {
+                        last.size += listing.size;
+                    }
+                    if let Some(is_own) = listing.own {
+                        let named = self.own.get_or_insert(None);
+                        if is_own {
+                            named.get_or_insert(home);
+                        }
+                    }
+                    match &mut self.listing {
+                        Some(list) => list.go_on(listing),
+                        None => self.listing = Some(listing),
+                    }
+                }
                 Err(error @ (CoreError::NeedsReauth | CoreError::RateLimited { .. })) => {
                     return Err(error);
                 }
-                Err(CoreError::Offline) if list.is_none() => {
+                Err(CoreError::Offline) if self.listing.is_none() => {
                     self.timed_out = true;
+                    self.failed = true;
                     return Ok(());
                 }
                 Err(error) => {
@@ -338,25 +422,45 @@ impl<'a> Calendars<'a> {
                         %error,
                         "calendar connection did not list its calendars"
                     );
-                    let Some(list) = &mut list else {
+                    self.failed = true;
+                    if self.listing.is_none() {
                         break;
-                    };
-                    list.whole = false;
-                    timed_out |= matches!(error, CoreError::Offline);
+                    }
+                    slow |= each_time && matches!(error, CoreError::Offline);
                 }
             }
         }
-        if let Some(mut listing) = list {
-            // A server that lost its data lists no calendar at all.
-            listing.whole &= !listing.calendars.is_empty();
-            last.size = listing.size;
-            last.whole = listing.whole;
+        if self.listing.is_some() {
             // One that keeps every check waiting is asked less often.
-            last.failed = timed_out;
-            self.add(std::mem::take(&mut listing.calendars)).await?;
-            self.listing = Some(listing);
+            last.failed = slow;
         }
         self.check.known.last = Some(last);
+        if self.failed || self.asked_all() {
+            self.check.known.last_of_all = Some((self.now, self.whole()));
+        }
+        if let Some(listing) = &self.listing {
+            self.add(listing.calendars.clone()).await?;
+        }
+        // The home set to keep is the user's own. Where the server doesn't say
+        // whose they are, it is the first the principal named.
+        let keep = match &self.own {
+            Some(own) => own.clone(),
+            None if self.asked_all() && !self.failed => self.named_first.clone(),
+            None => None,
+        };
+        if let Some(home) = keep
+            && let Some(at) = self
+                .check
+                .known
+                .homes
+                .iter()
+                .position(|named| *named == home)
+            && at > 0
+            && discovery::same_origin(&home, &self.check.known.homes[0])
+        {
+            self.keep_home(&home).await?;
+            self.check.known.homes[..=at].rotate_right(1);
+        }
         Ok(())
     }
 
@@ -467,20 +571,28 @@ impl<'a> Calendars<'a> {
         if self.asked.is_none() {
             let before = self.homes();
             self.ask_for_homes().await?;
-            self.tried &= before == self.homes();
+            if before != self.homes() {
+                self.listing = None;
+                self.tried.clear();
+                self.failed = false;
+                self.check.known.last_of_all = None;
+            }
         }
         let missing = self.asked != Some(Asked::Unknown) && {
             let helps = self
                 .check
                 .known
-                .last
-                .is_none_or(|last| last.whole || self.now - last.at >= COSTLY_LIST_EVERY_MS);
-            if !self.tried && helps {
-                self.read().await?;
+                .last_of_all
+                .is_none_or(|(at, whole)| whole || self.now - at >= COSTLY_LIST_EVERY_MS);
+            if helps && !self.failed && !self.asked_all() {
+                self.read(Homes::All).await?;
             }
-            self.listing
-                .as_ref()
-                .is_some_and(|listing| listing.whole && !listing.names(&calendar.url))
+            self.asked_all()
+                && self.whole()
+                && self
+                    .listing
+                    .as_ref()
+                    .is_some_and(|listing| !listing.names(&calendar.url))
         };
         if missing {
             self.found.insert(calendar.id);
@@ -499,9 +611,14 @@ impl<'a> Calendars<'a> {
     /// list doesn't have, and forget the calendars missing for long enough.
     pub(super) async fn close(mut self, calendars: &[Calendar]) -> Result<bool> {
         for calendar in calendars.iter().filter(|calendar| !calendar.enabled) {
-            let Some(listing) = self.listing.as_ref().filter(|listing| listing.whole) else {
+            let whole = self.whole();
+            let Some(listing) = self.listing.as_ref().filter(|_| whole) else {
                 break;
             };
+            // The home sets this check left out are read another time.
+            if !self.asked_all() && !self.tried.iter().any(|home| lies_in(&calendar.url, home)) {
+                continue;
+            }
             if listing.names(&calendar.url) {
                 self.check.known.is_there(calendar);
                 continue;
@@ -521,6 +638,7 @@ impl<'a> Calendars<'a> {
         }
         if self.timed_out {
             self.check.known.last = Some(LastList::failed(self.now));
+            self.check.known.last_of_all = Some((self.now, false));
         }
         if self.listing.is_some()
             && let Some(last) = &mut self.check.known.last
