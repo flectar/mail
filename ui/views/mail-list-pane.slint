@@ -1,3 +1,4 @@
+import { IgnoreMail } from "../ignored-mail.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
@@ -1743,6 +1744,7 @@ export component MailListPane inherits FocusScope {
                                         + (mail-data.has_attachments ? ", " + @tr("Has attachments") : "")
                                         + (mail-data.has_replied ? ", " + @tr("Replied") : "")
                                         + (mail-data.reply_due ? ", " + @tr("No reply yet") : "")
+                                        + (mail-data.ignored ? ", " + @tr("conversation" => "Ignored") : "")
                                         + (mail-data.high_importance ? ", " + @tr("High importance") : "");
                                     accessible-id: "mail-row-" + mail-data.id;
                                     accessible-item-index: entry.email_index;
@@ -2185,6 +2187,43 @@ export component MailListPane inherits FocusScope {
                                                         spacing: 0px;
                                                         cross-axis-alignment: root.preview-lines > 1 && !root.dense ? start : center;
 
+                                                        HorizontalLayout {
+                                                            padding-right: mail-data.ignored ? 4px : 0px;
+                                                            cross-axis-alignment: center;
+
+                                                            if mail-data.ignored : Rectangle {
+                                                                height: 20px;
+                                                                border-radius: LayoutMetrics.container-radius;
+                                                                background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                    ? MailListMetrics.selected-chip-fill : root.accent-soft;
+                                                                accessible-role: none;
+
+                                                                HorizontalLayout {
+                                                                    padding-left: 7px;
+                                                                    padding-right: 8px;
+                                                                    spacing: 4px;
+                                                                    cross-axis-alignment: center;
+                                                                    Image {
+                                                                        width: 12px;
+                                                                        height: 12px;
+                                                                        source: Icons.eye-off;
+                                                                        colorize: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                            ? MailListMetrics.selected-ink : root.accent;
+                                                                        image-fit: contain;
+                                                                        accessible-role: none;
+                                                                    }
+                                                                    Text {
+                                                                        text: @tr("conversation" => "Ignored");
+                                                                        color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                            ? MailListMetrics.selected-ink : AppTheme.accent-text;
+                                                                        font-size: TypeScale.caption;
+                                                                        font-weight: 700;
+                                                                        vertical-alignment: center;
+                                                                        accessible-role: none;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         // Back because nobody replied in time.
                                                         Rectangle {
                                                             visible: mail-row.shows-reply;
@@ -2622,6 +2661,7 @@ export component MailListPane inherits FocusScope {
     private property <int> row-menu-id: -1;
     private property <bool> row-menu-starred: false;
     private property <bool> row-menu-unread: false;
+    private property <bool> row-menu-ignored: false;
     // Local mail has no archive or spam.
     private property <bool> row-menu-local: false;
     private property <MailLimits> row-menu-limits;
@@ -2633,6 +2673,7 @@ export component MailListPane inherits FocusScope {
         root.row-menu-id = email.id;
         root.row-menu-starred = email.starred;
         root.row-menu-unread = email.unread;
+        root.row-menu-ignored = email.ignored;
         root.row-menu-local = email.account_id == LocalMailUi.account-id;
         // A checked row's actions go to all checked rows, but for a deletion.
         root.row-menu-limits = email.checked ? MailLimitsUi.checked : email.limits;
@@ -2662,6 +2703,7 @@ export component MailListPane inherits FocusScope {
             { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_archive },
             // A row's snooze also takes the loaded rows checked with it.
             { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
+            { id: "ignore", title: root.row-menu-ignored ? @tr("Stop ignoring conversation") : @tr("Ignore conversation"), group: 1, hidden: root.row-menu-local },
             { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1, hidden: root.row-menu-limits.no_moving },
             { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
             { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_spam },
@@ -2679,6 +2721,8 @@ export component MailListPane inherits FocusScope {
                 TabsUi.open-conversation(root.row-menu-id, true);
             } else if id == "open-window" {
                 ReaderWindows.open(root.row-menu-id);
+            } else if id == "ignore" {
+                IgnoreMail.ignore-row(root.row-menu-id, !root.row-menu-ignored);
             } else {
                 root.act-on-row(root.row-menu-id, id);
             }

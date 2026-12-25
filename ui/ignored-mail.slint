@@ -1,0 +1,13 @@
+// Ignoring a conversation, or the replies to one message
+// (src/ignored_mail.rs).
+export global IgnoreMail {
+    // Of the mail the reader shows.
+    in property <bool> conversation-ignored;
+    in property <bool> replies-ignored;
+    // It shows one message, whose replies can be ignored on their own.
+    in property <bool> one-message;
+    callback ignore-conversation(ignored: bool);
+    callback ignore-replies(ignored: bool);
+    // A conversation of the mail list, by its row's id.
+    callback ignore-row(row-id: int, ignored: bool);
+}

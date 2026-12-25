@@ -741,6 +741,13 @@ plays a sound, once per batch. Turn it off with **Notification sounds** in
 Settings → Notifications. To keep getting notifications with the window closed,
 turn on **Keep running in the background** in Settings → General → System.
 
+**Ignore conversation**, in a message's **More** menu and in the menu of a row
+of the list, keeps a conversation you don't follow quiet: its new mail arrives
+read, shows no notification and stays in its folder. The list marks such a
+conversation **Ignored**. **Ignore replies to this message** does the same for
+one branch of a conversation, the mail that answers the message shown. The same
+menus end it. What you ignore is kept on this device.
+
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
 Settings → Notifications says so, and on Windows and macOS its **Open system

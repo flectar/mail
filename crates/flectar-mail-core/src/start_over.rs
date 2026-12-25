@@ -99,6 +99,9 @@ const LEFT: &[&str] = &[
     "gmail_history_threads",
     "gmail_sync_state",
     "html_bodies_to_read_again",
+    // They name messages and conversations by numbers that change.
+    "ignored_replies",
+    "ignored_threads",
     "jmap_full_sync_stored",
     "jmap_sync_state",
     "mail_transfers",

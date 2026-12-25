@@ -35,6 +35,7 @@ import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-re
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
+import { IgnoreMail } from "../ignored-mail.slint";
 import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
 import { MailRules } from "../rules.slint";
@@ -924,6 +925,8 @@ export component MailReadingPane inherits FocusScope {
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
         { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
+        { id: "ignore", title: IgnoreMail.conversation-ignored ? @tr("Stop ignoring conversation") : @tr("Ignore conversation"), icon: Icons.eye-off, group: 5, hidden: root.menu-draft || root.menu-local },
+        { id: "ignore_replies", title: @tr("Ignore replies to this message"), icon: Icons.eye-off, checkable: true, checked: IgnoreMail.replies-ignored, group: 5, hidden: root.menu-draft || root.menu-local || !IgnoreMail.one-message || IgnoreMail.conversation-ignored },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
         { id: MailLimitsUi.delete-action(root.delete-limits), title: root.delete-limits.deletes_for_good ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true, hidden: !root.can-delete },
     ];
@@ -1645,6 +1648,10 @@ export component MailReadingPane inherits FocusScope {
                                     Unsubscribe.start();
                                 } else if action == "block" {
                                     BlockSender.start();
+                                } else if action == "ignore" {
+                                    IgnoreMail.ignore-conversation(!IgnoreMail.conversation-ignored);
+                                } else if action == "ignore_replies" {
+                                    IgnoreMail.ignore-replies(!IgnoreMail.replies-ignored);
                                 } else if action == "rule" {
                                     MailRules.create-from-message();
                                 } else if action == "event" {

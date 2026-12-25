@@ -36,6 +36,7 @@ mod graph_send;
 pub mod graphcal;
 mod html_bodies;
 mod http_body;
+pub mod ignored_mail;
 pub mod imap;
 mod index_again;
 mod invitation_card;

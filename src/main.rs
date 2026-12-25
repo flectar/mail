@@ -69,6 +69,7 @@ mod folder_visibility;
 #[cfg(desktop)]
 mod gpu_start;
 mod han_fallback;
+mod ignored_mail;
 mod import_controller;
 mod input_method;
 mod installed_fonts;
@@ -6078,6 +6079,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     notifications::ui::core_ready(start_for_reader);
                     auto_replies::core_ready(&app, &startup_runtime, core.file_core());
                     mail_rules::core_ready(&startup_runtime, core.file_core());
+                    ignored_mail::core_ready(&app, core.file_core());
                     composer::tell_what_came_back(&app);
                     network::watch_metered(core.file_core(), app.as_weak(), &startup_runtime);
                     translation::core_ready(core.file_core());
@@ -8129,6 +8131,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ai_features::install(&app, &state, &runtime);
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
+    ignored_mail::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,

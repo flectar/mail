@@ -570,13 +570,30 @@ impl Sorter {
 
     /// Sort `message_id`, which sync just stored as new mail, when it is
     /// incoming mail in the Inbox. A rule that needs the body leaves it
-    /// waiting (see [`Sorted::waiting`]).
+    /// waiting (see [`Sorted::waiting`]). What the user ignores is read first
+    /// (see [`crate::ignored_mail`]).
     pub(crate) fn arrived(
         &self,
         tx: &Transaction,
         message_id: i64,
         arrival: Arrival,
     ) -> Result<Sorted> {
+        let ignored = match crate::ignored_mail::ignored_arrival(tx, message_id)? {
+            Some(thread_id) => match apply(tx, thread_id, message_id, &RuleAction::MarkRead)? {
+                Taken::Done(queued) => {
+                    repo::actions::note_automatic(tx, &queued)?;
+                    true
+                }
+                Taken::NotAllowed | Taken::Failed(_) => false,
+            },
+            None => false,
+        };
+        let mut sorted = self.sort(tx, message_id, arrival)?;
+        sorted.read |= ignored;
+        Ok(sorted)
+    }
+
+    fn sort(&self, tx: &Transaction, message_id: i64, arrival: Arrival) -> Result<Sorted> {
         if self.rules.is_empty() {
             return Ok(Sorted::default());
         }

@@ -3350,6 +3350,10 @@ msgid "Could not unblock: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not save the choice: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "You can allow up to {} senders and domains."
 msgstr ""
 
@@ -17012,6 +17016,11 @@ msgid "No reply yet"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
+msgctxt "conversation"
+msgid "Ignored"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
 msgid "{} messages in this conversation"
 msgstr ""
 
@@ -17042,6 +17051,16 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "No mail on this device matches."
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Stop ignoring conversation"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore conversation"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -17208,6 +17227,10 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Block sender…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore replies to this message"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
