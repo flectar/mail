@@ -4,8 +4,10 @@ on:
   # GitHub's macOS machines are scarce, so a pull request lints the Apple
   # targets only when it changes Apple code or how every target builds. GitHub
   # picks those pull requests by their paths before any machine starts. Main,
-  # merge groups, release tags and dispatched quality runs lint them every time
-  # through quality.yml.
+  # merge groups and dispatched quality runs lint them every time through
+  # quality.yml, and a release tag through native-platforms.yml when main's
+  # lints haven't passed on its commit (scripts/apple-lints-passed.py, which
+  # knows the job below by its name).
   pull_request:
     # GitHub's `**/` takes any prefix, not only whole folders, so names such
     # as scripts/package-ios.sh match too. That runs the lints more often,

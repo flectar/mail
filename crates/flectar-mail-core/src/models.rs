@@ -1747,6 +1747,69 @@ pub enum ContactSync {
     Failed(String),
 }
 
+/// The parts of a contact's name, each as one text. Address books keep them
+/// apart from the full name, `ContactRecord::name`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContactName {
+    pub prefix: String,
+    pub given: String,
+    pub middle: String,
+    pub surname: String,
+    /// Only of a card that keeps it apart from the surname (RFC 9554
+    /// section 2.2).
+    pub second_surname: String,
+    pub suffix: String,
+}
+
+impl ContactName {
+    /// `changes` between names that differ in every part.
+    pub const ALL_CHANGES: u8 = 0b1_1111;
+
+    pub fn is_empty(&self) -> bool {
+        self.parts().iter().all(|part| part.trim().is_empty())
+    }
+
+    /// The parts that differ, one bit for each that Outlook keeps: prefix,
+    /// given, middle, surnames and suffix.
+    pub fn changes(&self, other: &Self) -> u8 {
+        [
+            self.prefix != other.prefix,
+            self.given != other.given,
+            self.middle != other.middle,
+            self.surname != other.surname || self.second_surname != other.second_surname,
+            self.suffix != other.suffix,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(bit, changed)| u8::from(changed) << bit)
+        .sum()
+    }
+
+    pub fn trimmed(&self) -> Self {
+        let [prefix, given, middle, surname, second_surname, suffix] =
+            self.parts().map(|part| part.trim().to_owned());
+        Self {
+            prefix,
+            given,
+            middle,
+            surname,
+            second_surname,
+            suffix,
+        }
+    }
+
+    fn parts(&self) -> [&String; 6] {
+        [
+            &self.prefix,
+            &self.given,
+            &self.middle,
+            &self.surname,
+            &self.second_surname,
+            &self.suffix,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContactDetails {
     /// Changes whenever the stored contact changes. Saving or resolving a
@@ -1754,6 +1817,10 @@ pub struct ContactDetails {
     pub revision: i64,
     pub emails: Vec<ContactValue>,
     pub phones: Vec<ContactValue>,
+    /// None when they weren't read, as in lists. Saving then keeps the ones
+    /// the contact has.
+    #[serde(default)]
+    pub name_parts: Option<ContactName>,
     /// Address book name and account, or None for a contact stored only on
     /// this device.
     pub source: Option<String>,
@@ -1809,6 +1876,29 @@ impl ContactRecord {
         };
         self.email = primary(&self.details.emails).to_lowercase();
         self.phone = primary(&self.details.phones);
+    }
+
+    /// Whether an address or a number stands in for the name.
+    pub fn has_stand_in_name(&self) -> bool {
+        let details = &self.details;
+        details
+            .name_parts
+            .as_ref()
+            .is_none_or(ContactName::is_empty)
+            && details
+                .emails
+                .iter()
+                .chain(&details.phones)
+                .map(|value| &value.value)
+                .chain([&self.email, &self.phone])
+                .any(|value| *value == self.name)
+    }
+
+    /// Leave the name empty when an address or a number stands in for one.
+    pub fn clear_stand_in_name(&mut self) {
+        if self.has_stand_in_name() {
+            self.name.clear();
+        }
     }
 }
 
@@ -3170,6 +3260,9 @@ pub struct ActionParams {
     /// several leaves. Without one, it leaves the folder it is at home in.
     pub source_folder_id: Option<i64>,
     pub label_id: Option<i64>,
+    /// The app does it by itself, as it marks a message read that was opened.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// A message to forward as an attachment, as the composer names it before its original is
@@ -3220,8 +3313,10 @@ pub struct DraftAttachmentIn {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What an open message keeps is read by later versions too, so a field added
+/// here has its default where it was written without one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SaveDraftArgs {
     pub draft_id: Option<i64>,
     pub account_id: i64,
@@ -3253,6 +3348,42 @@ pub struct SaveDraftArgs {
     /// How important the message says it is.
     #[serde(default)]
     pub importance: Importance,
+}
+
+/// What was typed as a recipient of a draft and is no address yet, such as a
+/// name, in the order it was typed. A message goes out once there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnfinishedRecipients {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+}
+
+impl UnfinishedRecipients {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+}
+
+/// A file of the message a draft forwards that isn't here yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFile {
+    /// The forwarded message, and its Message-ID as saves record it.
+    pub message_id: i64,
+    pub header_id: Option<String>,
+    /// The message's file, or with `None` the message itself, forwarded as
+    /// an attachment.
+    pub attachment_id: Option<i64>,
+    pub filename: Option<String>,
+    pub size: Option<i64>,
+}
+
+impl MissingFile {
+    pub fn name(&self) -> String {
+        self.filename.clone().unwrap_or_else(|| "attachment".into())
+    }
 }
 
 /// How important a message's sender marked it, from its Importance or

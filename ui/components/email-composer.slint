@@ -7,6 +7,9 @@ import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
+import { TemplateExit, TemplateForm } from "../template-form.slint";
+import { DiscardQuestion } from "../dialogs/discard-question.slint";
+import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
@@ -429,7 +432,14 @@ export component EmailComposer inherits Rectangle {
         if (root.sending) {
             return;
         }
+        // A window's own close button works over the templates too.
+        if (TemplateForm.unsaved()) {
+            TemplateForm.ask(TemplateExit.composer);
+            return;
+        }
         if (root.has-content) {
+            // An end of the app that waited for an answer about it is off.
+            root.signature-answered(false);
             root.cursor-stays = TextInputInterface.text-input-focused;
             root.confirm-discard = true;
         } else {
@@ -439,6 +449,16 @@ export component EmailComposer inherits Rectangle {
 
     back-requested => { root.request-close(); }
 
+    // The app asks about a signature with unsaved changes before it ends.
+    in property <int> discard-asks;
+    changed discard-asks => { root.confirm-discard = root.signature-mode; }
+
+    function signature-answered(discarded: bool) {
+        if root.signature-mode {
+            UnsavedChanges.answered(UnsavedForm.signature, discarded);
+        }
+    }
+
     // The app's Back while the composer fills a phone or a narrowed window,
     // from Android's back, a mouse's back button or the window's close
     // button. What is open over the message closes first, the topmost first,
@@ -447,6 +467,7 @@ export component EmailComposer inherits Rectangle {
     public function step-back() {
         if root.confirm-discard {
             root.confirm-discard = false;
+            root.signature-answered(false);
         } else if root.templates-open {
             templates-dialog.step-back();
         } else if root.link-editor-open {
@@ -1602,17 +1623,15 @@ export component EmailComposer inherits Rectangle {
 
     // Above the link editor and the templates, which a window's own close
     // button can leave open.
-    if root.confirm-discard : ConfirmationDialog {
+    if root.confirm-discard && !root.signature-mode : ConfirmationDialog {
         z: 8000;
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         open <=> root.confirm-discard;
-        title: root.signature-mode ? @tr("Discard changes to this signature?") : @tr("Discard this draft?");
-        description: root.signature-mode
-            ? @tr("What you changed since it was last saved won't be kept.")
-            : @tr("The message and its attachments will be removed from this composer.");
+        title: @tr("Discard this draft?");
+        description: @tr("The message and its attachments will be removed from this composer.");
         detail: "";
         confirm-label: @tr("Discard");
         cancel-label: @tr("Keep");
@@ -1624,6 +1643,23 @@ export component EmailComposer inherits Rectangle {
         confirmed => { root.close(); }
         // An alert of the system leaves the cursor in its field.
         cancelled => { if !self.system-alerts || !root.cursor-stays { body-input.focus(); } }
+    }
+    if root.confirm-discard && root.signature-mode : DiscardQuestion {
+        z: 8000;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        open <=> root.confirm-discard;
+        form: UnsavedForm.signature;
+        confirmed => {
+            root.signature-answered(true);
+            root.close();
+        }
+        cancelled => {
+            root.signature-answered(false);
+            if !self.system-alerts || !root.cursor-stays { body-input.focus(); }
+        }
     }
 
     if AccountMailPreferences.composer-sender-picker-open : SenderPicker {
@@ -1860,6 +1896,7 @@ export component EmailComposer inherits Rectangle {
         body-color: root.body-color;
         muted-color: root.muted-color;
         accent-color: root.accent-color;
+        close-composer => { root.request-close(); }
         refresh => { root.refresh-templates(); }
         use-template(id) => root.use-template(id);
         save-template(id, name, shortcut, subject, body) => root.save-template(id, name, shortcut, subject, body);

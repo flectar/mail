@@ -80,6 +80,14 @@ pub enum CoreEvent {
         state: String,
         error: Option<String>,
     },
+    /// A change to mail that the user made here, such as a move, a mark or a
+    /// deletion, won't be made on the server: it was refused, or failed too
+    /// often. `error` says why. One that the app made by itself fails quietly
+    /// (see `repo::actions::note_automatic`).
+    ChangeFailed {
+        action_id: i64,
+        error: String,
+    },
     /// Reload the durable list, including any requests missed during startup.
     SendPermissionsChanged,
     /// Mail transfers to other accounts ended, done or failed.

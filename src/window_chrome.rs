@@ -259,7 +259,7 @@ pub(crate) fn is_quit(
 
 /// Quit for Control+Q, or the key Settings gives Quit, pressed in any of
 /// the app's windows, as GNOME and KDE have it. Messages being written go to
-/// Drafts as the app ends, and an event with unsaved changes is asked about
+/// Drafts as the app ends, and unsaved changes in a form are asked about
 /// first. Returns whether it was that key.
 #[cfg(linux_desktop)]
 pub(crate) fn quit_key(

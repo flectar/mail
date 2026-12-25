@@ -1464,10 +1464,22 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
 }
 
 /// Whether the server doesn't let this account make the change, for the
-/// object (RFC 8620 section 5.3) or the whole account (section 3.6.2).
+/// object (RFC 8620 section 5.3) or the whole account (section 3.6.2), or
+/// can't take it as it is, for its size, its properties, a full quota or too
+/// many labels on the message (RFC 8621 section 4.6). A blob that isn't found
+/// is not among them, as the next try uploads it again.
 pub(crate) fn is_refusal(error: &jmap_client::Error) -> bool {
     match error {
-        jmap_client::Error::Set(error) => error.type_ == SetErrorType::Forbidden,
+        jmap_client::Error::Set(error) => matches!(
+            error.type_,
+            SetErrorType::Forbidden
+                | SetErrorType::OverQuota
+                | SetErrorType::TooLarge
+                | SetErrorType::InvalidPatch
+                | SetErrorType::InvalidProperties
+                | SetErrorType::TooManyKeywords
+                | SetErrorType::TooManyMailboxes
+        ),
         jmap_client::Error::Method(error) => matches!(
             error.p_type,
             MethodErrorType::Forbidden | MethodErrorType::AccountReadOnly
@@ -2245,6 +2257,29 @@ pub(crate) mod tests {
             map_error(problem("maxSizeRequest")),
             CoreError::Jmap(_)
         ));
+    }
+
+    /// A rate limit may let the same change through later (RFC 8620 section
+    /// 5.3), and a blob that is gone can be uploaded again (RFC 8621 section
+    /// 4.6).
+    #[test]
+    fn a_change_that_the_server_cannot_take_is_refused() {
+        for (kind, refused) in [
+            ("forbidden", true),
+            ("overQuota", true),
+            ("tooLarge", true),
+            ("invalidPatch", true),
+            ("invalidProperties", true),
+            ("tooManyKeywords", true),
+            ("tooManyMailboxes", true),
+            ("rateLimit", false),
+            ("blobNotFound", false),
+        ] {
+            let error = serde_json::from_value(serde_json::json!({"type": kind})).unwrap();
+            let error = map_error(jmap_client::Error::Set(error));
+            let is_refused = matches!(error, CoreError::JmapRefused(_));
+            assert_eq!(is_refused, refused, "{kind}");
+        }
     }
 
     #[test]

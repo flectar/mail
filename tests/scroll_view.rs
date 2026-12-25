@@ -405,6 +405,20 @@ fn a_hidden_bar_leaves_the_press_to_the_content() {
     near(ui.get_place(), place, "nothing scrolls again");
 }
 
+/// Where a step of the wheel is one screen at a time, it arrives as the height
+/// of the window, or more.
+#[test]
+fn a_step_of_the_wheel_over_the_bar_is_never_more_than_a_page() {
+    let (screen, ui) = on_windows();
+    ui.global::<windows::ScrollBars>().set_always_shown(true);
+    screen.advance(0);
+    screen.advance(0);
+    screen.wheel(BAR, 200.0, 100.0);
+    near(ui.get_place(), -100.0, "a step of three lines");
+    screen.wheel(BAR, 200.0, 900.0);
+    near(ui.get_place(), -500.0, "and one of a page");
+}
+
 #[test]
 fn a_press_goes_to_its_place_where_the_user_has_it_so() {
     let (screen, ui) = on_a_mac();

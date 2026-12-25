@@ -14,7 +14,7 @@ use super::engine::{
     set_state_error, set_throttled, wait_for_turn,
 };
 use super::ingest::{self, Delivery, Importer};
-use super::pacing::{self, Pause};
+use super::pacing::{self, Pause, Wait};
 use crate::accounts::credentials::{self, Slot};
 use crate::db::repo::{
     self,
@@ -71,7 +71,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
     let mut next_sync = Some(Instant::now());
     let mut refused = false;
     // Waits after failures, and while the server can't be used for now.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     let mut unexplained_refusal = false;
     let mut catch_up = None;
     // Accounts that start together take turns.
@@ -90,7 +90,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             let next_check = || interval.map(|interval| Instant::now() + pacing::varied(interval));
             next_sync = match large_step(sync(&ctx, &config, &mut catch_up)).await {
                 Ok(synced) => {
-                    backoff.reset();
+                    retry.reset();
                     refused = false;
                     unexplained_refusal = false;
                     set_state(&ctx, account_id, "idle").await;
@@ -126,15 +126,22 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                 }
                 Err(Failure::Busy(message, kind)) => {
                     // The server can't be used for now. The wait grows while
-                    // that lasts, and a check someone asks for still goes at
-                    // once.
+                    // that lasts, and a check someone asks for doesn't wait
+                    // for its end.
                     let limit = CoreError::RateLimited {
                         service: config.incoming_host.clone(),
                         kind,
                         retry_after: None,
                         detail: message.clone(),
                     };
-                    let pause = Pause::after(backoff.after(&limit), message.clone());
+                    let wait = Wait {
+                        duration: retry
+                            .failed(&limit)
+                            .saturating_duration_since(Instant::now()),
+                        named: false,
+                        limited: true,
+                    };
+                    let pause = Pause::after(wait, message.clone());
                     set_throttled(&ctx, account_id, &pause).await;
                     finish(&mut waiters, Err(message));
                     Some(pause.until)
@@ -146,8 +153,8 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                     finish(&mut waiters, Err(message));
                     // Never later than the next check would be.
-                    let retry = Instant::now() + backoff.after(&error).duration;
-                    Some(next_check().map_or(retry, |check| check.min(retry)))
+                    let due = retry.failed(&error);
+                    Some(next_check().map_or(due, |check| check.min(due)))
                 }
             };
             next_sync = respect_login_delay(&ctx, account_id, next_sync).await;
@@ -164,7 +171,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                 None | Some(SyncCmd::Shutdown) => return,
                 Some(SyncCmd::SyncNow { complete }) => {
                     waiters.extend(complete);
-                    next_sync = Some(Instant::now());
+                    next_sync = Some(next_sync.map_or_else(Instant::now, |at| retry.sooner(at)));
                 }
                 // Bodies are stored with each message.
                 Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }) => {}
@@ -197,7 +204,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                 }
                 config.settings = inputs.settings.borrow_and_update().clone();
                 if !refused {
-                    next_sync = Some(Instant::now());
+                    next_sync = Some(next_sync.map_or_else(Instant::now, |at| retry.sooner(at)));
                 }
             },
             () = wake => {}

@@ -5,12 +5,13 @@
 
 use crate::{
     carddav::vcard::{self, Card},
+    contact_name,
     error::{CoreError, Result},
     models::{ContactRecord, ContactSync, ContactValue},
     search::fold,
 };
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Insert or rewrite an entry from a card and return its id. Every write
 /// advances the entry's revision.
@@ -273,7 +274,13 @@ pub(super) fn same_fields(current: &ContactRecord, edited: &ContactRecord) -> bo
             record.tags.clone(),
         ]
     };
-    fields(current) == fields(edited)
+    // Parts that weren't read are the ones the contact has.
+    let same_parts = match (&current.details.name_parts, &edited.details.name_parts) {
+        (Some(current), Some(edited)) => current.trimmed() == edited.trimmed(),
+        _ => true,
+    };
+    same_parts
+        && fields(current) == fields(edited)
         && values(&current.details.emails) == values(&edited.details.emails)
         && values(&current.details.phones) == values(&edited.details.phones)
 }
@@ -318,28 +325,380 @@ pub fn attach_new(conn: &Connection, record: &ContactRecord, id: i64) -> Result<
     if record.id > 0 || (suggested && super::accounts::is_shared(conn, account_id)?) {
         return Ok(());
     }
-    if !super::carddav::attach_new_contact(conn, account_id, id)? {
+    if !super::carddav::attach_contact_made_here(conn, account_id, id)? {
         super::jmap_contacts::attach_new_contact(conn, account_id, id)?;
     }
     Ok(())
+}
+
+/// A contact to edit, with the parts of its name, which only its document
+/// has.
+pub fn open(conn: &Connection, id: i64) -> Result<Option<ContactRecord>> {
+    let Some(mut record) = super::contacts::get_record(conn, id)? else {
+        return Ok(None);
+    };
+    record.details.name_parts = Some(if id > 0 {
+        let document: String = conn.query_row(
+            "SELECT document FROM contact_entries WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        vcard::name_parts(&document)
+    } else {
+        Default::default()
+    });
+    Ok(Some(record))
+}
+
+/// An edit made in the contact as it is now (see [`rebase`]).
+struct Rebased {
+    record: ContactRecord,
+    /// The same field was changed on both sides, and differently.
+    clash: bool,
+    /// This device's whole version: where the two sides changed the same
+    /// address or number, the list is as edited, so one that another device
+    /// added meanwhile isn't in it. Only the server's version has that one.
+    mine: ContactRecord,
+}
+
+/// Whether a field was changed on both sides, and differently. `same` tells
+/// a change from a value that is only written differently.
+fn clashes(before: &str, mine: &str, theirs: &str, same: fn(&str, &str) -> bool) -> bool {
+    !same(mine, before) && !same(theirs, before) && !same(mine, theirs)
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    a.trim() == b.trim()
+}
+
+/// Whether two lists of types or tags have the same ones, in any order and
+/// with any capitals.
+fn same_set(a: &str, b: &str) -> bool {
+    let set = |list: &str| {
+        list.split(',')
+            .map(|entry| entry.trim().to_lowercase())
+            .filter(|entry| !entry.is_empty())
+            .collect::<HashSet<_>>()
+    };
+    set(a) == set(b)
+}
+
+/// Save what changed between `opened` and `edited` in the contact as it is
+/// now, and return its id, or `None` when it is gone. Where the server
+/// changed the same field differently since it was opened, its version stays
+/// beside the edit for the user to choose. A contact only on this device
+/// takes the edit.
+pub fn save_edit(
+    conn: &Connection,
+    opened: &ContactRecord,
+    edited: &ContactRecord,
+) -> Result<Option<i64>> {
+    let Some(current) = open(conn, edited.id)? else {
+        return Ok(None);
+    };
+    if current.details.revision == opened.details.revision {
+        return save(conn, edited).map(Some);
+    }
+    let rebased = rebase(opened, edited, &current);
+    if rebased.clash
+        && let Some(server) = server_version(conn, current.id)?
+        && rebase(opened, edited, Card::parse(server.as_str())?.record()).clash
+    {
+        let id = save(conn, &rebased.mine)?;
+        if !super::carddav::keep_server_version(conn, id, &server)? {
+            super::jmap_contacts::keep_server_version(conn, id, &server)?;
+        }
+        return Ok(Some(id));
+    }
+    save(conn, &rebased.record).map(Some)
+}
+
+fn server_version(conn: &Connection, id: i64) -> Result<Option<String>> {
+    match super::carddav::server_version(conn, id)? {
+        None => super::jmap_contacts::server_version(conn, id),
+        version => Ok(version),
+    }
+}
+
+/// What changed between `opened` and `edited`, made in the contact as it is
+/// now. A sync may have rewritten it while it was open, and what the user
+/// didn't touch stays as the sync left it.
+fn rebase(opened: &ContactRecord, edited: &ContactRecord, current: &ContactRecord) -> Rebased {
+    let mut clash = false;
+    let mut rebased = current.clone();
+    rebased.clear_stand_in_name();
+    for (field, before, after) in [
+        (&mut rebased.company, &opened.company, &edited.company),
+        (&mut rebased.job_title, &opened.job_title, &edited.job_title),
+        (&mut rebased.website, &opened.website, &edited.website),
+        (&mut rebased.birthday, &opened.birthday, &edited.birthday),
+        (
+            &mut rebased.postal_address,
+            &opened.postal_address,
+            &edited.postal_address,
+        ),
+        (&mut rebased.notes, &opened.notes, &edited.notes),
+    ] {
+        clash |= clashes(before, after, field, same_text);
+        if before.trim() != after.trim() {
+            field.clone_from(after);
+        }
+    }
+    clash |= clashes(&opened.tags, &edited.tags, &rebased.tags, same_set);
+    if opened.tags.trim() != edited.tags.trim() {
+        rebased.tags.clone_from(&edited.tags);
+    }
+    if opened.is_favorite != edited.is_favorite {
+        rebased.is_favorite = edited.is_favorite;
+    }
+    clash |= rebase_name(opened, edited, &mut rebased);
+    let (before, after) = (&opened.details, &edited.details);
+    let now = &current.details;
+    let details = &mut rebased.details;
+    let emails = rebase_values(&before.emails, &after.emails, &mut details.emails, address);
+    let phones = rebase_values(&before.phones, &after.phones, &mut details.phones, number);
+    rebased.refresh_primary_values();
+    let mut mine = rebased.clone();
+    if emails {
+        mine.details.emails = as_edited(&after.emails, &now.emails, address);
+    }
+    if phones {
+        mine.details.phones = as_edited(&after.phones, &now.phones, number);
+    }
+    mine.refresh_primary_values();
+    Rebased {
+        record: rebased,
+        clash: clash || emails || phones,
+        mine,
+    }
+}
+
+/// Returns whether both sides changed the same part, and differently.
+fn rebase_name(
+    opened: &ContactRecord,
+    edited: &ContactRecord,
+    rebased: &mut ContactRecord,
+) -> bool {
+    let mut clash = false;
+    let parts = |record: &ContactRecord| record.details.name_parts.clone().unwrap_or_default();
+    let (before, after, current) = (parts(opened), parts(edited), parts(rebased));
+    let mut merged = current.clone();
+    for (part, before, after) in [
+        (&mut merged.prefix, &before.prefix, &after.prefix),
+        (&mut merged.given, &before.given, &after.given),
+        (&mut merged.middle, &before.middle, &after.middle),
+        (&mut merged.surname, &before.surname, &after.surname),
+        (
+            &mut merged.second_surname,
+            &before.second_surname,
+            &after.second_surname,
+        ),
+        (&mut merged.suffix, &before.suffix, &after.suffix),
+    ] {
+        clash |= clashes(before, after, part, same_text);
+        if before.trim() != after.trim() {
+            part.clone_from(after);
+        }
+    }
+    // A full name that followed its parts follows them again, and one that
+    // was typed stays as typed.
+    let followed = contact_name::follow(&opened.name, &before, &after);
+    if edited.name.trim() == followed.trim() {
+        rebased.name = contact_name::follow(&rebased.name, &current, &merged);
+    } else if edited.name.trim() != opened.name.trim() {
+        clash |= clashes(&opened.name, &edited.name, &rebased.name, same_text);
+        rebased.name.clone_from(&edited.name);
+    }
+    if rebased.details.name_parts.is_some() {
+        rebased.details.name_parts = Some(merged);
+    }
+    clash
+}
+
+/// What an email address says, however it is written.
+fn address(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+/// What a phone number says, without what only sets its digits apart (the
+/// visual separators of RFC 3966 section 5.1.1, and what else is used so).
+fn number(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| {
+            !ch.is_whitespace()
+                && !matches!(
+                    ch,
+                    '.' | '-' | '\u{2010}' | '\u{2011}' | '/' | '(' | ')' | '[' | ']'
+                )
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Where `values` has the one that says the same as `wanted`: of several,
+/// the one that is also written like it and has its types.
+fn place_of(
+    values: &[ContactValue],
+    wanted: &ContactValue,
+    says: fn(&str) -> String,
+) -> Option<usize> {
+    let said = says(&wanted.value);
+    values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| says(&value.value) == said)
+        .min_by_key(|(_, value)| {
+            (
+                !same_text(&value.value, &wanted.value),
+                !same_set(&value.label, &wanted.label),
+            )
+        })
+        .map(|(place, _)| place)
+}
+
+/// The edited list, with the places its values have in the document now.
+fn as_edited(
+    edited: &[ContactValue],
+    current: &[ContactValue],
+    says: fn(&str) -> String,
+) -> Vec<ContactValue> {
+    let mut left = current.to_vec();
+    edited
+        .iter()
+        .map(|value| ContactValue {
+            key: place_of(&left, value, says)
+                .map(|place| left.remove(place).key)
+                .unwrap_or_default(),
+            ..value.clone()
+        })
+        .collect()
+}
+
+/// The value that is preferred over all others, when one is.
+fn preferred(values: &[ContactValue], says: fn(&str) -> String) -> Option<String> {
+    values
+        .iter()
+        .filter(|value| value.preference < ContactValue::NO_PREFERENCE)
+        .min_by_key(|value| value.preference)
+        .map(|value| says(&value.value))
+}
+
+/// Addresses and numbers are told apart by what they say, as their keys are
+/// places in the document that a sync moves. Returns whether both sides
+/// changed the same one, and differently.
+fn rebase_values(
+    opened: &[ContactValue],
+    edited: &[ContactValue],
+    current: &mut Vec<ContactValue>,
+    says: fn(&str) -> String,
+) -> bool {
+    if opened == edited {
+        return false;
+    }
+    // Returns whether both sides changed its types, and differently.
+    let edit = |value: &mut ContactValue, before: &ContactValue, after: &ContactValue| {
+        let clash = clashes(&before.label, &after.label, &value.label, same_set);
+        if before.value != after.value {
+            value.value.clone_from(&after.value);
+        }
+        if before.label != after.label {
+            value.label.clone_from(&after.label);
+        }
+        if before.preference != after.preference {
+            value.preference = after.preference;
+        }
+        clash
+    };
+    let has =
+        |values: &[ContactValue], value: &ContactValue| place_of(values, value, says).is_some();
+    // The server may have rewritten a value that is gone.
+    let added_there = current
+        .iter()
+        .any(|value| !has(opened, value) && !has(edited, value));
+    let (before, mine, theirs) = (
+        preferred(opened, says),
+        preferred(edited, says),
+        preferred(current, says),
+    );
+    let mut clash = mine != before && theirs != before && mine != theirs;
+    for before in opened {
+        let after = edited.iter().find(|value| value.key == before.key);
+        if after == Some(before) {
+            continue;
+        }
+        match (place_of(current, before, says), after) {
+            // It goes, even when the server changed its types meanwhile.
+            (Some(place), None) => {
+                current.remove(place);
+            }
+            (Some(place), Some(after)) => clash |= edit(&mut current[place], before, after),
+            // Gone or rewritten meanwhile: a new text is still wanted, and
+            // another label or preference has nothing left to apply to.
+            (None, Some(after)) if says(&before.value) != says(&after.value) => {
+                clash |= match place_of(current, after, says) {
+                    Some(place) => edit(&mut current[place], before, after),
+                    None => {
+                        add_value(current, after);
+                        true
+                    }
+                };
+            }
+            (None, Some(after)) => clash |= !same_set(&before.label, &after.label),
+            (None, None) => clash |= added_there,
+        }
+    }
+    for added in edited {
+        if !opened.iter().any(|value| value.key == added.key) {
+            match place_of(current, added, says) {
+                // Both sides added it. No type typed agrees with any.
+                Some(place) => {
+                    clash |= !has(opened, added)
+                        && !added.label.trim().is_empty()
+                        && !same_set(&added.label, &current[place].label);
+                }
+                None => add_value(current, added),
+            }
+        }
+    }
+    clash
+}
+
+fn add_value(values: &mut Vec<ContactValue>, added: &ContactValue) {
+    values.push(ContactValue {
+        key: String::new(),
+        ..added.clone()
+    });
 }
 
 /// Save an edited or new contact and return its id. Email addresses and phone
 /// numbers come from the value lists; the primary fields are derived. An edit
 /// must be based on the entry's current revision.
 pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
+    let mut record = record.clone();
     let current = if record.id > 0 {
-        let current = super::contacts::get_record(conn, record.id)?
+        let current = open(conn, record.id)?
             .ok_or_else(|| CoreError::Other("Contact no longer exists".into()))?;
         if current.details.revision != record.details.revision {
             return Err(CoreError::Other(
                 "Contact changed; reopen it before saving".into(),
             ));
         }
+        // The form shows no name while an address or a number stands in for
+        // one. Left that way it stays, for as long as the contact has it.
+        let parts = record.details.name_parts.as_ref();
+        let unnamed =
+            record.name.trim().is_empty() && parts.is_none_or(|parts| parts.trimmed().is_empty());
+        if unnamed && current.has_stand_in_name() {
+            let mut values = record.details.emails.iter().chain(&record.details.phones);
+            if values.any(|value| value.value.trim() == current.name.trim()) {
+                record.name.clone_from(&current.name);
+            }
+        }
         let locked = current.details.sync == ContactSync::Conflict || current.details.read_only;
         if locked {
             // Favorites are stored only on this device.
-            if same_fields(&current, record) {
+            if same_fields(&current, &record) {
                 conn.execute(
                     "UPDATE contact_entries SET is_favorite = ?2, revision = revision + 1
                      WHERE id = ?1",
@@ -360,7 +719,6 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
     } else {
         None
     };
-    let mut record = record.clone();
     // Addresses typed in the editor are normalized; ones already stored keep
     // the form their address book uses.
     let stored = current
@@ -387,7 +745,16 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
         .retain(|value| !value.value.is_empty());
     record.refresh_primary_values();
     record.name = record.name.trim().to_owned();
+    record.details.name_parts = record.details.name_parts.map(|parts| parts.trimmed());
+    if record.name.is_empty()
+        && let Some(parts) = &record.details.name_parts
+    {
+        record.name = contact_name::full_name(parts);
+    }
     validate(&record)?;
+    let previous_parts = current
+        .as_ref()
+        .and_then(|current| current.details.name_parts.clone());
     let existing = match current {
         Some(current) => Some((
             current.id,
@@ -421,10 +788,16 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
         .as_ref()
         .is_some_and(|(_, previous)| !vcard::equivalent(previous, card.document()))
     {
+        // Outlook takes only the name parts that changed here since the last
+        // upload, as this device's copy of the others may be out of date.
+        let name_changes = previous_parts
+            .zip(card.record().details.name_parts.as_ref())
+            .map_or(0, |(before, after)| before.changes(after));
         conn.execute(
-            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1, graph_refused = NULL
+            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1, graph_refused = NULL,
+               graph_name_changes = CASE dirty WHEN 1 THEN graph_name_changes ELSE 0 END | ?2
              WHERE entry_id = ?1 AND deleted = 0",
-            [id],
+            params![id, name_changes],
         )?;
         conn.execute(
             "UPDATE jmap_cards SET dirty = 1, revision = revision + 1, refused = NULL
@@ -1001,6 +1374,442 @@ mod tests {
     }
 
     #[test]
+    fn a_name_edit_keeps_the_other_parts_and_notes_what_changed() {
+        let (conn, book) = setup();
+        let document = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Dr. Ada Lovelace\r\nN:Lovelace;Ada;Augusta;Dr.;\r\nEND:VCARD\r\n";
+        carddav::apply_remote(
+            &conn,
+            book,
+            "/a.vcf",
+            Some("1"),
+            &Card::parse(document).unwrap(),
+        )
+        .unwrap();
+        let listed = contacts::list_records(&conn, "", 10).unwrap().remove(0);
+        assert_eq!(listed.details.name_parts, None);
+        let mut opened = open(&conn, listed.id).unwrap().unwrap();
+        let parts = opened.details.name_parts.as_mut().unwrap();
+        assert_eq!(parts.middle, "Augusta");
+        parts.surname = " King ".into();
+        opened.name = "Dr. Ada King".into();
+        save(&conn, &opened).unwrap();
+        let pending = carddav::pending_uploads(&conn, 1).unwrap().remove(0);
+        assert_eq!(pending.name_changes, 0b0_1000);
+        assert_eq!(
+            pending.document.unwrap(),
+            document.replace("Lovelace", "King")
+        );
+        // A second edit before the upload adds to the first.
+        let mut opened = open(&conn, listed.id).unwrap().unwrap();
+        opened.details.name_parts.as_mut().unwrap().prefix.clear();
+        opened.name = "Ada King".into();
+        save(&conn, &opened).unwrap();
+        let pending = carddav::pending_uploads(&conn, 1).unwrap().remove(0);
+        assert_eq!(pending.name_changes, 0b0_1001);
+        carddav::acknowledge_upload(
+            &conn,
+            pending.id,
+            pending.revision,
+            Some("2"),
+            pending.document.as_deref().unwrap(),
+        )
+        .unwrap();
+        // Saved from a list, which has no parts, the name keeps them.
+        let mut listed = contacts::list_records(&conn, "", 10).unwrap().remove(0);
+        listed.notes = "Met in Turin".into();
+        save(&conn, &listed).unwrap();
+        let pending = carddav::pending_uploads(&conn, 1).unwrap().remove(0);
+        assert_eq!(pending.name_changes, 0);
+        assert!(
+            pending
+                .document
+                .unwrap()
+                .contains("N:King;Ada;Augusta;;\r\n")
+        );
+        // Parts alone make a name.
+        let mut new = vcard::parse(&card("new", "")).unwrap();
+        new.name.clear();
+        new.details.name_parts = Some(crate::models::ContactName {
+            given: "Eva".into(),
+            surname: "Beck".into(),
+            ..Default::default()
+        });
+        let id = save(&conn, &new).unwrap();
+        assert_eq!(open(&conn, id).unwrap().unwrap().name, "Eva Beck");
+    }
+
+    #[test]
+    fn an_edit_keeps_what_a_sync_changed_meanwhile() {
+        let (conn, book) = setup();
+        let ada = import(
+            &conn,
+            book,
+            "ada",
+            "EMAIL:ada@old.example\r\nEMAIL:ada@home.example\r\nORG:Old\r\n",
+        );
+        let opened = open(&conn, ada.id).unwrap().unwrap();
+        // The server gets a middle name, another company and a number, and
+        // loses a line before the addresses.
+        let remote = card(
+            "ada",
+            "EMAIL:ada@old.example\r\nEMAIL:ada@home.example\r\nORG:New\r\n",
+        )
+        .replace("TEL;TYPE=CELL:123\r\n", "")
+        .replace("Family;Given;;", "Family;Given;Middle;")
+        .replace("END:", "TEL:456\r\nEND:");
+        carddav::apply_remote(
+            &conn,
+            book,
+            "/ada.vcf",
+            Some("v2"),
+            &Card::parse(remote).unwrap(),
+        )
+        .unwrap();
+        let current = open(&conn, ada.id).unwrap().unwrap();
+        assert_ne!(current.details.revision, opened.details.revision);
+
+        // Nothing edited leaves it as it is now.
+        assert_eq!(rebase(&opened, &opened, &current).record, current);
+
+        let mut edited = opened.clone();
+        edited.notes = "Met in Turin".into();
+        edited.details.name_parts.as_mut().unwrap().surname = "King".into();
+        edited.name = opened.name.replace("Family", "King");
+        edited.details.emails[0].value = "ada@new.example".into();
+        edited.details.emails.remove(1);
+        edited.details.phones.push(ContactValue {
+            value: "789".into(),
+            preference: ContactValue::NO_PREFERENCE,
+            ..Default::default()
+        });
+        assert!(save(&conn, &edited).is_err(), "it changed since");
+        let id = save_edit(&conn, &opened, &edited).unwrap().unwrap();
+        let saved = open(&conn, id).unwrap().unwrap();
+        assert_eq!(saved.details.sync, ContactSync::Pending);
+        let parts = saved.details.name_parts.clone().unwrap();
+        assert_eq!(
+            (&*parts.given, &*parts.middle, &*parts.surname),
+            ("Given", "Middle", "King")
+        );
+        assert_eq!((&*saved.company, &*saved.notes), ("New", "Met in Turin"));
+        let texts = |values: &[ContactValue]| {
+            values
+                .iter()
+                .map(|value| value.value.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&saved.details.emails), ["ada@new.example"]);
+        assert_eq!(texts(&saved.details.phones), ["456", "789"]);
+    }
+
+    /// The contact as opened, and as it is once the server has `remote`.
+    fn changed_on_the_server(remote: &str) -> (Connection, ContactRecord) {
+        let (conn, book) = setup();
+        let ada = import(&conn, book, "ada", "ORG:Old\r\nCATEGORIES:a,b\r\n");
+        let opened = open(&conn, ada.id).unwrap().unwrap();
+        let remote = Card::parse(remote).unwrap();
+        carddav::apply_remote(&conn, book, "/ada.vcf", Some("v2"), &remote).unwrap();
+        (conn, opened)
+    }
+
+    #[test]
+    fn the_same_field_changed_on_both_sides_asks_which_to_keep() {
+        type Edit = fn(&mut ContactRecord);
+        fn add(edited: &mut ContactRecord, value: &str, label: &str) {
+            edited.details.phones.push(ContactValue {
+                value: value.into(),
+                label: label.into(),
+                preference: ContactValue::NO_PREFERENCE,
+                ..Default::default()
+            });
+        }
+        let whole = card("ada", "ORG:Old\r\nCATEGORIES:a,b\r\n");
+        let cases: [(&str, &str, Edit, bool); 16] = [
+            // Only written differently.
+            (
+                "TEL;TYPE=CELL:123",
+                "TEL;TYPE=CELL:(1) 2-3",
+                |edited| edited.details.phones[0].value = "789".into(),
+                false,
+            ),
+            (
+                "TEL;TYPE=CELL:123",
+                "TEL;TYPE=CELL:1/2.3",
+                |edited| edited.details.phones.clear(),
+                false,
+            ),
+            (
+                "TEL;TYPE=CELL:123",
+                "TEL;TYPE=cell:123",
+                |edited| edited.details.phones[0].label = "HOME".into(),
+                false,
+            ),
+            (
+                "CATEGORIES:a,b",
+                "CATEGORIES:B,a",
+                |edited| edited.tags = "a, b, c".into(),
+                false,
+            ),
+            // The same number added on both sides.
+            (
+                "ORG:Old",
+                "ORG:Old\r\nTEL;TYPE=HOME:55",
+                |edited| add(edited, "5-5", "WORK"),
+                true,
+            ),
+            (
+                "ORG:Old",
+                "ORG:Old\r\nTEL;TYPE=HOME:55",
+                |edited| add(edited, "5-5", "home"),
+                false,
+            ),
+            (
+                "ORG:Old",
+                "ORG:Old\r\nTEL;TYPE=HOME:55",
+                |edited| add(edited, "55", ""),
+                false,
+            ),
+            (
+                "TEL;TYPE=CELL:123",
+                "TEL;TYPE=CELL:456",
+                |edited| edited.details.phones[0].value = "789".into(),
+                true,
+            ),
+            (
+                "TEL;TYPE=CELL:123",
+                "TEL;TYPE=CELL:456",
+                |edited| edited.details.phones[0].value = "456".into(),
+                false,
+            ),
+            (
+                "TEL;TYPE=CELL:123",
+                "TEL;TYPE=CELL:456",
+                |edited| edited.details.phones.clear(),
+                true,
+            ),
+            (
+                "TEL;TYPE=CELL:123\r\n",
+                "",
+                |edited| edited.details.phones.clear(),
+                false,
+            ),
+            (
+                "TEL;TYPE=CELL:123",
+                "TEL;TYPE=CELL:456",
+                |edited| edited.company = "New".into(),
+                false,
+            ),
+            (
+                "ORG:Old",
+                "ORG:Theirs",
+                |edited| edited.company = "Mine".into(),
+                true,
+            ),
+            (
+                "ORG:Old",
+                "ORG:Same",
+                |edited| edited.company = "Same".into(),
+                false,
+            ),
+            (
+                "N:Family;",
+                "N:Theirs;",
+                |edited| edited.details.name_parts.as_mut().unwrap().surname = "Mine".into(),
+                true,
+            ),
+            (
+                "N:Family;Given;",
+                "N:Family;Theirs;",
+                |edited| edited.details.name_parts.as_mut().unwrap().surname = "Mine".into(),
+                false,
+            ),
+        ];
+        for (from, to, edit, asks) in cases {
+            let (conn, opened) = changed_on_the_server(&whole.replace(from, to));
+            let mut edited = opened.clone();
+            edit(&mut edited);
+            let id = save_edit(&conn, &opened, &edited).unwrap().unwrap();
+            let saved = open(&conn, id).unwrap().unwrap();
+            assert_eq!(
+                saved.details.sync == ContactSync::Conflict,
+                asks,
+                "{from} to {to}: {saved:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_is_told_by_its_digits_and_an_address_by_its_letters() {
+        let value = |key: &str, value: &str, label: &str| ContactValue {
+            key: key.into(),
+            value: value.into(),
+            label: label.into(),
+            preference: ContactValue::NO_PREFERENCE,
+        };
+        let said = |values: &[ContactValue]| {
+            values
+                .iter()
+                .map(|value| format!("{} {}", value.value, value.label))
+                .collect::<Vec<_>>()
+        };
+        // The server's writing stays when only the type is edited.
+        let mut current = vec![value("4", "12-3", "CELL")];
+        let opened = [value("1", "123", "CELL")];
+        let edited = [value("1", "123", "HOME")];
+        assert!(!rebase_values(&opened, &edited, &mut current, number));
+        assert_eq!(said(&current), ["12-3 HOME"]);
+        // The one removed goes, not one that is the same in other writing.
+        let twice = [value("1", "1 23", "CELL"), value("2", "123", "HOME")];
+        let mut current = twice.to_vec();
+        assert!(!rebase_values(&twice, &twice[..1], &mut current, number));
+        assert_eq!(said(&current), ["1 23 CELL"]);
+        // A hyphen makes another address.
+        let mut current = vec![value("1", "a-b@example.test", "")];
+        let edited = [value("", "ab@example.test", "")];
+        assert!(!rebase_values(&[], &edited, &mut current, address));
+        assert_eq!(said(&current), ["a-b@example.test ", "ab@example.test "]);
+    }
+
+    #[test]
+    fn either_version_of_a_field_changed_on_both_sides_can_be_kept() {
+        let theirs = card("ada", "ORG:Old\r\n").replace("CELL:123", "CELL:456");
+        for keep_mine in [true, false] {
+            let (conn, opened) = changed_on_the_server(&theirs);
+            let mut edited = opened.clone();
+            edited.details.phones[0].value = "789".into();
+            let id = save_edit(&conn, &opened, &edited).unwrap().unwrap();
+            let phones = || {
+                let record = open(&conn, id).unwrap().unwrap();
+                let phones = record.details.phones.iter();
+                phones.map(|phone| phone.value.clone()).collect::<Vec<_>>()
+            };
+            assert_eq!(phones(), ["789"], "the form shows what was typed");
+            assert!(carddav::pending_uploads(&conn, 1).unwrap().is_empty());
+            let revision = open(&conn, id).unwrap().unwrap().details.revision;
+            carddav::resolve_conflict(&conn, id, revision, keep_mine).unwrap();
+            assert_eq!(phones(), [if keep_mine { "789" } else { "456" }]);
+            let pending = carddav::pending_uploads(&conn, 1).unwrap();
+            assert_eq!(pending.len(), usize::from(keep_mine));
+            assert!(
+                pending
+                    .iter()
+                    .all(|upload| upload.etag.as_deref() == Some("v2"))
+            );
+        }
+    }
+
+    /// A change of its own that waits to upload is no change of the server's.
+    #[test]
+    fn two_edits_on_this_device_never_ask() {
+        let (conn, book) = setup();
+        let opened = open(&conn, import(&conn, book, "ada", "").id)
+            .unwrap()
+            .unwrap();
+        for phone in ["456", "789"] {
+            let mut edited = opened.clone();
+            edited.details.phones[0].value = phone.into();
+            let id = save_edit(&conn, &opened, &edited).unwrap().unwrap();
+            let saved = open(&conn, id).unwrap().unwrap();
+            assert_eq!(saved.details.sync, ContactSync::Pending);
+        }
+    }
+
+    #[test]
+    fn a_number_or_address_that_stands_in_for_a_name_stays() {
+        let (conn, book) = setup();
+        let unnamed = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:+39 011 123\r\nN:;;;;\r\nEMAIL;PREF=1:ada@home.example\r\nEMAIL:ada@work.example\r\nTEL:+39 011 123\r\nEND:VCARD\r\n";
+        let put = |etag: &str, document: &str| {
+            let document = Card::parse(document).unwrap();
+            carddav::apply_remote(&conn, book, "/ada.vcf", Some(etag), &document).unwrap();
+        };
+        put("v1", unnamed);
+        let id = conn
+            .query_row("SELECT entry_id FROM carddav_objects", [], |r| r.get(0))
+            .unwrap();
+        // As the form holds it.
+        let form = || {
+            let mut opened = open(&conn, id).unwrap().unwrap();
+            opened.clear_stand_in_name();
+            assert_eq!(opened.name, "");
+            opened
+        };
+        let name = || contacts::get_record(&conn, id).unwrap().unwrap().name;
+        let mut edited = form();
+        edited.notes = "Met in Turin".into();
+        save_edit(&conn, &form(), &edited).unwrap();
+        assert_eq!(name(), "+39 011 123");
+
+        put(
+            "v2",
+            &unnamed.replace("FN:+39 011 123", "FN:ada@home.example"),
+        );
+        conn.execute("UPDATE carddav_objects SET dirty=0,conflict_vcard=NULL", [])
+            .unwrap();
+        put(
+            "v3",
+            &unnamed.replace("FN:+39 011 123", "FN:ada@home.example"),
+        );
+        let mut edited = form();
+        edited.details.emails[0].preference = ContactValue::NO_PREFERENCE;
+        edited.details.emails[1].preference = 1;
+        save_edit(&conn, &form(), &edited).unwrap();
+        assert_eq!(name(), "ada@home.example");
+        // Once the address is gone, the next one stands in.
+        let mut edited = form();
+        edited
+            .details
+            .emails
+            .retain(|email| email.value != "ada@home.example");
+        save_edit(&conn, &form(), &edited).unwrap();
+        assert_eq!(name(), "ada@work.example");
+
+        // A star is only on this device, so an address book that takes no
+        // changes doesn't stand in its way.
+        conn.execute("UPDATE carddav_addressbooks SET read_only=1", [])
+            .unwrap();
+        let mut starred = form();
+        starred.is_favorite = true;
+        save_edit(&conn, &form(), &starred).unwrap();
+        assert!(open(&conn, id).unwrap().unwrap().is_favorite);
+    }
+
+    /// Clients that show N alone would show no name otherwise.
+    #[test]
+    fn a_name_without_parts_is_the_given_name_in_a_carddav_book_only() {
+        let (conn, _) = setup();
+        let mut record = Card::parse(card("ada", "")).unwrap().record().clone();
+        record.id = 0;
+        record.name = "Acme Widgets GmbH".into();
+        record.details.name_parts = Some(Default::default());
+        let document = |id: i64| -> String {
+            conn.query_row(
+                "SELECT document FROM contact_entries WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let here = save(&conn, &record).unwrap();
+        assert!(document(here).contains("FN:Acme Widgets GmbH\r\nN:;;;;\r\n"));
+        carddav::attach_contact_made_here(&conn, 1, here).unwrap();
+        assert!(document(here).contains("FN:Acme Widgets GmbH\r\nN:;Acme Widgets GmbH;;;\r\n"));
+        let outlook = carddav::CardDavConfig {
+            account_id: 1,
+            kind: crate::models::CardDavKind::Microsoft,
+            base_url: String::new(),
+            username: "me".into(),
+            principal_url: None,
+            home_set_url: String::new(),
+            enabled: true,
+            last_error: None,
+        };
+        carddav::upsert_config(&conn, &outlook).unwrap();
+        let outlook = save(&conn, &record).unwrap();
+        carddav::attach_contact_made_here(&conn, 1, outlook).unwrap();
+        assert!(document(outlook).contains("N:;;;;\r\n"));
+    }
+
+    #[test]
     fn a_new_contacts_destination_is_the_book_it_is_saved_to() {
         let (conn, personal) = setup();
         // First by name, but saving goes by the order they were found in.
@@ -1393,6 +2202,7 @@ mod tests {
         let mut record = vcard::parse(&card("draft", "")).unwrap();
         record.id = 0;
         record.name.clear();
+        record.details.name_parts = Some(Default::default());
         let saved = edit(&conn, &record);
         assert_eq!(saved.name, "123");
         assert_eq!(saved.details.sync, ContactSync::Local);
