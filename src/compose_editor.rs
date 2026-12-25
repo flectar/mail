@@ -3165,6 +3165,117 @@ mod tests {
         }
     }
 
+    /// One line of text under a mouse, drawn again after every event as the app does.
+    struct PointerOnText {
+        editor: CosmicComposeEditor,
+        document: RichComposeDocument,
+    }
+
+    impl PointerOnText {
+        fn new(text: &str) -> Self {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            let mut pointer = Self {
+                editor: CosmicComposeEditor::default(),
+                document,
+            };
+            pointer.draw();
+            pointer
+        }
+
+        fn draw(&mut self) {
+            let document = &self.document;
+            self.editor.render(
+                document,
+                document.selection(),
+                320.0,
+                200.0,
+                0.0,
+                1.0,
+                spelling_style(),
+                "",
+            );
+        }
+
+        /// Where `fraction` of the way across the letter at `byte` is, from its left.
+        fn x(&self, byte: usize, fraction: f32) -> f32 {
+            self.editor.editor.with_buffer(|buffer| {
+                buffer
+                    .layout_runs()
+                    .flat_map(|run| run.glyphs.iter())
+                    .find(|glyph| glyph.start == byte)
+                    .map(|glyph| glyph.x + glyph.w * fraction)
+                    .expect("a letter at the byte")
+            })
+        }
+
+        /// Sends one event at `x` on the line and returns the selected text after it.
+        fn event(&mut self, kind: &str, x: f32) -> String {
+            let y = self.editor.editor.with_buffer(|buffer| {
+                let run = buffer.layout_runs().next().expect("a line of text");
+                run.line_top + run.line_height / 2.0
+            });
+            let document = &self.document;
+            if let Some(selection) = self.editor.handle_pointer(
+                document,
+                document.selection(),
+                320.0,
+                1.0,
+                spelling_style(),
+                "",
+                x,
+                y,
+                kind,
+                false,
+            ) {
+                self.document
+                    .update_selection(selection.start, selection.end);
+                self.draw();
+            }
+            let selection = self.document.selection();
+            let (start, end) = (
+                selection.start.min(selection.end) as usize,
+                selection.start.max(selection.end) as usize,
+            );
+            self.document.text()[start..end].to_owned()
+        }
+
+        /// Clicks once at `x` and presses again there, returning what the second press selects.
+        fn double_press(&mut self, x: f32) -> String {
+            self.event("down", x);
+            self.event("up", x);
+            self.event("down", x)
+        }
+    }
+
+    /// Double-clicking takes the word, the space or the mark the pointer is on,
+    /// at either half of a letter, and never the word beside it (#1523).
+    #[test]
+    fn a_double_click_selects_only_what_is_under_the_pointer() {
+        for (text, byte, half, expected) in [
+            ("alpha beta", 0, 0.25, "alpha"),
+            ("alpha beta", 2, 0.25, "alpha"),
+            ("alpha beta", 2, 0.75, "alpha"),
+            ("alpha beta", 4, 0.75, "alpha"),
+            ("alpha beta", 5, 0.25, " "),
+            ("alpha beta", 5, 0.75, " "),
+            ("alpha beta", 6, 0.25, "beta"),
+            ("alpha beta", 6, 0.75, "beta"),
+            ("alpha beta", 9, 0.75, "beta"),
+            ("alpha, beta", 5, 0.75, ","),
+            ("alpha  beta", 6, 0.75, "  "),
+        ] {
+            let mut pointer = PointerOnText::new(text);
+            let x = pointer.x(byte, half);
+            assert_eq!(
+                pointer.double_press(x),
+                expected,
+                "a double-click {half} of the way across byte {byte} of {text:?}"
+            );
+            assert_eq!(pointer.event("up", x), expected);
+        }
+    }
+
     fn underlined(editor: &mut CosmicComposeEditor, document: &RichComposeDocument) -> Vec<String> {
         editor.render(
             document,
