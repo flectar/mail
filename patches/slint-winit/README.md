@@ -296,8 +296,8 @@ Softbuffer took about 33 ms a frame. The IOSurfaces don't raise the footprint,
 since softbuffer's per-frame buffers and the window server's copies of them go.
 
 `0012-macos-surrounding-text-for-the-input-method.patch` gives winit on macOS
-up to 4000 bytes of the focused text input's text around the cursor, with the
-cursor and selection, and turns `Ime::DeleteSurrounding` into an empty
+the focused text input's text around the cursor, with the cursor and selection
+(all of it since patch 0028), and turns `Ime::DeleteSurrounding` into an empty
 composition commit whose replacement range covers those bytes and the
 selection.
 
@@ -425,6 +425,15 @@ software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
 window that a frame creates can change its background, so the IOSurface
 presenter asks whether the frame keeps its alpha once it is drawn.
 
+`0028-macos-give-the-input-method-the-whole-text.patch` replaces patch 0012's
+excerpt of 4000 bytes with the whole text. macOS counts the cursor's place
+[from the start of the text](https://developer.apple.com/documentation/appkit/nstextinputclient/selectedrange()),
+and an input method that sees it stand still takes the next letter for a new
+word. In a text above 4000 bytes the excerpt moved along with the cursor, and at
+the end of the text it could stop one letter before it. Korean syllables fell
+apart there. The limit is winit 0.31's, for Wayland, and macOS has none. With
+1 MB of Korean text, copying and counting for one key take about 3 ms.
+
 `0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
 between two updates of the tree. The first change after a pause is sent at once.
 So are a change of focus, coming back to the window, and what changes in the
@@ -494,7 +503,7 @@ until a Slint release leaves the icon alone where it is not shown, draws an SVG
 icon at the size window switchers show and draws it once. The scale change patch stays until
 a Slint release announces the size of a window that keeps its size in pixels
 through a scale change.
-Patch 0012 goes together with the patched winit, as
+Patches 0012 and 0028 go together with the patched winit, as
 `patches/winit/README.md` lists. Patch 0013 stays until a Slint release
 presents a transparent window's software frames with their alpha on Windows,
 and patches 0019 and 0027 until one does on macOS and keeps a framed window
