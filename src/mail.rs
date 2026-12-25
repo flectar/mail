@@ -827,6 +827,16 @@ impl CoreMailSource {
         true
     }
 
+    /// Every list is newest first again, as after deleting all local data.
+    pub fn forget_orders(&self) {
+        self.oldest_first
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.account_revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
     /// Keep `scope` in `order` for later sessions. Fails for a list whose
     /// folder, label or account is gone.
     pub async fn save_order(&self, scope: Scope, order: ListOrder) -> Result<(), String> {

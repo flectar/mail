@@ -1020,6 +1020,101 @@ fn views_asked_for_while_a_conversation_loads_go_when_it_opens_on_another_messag
     assert_eq!(source.get_text(), answer);
 }
 
+/// Deleting all local data empties what the app read from the store at its
+/// start as well: the rules and the blocked senders in Settings, how the
+/// lists are ordered, the saved searches, and the servers for AI and
+/// translation.
+#[test]
+fn nothing_read_at_the_start_outlives_deleting_all_data() {
+    let (inbox, events) = inbox_with_events();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let handle = inbox.runtime.handle();
+    mail_rules::install(app, state, handle, ExternalUrlOpener::new(|_| Ok(())));
+    block_sender::install(app, state, handle);
+    ai_features::install(app, state, handle);
+    translation::install(app, state, handle);
+    let (tasks, _) = bounded_ui_channel();
+    register_data_management_callbacks(
+        app,
+        &flectar_mail_core::config::Paths::for_tests(inbox._dir.path()),
+        &documents::default_provider(),
+        state,
+        handle,
+        &UiSender::new(tasks, UiWake::new(app.as_weak(), |_| {})),
+        &Rc::new(RefCell::new(contacts::ContactDirectoryState::new(
+            Vec::new(),
+            true,
+        ))),
+        &Rc::default(),
+        &Rc::default(),
+        &Rc::default(),
+        &Rc::new(RefCell::new(LocalCalendarState::new(
+            Local::now().date_naive(),
+        ))),
+    );
+
+    let core = inbox.core.file_core();
+    let scope = Scope::UNIFIED_INBOX;
+    inbox.runtime.block_on(async {
+        let rule = core.rule_from_message(1).await.unwrap();
+        let rule = flectar_mail_core::models::MailRule {
+            actions: vec![flectar_mail_core::models::RuleAction::MarkRead],
+            ..rule
+        };
+        core.save_mail_rule(rule).await.unwrap();
+        core.block_sender("spam@example.test").await.unwrap();
+        let ai = flectar_mail_core::models::AiSettings {
+            url: "http://localhost:9/v1".into(),
+            model: "a-model".into(),
+            ..Default::default()
+        };
+        core.set_ai_settings(ai).await.unwrap();
+        let translation = flectar_mail_core::models::TranslationSettings {
+            service: "libretranslate".into(),
+            libretranslate_url: "http://localhost:9".into(),
+            ..Default::default()
+        };
+        core.set_translation_settings(translation).await.unwrap();
+        inbox
+            .core
+            .save_order(scope, ListOrder::OldestFirst)
+            .await
+            .unwrap();
+    });
+    inbox.core.set_order(scope, ListOrder::OldestFirst);
+    list(&inbox, scope);
+    state
+        .borrow_mut()
+        .saved_searches
+        .push(mail::SavedSearchEntry {
+            id: 1,
+            name: "Bob".into(),
+            query: "from:bob".into(),
+            profile_id: None,
+            unread: 0,
+        });
+    mail_rules::refresh();
+    block_sender::refresh();
+    ai_features::core_ready();
+    translation::core_ready(core.clone());
+    let kept = || {
+        [
+            app.global::<MailRules>().get_rows().row_count() > 0,
+            app.global::<BlockSender>().get_addresses().row_count() > 0,
+            ai_features::ready(),
+            translation::ready(),
+            app.get_mail_oldest_first(),
+            !state.borrow().saved_searches.is_empty(),
+        ]
+    };
+    until(&inbox, &events, || kept() == [true; 6]);
+
+    app.invoke_delete_all_data();
+    until(&inbox, &events, || kept() == [false; 6]);
+    assert_eq!(inbox.core.order(scope), ListOrder::NewestFirst);
+    assert_eq!(state.borrow().list_order, ListOrder::NewestFirst);
+}
+
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
 /// its buttons act on the draft it shows. `show` opens a message there.
 fn each_draft_has_its_own_send(

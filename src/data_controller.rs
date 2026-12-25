@@ -1696,11 +1696,16 @@ pub(super) fn register_data_management_callbacks(
                         state.unified_mailboxes.clear();
                         state.sidebar_badges = Default::default();
                         state.non_empty_views = Default::default();
+                        state.saved_searches.clear();
                         state.inbox_count = 0;
                         state.next_cursor = None;
                         state.selected_id = None;
                         state.rendered_id = None;
                         state.using_core = true;
+                        if let Some(core) = &state.core {
+                            core.forget_orders();
+                        }
+                        state.list_order = state.list_order_for_view();
                     }
                     refresh_connected_accounts(&app, &data_reset_state);
                     let _ = render_current(&app, &data_reset_state, &data_reset_runtime);
@@ -1740,6 +1745,13 @@ pub(super) fn register_data_management_callbacks(
                         &Settings::default(),
                         SettingsChange::Reset,
                     );
+                    // What else was read from the store when the app started.
+                    crate::block_sender::refresh();
+                    crate::mail_rules::refresh();
+                    crate::ai_features::core_ready();
+                    if let Some(core) = &data_reset_state.borrow().core {
+                        crate::translation::core_ready(core.file_core());
+                    }
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
                     app.set_storage_loaded(false);
