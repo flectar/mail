@@ -16,6 +16,7 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
+import { Diagnostics } from "../diagnostics.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
@@ -70,9 +71,12 @@ import { Numbers } from "../numbers.slint";
 import { BlockSender } from "../block-sender.slint";
 import { RemoteImages, RemoteImageSettings } from "../remote-images.slint";
 import { MailRules } from "../rules.slint";
+import { ProfileEditor } from "../profile-editor.slint";
+import { UnsavedChanges } from "../unsaved-changes.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
 import { EventReminderSettings } from "../components/event-reminder-settings.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
 import { CardSurface, DialogSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
@@ -746,11 +750,6 @@ export component SettingsDialog inherits Rectangle {
     private property <length> page-end: 32px + WindowChrome.end-inset;
     private property <bool> clear-contact-suggestions-confirming: false;
     private property <string> settings-search-query: "";
-    private property <bool> profile-editor-open: false;
-    private property <string> profile-editor-id: "";
-    private property <string> profile-editor-name: "";
-    private property <color> profile-editor-color: #3b82f6;
-    private property <bool> profile-editor-custom-color: false;
     private property <bool> delete-profile-confirmation: false;
     private property <string> delete-profile-id: "";
     private property <string> delete-profile-name: "";
@@ -778,7 +777,6 @@ export component SettingsDialog inherits Rectangle {
     private property <int> calendars-id: -1;
     private property <int> calendars-index: -1;
     private property <AccountRow> calendars-account: root.connected_accounts[root.calendars-index];
-    private property <string> profile-editor-error: "";
     callback save_theme(string);
     callback save_theme_preset(string);
     callback save_custom_theme(color, color, color, color, color, color, color, color, color, color) -> bool;
@@ -941,7 +939,7 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> form-open: root.caldav_account_id > 0
         || root.carddav_account_id > 0
         || root.account_form_open
-        || root.profile-editor-open
+        || ProfileEditor.open
         || MailRules.editing
         || (root.account-profile-picker-open
             && root.account-profile-picker-account.id == root.account-profile-picker-id)
@@ -1362,6 +1360,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "Services"
             ? @tr("services flectar base account sign in subscription paid sync devices business email custom domain mailbox")
             : @tr("about version credits contributors license flectar") + " " + @tr("Privacy policy")
+                + (Diagnostics.offered ? " " + @tr("Copy diagnostics") : "")
                 + (root.privacy-consent-withdrawable ? " " + @tr("Withdraw consent…") : "")
                 + (Updates.offered ? " " + @tr("updates new version release download check") : "");
         return root.settings-search-matches(terms, root.settings-search-query);
@@ -1685,31 +1684,21 @@ export component SettingsDialog inherits Rectangle {
     // A new profile, starting with `account-id` checked, or none for -1. Each
     // new profile starts with the next preset color.
     function open-new-profile(account-id: int) {
+        // One with unsaved changes, open since Settings was left, stays.
+        if ProfileEditor.unsaved() { return; }
         root.prepare_profile_members("", account-id);
-        root.profile-editor-id = "";
-        root.profile-editor-name = "";
-        root.profile-editor-color = ProfilePalette.colors[mod(root.mail_profiles.length, ProfilePalette.colors.length)];
-        root.profile-editor-custom-color = false;
-        root.profile-editor-error = "";
-        root.profile-editor-open = true;
+        ProfileEditor.start("", "", ProfilePalette.colors[mod(root.mail_profiles.length, ProfilePalette.colors.length)], false);
     }
 
     function edit-profile(profile: MailProfileRow) {
         root.prepare_profile_members(profile.id, -1);
-        root.profile-editor-id = profile.id;
-        root.profile-editor-name = profile.name;
-        root.profile-editor-color = profile.color;
-        root.profile-editor-custom-color = !ProfilePalette.is-preset(profile.color);
-        root.profile-editor-error = "";
-        root.profile-editor-open = true;
+        ProfileEditor.start(profile.id, profile.name, profile.color, !ProfilePalette.is-preset(profile.color));
     }
 
-    function close-profile-editor() {
-        root.profile-editor-open = false;
-        root.profile-editor-id = "";
-        root.profile-editor-name = "";
-        root.profile-editor-custom-color = false;
-        root.profile-editor-error = "";
+    // The question about its changes takes the focus with it as it closes.
+    private property <bool> asked: UnsavedChanges.asking;
+    changed asked => {
+        if !root.asked && ProfileEditor.open { profile-focus.focus(); }
     }
 
     function confirm-profile-removal(profile: MailProfileRow) {
@@ -1890,7 +1879,7 @@ export component SettingsDialog inherits Rectangle {
         || root.caldav_account_id > 0
         || root.carddav_account_id > 0
         || root.account_form_open
-        || root.profile-editor-open
+        || ProfileEditor.open
         || MailRules.editing
         || root.account-profile-picker-open
         || AccountMailPreferences.default-sender-picker-open
@@ -1964,9 +1953,9 @@ export component SettingsDialog inherits Rectangle {
         } else if root.account-profile-picker-open {
             root.close-account-profile-picker();
         } else if MailRules.editing {
-            MailRules.close();
-        } else if root.profile-editor-open {
-            root.close-profile-editor();
+            MailRules.leave();
+        } else if ProfileEditor.open {
+            ProfileEditor.leave();
         } else if root.account_form_open {
             root.account_form_open = false;
         } else if root.carddav_account_id > 0 {
@@ -5324,7 +5313,9 @@ export component SettingsDialog inherits Rectangle {
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Flectar Mail, its makers, and its community."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
 
                             CardSurface {
-                                height: about-version.y + about-version.height + (root.compact ? 31px : 18px);
+                                height: Diagnostics.offered
+                                    ? about-copy.y + about-copy.height + 20px
+                                    : about-version.y + about-version.height + (root.compact ? 31px : 18px);
                                 fill: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 edge: root.border-subtle;
@@ -5373,6 +5364,28 @@ export component SettingsDialog inherits Rectangle {
                                     font-size: TypeScale.caption;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
+                                }
+                                about-copy := Button {
+                                    property <bool> copied;
+                                    x: (parent.width - self.width) / 2;
+                                    y: about-version.y + about-version.height + 14px;
+                                    width: max(112px, self.content-width);
+                                    height: root.compact ? LayoutMetrics.medium-control-height : LayoutMetrics.small-control-height;
+                                    visible: Diagnostics.offered;
+                                    text: self.copied ? @tr("Copied") : @tr("Copy diagnostics");
+                                    clicked => {
+                                        about-diagnostics.text = Diagnostics.text();
+                                        about-diagnostics.select-all();
+                                        about-diagnostics.copy();
+                                        self.copied = true;
+                                    }
+                                }
+                                // Slint's native text input is the clipboard's bridge.
+                                about-diagnostics := TextInput {
+                                    x: -10000px; y: -10000px; width: 1px; height: 1px;
+                                    visible: false; enabled: false; read-only: true;
+                                    single-line: false;
+                                    accessible-role: none;
                                 }
                             }
 
@@ -5619,7 +5632,7 @@ export component SettingsDialog inherits Rectangle {
                 background: #00000055;
                 opacity: root.compact-nav-open ? 1 : 0;
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
-                TouchArea {
+                InputShield {
                     enabled: root.compact-nav-open;
                     accessible-role: button;
                     accessible-label: @tr("Close settings sections");
@@ -5678,7 +5691,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
 
-            TouchArea { clicked => { root.close-caldav-settings(); } }
+            InputShield { clicked => { root.close-caldav-settings(); } }
 
             caldav-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -5822,7 +5835,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
 
-            TouchArea { clicked => { root.close-carddav-settings(); } }
+            InputShield { clicked => { root.close-carddav-settings(); } }
 
             carddav-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -5967,7 +5980,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
 
-            TouchArea { clicked => { root.account_form_open = false; } }
+            InputShield { clicked => { root.account_form_open = false; } }
 
             account-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -6277,15 +6290,15 @@ export component SettingsDialog inherits Rectangle {
         }
 
         Rectangle {
-            visible: root.profile-editor-open;
+            visible: ProfileEditor.open;
             width: parent.width;
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
             accessible-role: groupbox;
-            accessible-label: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Edit profile");
+            accessible-label: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Edit profile");
 
-            TouchArea { clicked => { root.close-profile-editor(); } }
+            InputShield { clicked => { ProfileEditor.leave(); } }
 
             profile-panel := DialogSurface {
                 x: (parent.width - self.width) / 2;
@@ -6303,7 +6316,7 @@ export component SettingsDialog inherits Rectangle {
                     forward-focus: profile-name-field;
                     key-pressed(event) => {
                         if event.text == Key.Escape {
-                            root.close-profile-editor();
+                            ProfileEditor.leave();
                             return accept;
                         }
                         reject
@@ -6326,27 +6339,27 @@ export component SettingsDialog inherits Rectangle {
                                 width: 40px;
                                 height: 40px;
                                 border-radius: LayoutMetrics.corner-base * 1.1;
-                                background: root.profile-editor-color.transparentize(0.82);
+                                background: ProfileEditor.color.transparentize(0.82);
                                 Rectangle {
                                     x: 15px; y: 7px; width: 10px; height: 26px;
                                     border-radius: self.width / 2;
-                                    background: root.profile-editor-color;
+                                    background: ProfileEditor.color;
                                 }
                             }
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 1px;
-                                FittingTitle { text: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Edit profile"); color: root.title-color; }
+                                FittingTitle { text: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Edit profile"); color: root.title-color; }
                                 Text { min-width: 0px; text: @tr("Its color marks its accounts' mail, and choosing it shows only their mail."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
                             }
-                            IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: Icons.x; icon-color: root.secondary-text; ghost: true; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.close-profile-editor(); } }
+                            IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: Icons.x; icon-color: root.secondary-text; ghost: true; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { ProfileEditor.leave(); } }
                         }
                         profile-name-field := FormField {
                             label: @tr("Profile name");
-                            value <=> root.profile-editor-name;
+                            value <=> ProfileEditor.name;
                             placeholder: @tr("Personal or Work");
                             label-color: root.secondary-text;
-                            edited(value) => { root.profile-editor-error = ""; }
+                            edited(value) => { ProfileEditor.error = ""; }
                         }
                         VerticalLayout {
                             spacing: 8px;
@@ -6358,24 +6371,24 @@ export component SettingsDialog inherits Rectangle {
                                     width: profile-panel.width < 400px ? 28px : 32px;
                                     height: self.width;
                                     value: swatch;
-                                    selected: !root.profile-editor-custom-color && root.profile-editor-color == swatch;
+                                    selected: !ProfileEditor.custom-color && ProfileEditor.color == swatch;
                                     label: @tr("Profile color {}", index + 1);
                                     chosen => {
-                                        root.profile-editor-color = swatch;
-                                        root.profile-editor-custom-color = false;
+                                        ProfileEditor.color = swatch;
+                                        ProfileEditor.custom-color = false;
                                     }
                                 }
                             }
                             Button {
                                 height: LayoutMetrics.medium-control-height;
                                 text: @tr("Custom color…");
-                                selected: root.profile-editor-custom-color;
-                                clicked => { root.profile-editor-custom-color = true; }
+                                selected: ProfileEditor.custom-color;
+                                clicked => { ProfileEditor.custom-color = true; }
                             }
-                            if root.profile-editor-custom-color : RuntimeColorPicker {
+                            if ProfileEditor.custom-color : RuntimeColorPicker {
                                 height: 222px;
-                                value: root.profile-editor-color;
-                                edited(value) => { root.profile-editor-color = value; }
+                                value: ProfileEditor.color;
+                                edited(value) => { ProfileEditor.color = value; }
                             }
                         }
                         VerticalLayout {
@@ -6391,7 +6404,7 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                         }
-                        if root.profile-editor-error != "" : Text { text: root.profile-editor-error; color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                        if ProfileEditor.error != "" : Text { text: ProfileEditor.error; color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap; }
                         profile-answers := FormAnswers {
                             above: 14px;
                             lead: 2px;
@@ -6403,15 +6416,15 @@ export component SettingsDialog inherits Rectangle {
                             even: true;
                             button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                             cancel-label: @tr("Cancel");
-                            confirm-label: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Save profile");
-                            can-confirm: root.profile-editor-name != "";
-                            cancelled => { root.close-profile-editor(); }
+                            confirm-label: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Save profile");
+                            can-confirm: ProfileEditor.name != "";
+                            cancelled => { ProfileEditor.leave(); }
                             confirmed => {
-                                let saved-id = root.save_mail_profile(root.profile-editor-id, root.profile-editor-name, root.profile-editor-color);
+                                let saved-id = root.save_mail_profile(ProfileEditor.id, ProfileEditor.name, ProfileEditor.color);
                                 if saved-id != "" {
-                                    root.close-profile-editor();
+                                    ProfileEditor.close();
                                 } else {
-                                    root.profile-editor-error = @tr("Could not save this profile. Check the name and try again.");
+                                    ProfileEditor.error = @tr("Could not save this profile. Check the name and try again.");
                                 }
                             }
                         }
@@ -6430,14 +6443,14 @@ export component SettingsDialog inherits Rectangle {
             accessible-label: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
 
             // A click beside the editor keeps what is written.
-            TouchArea { }
+            InputShield { }
             RuleEditor {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(640px, parent.width - 24px);
                 height: min(self.content-height, parent.height - 24px);
                 compact: root.compact;
-                close => { MailRules.close(); }
+                close => { MailRules.leave(); }
             }
         }
 
@@ -6450,7 +6463,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Choose a profile for {}", root.account-profile-picker-account.name);
 
-            TouchArea { clicked => { root.close-account-profile-picker(); } }
+            InputShield { clicked => { root.close-account-profile-picker(); } }
             AccountProfilePicker {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6514,7 +6527,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Folders of {}", root.folders-account.email);
 
-            TouchArea { clicked => { root.close-folders(); } }
+            InputShield { clicked => { root.close-folders(); } }
             FoldersDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6534,7 +6547,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Shortcut for {}", Shortcuts.title(root.shortcut-action));
 
-            TouchArea { clicked => { root.close-shortcut-editor(true); } }
+            InputShield { clicked => { root.close-shortcut-editor(true); } }
             ShortcutEditor {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6556,7 +6569,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Special folders of {}", root.folder-roles-account.email);
 
-            TouchArea { clicked => { root.close-folder-roles(); } }
+            InputShield { clicked => { root.close-folder-roles(); } }
             FolderRolesDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6577,7 +6590,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Address books of {}", root.address-books-account.email);
 
-            TouchArea { clicked => { root.close-address-books(); } }
+            InputShield { clicked => { root.close-address-books(); } }
             AddressBooksDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6623,7 +6636,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Calendars of {}", root.calendars-account.email);
 
-            TouchArea { clicked => { root.close-calendars(); } }
+            InputShield { clicked => { root.close-calendars(); } }
             CalendarsDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -6676,7 +6689,7 @@ export component SettingsDialog inherits Rectangle {
             accessible-role: groupbox;
             accessible-label: @tr("Add a shared mailbox");
 
-            TouchArea { clicked => { root.close-shared-mailbox(); } }
+            InputShield { clicked => { root.close-shared-mailbox(); } }
             SharedMailboxDialog {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;

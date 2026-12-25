@@ -6,6 +6,7 @@ import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
@@ -71,7 +72,7 @@ export component CompanyDirectoryDialog inherits Rectangle {
         if root.lookup { field.focus(); } else { dialog-focus.focus(); }
     }
     changed lookup => { if root.lookup { field.focus(); } }
-    TouchArea { clicked => { root.dismiss(); } }
+    InputShield { clicked => { root.dismiss(); } }
     line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
     card := DialogSurface {
         width: min(520px, parent.width - (root.compact ? 24px : 40px));

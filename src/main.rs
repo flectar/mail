@@ -123,6 +123,8 @@ pub use notifications::{
     refresh_notification_availability, respond,
 };
 mod app_language;
+#[cfg(desktop)]
+mod app_log;
 mod automatic_copies;
 pub use app_language::AppLanguage;
 mod number_format;
@@ -160,18 +162,17 @@ mod screenshot_frameless;
 mod screenshot_fixture;
 #[cfg(test)]
 mod test_support;
-// A look's pictures are taken where its font, icons and material are.
+// A look's pictures are taken where its font and icons are.
 #[cfg(all(
     test,
     any(
         all(linux_desktop, look_flectar),
         feature = "look-material",
-        system_material,
         system_symbols
     )
 ))]
 mod screenshot_looks;
-#[cfg(test)]
+#[cfg(all(test, system_symbols))]
 mod screenshot_traffic_lights;
 mod remote;
 mod renderer;
@@ -249,9 +250,7 @@ use chrono::{Duration as ChronoDuration, Local, NaiveDate, TimeZone, Timelike};
 use compose_controller::*;
 use compose_editor::{ComposeEditorStyle, LazyComposeEditor, RenderedComposeEditor};
 use compose_quote::ComposeQuote;
-use contacts::{
-    ContactDirectoryState, apply_contact_directory, apply_contact_rows, clear_contact_form,
-};
+use contacts::{ContactDirectoryState, apply_contact_directory, apply_contact_rows};
 use data_controller::register_data_management_callbacks;
 use date_format::DateStyle;
 use favicon::{
@@ -260,11 +259,11 @@ use favicon::{
 };
 use flectar_mail_core::config::Paths;
 #[cfg(test)]
-use flectar_mail_core::models::ThreadCursor;
+use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
-    CheckInterval, ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage,
-    CreateEventArgs, DraftAttachmentIn, JmapContacts, Label, ListOrder, LoginMethod,
+    CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
+    DraftAttachmentIn, InTrash, JmapContacts, Label, ListOrder, LoginMethod,
     MailConnectionSettings, MailGrouping, MailProfile, MailProtocol, Provider, RowRights, Settings,
     Snippet, UpdateEventArgs,
 };
@@ -886,6 +885,9 @@ struct InboxState {
     /// selected (#710).
     whole_list: whole_list::WholeList,
     rendered_id: Option<i32>,
+    /// The mailbox whose list named that conversation, whether the list was a
+    /// search there, and what it named it for.
+    rendered_from: Option<(Scope, bool, mail::ListedFor)>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
     favicon_icons: HashMap<String, FaviconImages>,
@@ -1556,6 +1558,10 @@ fn perform_mail_list_action(
                 if needs_roles && Some(message.account_id) == local_mail {
                     return None;
                 }
+                // Nor does Trash take what is there already.
+                if action == "trash" && message.in_trash == InTrash::All {
+                    return None;
+                }
                 Some(
                     MailTarget::of(message)
                         .map(|target| (id, target))
@@ -1640,6 +1646,11 @@ fn apply_language(app: &AppWindow, preference: &str) {
         &UiMessage::plain("Forwarded message"),
     ));
     app.set_language_mode(language_mode.into());
+    app.global::<ContactNameForm>().set_surname_first(
+        ["ja", "ko", "zh"]
+            .iter()
+            .any(|code| selected.starts_with(code)),
+    );
     ui_language::show_choices(app, language_mode);
     app.set_privacy_policy_url(privacy_policy_url(selected).into());
     app.invoke_app_language_changed(language_mode.into(), selected.into());
@@ -1716,6 +1727,7 @@ impl InboxState {
             checked_ids: HashSet::new(),
             whole_list: Default::default(),
             rendered_id: None,
+            rendered_from: None,
             preview_closed: false,
             favicon_loader,
             favicon_icons: HashMap::new(),
@@ -2284,6 +2296,10 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
     #[cfg(not(desktop))]
     let result = run(platform);
     #[cfg(desktop)]
+    if let Err(error) = &result {
+        tracing::error!(%error, "the app ended with an error");
+    }
+    #[cfg(desktop)]
     if let Err(error) = &result
         && error.is::<renderer_preferences::GpuStartupError>()
         && !renderer_preferences::gpu_startup_failed()
@@ -2321,6 +2337,8 @@ fn about_names_the_commit_of_the_build() {
 }
 
 pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(desktop)]
+    app_log::install();
     let startup_metrics = StartupMetrics::from_environment();
     let benchmark_tray = startup_metrics.enabled()
         && std::env::var_os("FLECTAR_BENCHMARK_TRAY_INTERVAL_MS").is_some();
@@ -2371,6 +2389,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         }
     };
+    #[cfg(desktop)]
+    app_log::keep(Paths::log_dir());
     // Set up by the process that owns the profile, before any window: Windows
     // takes the app's identity before the first one, and macOS needs the
     // notification delegate before the application finishes launching, so a
@@ -2525,6 +2545,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     platform::watch_edge_swipes(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
+    #[cfg(desktop)]
+    {
+        let diagnostics = app.global::<Diagnostics>();
+        diagnostics.set_offered(true);
+        diagnostics.on_text(|| rendering_report::diagnostics().into());
+    }
     let privacy_consent = platform.privacy_consent.clone();
     app.set_privacy_consent_withdrawable(privacy_consent.is_supported());
     app.on_withdraw_privacy_consent(move || {
@@ -2802,10 +2828,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 if complex_message || email_gpu_unavailable.is_some() {
                     let fallback = email_renderer_for_notifier
                         .borrow_mut()
-                        .render_cpu_if_needed(
-                            logical_width.max(1.0).ceil() as u32,
-                            logical_height.max(1.0).ceil() as u32,
+                        .render_cpu(
+                            logical_width,
+                            logical_height,
                             scale_factor,
+                            renderer::PaintExtent::Everything,
                         );
                     match fallback {
                         Ok(Some(frame)) => {
@@ -2864,10 +2891,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         }));
                         let fallback = email_renderer_for_notifier
                             .borrow_mut()
-                            .render_cpu_if_needed(
-                                logical_width.max(1.0).ceil() as u32,
-                                logical_height.max(1.0).ceil() as u32,
+                            .render_cpu(
+                                logical_width,
+                                logical_height,
                                 scale_factor,
+                                renderer::PaintExtent::Everything,
                             );
                         match fallback {
                             Ok(Some(frame)) => {
@@ -2940,6 +2968,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         &runtime,
         platform.documents.clone(),
         platform.paths.temp_dir(),
+        platform.external_urls.clone(),
     );
 
     attachment_controller::register(
@@ -3079,6 +3108,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     let contacts_loaded = Rc::new(Cell::new(false));
     let contacts_loading = Rc::new(Cell::new(false));
+    let inbox_for_contact_reader = Rc::clone(&state);
+    let runtime_for_contact_reader = runtime.clone();
+    contact_state.borrow_mut().reader = Some(Rc::new(move |id| {
+        let core = inbox_for_contact_reader
+            .try_borrow()
+            .ok()
+            .and_then(|state| state.core.clone())
+            .ok_or_else(|| "contact storage is unavailable".to_owned())?;
+        runtime_for_contact_reader.block_on(core.open_contact(id))
+    }));
+    let inbox_for_destination = Rc::clone(&state);
+    let runtime_for_destination = runtime.clone();
+    contact_state.borrow_mut().destination = Some(Rc::new(move |account_id| {
+        let core = inbox_for_destination.try_borrow().ok()?.core.clone()?;
+        runtime_for_destination
+            .block_on(core.contact_destination(account_id))
+            .ok()?
+    }));
+    contacts::install_name_form(&app, &contact_state);
+    contacts::install_editor(&app, &contact_state);
     apply_contact_directory(&app, &contact_state);
 
     // Contact pages use the same bounded worker-to-UI handoff as mail. The
@@ -3144,7 +3193,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         .apply_core_page(update.cursor.as_ref(), page)
                     {
                         contact_load_loaded.set(true);
-                        app.set_contact_save_status(UiMessage::EMPTY);
+                        app.set_contact_save_status(contacts::standing_status(
+                            &contact_load_state.borrow(),
+                        ));
                         apply_contact_directory(&app, &contact_load_state);
                         app.set_contact_list_revision(
                             app.get_contact_list_revision().wrapping_add(1),
@@ -3171,8 +3222,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let mut directory = contacts_for_select.borrow_mut();
+        directory.close_form();
         directory.selected_id = Some(i64::from(id));
-        directory.editing_new = false;
         drop(directory);
         app.set_contact_save_status(UiMessage::EMPTY);
         apply_contact_directory(&app, &contacts_for_select);
@@ -3201,8 +3252,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(core) = inbox_for_contact_search.borrow().core.clone() else {
             return;
         };
+        // The first contact found opens, unless the one in the form has
+        // unsaved changes.
+        let keeps_form = contacts::has_unsaved_edits(&app, &contacts_for_search.borrow());
         let (scope, generation) = {
             let mut directory = contacts_for_search.borrow_mut();
+            if !keeps_form {
+                directory.close_form();
+            }
             directory.query = query.clone();
             directory.begin_core_query();
             let generation = contact_load_generation_for_search.get().wrapping_add(1);
@@ -3243,9 +3300,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         if !contacts_for_scope.borrow().using_core {
             let mut directory = contacts_for_scope.borrow_mut();
+            directory.close_form();
             directory.scope = scope;
             directory.page = 1;
-            directory.editing_new = false;
             drop(directory);
             apply_contact_directory(&app, &contacts_for_scope);
             return;
@@ -3255,6 +3312,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let (query, generation) = {
             let mut directory = contacts_for_scope.borrow_mut();
+            directory.close_form();
             directory.scope = scope.clone();
             directory.begin_core_query();
             let generation = contact_load_generation_for_scope.get().wrapping_add(1);
@@ -3328,27 +3386,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let contacts_for_new = Rc::clone(&contact_state);
-    let inbox_for_new_contact = Rc::clone(&state);
-    let runtime_for_new_contact = runtime.clone();
     app.on_new_contact(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let mut directory = contacts_for_new.borrow_mut();
-        directory.selected_id = None;
-        directory.editing_new = true;
-        drop(directory);
-        clear_contact_form(&app);
-        if let Some(account_id) = contacts_for_new
-            .borrow()
-            .scope
-            .strip_prefix("Account:")
-            .and_then(|id| id.parse().ok())
-            && let Some(core) = inbox_for_new_contact.borrow().core.clone()
-            && let Ok(Some(destination)) =
-                runtime_for_new_contact.block_on(core.contact_destination(account_id))
         {
-            app.set_contact_source(destination.into());
+            let mut directory = contacts_for_new.borrow_mut();
+            let account_id = directory
+                .scope
+                .strip_prefix("Account:")
+                .and_then(|id| id.parse().ok());
+            contacts::open_new_contact(&app, &mut directory, account_id.into_iter().collect());
+            contacts::show_destination(&app, &directory);
         }
         app.set_contact_has_selection(true);
         app.set_contact_save_status(UiMessage::plain(
@@ -3420,24 +3469,27 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = conflict_app.upgrade() else {
             return;
         };
-        let selected = {
-            let state = conflict_contacts.borrow();
-            state
-                .selected_id
-                .and_then(|id| state.contacts.iter().find(|c| c.id == id))
-                .cloned()
-        };
-        let Some(contact) = selected else {
+        let Some(id) = conflict_contacts
+            .borrow()
+            .opened
+            .as_ref()
+            .map(|contact| contact.id)
+        else {
             return;
         };
         let Some(core) = conflict_inbox.borrow().core.clone() else {
             return;
         };
-        match conflict_runtime.block_on(core.resolve_contact_conflict(
-            contact.id,
-            contact.details.revision,
-            keep_local,
-        )) {
+        let resolved = conflict_runtime.block_on(async {
+            match core.open_contact(id).await? {
+                Some(contact) => {
+                    core.resolve_contact_conflict(id, contact.details.revision, keep_local)
+                        .await
+                }
+                None => Ok(()),
+            }
+        });
+        match resolved {
             Ok(()) => {
                 conflict_loaded.set(false);
                 app.invoke_load_contacts();
@@ -3455,151 +3507,110 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_tx_for_save = contact_load_tx.clone();
     let contact_load_generation_for_save = Rc::clone(&contact_load_generation);
     let contacts_loading_for_save = Rc::clone(&contacts_loading);
-    app.on_save_contact(
-        move |id,
-              name,
-              company,
-              job_title,
-              website,
-              birthday,
-              address,
-              notes,
-              tags,
-              favorite| {
-            let Some(app) = app_weak.upgrade() else {
+    app.on_save_contact(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(opened) = contacts_for_save.borrow().opened.clone() else {
+            return;
+        };
+        let promoting_suggestion = !opened.is_managed;
+        let mut record = contacts::form_record(&app, &opened);
+        record.is_managed = true;
+        record.refresh_primary_values();
+        let using_core = contacts_for_save.borrow().using_core;
+        let core = if using_core {
+            let Some(core) = inbox_for_contact_save.borrow().core.clone() else {
+                app.set_contact_save_status(UiMessage::plain(
+                    "Could not save: contact storage is unavailable.",
+                ));
                 return;
             };
-            let previous = contacts_for_save
-                .borrow()
-                .contacts
-                .iter()
-                .find(|contact| contact.id == i64::from(id))
-                .cloned();
-            let promoting_suggestion = previous
-                .as_ref()
-                .is_some_and(|contact| !contact.is_managed);
-            let new_contact_accounts = contacts_for_save
-                .borrow()
-                .scope
-                .strip_prefix("Account:")
-                .and_then(|value| value.parse::<i64>().ok())
-                .into_iter()
-                .collect::<Vec<_>>();
-            let mut record = ContactRecord {
-                details: previous
-                    .as_ref()
-                    .map(|c| c.details.clone())
-                    .unwrap_or_default(),
-                id: i64::from(id),
-                name: name.trim().to_owned(),
-                email: String::new(),
-                phone: String::new(),
-                company: company.trim().to_owned(),
-                job_title: job_title.trim().to_owned(),
-                website: website.trim().to_owned(),
-                birthday: birthday.trim().to_owned(),
-                postal_address: address.trim().to_owned(),
-                notes: notes.trim().to_owned(),
-                tags: tags.trim().to_owned(),
-                is_favorite: favorite,
-                interactions: previous.as_ref().map_or(0, |contact| contact.interactions),
-                last_interacted: previous
-                    .as_ref()
-                    .and_then(|contact| contact.last_interacted),
-                account_ids: previous
-                    .as_ref()
-                    .map(|contact| contact.account_ids.clone())
-                    .unwrap_or(new_contact_accounts),
-                is_managed: true,
-            };
-            record.details.emails = contacts::contact_values(app.get_contact_emails());
-            record.details.phones = contacts::contact_values(app.get_contact_phones());
-            record.refresh_primary_values();
-            let using_core = contacts_for_save.borrow().using_core;
-            let core = if using_core {
-                let Some(core) = inbox_for_contact_save.borrow().core.clone() else {
-                    app.set_contact_save_status(UiMessage::plain(
-                        "Could not save: contact storage is unavailable.",
+            Some(core)
+        } else {
+            None
+        };
+        let saved = if let Some(core) = core.as_ref() {
+            match runtime_for_save.block_on(core.save_contact(opened, record)) {
+                Ok(Some(saved)) => saved,
+                Ok(None) => {
+                    contacts::keep_as_new_contact(&app, &mut contacts_for_save.borrow_mut());
+                    return;
+                }
+                Err(error) => {
+                    app.set_contact_save_status(UiMessage::detail(
+                        "Could not save contact: {}",
+                        error,
                     ));
                     return;
-                };
-                Some(core)
-            } else {
-                None
-            };
-            let saved = if let Some(core) = core.as_ref() {
-                match runtime_for_save.block_on(core.save_contact(record)) {
-                    Ok(saved) => saved,
-                    Err(error) => {
-                        app.set_contact_save_status(UiMessage::detail(
-                            "Could not save contact: {}",
-                            error,
-                        ));
-                        return;
-                    }
                 }
-            } else {
-                let mut saved = record;
-                if saved.id <= 0 {
-                    saved.id = contacts_for_save
-                        .borrow()
-                        .contacts
-                        .iter()
-                        .map(|contact| contact.id)
-                        .max()
-                        .unwrap_or(0)
-                        + 1;
+            }
+        } else {
+            let mut saved = record;
+            if saved.id <= 0 {
+                saved.id = contacts_for_save
+                    .borrow()
+                    .contacts
+                    .iter()
+                    .map(|contact| contact.id)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+            }
+            saved
+        };
+        if let Some(core) = core {
+            let (scope, query, generation) = {
+                let mut directory = contacts_for_save.borrow_mut();
+                if promoting_suggestion {
+                    directory.scope = "All contacts".to_owned();
                 }
-                saved
+                directory.begin_core_query();
+                directory.close_form();
+                directory.selected_id = Some(saved.id);
+                let generation = contact_load_generation_for_save.get().wrapping_add(1);
+                contact_load_generation_for_save.set(generation);
+                (directory.scope.clone(), directory.query.clone(), generation)
             };
-            if let Some(core) = core {
-                let (scope, query, generation) = {
-                    let mut directory = contacts_for_save.borrow_mut();
-                    if promoting_suggestion {
-                        directory.scope = "All contacts".to_owned();
-                    }
-                    directory.begin_core_query();
-                    directory.selected_id = Some(saved.id);
-                    let generation = contact_load_generation_for_save.get().wrapping_add(1);
-                    contact_load_generation_for_save.set(generation);
-                    (directory.scope.clone(), directory.query.clone(), generation)
-                };
-                contacts_loading_for_save.set(true);
-                app.set_contact_loading_more(true);
-                app.set_contact_save_status(if promoting_suggestion {
-                    UiMessage::plain("Saved to contacts.")
-                } else {
-                    UiMessage::plain("Contact saved.")
-                });
-                apply_contact_directory(&app, &contacts_for_save);
-                spawn_contact_page(
-                    &runtime_for_save,
-                    core,
-                    contact_load_tx_for_save.clone(),
-                    scope,
-                    query,
-                    None,
-                    generation,
-                );
-                return;
-            }
-            let mut directory = contacts_for_save.borrow_mut();
-            if let Some(existing) = directory
-                .contacts
-                .iter_mut()
-                .find(|contact| contact.id == saved.id)
-            {
-                *existing = saved.clone();
+            contacts_loading_for_save.set(true);
+            app.set_contact_loading_more(true);
+            let conflict = saved.details.sync == flectar_mail_core::models::ContactSync::Conflict;
+            app.set_contact_save_status(if conflict {
+                // The form asks which version to keep.
+                UiMessage::EMPTY
+            } else if promoting_suggestion {
+                UiMessage::plain("Saved to contacts.")
             } else {
-                directory.contacts.push(saved.clone());
-            }
-            directory.selected_id = Some(saved.id);
-            directory.editing_new = false;
-            drop(directory);
+                UiMessage::plain("Contact saved.")
+            });
             apply_contact_directory(&app, &contacts_for_save);
-            app.set_contact_save_status(UiMessage::plain("Contact saved."));
-        },
-    );
+            spawn_contact_page(
+                &runtime_for_save,
+                core,
+                contact_load_tx_for_save.clone(),
+                scope,
+                query,
+                None,
+                generation,
+            );
+            return;
+        }
+        let mut directory = contacts_for_save.borrow_mut();
+        if let Some(existing) = directory
+            .contacts
+            .iter_mut()
+            .find(|contact| contact.id == saved.id)
+        {
+            *existing = saved.clone();
+        } else {
+            directory.contacts.push(saved.clone());
+        }
+        directory.close_form();
+        directory.selected_id = Some(saved.id);
+        drop(directory);
+        apply_contact_directory(&app, &contacts_for_save);
+        app.set_contact_save_status(UiMessage::plain("Contact saved."));
+    });
 
     let app_weak = app.as_weak();
     let contacts_for_delete = Rc::clone(&contact_state);
@@ -3622,9 +3633,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             let revision = contacts_for_delete
                 .borrow()
-                .contacts
-                .iter()
-                .find(|contact| contact.id == i64::from(id))
+                .opened
+                .as_ref()
+                .filter(|contact| contact.id == i64::from(id))
                 .map_or(0, |contact| contact.details.revision);
             if let Err(error) =
                 runtime_for_delete.block_on(core.delete_contact(i64::from(id), revision))
@@ -3638,6 +3649,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let (scope, query, generation) = {
                 let mut directory = contacts_for_delete.borrow_mut();
                 directory.begin_core_query();
+                directory.close_form();
                 let generation = contact_load_generation_for_delete.get().wrapping_add(1);
                 contact_load_generation_for_delete.set(generation);
                 (directory.scope.clone(), directory.query.clone(), generation)
@@ -3661,8 +3673,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         directory
             .contacts
             .retain(|contact| contact.id != i64::from(id));
-        directory.selected_id = None;
-        directory.editing_new = false;
+        directory.close_form();
         drop(directory);
         apply_contact_directory(&app, &contacts_for_delete);
         app.set_contact_save_status(UiMessage::plain("Contact deleted."));
@@ -4314,13 +4325,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let occurrence = occurrence.parse::<i64>().ok();
         // Events created here, and cancelled ones from others, which leave
         // the calendar without telling anyone.
-        let Some(is_local) = calendar_for_delete
-            .borrow()
-            .events
-            .iter()
-            .find(|event| event.id == event_id && (event.deletable() || event.removable()))
-            .map(|event| event.is_local)
-        else {
+        let deleting = {
+            let calendar = calendar_for_delete.borrow();
+            calendar
+                .events
+                .iter()
+                .find(|event| event.id == event_id && (event.deletable() || event.removable))
+                .map(|event| (event.is_local, calendar.in_someone_elses_calendar(event)))
+        };
+        let Some((is_local, someone_elses)) = deleting else {
             undo::warn(
                 &app,
                 UiMessage::plain("Only events created in Flectar Mail can be deleted."),
@@ -4363,6 +4376,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             );
         } else if is_local {
             undo::tell(&app, UiMessage::plain("Event deleted."));
+        } else if someone_elses {
+            undo::tell(&app, UiMessage::plain("Removed from the shared calendar."));
         } else {
             undo::tell(&app, UiMessage::plain("Removed from your calendar."));
         }
@@ -4667,10 +4682,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // One active read and one replaceable pending selection. Never build a
     // queue of expanded bodies while the user moves quickly through the list.
     let (body_requests, body_request_rx) =
-        tokio::sync::watch::channel(None::<(u64, (CoreMailSource, MailMessage, Option<i64>))>);
+        tokio::sync::watch::channel(None::<mail_view_model::BodyRequest>);
     let body_requests = Rc::new(body_requests);
     let body_generation = Rc::new(Cell::new(0_u64));
-    let body_pending = Rc::new(Cell::new(None::<(i32, Option<i64>, u64)>));
+    let body_pending = Rc::new(mail_view_model::PendingBody::default());
     let body_updates = message_load_tx.clone();
     runtime.spawn(latest_load::run(
         body_request_rx,
@@ -4698,60 +4713,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let generation = body_generation.clone();
     let requests = body_requests.clone();
     app.global::<EmailReader>().on_ensure_body(move |id| {
-        let load = {
-            let state = body_state.borrow();
-            let selected_row = state
-                .selected_id
-                .and_then(|selected_id| state.messages.iter().find(|row| row.id == selected_id));
-            let request_matches = selected_row.is_some_and(|row| row.id == id)
-                || state
-                    .conversation_messages
-                    .iter()
-                    .any(|message| message.id == id);
-            let selected_message_id = if selected_row.is_some_and(|row| row.id == id) {
-                selected_row.and_then(|row| {
-                    if state.conversation_owner_id == Some(row.id) {
-                        state
-                            .conversation_messages
-                            .get(state.conversation_selected_index)
-                            .map(|message| i64::from(message.id))
-                    } else {
-                        // A restored tab reopens the message it had open.
-                        state
-                            .restore_thread_message
-                            .filter(|(conversation, _)| *conversation == row.id)
-                            .map(|(_, message)| i64::from(message))
-                    }
-                })
-            } else {
-                Some(i64::from(id))
-            };
-            state.core.clone().zip(
-                request_matches
-                    .then(|| selected_row.cloned())
-                    .flatten()
-                    .filter(|row| row.thread_id.is_some())
-                    .map(|row| (row, selected_message_id)),
-            )
-        };
-        if let Some((core, (mut row, selected_message_id))) = load {
-            let request_id = row.id;
-            if pending.get().is_some_and(|(active, message, _)| {
-                active == request_id && message == selected_message_id
-            }) {
-                return;
-            }
-            let next = generation.get().wrapping_add(1);
-            generation.set(next);
-            pending.set(Some((request_id, selected_message_id, next)));
-            row.html = None;
-            row.text = None;
-            requests.send_replace(Some((next, (core, row, selected_message_id))));
-        } else if pending.get().is_some_and(|(active, _, _)| active != id) {
-            generation.set(generation.get().wrapping_add(1));
-            pending.set(None);
-            requests.send_replace(None);
-        }
+        mail_view_model::ensure_body(&body_state.borrow(), id, &pending, &generation, &requests);
     });
     let (mail_list_raw_tx, mail_list_rx) = bounded_ui_channel::<MailListUpdate>();
     let mail_list_tx = UiSender::new(
@@ -5333,7 +5295,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let product_changed_unseen = Rc::clone(&open_changed_unseen);
     let contacts_loaded_for_core = Rc::clone(&contacts_loaded);
     let contacts_loading_for_core = Rc::clone(&contacts_loading);
-    let contact_state_for_core_updates = Rc::clone(&contact_state);
     let device_sync_for_core_updates = Rc::clone(&device_sync);
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
     let repair_state = Rc::clone(&state);
@@ -5492,12 +5453,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &pending.caught_up,
             );
         }
-        if let Some(error) = pending.action_error
+        if let Some(failed) = pending.failed_changes
             && let Some(app) = mail_update_app.upgrade()
         {
-            let message = UiMessage::detail("Message action failed: {}", error);
-            app.set_render_status(message.clone());
-            app.set_sync_status(message);
+            undo::changes_failed(&app, failed);
         }
         if pending.send_uncertain
             && let Some(app) = mail_update_app.upgrade()
@@ -5562,10 +5521,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && let Some(app) = mail_update_app.upgrade()
         {
             contacts_loaded_for_core.set(false);
-            if app.get_active_view() == "contacts"
-                && !contacts_loading_for_core.get()
-                && !contacts::has_unsaved_edits(&app, &contact_state_for_core_updates.borrow())
-            {
+            if app.get_active_view() == "contacts" && !contacts_loading_for_core.get() {
                 app.invoke_load_contacts();
             }
         }
@@ -5578,26 +5534,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 pending.device_sync,
             );
         }
-        // Conversation windows show their mail whichever view the main
-        // window shows.
-        #[cfg(desktop)]
-        if pending.all_mail_changed || !pending.changed_threads.is_empty() {
-            reader_window::mail_changed(&pending.changed_threads, pending.all_mail_changed);
-        }
-        let selected_thread = {
-            let state = mail_update_state.borrow();
-            let selected = state.selected_id.and_then(|selected_id| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == selected_id)
-            });
-            selected.and_then(|message| message.thread_id)
+        let changed = reader_host::ChangedMail {
+            threads: &pending.changed_threads,
+            all: pending.all_mail_changed,
+            send_tried: pending.send_tried,
         };
-
-        let selected_thread_changed =
-            selected_thread.is_some_and(|thread_id| pending.changed_threads.contains(&thread_id));
-        let selected_body_changed = pending.all_mail_changed || selected_thread_changed;
+        let (selected_thread, selected_body_changed) =
+            reader_host::mail_changed(&mail_update_state, &changed);
         // A change behind another view waits for mail to show.
         if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
             return;
@@ -5637,7 +5580,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         while let Ok(update) = message_load_rx.borrow_mut().try_recv() {
             if !message_load_pending_for_ui
                 .get()
-                .is_some_and(|(id, _, generation)| {
+                .is_some_and(|(id, _, _, generation)| {
                     id == update.id && generation == update.generation
                 })
             {
@@ -5654,52 +5597,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let is_selected =
                             state.selected_id == Some(update.id) && !state.preview_closed;
                         if is_selected {
-                            // A restored tab reopens the message it had open
-                            // when its conversation first loads.
-                            let restored = state
-                                .restore_thread_message
-                                .take_if(|(conversation, _)| *conversation == update.id)
-                                .filter(|_| state.conversation_owner_id != Some(update.id))
-                                .map(|(_, message)| message);
-                            let selected_message_id = restored.or_else(|| {
-                                state
-                                    .conversation_messages
-                                    .get(state.conversation_selected_index)
-                                    .map(|message| message.id)
-                            });
-                            let mut messages = conversation.messages;
-                            // Messages kept open keep their bodies when the
-                            // same conversation loads again (#435).
-                            if state.conversation_owner_id == Some(update.id) {
-                                kept_messages::keep_bodies(
-                                    &state.kept,
-                                    &state.conversation_messages,
-                                    &mut messages,
-                                );
-                            }
-                            state.conversation_owner_id = Some(update.id);
-                            state.conversation_messages = messages;
-                            state.conversation_selected_index = selected_message_id
-                                .and_then(|id| {
-                                    state
-                                        .conversation_messages
-                                        .iter()
-                                        .position(|message| message.id == id)
-                                })
-                                .unwrap_or_else(|| {
-                                    state.conversation_messages.len().saturating_sub(1)
-                                });
-                            let any_body_pending = state
-                                .conversation_messages
-                                .iter()
-                                .any(|message| message.body_pending);
-                            if let Some(current) = state
-                                .messages
-                                .iter_mut()
-                                .find(|current| current.id == update.id)
-                            {
-                                current.body_pending = any_body_pending;
-                            }
+                            mail_view_model::conversation_loaded(
+                                &mut state,
+                                update.id,
+                                conversation,
+                            );
                         }
                         is_selected
                     };
@@ -6175,6 +6077,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     notifications::ui::core_ready(start_for_reader);
                     auto_replies::core_ready(&app, &startup_runtime, core.file_core());
                     mail_rules::core_ready(&startup_runtime, core.file_core());
+                    composer::tell_what_came_back(&app);
                     network::watch_metered(core.file_core(), app.as_weak(), &startup_runtime);
                     translation::core_ready(core.file_core());
                     ai_features::core_ready();
@@ -6410,9 +6313,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .await;
             });
         } else if view == "contacts" {
-            if !contacts::has_unsaved_edits(&app, &product_contacts.borrow()) {
-                app.invoke_load_contacts();
-            }
+            app.invoke_load_contacts();
         } else if view == "files" {
             app.global::<FilesUi>()
                 .invoke_command("load".into(), "".into(), "".into());
@@ -6804,7 +6705,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     app.invoke_load_contacts();
                 }
                 app.set_contact_loading_more(false);
-                clear_contact_form(&app);
                 apply_calendar(&app, &removal_calendar.borrow(), Local::now().date_naive());
                 let _ = render_current(&app, &ui_task_state, &ui_task_runtime);
                 if !current_page && ui_task_state.borrow().has_mail() {
@@ -8518,7 +8418,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                     older_encryption::show(&app, server);
                                 });
                             }
-                            break Err(UiMessage::detail("Account setup failed: {}", error));
+                            break Err(exchange_setup::setup_failed(error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(
@@ -8536,7 +8436,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let _ = window.upgrade_in_event_loop(move |app| {
                             certificate_trust::show(&app, mismatch, servers);
                         });
-                        break Err(UiMessage::detail("Account setup failed: {}", error));
+                        break Err(exchange_setup::setup_failed(error));
                     },
                     Err(message) => Err(message),
                 };
@@ -8645,7 +8545,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .start_oauth_with_calendar(provider, connect_calendar, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
-                .await;
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "signing in with the browser failed"));
             let update = match result {
                 Ok(added) => {
                     let accounts = core.load_account_snapshot().await.ok();
@@ -8737,7 +8638,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .reauth_account(i64::from(account_id), move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
-                .await;
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(account_id, %error, "an account could not be signed in again")
+                });
             let update = match result {
                 Ok(account) => {
                     let accounts = core.load_account_snapshot().await.ok();
@@ -9647,10 +9551,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     runtime.spawn(async move {
         while let Some((core, target)) = mark_read_rx.recv().await {
-            let result = core
-                .perform_message_action(target, "mark_read")
-                .await
-                .map(|_| ());
+            let result = core.mark_opened(target).await.map(|_| ());
             let _ = read_results.send((target, result)).await;
         }
     });
@@ -9969,7 +9870,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let closing_state = Rc::downgrade(&state);
     let closing_runtime = runtime.clone();
     let closing_notifications = platform.notifications.clone();
-    closing::prepare(move || {
+    closing::prepare(move |send_limit| {
         // An app that ends before its first frame started well enough.
         #[cfg(desktop)]
         gpu_start::abandoned();
@@ -9985,7 +9886,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // So are the messages still being written.
         composer::save_open_messages();
         // Messages sent with an undo delay leave now, not at the next start.
-        undo::send_before_exit(&closing_runtime);
+        undo::send_before_exit(&closing_runtime, send_limit);
         // Agents can't reach a closing app, and its endpoint goes with it.
         #[cfg(any(desktop, http_agents))]
         agents::shutdown();
@@ -9994,12 +9895,21 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // The runtime ends with `run`, or with the process.
         notifications::core_closed();
     });
+    #[cfg(linux_desktop)]
+    {
+        let app = app.as_weak();
+        closing::quit_when_told(&runtime, move || {
+            if let Some(app) = app.upgrade() {
+                window_controller::quit(&app);
+            }
+        });
+    }
     #[cfg(target_os = "macos")]
     {
         let app = app.as_weak();
         closing::stay_open_while(move || {
             app.upgrade().is_some_and(|app| {
-                window_controller::ask_about_unsaved_event(&app, window_controller::quit)
+                window_controller::ask_about_unsaved_changes(&app, window_controller::Ending::App)
             })
         });
     }

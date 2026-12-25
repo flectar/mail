@@ -11,6 +11,7 @@ use crate::imap::{self, Session};
 use crate::models::*;
 use crate::smtp;
 use crate::sync::engine::SyncCtx;
+use rusqlite::OptionalExtension;
 use tokio::time::{Duration, Instant};
 
 pub(crate) mod batch;
@@ -44,6 +45,8 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, ids: &[i64], error: &CoreError)
     let message = error.to_string();
     let saved = message.clone();
     note_each(ctx, ids, move |conn, id| {
+        // A limit can also come as a gateway's 5xx answer.
+        repo::actions::note_may_have_run(conn, id)?;
         repo::actions::defer_offline(conn, id, retry_at, &saved)
     })
     .await?;
@@ -80,6 +83,24 @@ pub(crate) async fn note_each(
     Ok(())
 }
 
+/// Whether the server may have made a change whose try ended with `error`. It
+/// can't have when no connection came about, nor when its answer says no to
+/// this very change. Anything else can also be a change that went through and
+/// lost its answer. `Offline` counts as that, as Gmail's timeouts read so too.
+pub(crate) fn may_have_run(error: &CoreError) -> bool {
+    !matches!(
+        error,
+        CoreError::NotConnected(_)
+            | CoreError::NeedsReauth
+            | CoreError::Auth(_)
+            | CoreError::NotFound(_)
+            | CoreError::NotAllowed(_)
+            | CoreError::ImapRefused(_)
+            | CoreError::JmapRefused(_)
+            | CoreError::ExchangeRefused(_)
+    )
+}
+
 /// Tell the UI why each Empty Trash in `ended` did not run (see
 /// [`repo::actions::end_empty_trash_for_arrival`]).
 pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
@@ -88,6 +109,10 @@ pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
             action_id,
             state: "failed".into(),
             error: Some(repo::actions::TRASH_GREW.into()),
+        });
+        bus.emit(CoreEvent::ChangeFailed {
+            action_id,
+            error: repo::actions::TRASH_GREW.into(),
         });
     }
 }
@@ -124,12 +149,16 @@ pub async fn execute_due(
 
 /// Carry out the due actions of an Exchange account, but its sends, which
 /// its submission worker makes.
+///
+/// `misplaced` is set, also when this fails, if mail wasn't where it was
+/// looked for, so that only a sync of its folders shows where it is.
 pub(crate) async fn execute_due_on_exchange(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &crate::sync::exchange::Mailbox,
+    misplaced: &mut bool,
 ) -> Result<ActionSliceResult> {
-    exchange_changes::execute(ctx, config, client).await
+    exchange_changes::execute(ctx, config, client, misplaced).await
 }
 
 /// Complete the due actions of an account whose mail exists only on this
@@ -279,6 +308,12 @@ async fn execute_actions(
                     error: Some(message),
                 });
             }
+            // The server saw nothing of it, so it keeps its tries (see
+            // `batch::Turn::failed`).
+            Err(e @ CoreError::NotConnected(_)) if matches!(target, ActionTarget::Exchange(..)) => {
+                batch::wait_again(ctx, &[action_id]).await?;
+                return Err(e);
+            }
             Err(e) => {
                 let msg = e.to_string();
                 if action.kind == "send"
@@ -335,8 +370,12 @@ async fn execute_actions(
                     let moved = action
                         .message_id
                         .filter(|_| on_imap && is_move_kind(&action.kind));
+                    let unsure = may_have_run(&e);
                     ctx.db
                         .write(move |conn| {
+                            if unsure {
+                                repo::actions::note_may_have_run(conn, action_id)?;
+                            }
                             if let Some(message_id) = moved {
                                 repo::actions::note_server_moved(conn, message_id)?;
                             }
@@ -349,7 +388,9 @@ async fn execute_actions(
                         error: Some(msg.clone()),
                     });
                     // Connection-level errors: bail out, actor reconnects.
-                    if is_connection_failure(&msg) {
+                    let no_answer = matches!(target, ActionTarget::Exchange(..))
+                        && matches!(e, CoreError::Network(_));
+                    if no_answer || is_connection_failure(&msg) {
                         return Err(e);
                     }
                 }
@@ -457,9 +498,19 @@ fn takes_away(kind: &str) -> bool {
     is_move_kind(kind) || deletes(kind)
 }
 
+/// Whether an action of this kind changes mail in a way the user sees at once,
+/// unlike a send, which tells how it went itself, or a draft's upload.
+fn changes_mail(kind: &str) -> bool {
+    repo::actions::files_mail(kind)
+        || repo::actions::marks_mail(kind)
+        || deletes(kind)
+        || matches!(kind, "mark_folder_read" | "empty_trash")
+}
+
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
-/// visible location and must not be overwritten by an older failure.
+/// visible location and must not be overwritten by an older failure. So it is
+/// with a mark on Exchange (see [`put_mark_back`]).
 pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
@@ -480,8 +531,15 @@ pub(crate) async fn fail_action(
     ctx.bus.emit(CoreEvent::ActionState {
         action_id: action.id,
         state: "failed".into(),
-        error: Some(message),
+        error: Some(message.clone()),
     });
+    let automatic = action.payload["automatic"].as_bool() == Some(true);
+    if changes_mail(&action.kind) && !automatic {
+        ctx.bus.emit(CoreEvent::ChangeFailed {
+            action_id: action.id,
+            error: message,
+        });
+    }
     Ok(())
 }
 
@@ -524,8 +582,9 @@ fn mark_failed_and_rollback(
         return Ok(failed.thread_id);
     }
     if !is_move_kind(&failed.kind) {
+        let changed = put_mark_back(&tx, failed)?;
         tx.commit()?;
-        return Ok(None);
+        return Ok(changed);
     }
 
     let (Some(message_id), Some(source_folder), target_folder) = (
@@ -581,6 +640,67 @@ fn mark_failed_and_rollback(
     Ok(failed.thread_id)
 }
 
+/// Puts the mark that `failed` gave a message on Exchange back to what the
+/// server has. Its sync reads only what changed there, so nothing else would.
+/// Returns the conversation if that changed it. A later mark of the message
+/// that still waits stays, and learns what the server has should it fail too.
+fn put_mark_back(
+    tx: &rusqlite::Transaction,
+    failed: &repo::actions::PendingAction,
+) -> Result<Option<i64>> {
+    let (marked, both) = match failed.kind.as_str() {
+        "mark_read" => (true, "('mark_read', 'mark_unread')"),
+        "mark_unread" => (false, "('mark_read', 'mark_unread')"),
+        "star" => (true, "('star', 'unstar')"),
+        "unstar" => (false, "('star', 'unstar')"),
+        _ => return Ok(None),
+    };
+    let (Some(message_id), Some(thread_id)) = (failed.message_id, failed.thread_id) else {
+        return Ok(None);
+    };
+    if !matches!(
+        repo::accounts::protocol(tx, failed.account_id)?,
+        Some(MailProtocol::Exchange | MailProtocol::Graph)
+    ) {
+        return Ok(None);
+    }
+    let noted = tx.query_row(
+        "SELECT json_extract(payload, '$.onServer') FROM pending_actions WHERE id = ?1",
+        [failed.id],
+        |row| row.get::<_, Option<bool>>(0),
+    )?;
+    let on_server = noted.unwrap_or(!marked);
+    let later = tx
+        .query_row(
+            &format!(
+                "SELECT id, state = 'done' FROM pending_actions
+                 WHERE message_id = ?1 AND id > ?2 AND kind IN {both}
+                   AND state IN ('pending', 'inflight', 'done')
+                 ORDER BY id LIMIT 1"
+            ),
+            [message_id, failed.id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    if let Some((later, done)) = later {
+        if !done {
+            tx.execute(
+                "UPDATE pending_actions
+                 SET payload = json_set(payload, '$.onServer', json(?2)) WHERE id = ?1",
+                rusqlite::params![later, on_server.to_string()],
+            )?;
+        }
+        return Ok(None);
+    }
+    if both.contains("star") {
+        repo::messages::set_starred(tx, message_id, on_server)?;
+    } else {
+        repo::messages::set_read(tx, message_id, on_server)?;
+    }
+    repo::threads::recompute(tx, thread_id)?;
+    Ok(Some(thread_id))
+}
+
 async fn execute_one(
     ctx: &SyncCtx,
     target: &mut ActionTarget<'_>,
@@ -628,7 +748,10 @@ async fn complete_on_device(ctx: &SyncCtx, action: &repo::actions::PendingAction
         | "mark_unread" | "mark_folder_read" | "star" | "unstar" | "add_label" | "remove_label"
         | "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
-            tracing::warn!("action kind {other} has nothing to do on this device");
+            tracing::warn!(
+                kind = other,
+                "an action of this kind has nothing to do on this device"
+            );
             Ok(())
         }
     }
@@ -725,7 +848,7 @@ async fn execute_on_imap(
         // Tabs are this device's alone.
         "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
-            tracing::warn!("unknown action kind {other}");
+            tracing::warn!(kind = other, "unknown action kind");
             Ok(())
         }
     }
@@ -1237,7 +1360,7 @@ async fn append_sent_action(
             // there: a first APPEND goes ahead, and one interrupted before
             // stays held back below.
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(account_id = config.id, "Sent copy search refused: {reply}");
+                tracing::warn!(account_id = config.id, %reply, "Sent copy search refused");
                 None
             }
             Err(error) => return Err(error),
@@ -1381,7 +1504,7 @@ async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Re
         // A server that won't search its Sent folder can't show whether it
         // went out.
         Err(CoreError::ImapRefused(reply)) => {
-            tracing::warn!(account_id, "Sent search refused: {reply}");
+            tracing::warn!(account_id, %reply, "Sent search refused");
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -2133,6 +2256,79 @@ pub(crate) fn mime_guess_from_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn paragraph_direction_survives_local_drafts_sanitizers_and_mime() {
+        use crate::{Core, config::Paths, db::testutil, models::SaveDraftArgs};
+
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let text = "می\u{200c}روم\nשלום 👩\u{200d}💻\nAda موعد";
+        let draft = concat!(
+            "<div dir=\"auto\">می\u{200c}روم</div>",
+            "<div dir=\"ltr\">שלום 👩\u{200d}💻</div>",
+            "<div dir=\"rtl\">Ada موعد</div>"
+        );
+        let sent = draft.replace("dir=\"auto\"", "dir=\"rtl\"");
+        let mut id = None;
+        // A saved draft, its send revision, and the same message in plain-only mode.
+        for html in [Some(draft), Some(sent.as_str()), None] {
+            let saved = core
+                .save_draft(SaveDraftArgs {
+                    draft_id: id,
+                    account_id: 1,
+                    from: None,
+                    to: vec![Address {
+                        name: None,
+                        email: "alice@test.dev".into(),
+                    }],
+                    cc: vec![],
+                    bcc: vec![],
+                    subject: "Paragraph direction".into(),
+                    body_text: text.into(),
+                    body_html: html.map(str::to_owned),
+                    mode: "new".into(),
+                    in_reply_to_message_id: None,
+                    in_reply_to_header: None,
+                    attachments: vec![],
+                    request_read_receipt: false,
+                    importance: Default::default(),
+                })
+                .await
+                .unwrap();
+            id = Some(saved);
+            let reopened = core.get_draft(saved).await.unwrap();
+            assert_eq!(reopened.body_text, text);
+            assert_eq!(reopened.body_html.as_deref(), html);
+            let outgoing = build_outgoing(&core.db, &core.paths, 1, saved)
+                .await
+                .unwrap();
+            let message = mail_parser::MessageParser::default()
+                .parse(&outgoing.raw)
+                .unwrap();
+            let decoded = crate::mime::parse_message(&outgoing.raw).unwrap();
+            let logical = decoded.text.unwrap().replace("\r\n", "\n");
+            assert_eq!(logical.trim_end_matches('\n'), text);
+            let rich = message.parts.iter().find_map(|part| match &part.body {
+                mail_parser::PartType::Html(body) => Some(body.trim_end_matches(['\r', '\n'])),
+                _ => None,
+            });
+            assert_eq!(rich, html);
+            if let Some(expected) = html {
+                assert!(decoded.html.unwrap().contains(expected));
+                assert_eq!(crate::signatures::sanitize_html(expected), expected);
+            }
+        }
+    }
 
     #[test]
     fn timed_out_action_forces_a_fresh_session() {

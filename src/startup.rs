@@ -21,8 +21,8 @@ use flectar_mail_core::{
     db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
-        MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
+        Account, AccountConfig, CalendarConnection, CardDavConnection, InTrash, JmapContacts,
+        ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
         normalized_workspace_list_pane_width,
     },
 };
@@ -42,7 +42,8 @@ use tokio::io::AsyncReadExt;
 // Version 6 keeps message dates as timestamps instead of English text.
 // Version 7 records whether the rows are conversations or single messages.
 // Version 8 stores mailbox badges as numbers.
-const WARM_START_FORMAT_VERSION: u32 = 8;
+// Version 9 drops the sender badges that the store has cleared.
+const WARM_START_FORMAT_VERSION: u32 = 9;
 const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WARM_START_ACCOUNTS: usize = 64;
 const MAX_WARM_START_MESSAGES: usize = 25;
@@ -85,6 +86,10 @@ pub(crate) struct WarmStartMessage {
     pub(crate) account_uses_labels: bool,
     #[serde(default)]
     pub(crate) rights: RowRights,
+    #[serde(default)]
+    pub(crate) in_trash: InTrash,
+    #[serde(default)]
+    pub(crate) from_trash: bool,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -117,6 +122,8 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             sender_verification: message.sender_verification.clone(),
             account_uses_labels: message.account_uses_labels,
             rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
         }
     }
 }
@@ -177,6 +184,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
             rights: message.rights,
+            in_trash: message.in_trash,
+            from_trash: message.from_trash,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
@@ -665,6 +674,14 @@ pub(crate) struct AccountSyncState {
     pub(crate) retry_at: Option<i64>,
 }
 
+/// Changes to mail that won't be made on the server, with why the last of
+/// them failed. However many there are, one notice tells of them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FailedChanges {
+    pub(crate) action_ids: HashSet<i64>,
+    pub(crate) error: String,
+}
+
 /// Cross-thread core events are collapsed to the latest meaningful state.
 /// A massive backfill can therefore never grow an unbounded UI queue or make
 /// one Slint callback drain thousands of historical notifications.
@@ -675,7 +692,7 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) account_states: HashMap<i64, AccountSyncState>,
     /// When each account's latest check caught its Inbox up.
     pub(crate) caught_up: HashMap<i64, i64>,
-    pub(crate) action_error: Option<String>,
+    pub(crate) failed_changes: Option<FailedChanges>,
     /// A send ended without the mail server confirming it.
     pub(crate) send_uncertain: bool,
     /// A send was tried, so the Scheduled view shows how it went.
@@ -723,6 +740,12 @@ impl PendingCoreUpdates {
                 self.damaged_stores.push((store, words));
             }
         }
+    }
+
+    pub(crate) fn record_failed_change(&mut self, action_id: i64, error: String) {
+        let failed = self.failed_changes.get_or_insert_default();
+        failed.action_ids.insert(action_id);
+        failed.error = error;
     }
 
     fn record_threads(&mut self, thread_ids: Vec<i64>) {
@@ -950,16 +973,11 @@ pub(crate) fn spawn_core_event_listener(
                         .insert(account_id, at);
                     true
                 }
-                Ok(CoreEvent::ActionState {
-                    state,
-                    error: Some(error),
-                    ..
-                }) if state == "failed" => {
-                    let mut pending = pending
+                Ok(CoreEvent::ChangeFailed { action_id, error }) => {
+                    pending
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    pending.action_error = Some(error);
-                    pending.send_tried = true;
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .record_failed_change(action_id, error);
                     true
                 }
                 // A send the mail server may have taken without saying so.
@@ -971,10 +989,10 @@ pub(crate) fn spawn_core_event_listener(
                     pending.send_tried = true;
                     true
                 }
-                // An action waits to be tried again, as a send after a
-                // sign-in the server refused.
+                // An action failed or waits to be tried again, as a send after
+                // a sign-in the server refused.
                 Ok(CoreEvent::ActionState { state, .. })
-                    if state == "paused" || state == "retrying" =>
+                    if matches!(state.as_str(), "failed" | "paused" | "retrying") =>
                 {
                     pending
                         .lock()
@@ -1916,6 +1934,8 @@ mod warm_start_tests {
             attachment_total: 1,
             detached: false,
             rights: Default::default(),
+            in_trash: Default::default(),
+            from_trash: false,
         }
     }
 

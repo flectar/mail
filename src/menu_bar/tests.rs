@@ -198,10 +198,22 @@ fn message_commands_follow_the_mail_they_act_on() {
     assert_eq!(commands.get_command(), "message");
     assert_eq!(commands.get_argument(), "toggle_read");
 
-    // Mail in the trash is deleted for good.
+    // Mail in the trash is deleted for good, whichever folder is open, once
+    // all that is checked is there.
+    let throw_away = |id| {
+        let mut state = inbox.state.borrow_mut();
+        let row = state.messages.iter_mut().find(|row| row.id == id);
+        row.unwrap().in_trash = InTrash::All;
+    };
     assert_eq!(opposite("trash"), Some(false));
     app.set_trash_view(true);
+    throw_away(1);
+    assert_eq!(opposite("trash"), Some(false));
+    app.set_trash_view(false);
+    throw_away(2);
     assert_eq!(opposite("trash"), Some(true));
+    (menus.command(Some(&front), "trash").unwrap().run)();
+    assert_eq!(commands.get_argument(), "delete_permanently");
 
     // A question covers the mail, and new mail can still come.
     app.global::<MovePickerUi>().set_open(true);
@@ -269,10 +281,15 @@ fn commands_follow_what_a_mails_folder_allows() {
     assert_eq!(only(|rights| rights.spam = true), ["spam"]);
     assert_eq!(only(|rights| rights.trash = true), ["trash"]);
     // Deleting for good takes the mail out of its folder.
-    app.set_trash_view(true);
+    let throw_away = |in_trash| {
+        let mut state = inbox.state.borrow_mut();
+        let row = state.messages.iter_mut().find(|row| row.id == 1);
+        row.unwrap().in_trash = in_trash;
+    };
+    throw_away(InTrash::All);
     assert_eq!(only(|rights| rights.trash = true), nothing);
     assert_eq!(only(|rights| rights.remove = true), ["move-to", "trash"]);
-    app.set_trash_view(false);
+    throw_away(InTrash::None);
 
     // Of the checked rows, what any of them allows.
     allow(READ_ONLY);
@@ -370,6 +387,12 @@ fn the_composers_tools_show_what_the_text_has() {
     assert_eq!(checked("format:size:large"), Some(true));
     assert_eq!(checked("format:size:normal"), Some(false));
     assert_eq!(checked("format:heading:2"), Some(true));
+    // A paragraph follows its text until it is told otherwise.
+    assert_eq!(checked("format:align:auto"), Some(true));
+    assert_eq!(checked("format:direction:auto"), Some(true));
+    ui.set_active_direction("rtl".into());
+    assert_eq!(checked("format:direction:auto"), Some(false));
+    assert_eq!(checked("format:direction:rtl"), Some(true));
     // There is nothing to take an indent from, and no text to link.
     assert_eq!(checked("format:outdent"), None);
     assert_eq!(checked("format:link"), None);

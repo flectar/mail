@@ -3,10 +3,12 @@
 
 use crate::error::{CoreError, Result};
 use crate::models::{Address, Importance, SenderVerification};
+use authentication::{AuthenticationResult, AuthenticationResults};
 use mail_parser::MimeHeaders;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
+mod authentication;
 mod calendar_files;
 mod embedded;
 pub mod flowed;
@@ -69,12 +71,12 @@ pub struct ParsedHeaders {
     /// Sender:, the receiver-stamped Return-Path, and the DKIM d= domain;
     /// None when everything aligns with From:.
     pub via: Option<String>,
-    /// Strongest authentication result reported by the receiving MTA.
+    /// Strongest authentication result in the topmost Authentication-Results
+    /// field, whoever wrote it.
     pub sender_verification: SenderVerification,
-    /// The message carries an Authentication-Results field at all. Whether
-    /// its receiving server adds one to every message decides whether the
-    /// topmost one is the server's (see `repo::messages::vouched`).
-    pub authentication_results: bool,
+    /// That field, which counts only once `repo::messages::vouches` finds
+    /// that the account's server wrote it.
+    pub authentication_stamp: Option<AuthenticationStamp>,
     /// Where a read receipt was asked to go (RFC 8098
     /// Disposition-Notification-To). Empty when the message asks for none,
     /// or for one this client must not send.
@@ -89,6 +91,30 @@ pub struct ParsedHeaders {
     pub disposition_report: bool,
     /// How important the sender marked the message.
     pub importance: Importance,
+}
+
+/// A message's topmost Authentication-Results field. A server that adds one
+/// to every message it receives puts its own there, above any the sender
+/// wrote (RFC 8601 section 4.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticationStamp {
+    /// Who says they wrote it: the authserv-id (RFC 8601 section 2.2),
+    /// lowercase. None when the field opens with a result instead, as
+    /// Microsoft's servers long wrote theirs, and empty, which names no
+    /// server, when the field doesn't read.
+    pub authserv_id: Option<String>,
+    /// What to note when this app puts the message in an account, to know the
+    /// field again there: SHA-256 digests of the field, without comments or
+    /// whitespace, together with the Message-ID, together with the Date, and
+    /// as one that some message had. Microsoft writes the same field on much
+    /// of a sender's mail, so the field alone would stand for all of it. It
+    /// is noted alone only when the message lacks a plain Message-ID or Date,
+    /// as a server may add its own.
+    pub as_copied: Vec<[u8; 32]>,
+    /// The notes that show the message may be such a copy: its Message-ID or
+    /// its Date is enough, in case the server replaced the other. When it
+    /// lacks one, the field on any copy is.
+    pub known_by: Vec<[u8; 32]>,
 }
 
 #[derive(Debug, Clone)]
@@ -3586,6 +3612,57 @@ mod receipt_request_tests {
         assert_eq!(to, ["ana@example.com"]);
         assert!(!confirm);
     }
+
+    #[test]
+    fn receipt_addresses_keep_their_order_and_the_first_of_each() {
+        let (to, confirm) = request(
+            "Return-Path: <b@example.com>\r\nDisposition-Notification-To: b@example.com, a@example.com, B@example.com, a@EXAMPLE.com, b@example.com\r\n",
+        );
+        assert_eq!(to, ["b@example.com", "a@example.com", "B@example.com"]);
+        assert!(confirm);
+        // Without a domain there is nothing to compare, so each stays.
+        let (to, _) = request("Disposition-Notification-To: <ana>, <ana>\r\n");
+        assert_eq!(to, ["ana", "ana"]);
+    }
+
+    #[test]
+    fn many_receipt_addresses_are_read_quickly() {
+        let expected = (0..8_000)
+            .map(|n| format!("{n}@example.com"))
+            .collect::<Vec<_>>();
+        let field = expected.join(",\r\n ");
+        let started = std::time::Instant::now();
+        let (to, _) = request(&format!("Disposition-Notification-To: {field}\r\n"));
+        assert!(to == expected);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn many_return_paths_are_compared_quickly() {
+        let (paths, quotes) = (" <a@b>".repeat(32_000), "\"".repeat(100_000));
+        let started = std::time::Instant::now();
+        let (to, confirm) = request(&format!(
+            "Return-Path:{paths}\r\nDisposition-Notification-To: <{quotes}a@b>\r\n"
+        ));
+        assert_eq!(to.len(), 1);
+        // Quotes don't count, so they are all the same address.
+        assert!(!confirm);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_address_without_a_domain_equals_no_return_path() {
+        for (path, to) in [
+            ("ana", "ana"),
+            ("ana", "ana@example.com"),
+            ("ana@example.com", "ana"),
+        ] {
+            let (_, confirm) = request(&format!(
+                "Return-Path: <{path}>\r\nDisposition-Notification-To: <{to}>\r\n"
+            ));
+            assert!(confirm, "{path} {to}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3731,30 +3808,22 @@ fn raw_header(msg: &mail_parser::Message, name: &str) -> Option<String> {
     (!unfolded.is_empty()).then_some(unfolded)
 }
 
-/// The first occurrence of a repeated field in wire order. `mail-parser`'s
-/// single-header accessor intentionally returns the last occurrence, which is
-/// appropriate for many ordinary fields but unsafe for Authentication-Results:
-/// a receiving MTA prepends its trusted result above any older field.
-fn first_raw_header(msg: &mail_parser::Message, name: &str) -> Option<String> {
-    let raw = msg
-        .header_as(name, mail_parser::HeaderForm::Raw)
+/// The topmost Authentication-Results field as it was written, folds and
+/// all, or nothing. `mail-parser`'s single-header accessor intentionally
+/// returns the last occurrence, which is appropriate for many ordinary fields
+/// but unsafe for this one: a receiving MTA prepends its trusted result above
+/// any older field.
+fn topmost_authentication_results(msg: &mail_parser::Message) -> String {
+    msg.header_as("Authentication-Results", mail_parser::HeaderForm::Raw)
         .into_iter()
-        .next()?
-        .into_text()?;
-    let unfolded = collapse_whitespace(&raw, None);
-    (!unfolded.is_empty()).then_some(unfolded)
+        .next()
+        .and_then(|field| field.into_text())
+        .unwrap_or_default()
+        .into_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AuthenticationResult<'a> {
-    method: &'a str,
-    result: &'a str,
-    properties: Vec<(&'a str, &'a str)>,
-}
-
-/// Remove RFC-style comments before tokenizing an Authentication-Results
-/// clause. This prevents text such as `(upstream said bimi=pass)` from being
-/// mistaken for a receiver-authenticated result.
+/// Remove RFC-style comments. Nothing a trust decision rests on is read this
+/// way, as it knows no quoted strings (see [`authentication`]).
 fn without_comments(value: &str) -> std::borrow::Cow<'_, str> {
     if !value.contains(['(', '\\']) {
         return std::borrow::Cow::Borrowed(value);
@@ -3784,72 +3853,86 @@ fn without_comments(value: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(output)
 }
 
-/// Tokenize an unfolded Authentication-Results field after removing comments.
-/// The caller selects the topmost field and keeps its storage alive so these
-/// method/property slices can remain borrowed through classification.
-fn authentication_results(results: &str) -> Vec<AuthenticationResult<'_>> {
-    results
-        .split(';')
-        .filter_map(|clause| {
-            let mut tokens = clause.split_ascii_whitespace();
-            let (method, result) = tokens.next()?.split_once('=')?;
-            if method.contains('.') {
-                // Property names (header.d, policy.authority, ...) cannot
-                // begin a result clause.
-                return None;
-            }
-            if !["bimi", "dmarc", "dkim", "compauth"]
-                .iter()
-                .any(|known| method.eq_ignore_ascii_case(known))
-            {
-                return None;
-            }
-            let properties = tokens
-                .filter_map(|token| token.split_once('='))
-                .filter(|(name, _)| {
-                    [
-                        "policy.authority",
-                        "header.from",
-                        "header.d",
-                        "header.i",
-                        "header.b",
-                    ]
-                    .iter()
-                    .any(|known| name.trim().eq_ignore_ascii_case(known))
-                })
-                .map(|(name, value)| {
-                    (
-                        name.trim(),
-                        value
-                            .trim_matches(|ch: char| ch == '"' || ch == '\'')
-                            .trim_end_matches(','),
-                    )
-                })
-                .collect();
-            Some(AuthenticationResult {
-                method,
-                result: result.trim_end_matches(','),
-                properties,
-            })
-        })
-        .collect()
+/// The stamp of `msg`, whose topmost Authentication-Results field is `field`
+/// and reads as `read`, or None when there is no field.
+fn authentication_stamp(
+    msg: &mail_parser::Message,
+    field: &str,
+    read: Option<&AuthenticationResults>,
+) -> Option<AuthenticationStamp> {
+    use sha2::Digest as _;
+    let field = without_comments(field);
+    // Without whitespace or case, a server that refolds the field on its way
+    // into an account leaves it the same.
+    let mut normalized: Vec<u8> = field
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if normalized.is_empty() {
+        return None;
+    }
+    normalized.make_ascii_lowercase();
+    let field: [u8; 32] = sha2::Sha256::digest(&normalized).into();
+    let with = |kind: &str, value: &str| -> [u8; 32] {
+        let digest = sha2::Sha256::new().chain_update(field);
+        digest
+            .chain_update(kind)
+            .chain_update(value)
+            .finalize()
+            .into()
+    };
+    let id = sole_message_id(msg).map(|id| with("message-id", &id));
+    let date = sole_date(msg).map(|date| with("date", &date.to_string()));
+    let of_some_message = with("message", "");
+    let (as_copied, known_by) = match (id, date) {
+        (Some(id), Some(date)) => (vec![id, date, of_some_message], vec![field, id, date]),
+        _ => {
+            let known_by = [Some(field), Some(of_some_message), id, date];
+            (vec![field], known_by.into_iter().flatten().collect())
+        }
+    };
+    Some(AuthenticationStamp {
+        authserv_id: match read {
+            Some(read) => read.authserv_id.as_deref().map(str::to_ascii_lowercase),
+            None => Some(String::new()),
+        },
+        as_copied,
+        known_by,
+    })
 }
 
-fn auth_property<'a>(result: &AuthenticationResult<'a>, name: &str) -> Option<&'a str> {
-    result
-        .properties
-        .iter()
-        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
-        .map(|(_, value)| *value)
+/// The Message-ID of a message that has exactly one, in the plain form every
+/// server leaves alone, lowercase. One that a server might replace, add or
+/// write differently is none.
+fn sole_message_id(msg: &mail_parser::Message) -> Option<String> {
+    let fields = msg.header_as("Message-ID", mail_parser::HeaderForm::Raw);
+    let [field] = fields.as_slice() else {
+        return None;
+    };
+    let id = field.as_text()?.trim();
+    let (local, domain) = id.strip_prefix('<')?.strip_suffix('>')?.split_once('@')?;
+    let plain = |part: &str| {
+        let odd = |byte: u8| !byte.is_ascii_graphic() || b"<>()[]\\\",;:@".contains(&byte);
+        !part.is_empty() && !part.bytes().any(odd)
+    };
+    (id.len() <= 250 && plain(local) && plain(domain)).then(|| id.to_ascii_lowercase())
+}
+
+/// The Date of a message that has exactly one, as a Unix time.
+fn sole_date(msg: &mail_parser::Message) -> Option<i64> {
+    let fields = msg.header_as("Date", mail_parser::HeaderForm::Raw);
+    let date = msg.date().filter(|date| date.is_valid())?;
+    (fields.len() == 1).then(|| date.to_timestamp())
 }
 
 /// The domain a passing DKIM result names its signature by: the signing
 /// domain (header.d), else the domain of the signature's identity
 /// (header.i), which is the signing domain or a subdomain of it (RFC 6376
 /// section 3.5). Gmail reports only the identity.
-fn dkim_domain<'a>(result: &AuthenticationResult<'a>) -> Option<&'a str> {
-    auth_property(result, "header.d")
-        .or_else(|| auth_property(result, "header.i").map(domain_of))
+fn dkim_domain<'a>(result: &'a AuthenticationResult) -> Option<&'a str> {
+    result
+        .property("header.d")
+        .or_else(|| result.property("header.i").map(domain_of))
         .filter(|domain| !domain.is_empty())
 }
 
@@ -3871,14 +3954,13 @@ fn sender_verification(
     };
 
     let dmarc_pass = results.iter().any(|result| {
-        result.method.eq_ignore_ascii_case("dmarc")
-            && result.result.eq_ignore_ascii_case("pass")
-            && auth_property(result, "header.from")
+        result.passed("dmarc")
+            && result
+                .property("header.from")
                 .is_some_and(|domain| domains_aligned(domain, from_domain))
     });
     let aligned_dkim_pass = results.iter().any(|result| {
-        result.method.eq_ignore_ascii_case("dkim")
-            && result.result.eq_ignore_ascii_case("pass")
+        result.passed("dkim")
             && dkim_domain(result).is_some_and(|domain| domains_aligned(domain, from_domain))
     });
     // A logo means something only for mail that passed DMARC for its From
@@ -3887,13 +3969,14 @@ fn sender_verification(
     if dmarc_pass
         && aligned_dkim_pass
         && let Some(bimi) = results.iter().find(|result| {
-            result.method.eq_ignore_ascii_case("bimi")
-                && result.result.eq_ignore_ascii_case("pass")
-                && auth_property(result, "header.d")
+            result.passed("bimi")
+                && result
+                    .property("header.d")
                     .is_none_or(|domain| domains_aligned(domain, from_domain))
         })
     {
-        return if auth_property(bimi, "policy.authority")
+        return if bimi
+            .property("policy.authority")
             .is_some_and(|value| value.eq_ignore_ascii_case("pass"))
         {
             SenderVerification::Brand
@@ -3905,30 +3988,66 @@ fn sender_verification(
         return SenderVerification::Domain;
     }
 
-    if results.iter().any(|result| {
-        result.method.eq_ignore_ascii_case("compauth") && result.result.eq_ignore_ascii_case("pass")
-    }) {
+    if results.iter().any(|result| result.passed("compauth")) {
         return SenderVerification::Microsoft;
     }
 
     SenderVerification::None
 }
 
-/// Split a List-Unsubscribe header into its URIs. RFC 2369 wraps each URI in
-/// angle brackets; tolerate bare comma-separated values from sloppy senders.
-pub fn parse_unsubscribe_uris(raw: &str) -> Vec<String> {
-    unsubscribe_uris(raw).map(str::to_owned).collect()
+/// Finds the next `sign` in `text` from places that only move forward,
+/// reading the text once however many places there are.
+#[derive(Clone)]
+struct NextSign<'a> {
+    text: &'a str,
+    sign: char,
+    /// Where the last search ended: at a sign, or at the end of the text.
+    found: Option<usize>,
 }
 
-/// Borrow URI text while choosing a mechanism; only the selected plan needs
-/// owned strings. Any nonempty bracketed URI suppresses the bare fallback.
+impl<'a> NextSign<'a> {
+    fn new(text: &'a str, sign: char) -> Self {
+        Self {
+            text,
+            sign,
+            found: None,
+        }
+    }
+
+    /// Where the first sign at `place` or after it is.
+    fn at_or_after(&mut self, place: usize) -> Option<usize> {
+        let found = match self.found {
+            Some(found) if found >= place => found,
+            _ => {
+                let rest = &self.text[place..];
+                let length = rest.find(self.sign).unwrap_or(rest.len());
+                place + length
+            }
+        };
+        self.found = Some(found);
+        (found < self.text.len()).then_some(found)
+    }
+}
+
+/// Split a List-Unsubscribe header into its URIs. RFC 2369 wraps each URI in
+/// angle brackets; tolerate bare comma-separated values from sloppy senders.
+/// Any nonempty bracketed URI suppresses the bare fallback.
 pub(crate) fn unsubscribe_uris(raw: &str) -> impl Iterator<Item = &str> + Clone {
+    let mut closing = NextSign::new(raw, '>');
+    // The last closing bracket, and where the text before it ends.
+    let mut last = (0, 0);
     let mut bracketed = raw
         .match_indices('<')
-        .filter_map(|(start, _)| {
-            let rest = &raw[start + 1..];
-            let end = rest.find('>')?;
-            let uri = rest[..end].trim();
+        .filter_map(move |(open, _)| {
+            let start = open + 1;
+            let close = closing.at_or_after(start)?;
+            // Brackets opened inside others share the closing one. The space
+            // before it ends at the last of them at the latest.
+            if last.0 != close {
+                let end = start + raw[start..close].trim_end().len();
+                last = (close, end);
+            }
+            let uri = raw[start..last.1].trim_start();
             (!uri.is_empty()).then_some(uri)
         })
         .peekable();
@@ -3956,8 +4075,9 @@ pub fn is_one_click_post(raw: &str) -> bool {
 /// List-Unsubscribe-Post; without one, receivers should not offer one-click.
 ///
 /// Signatures are not verified here. As with the verified-sender badge, the
-/// result the receiving server put in the topmost Authentication-Results
-/// field (RFC 8601) decides, and its header.b (RFC 6008) tells which
+/// result in the topmost Authentication-Results field (RFC 8601) decides,
+/// once the caller knows the account's server wrote it
+/// (`repo::messages::vouches`), and its header.b (RFC 6008) tells which
 /// signature passed. When a server reports only the signing domain, every
 /// signature of that domain has to cover both fields. Each field has to
 /// appear exactly once: RFC 2369 allows no more, and a signature that covers
@@ -3978,17 +4098,16 @@ pub fn one_click_signed(raw: &[u8]) -> bool {
         .iter()
         .filter_map(|value| value.as_text().and_then(DkimSignature::parse))
         .collect();
-    let authentication = first_raw_header(&msg, "Authentication-Results").unwrap_or_default();
-    let authentication = without_comments(&authentication);
-    authentication_results(&authentication)
+    let field = topmost_authentication_results(&msg);
+    let read = AuthenticationResults::read(&field).unwrap_or_default();
+    read.results
         .iter()
-        .filter(|result| {
-            result.method.eq_ignore_ascii_case("dkim") && result.result.eq_ignore_ascii_case("pass")
-        })
-        .any(|result| {
+        .filter(|result| result.passed("dkim"))
+        .filter_map(ReportedSignature::of)
+        .any(|passed| {
             let mut reported = signatures
                 .iter()
-                .filter(|signature| signature.reported_by(result))
+                .filter(|signature| passed.is(signature))
                 .peekable();
             reported.peek().is_some() && reported.all(DkimSignature::covers_one_click)
         })
@@ -3997,6 +4116,7 @@ pub fn one_click_signed(raw: &[u8]) -> bool {
 /// The DKIM-Signature tags that say who signed which fields (RFC 6376
 /// section 3.5).
 struct DkimSignature {
+    /// The signing domain, without a dot at its end.
     domain: String,
     /// Signed field names, lowercase.
     signed: Vec<String>,
@@ -4027,37 +4147,11 @@ impl DkimSignature {
                 _ => {}
             }
         }
+        let domain = domain.filter(|domain| !domain.is_empty())?;
         Some(Self {
-            domain: domain.filter(|domain| !domain.is_empty())?,
+            domain: domain.trim_end_matches('.').to_owned(),
             signed: signed?,
             signature: signature.filter(|signature| !signature.is_empty())?,
-        })
-    }
-
-    /// Whether the receiver's result is about this signature: by the start of
-    /// its b= value (matched case-sensitively, RFC 6008), else by the domain
-    /// it reports. An i= identity names the signing domain or a subdomain.
-    fn reported_by(&self, result: &AuthenticationResult<'_>) -> bool {
-        if let Some(signature) = auth_property(result, "header.b") {
-            return !signature.is_empty() && self.signature.starts_with(signature);
-        }
-        if let Some(domain) = auth_property(result, "header.d") {
-            return self
-                .domain
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(domain.trim_end_matches('.'));
-        }
-        auth_property(result, "header.i").is_some_and(|identity| {
-            let identity = domain_of(identity).trim_end_matches('.');
-            let domain = self.domain.trim_end_matches('.');
-            identity.eq_ignore_ascii_case(domain)
-                || identity
-                    .len()
-                    .checked_sub(domain.len() + 1)
-                    .is_some_and(|dot| {
-                        identity.as_bytes()[dot] == b'.'
-                            && identity[dot + 1..].eq_ignore_ascii_case(domain)
-                    })
         })
     }
 
@@ -4068,11 +4162,56 @@ impl DkimSignature {
     }
 }
 
+/// What the receiver's result says of the signature it is about: the start of
+/// its b= value (matched case-sensitively, RFC 6008), else the domain it
+/// reports. An i= identity names the signing domain or a subdomain. The
+/// domains are without a dot at their end.
+enum ReportedSignature<'a> {
+    Start(&'a str),
+    Domain(&'a str),
+    Identity(&'a str),
+}
+
+impl<'a> ReportedSignature<'a> {
+    /// Read from the result once, as a message can have many signatures to
+    /// compare it with.
+    fn of(result: &'a AuthenticationResult<'_>) -> Option<Self> {
+        let without_dot = |domain: &'a str| domain.trim_end_matches('.');
+        if let Some(start) = result.property("header.b") {
+            return Some(Self::Start(start));
+        }
+        if let Some(domain) = result.property("header.d") {
+            return Some(Self::Domain(without_dot(domain)));
+        }
+        let identity = result.property("header.i")?;
+        Some(Self::Identity(without_dot(domain_of(identity))))
+    }
+
+    fn is(&self, signature: &DkimSignature) -> bool {
+        let domain = signature.domain.as_str();
+        match *self {
+            Self::Start(start) => !start.is_empty() && signature.signature.starts_with(start),
+            Self::Domain(reported) => domain.eq_ignore_ascii_case(reported),
+            Self::Identity(identity) => {
+                identity.eq_ignore_ascii_case(domain)
+                    || identity
+                        .len()
+                        .checked_sub(domain.len() + 1)
+                        .is_some_and(|dot| {
+                            identity.as_bytes()[dot] == b'.'
+                                && identity[dot + 1..].eq_ignore_ascii_case(domain)
+                        })
+            }
+        }
+    }
+}
+
 /// The Message-IDs of `fields` in order, each once.
 fn message_ids(fields: [&[std::borrow::Cow<'_, str>]; 2]) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::<&str>::new();
+    let mut ids = Vec::new();
     for id in fields.into_iter().flatten() {
-        if !ids.iter().any(|known| known == id.as_ref()) {
+        if seen.insert(id.as_ref()) {
             ids.push(id.to_string());
         }
     }
@@ -4088,13 +4227,10 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
     let from = msg.from().and_then(|f| f.first()).and_then(addr_from);
     let via = resolve_via(msg, from.as_ref());
     // Receiving MTAs prepend their result; older fields may be untrusted.
-    // Remove comments before splitting clauses because they may contain
-    // semicolons and text resembling method=result authentication claims.
-    let authentication_header = first_raw_header(msg, "Authentication-Results").unwrap_or_default();
-    let authentication_results_field = !authentication_header.is_empty();
-    let authentication_header = without_comments(&authentication_header);
-    let authentication_results = authentication_results(&authentication_header);
-    let sender_verification = sender_verification(&authentication_results, from.as_ref());
+    let field = topmost_authentication_results(msg);
+    let read = AuthenticationResults::read(&field);
+    let authentication_stamp = authentication_stamp(msg, &field, read.as_ref());
+    let sender_verification = sender_verification(&read.unwrap_or_default().results, from.as_ref());
     let (receipt_to, receipt_confirm) = receipt_request(msg);
 
     // multipart/report is the DSN/MDN envelope: bounces and read receipts.
@@ -4168,7 +4304,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         list_id: raw_header(msg, "List-Id").and_then(|raw| list_id(&raw)),
         via,
         sender_verification,
-        authentication_results: authentication_results_field,
+        authentication_stamp,
         receipt_to,
         receipt_confirm,
         disposition_report,
@@ -4226,16 +4362,15 @@ fn receipt_request(msg: &mail_parser::Message) -> (Vec<Address>, bool) {
         return (Vec::new(), false);
     }
     let mut to = Vec::<Address>::new();
+    let mut seen = std::collections::HashSet::new();
     for value in msg.header_as(
         "Disposition-Notification-To",
         mail_parser::HeaderForm::Addresses,
     ) {
         if let mail_parser::HeaderValue::Address(addresses) = value {
             for address in collect_addrs(Some(&addresses)) {
-                if !to
-                    .iter()
-                    .any(|seen| same_receipt_address(&seen.email, &address.email))
-                {
+                // One without a domain equals none, itself included.
+                if receipt_address_parts(&address.email).is_none_or(|parts| seen.insert(parts)) {
                     to.push(address);
                 }
             }
@@ -4261,9 +4396,11 @@ fn receipt_request(msg: &mail_parser::Message) -> (Vec<Address>, bool) {
     // Several Return-Path fields that disagree count as a mismatch.
     let confirm = to.len() > 1
         || return_paths.is_empty()
-        || return_paths
-            .iter()
-            .any(|path| !same_receipt_address(path, &first.email));
+        || receipt_address_parts(&first.email).is_none_or(|first| {
+            return_paths
+                .iter()
+                .any(|path| receipt_address_parts(path).as_ref() != Some(&first))
+        });
     (to, confirm)
 }
 
@@ -4278,26 +4415,21 @@ fn requires_unknown_option(options: &str) -> bool {
     })
 }
 
-/// RFC 8098 section 2.1 compares only the address: the local part exactly,
-/// once quoting is undone, and the domain without regard to case.
-fn same_receipt_address(left: &str, right: &str) -> bool {
-    fn parts(address: &str) -> Option<(String, String)> {
-        let (local, domain) = address.trim().rsplit_once('@')?;
-        let mut unquoted = String::with_capacity(local.len());
-        let mut chars = local.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => {}
-                '\\' => unquoted.extend(chars.next()),
-                c => unquoted.push(c),
-            }
+/// What RFC 8098 section 2.1 compares of an address: the local part exactly,
+/// once quoting is undone, and the domain without regard to case. None for
+/// one without a domain, which equals no address.
+fn receipt_address_parts(address: &str) -> Option<(String, String)> {
+    let (local, domain) = address.trim().rsplit_once('@')?;
+    let mut unquoted = String::with_capacity(local.len());
+    let mut chars = local.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {}
+            '\\' => unquoted.extend(chars.next()),
+            c => unquoted.push(c),
         }
-        Some((unquoted, domain.to_ascii_lowercase()))
     }
-    match (parts(left), parts(right)) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
+    Some((unquoted, domain.to_ascii_lowercase()))
 }
 
 /// A read receipt that came back (RFC 8098 section 3): the message it's
@@ -4394,28 +4526,29 @@ fn report_address(value: &str) -> Option<String> {
 /// Undo RFC 6533's `\x{HEX}` escapes; anything else stays as it is.
 fn unescape_utf8_xtext(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(start) = rest.find("\\x{") {
-        output.push_str(&rest[..start]);
-        let escaped = &rest[start + 3..];
-        let decoded = escaped.split_once('}').and_then(|(hex, after)| {
-            u32::from_str_radix(hex, 16)
+    let mut closing = NextSign::new(value, '}');
+    let mut at = 0;
+    while let Some(length) = value[at..].find("\\x{") {
+        output.push_str(&value[at..at + length]);
+        let digits = at + length + 3;
+        let decoded = closing.at_or_after(digits).and_then(|close| {
+            u32::from_str_radix(&value[digits..close], 16)
                 .ok()
                 .and_then(char::from_u32)
-                .map(|ch| (ch, after))
+                .map(|ch| (ch, close + 1))
         });
         match decoded {
             Some((ch, after)) => {
                 output.push(ch);
-                rest = after;
+                at = after;
             }
             None => {
                 output.push_str("\\x{");
-                rest = escaped;
+                at = digits;
             }
         }
     }
-    output.push_str(rest);
+    output.push_str(&value[at..]);
     output
 }
 
@@ -5242,6 +5375,22 @@ pub struct ReadReceipt<'a> {
     pub reporting_domain: &'a str,
 }
 
+/// `address` as a header of a message has it: without a name, the address
+/// alone in angle brackets (RFC 5322 section 3.4), and not an empty name that
+/// its readers would see.
+fn header_address(address: &Address) -> mail_builder::headers::address::Address<'_> {
+    let name = address.name.as_deref();
+    mail_builder::headers::address::Address::new_address(
+        name.filter(|name| !name.trim().is_empty()),
+        address.email.as_str(),
+    )
+}
+
+fn header_addresses(addresses: &[Address]) -> mail_builder::headers::address::Address<'_> {
+    let addresses = addresses.iter().map(header_address).collect();
+    mail_builder::headers::address::Address::new_list(addresses)
+}
+
 /// A read receipt: multipart/report with a sentence for people and the
 /// message/disposition-notification part for programs. The message was
 /// "displayed", which RFC 8098 is careful to say doesn't mean read or
@@ -5299,22 +5448,8 @@ pub fn build_read_receipt(receipt: &ReadReceipt) -> Result<(String, Vec<u8>)> {
     };
     let mut builder = mail_builder::MessageBuilder::new()
         .message_id(msg_id.clone())
-        .from((
-            receipt.recipient.name.as_deref().unwrap_or_default(),
-            receipt.recipient.email.as_str(),
-        ))
-        .to(mail_builder::headers::address::Address::new_list(
-            receipt
-                .to
-                .iter()
-                .map(|address| {
-                    mail_builder::headers::address::Address::from((
-                        address.name.as_deref().unwrap_or_default(),
-                        address.email.as_str(),
-                    ))
-                })
-                .collect(),
-        ))
+        .from(header_address(receipt.recipient))
+        .to(header_addresses(receipt.to))
         .subject(format!("Read: {}", header_text(receipt.original_subject)))
         .body(MimePart::new(
             ContentType::new("multipart/report")
@@ -5399,40 +5534,17 @@ fn build_message_with_attachments<'a>(
         .map(|value| format!("<{value}>"))
         .unwrap_or_else(|| new_message_id(out.message_id_domain));
 
-    let addresses = |items: &'a [Address]| {
-        mail_builder::headers::address::Address::new_list(
-            items
-                .iter()
-                .map(|address| {
-                    mail_builder::headers::address::Address::from((
-                        address.name.as_deref().unwrap_or_default(),
-                        address.email.as_str(),
-                    ))
-                })
-                .collect(),
-        )
-    };
-
     let mut builder = mail_builder::MessageBuilder::new()
         .message_id(msg_id.trim_matches(['<', '>']))
         .header(
             SUBMISSION_ID_HEADER,
             mail_builder::headers::raw::Raw::new(msg_id.trim_matches(['<', '>'])),
         )
-        .from((
-            out.from.name.as_deref().unwrap_or_default(),
-            out.from.email.as_str(),
-        ))
+        .from(header_address(&out.from))
         .subject(header_text(out.subject).into_owned());
     builder.text_body = Some(plain_text_part(out.body_text));
     if let Some(reply_to) = &out.reply_to {
-        builder = builder.reply_to(mail_builder::headers::address::Address::new_address(
-            reply_to
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty()),
-            reply_to.email.as_str(),
-        ));
+        builder = builder.reply_to(header_address(reply_to));
     }
 
     let mut html_body = None;
@@ -5455,7 +5567,7 @@ fn build_message_with_attachments<'a>(
     }
 
     if !out.to.is_empty() {
-        builder = builder.to(addresses(out.to));
+        builder = builder.to(header_addresses(out.to));
     } else if out.cc.is_empty() && !out.bcc.is_empty() {
         // Sent only to Bcc, the message says its recipients aren't shown
         // (RFC 5322 appendix A.1.3) rather than leave out the To field that
@@ -5466,13 +5578,16 @@ fn build_message_with_attachments<'a>(
         );
     }
     if !out.cc.is_empty() {
-        builder = builder.cc(addresses(out.cc));
+        builder = builder.cc(header_addresses(out.cc));
     }
     if !out.bcc.is_empty() {
-        builder = builder.bcc(addresses(out.bcc));
+        builder = builder.bcc(header_addresses(out.bcc));
     }
     if !out.receipt_to.is_empty() {
-        builder = builder.header("Disposition-Notification-To", addresses(out.receipt_to));
+        builder = builder.header(
+            "Disposition-Notification-To",
+            header_addresses(out.receipt_to),
+        );
     }
     // Importance for Outlook, X-Priority for Thunderbird and webmail, which
     // read only that. Normal needs neither.
@@ -6097,6 +6212,71 @@ mod tests {
     }
 
     #[test]
+    fn repeated_references_match_exactly_and_broken_ones_stay() {
+        let ids = |raw: &str| {
+            let headers = parse_message(raw.as_bytes()).unwrap().headers;
+            (headers.references, headers.reference_chain)
+        };
+        // Case and spelling count, across both fields too.
+        let (references, chain) = ids(
+            "From: a@example.com\r\nIn-Reply-To: <B@example.com> <b@example.com>\r\nReferences: <a@example.com> <A@example.com> <b@example.com>\r\n <a@example.com> <b@example.com>\r\n\r\nbody",
+        );
+        assert_eq!(
+            references,
+            [
+                "B@example.com",
+                "b@example.com",
+                "a@example.com",
+                "A@example.com"
+            ]
+        );
+        assert_eq!(
+            chain,
+            [
+                "a@example.com",
+                "A@example.com",
+                "b@example.com",
+                "B@example.com"
+            ]
+        );
+        // An entry that isn't a Message-ID is kept as it is, once.
+        let fields = |ids: &[&'static str]| ids.iter().map(|id| (*id).into()).collect::<Vec<_>>();
+        assert_eq!(
+            message_ids([
+                &fields(&["no-at", "", "a b", "no-at"]),
+                &fields(&["", "a b ", "a b", "é", "e\u{301}"]),
+            ]),
+            ["no-at", "", "a b", "a b ", "é", "e\u{301}"]
+        );
+        // Empty fields name nothing.
+        let empty = "From: a@example.com\r\nIn-Reply-To: \r\nReferences:\r\n\r\nbody";
+        assert_eq!(ids(empty), (Vec::new(), Vec::new()));
+        assert!(message_ids([&[], &[]]).is_empty());
+    }
+
+    #[test]
+    fn a_long_references_field_is_read_quickly() {
+        let expected = (0..80_000)
+            .map(|n| format!("{n}@example.com"))
+            .collect::<Vec<_>>();
+        let field = expected
+            .iter()
+            .map(|id| format!("<{id}>"))
+            .collect::<Vec<_>>()
+            .join("\r\n ");
+        let raw = format!(
+            "From: a@example.com\r\nIn-Reply-To: <79999@example.com>\r\nReferences: {field}\r\n <0@example.com>\r\n\r\nbody"
+        );
+        let started = std::time::Instant::now();
+        let headers = parse_header_block(raw.as_bytes()).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(headers.reference_chain == expected);
+        assert_eq!(headers.references.len(), expected.len());
+        assert_eq!(headers.references[0], "79999@example.com");
+        assert!(headers.references[1..] == expected[..79_999]);
+    }
+
+    #[test]
     fn html_signature_recognizes_bom_case_and_xml_without_decoding() {
         assert!(decoded_looks_like_html(
             b"\xef\xbb\xbf \r\n<HTML><body>mail"
@@ -6607,6 +6787,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unsubscribe_links_end_at_the_next_closing_bracket() {
+        for (field, links) in [
+            (
+                "<https://a.example>, < mailto:b@a.example\t>",
+                &["https://a.example", "mailto:b@a.example"][..],
+            ),
+            // A bracket opened inside another starts a link too.
+            ("<a < b > <c>", &["a < b", "b", "c"]),
+            ("<<<a  > >", &["<<a", "<a", "a"]),
+            ("<é <日 >", &["é <日", "日"]),
+            // Without a closing bracket, or anything in them, they hold none.
+            ("<a> <b", &["a"]),
+            ("<> < > <a>", &["a"]),
+            ("> <a>", &["a"]),
+            // Then the field is a list of bare links.
+            ("<a, b", &["<a", "b"]),
+            (" a ,, b ", &["a", "b"]),
+            ("< >", &["< >"]),
+            ("", &[]),
+        ] {
+            let found: Vec<_> = unsubscribe_uris(field).collect();
+            assert_eq!(found, links, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_unsubscribe_field_is_read_quickly() {
+        let open = "<".repeat(700_000);
+        let spaces = "<".repeat(30_000) + &" ".repeat(30_000) + ">";
+        let started = std::time::Instant::now();
+        assert_eq!(unsubscribe_uris(&format!("{open}>")).count(), 699_999);
+        assert_eq!(unsubscribe_uris(&open).count(), 1);
+        assert_eq!(unsubscribe_uris(&spaces).count(), 29_999);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn escapes_in_a_report_address_are_undone_one_by_one() {
+        for (escaped, address) in [
+            (r"j\x{F6}rg@b\x{fc}cher.example", "jörg@bücher.example"),
+            (r"\x{1F600}\x{41}", "😀A"),
+            // What isn't a character's number stays, and the next still counts.
+            (r"\x{\x{41}}", r"\x{A}"),
+            (r"\x{}\x{zz}\x{D800}\x{41}", r"\x{}\x{zz}\x{D800}A"),
+            (r"é\x{41", r"é\x{41"),
+            (r"}\x{41}}", "}A}"),
+            ("", ""),
+        ] {
+            assert_eq!(unescape_utf8_xtext(escaped), address, "{escaped}");
+        }
+    }
+
+    #[test]
+    fn a_long_report_address_is_read_quickly() {
+        let open = r"\x{".repeat(400_000);
+        let closed = format!("{open}}}");
+        let started = std::time::Instant::now();
+        assert!(unescape_utf8_xtext(&open) == open);
+        assert!(unescape_utf8_xtext(&closed) == closed);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
     fn one_click_message(authentication: &str, signatures: &[&str]) -> String {
         let mut raw = format!("Authentication-Results: {authentication}\r\n");
         for signature in signatures {
@@ -6674,6 +6917,40 @@ mod tests {
         assert!(!one_click_signed(
             one_click_message(lookalike, &[COVERING]).as_bytes()
         ));
+    }
+
+    #[test]
+    fn one_click_leaves_out_the_dot_at_the_end_of_a_domain() {
+        let dotted = COVERING.replace("d=news.example;", "d=news.example.;");
+        for reported in [
+            "header.d=News.Example",
+            "header.d=news.example..",
+            "header.i=@mail.news.example.",
+        ] {
+            let field = format!("mx.example; dkim=pass {reported}");
+            for signature in [COVERING, &dotted] {
+                let message = one_click_message(&field, &[signature]);
+                assert!(one_click_signed(message.as_bytes()), "{reported}");
+            }
+        }
+        for reported in ["header.d=.", "header.i=@.", "header.b=\"\"", "header.s=s1"] {
+            let field = format!("mx.example; dkim=pass {reported}");
+            let message = one_click_message(&field, &[COVERING]);
+            assert!(!one_click_signed(message.as_bytes()), "{reported}");
+        }
+    }
+
+    #[test]
+    fn one_click_compares_many_signatures_quickly() {
+        let dots = ".".repeat(60_000);
+        let signatures = vec![COVERING; 15_000];
+        let started = std::time::Instant::now();
+        for reported in ["header.d=news.example", "header.i=@news.example"] {
+            let field = format!("mx.example; dkim=pass {reported}{dots}");
+            let message = one_click_message(&field, &signatures);
+            assert!(one_click_signed(message.as_bytes()), "{reported}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
@@ -6783,14 +7060,16 @@ mod tests {
                 ),
                 "{results}"
             );
-            assert!(headers.authentication_results);
+            let stamp = headers.authentication_stamp.unwrap();
+            assert_eq!(stamp.authserv_id.as_deref(), Some("attacker.example"));
         }
         let raw = "From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody";
         assert!(
-            !parse_message(raw.as_bytes())
+            parse_message(raw.as_bytes())
                 .unwrap()
                 .headers
-                .authentication_results
+                .authentication_stamp
+                .is_none()
         );
     }
 
@@ -6888,6 +7167,65 @@ mod tests {
         );
         let headers = parse_message(raw.as_bytes()).unwrap().headers;
         assert_eq!(headers.sender_verification, SenderVerification::None);
+    }
+
+    /// The topmost field of a message with `field` above another one.
+    fn topmost_stamp(field: &str) -> AuthenticationStamp {
+        let raw = format!(
+            "Authentication-Results: {field}\r\n\
+             Authentication-Results: below.example; dkim=pass header.d=example.com\r\n\
+             From: a@example.com\r\nSubject: hi\r\n\r\nbody"
+        );
+        parse_message(raw.as_bytes())
+            .unwrap()
+            .headers
+            .authentication_stamp
+            .unwrap()
+    }
+
+    #[test]
+    fn names_the_server_of_the_topmost_authentication_results_field() {
+        let id = |field: &str| topmost_stamp(field).authserv_id;
+        let named = |id: &str| Some(id.to_owned());
+        assert_eq!(
+            id("mx.google.com;\r\n       dkim=pass header.i=@example.com"),
+            named("mx.google.com")
+        );
+        // A version may follow the name (RFC 8601 section 2.2).
+        assert_eq!(
+            id("MX.Microsoft.com 1; spf=pass smtp.mailfrom=example.com"),
+            named("mx.microsoft.com")
+        );
+        assert_eq!(
+            id("(the receiver) \"mx.example\"; dkim=pass"),
+            named("mx.example")
+        );
+        // Microsoft's servers long opened theirs with a result.
+        assert_eq!(
+            id("spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=example.com; dmarc=pass"),
+            None
+        );
+        // A field that doesn't read names no server.
+        assert_eq!(id("mx.google.com example; dkim=pass"), named(""));
+        assert_eq!(id("; dkim=pass"), named(""));
+        assert_eq!(id("mx.google.com; dkim=pass (a"), named(""));
+    }
+
+    #[test]
+    fn a_refolded_authentication_results_field_keeps_its_digests() {
+        let digests = |field: &str| topmost_stamp(field).as_copied;
+        let field = digests("mx.google.com; dkim=pass header.i=@example.com; dmarc=pass");
+        assert_eq!(
+            digests(concat!(
+                "MX.Google.com;\r\n\tdkim=pass (good signature)\r\n",
+                "  header.i=@Example.com; dmarc=pass"
+            )),
+            field
+        );
+        assert_ne!(
+            digests("mx.google.com; dkim=pass header.i=@example.org; dmarc=pass"),
+            field
+        );
     }
 
     #[test]
@@ -7128,6 +7466,23 @@ mod tests {
             cleaned.contains(r#"<span dir="auto">"#),
             "cleaned: {cleaned}"
         );
+    }
+
+    #[test]
+    fn sanitizing_html_keeps_automatic_direction_and_isolation_without_active_content() {
+        let cleaned = sanitize_html(
+            r#"<div dir="auto"><bdi>Ada</bdi> مرحباً (<a href="mailto:ada@example.org" dir="ltr" onclick="bad()">ada@example.org!</a>)<script>bad()</script></div>"#,
+        );
+        assert!(
+            cleaned.contains(r#"<div dir="auto"><bdi>Ada</bdi> مرحباً ("#),
+            "{cleaned}"
+        );
+        assert!(
+            cleaned.contains(r#"href="mailto:ada@example.org""#),
+            "{cleaned}"
+        );
+        assert!(cleaned.contains(r#"dir="ltr""#), "{cleaned}");
+        assert!(!cleaned.contains("bad()"), "{cleaned}");
     }
 
     #[test]
@@ -7463,6 +7818,64 @@ mod tests {
             assert_eq!(headers.from.as_ref(), Some(person));
             assert_eq!(headers.to, one);
         }
+    }
+
+    /// An empty name would go out as `""`, for everyone to see (#1519).
+    #[test]
+    fn an_address_without_a_name_goes_out_alone() {
+        let header = |raw: &[u8], field: &str| {
+            // A long one goes on in the next line.
+            let text = std::str::from_utf8(raw).unwrap().replace("\r\n\t", "");
+            let start = format!("{field}: ");
+            let line = text.lines().find_map(|line| line.strip_prefix(&start));
+            line.unwrap_or_default().to_owned()
+        };
+        let mut wrong = Vec::new();
+        for name in [None, Some(""), Some("  ")] {
+            let person = |email: &str| Address {
+                name: name.map(str::to_owned),
+                email: email.into(),
+            };
+            let me = person("me@example.com");
+            let two = [person("ana@example.com"), person("bo@example.com")];
+            let (_, message) = build_message(&OutgoingMessage {
+                from: me.clone(),
+                reply_to: Some(me.clone()),
+                to: &two,
+                cc: &two,
+                bcc: &two,
+                receipt_to: &two,
+                ..outgoing("Hi", None)
+            })
+            .unwrap();
+            let (_, receipt) = build_read_receipt(&ReadReceipt {
+                recipient: &me,
+                to: &two,
+                original_subject: "Plan",
+                original_message_id: None,
+                user_agreed: true,
+                reporting_domain: "example.com",
+            })
+            .unwrap();
+            let one = "<me@example.com>";
+            let both = "<ana@example.com>, <bo@example.com>";
+            for (raw, field, expected) in [
+                (&message, "From", one),
+                (&message, "Reply-To", one),
+                (&message, "To", both),
+                (&message, "Cc", both),
+                (&message, "Bcc", both),
+                (&message, "Disposition-Notification-To", both),
+                (&receipt, "From", one),
+                (&receipt, "To", both),
+            ] {
+                let found = header(raw, field);
+                if found != expected {
+                    wrong.push(format!("{name:?} {field}: {found}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

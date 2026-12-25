@@ -4,6 +4,7 @@ import { BoundComposer, ComposerUi } from "../components/composer-ui.slint";
 import { ComposerText } from "../components/composer-fields.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { Icons, PopoverSurface } from "../look.slint";
@@ -72,7 +73,7 @@ export component ComposeDialog inherits Rectangle {
         opacity: root.minimized ? 0 : 1;
         animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
     }
-    if !root.minimized : TouchArea { }
+    if !root.minimized : InputShield { }
     // In a narrow window it covers the band that moves the window, so its
     // header does that.
     if root.compact && WindowChrome.controls-visible : WindowDragArea {
@@ -99,8 +100,9 @@ export component ComposeDialog inherits Rectangle {
         width: root.compact ? root.width : root.panel-width;
         height: root.compact ? root.height : root.panel-height;
         opacity: root.minimized ? 0 : 1;
-        animate x, width, height { duration: 320ms; easing: spring(0); enabled: MotionSettings.movement; }
-        animate y { duration: 360ms; easing: spring(0); enabled: MotionSettings.movement; }
+        // On a phone it keeps up with the keyboard and with the turning screen instead.
+        animate x, width, height { duration: 320ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
+        animate y { duration: 360ms; easing: spring(0); enabled: MotionSettings.movement && !root.compact; }
         animate opacity { duration: 200ms; easing: ease-out; enabled: MotionSettings.enabled; }
         compact: root.compact;
         compact-height: root.height;

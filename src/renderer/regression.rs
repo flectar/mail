@@ -8,6 +8,150 @@ fn renderer(html: &str) -> GpuEmailRenderer {
 
 const BODY: &str = "<body style='margin:0'><p style='margin:0;font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p></body>";
 
+fn assert_line_edge(doc: &HtmlDocument, selector: &str, rtl: bool) -> usize {
+    let node = doc
+        .get_node(doc.query_selector(selector).unwrap().unwrap())
+        .unwrap();
+    let text = node
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    assert_eq!(text.layout.is_rtl(), rtl, "{selector}: {:?}", text.text);
+    let width = node.final_layout().size.width;
+    for line in text.layout.lines() {
+        let metrics = line.metrics();
+        let gap = if rtl {
+            width - metrics.offset - metrics.advance
+        } else {
+            metrics.offset
+        };
+        assert!(
+            gap.abs() < 1.0,
+            "{selector}: {gap}px from the expected edge"
+        );
+    }
+    text.layout.len()
+}
+
+#[test]
+fn sanitized_newsletter_preserves_its_directions_links_and_reader_text() {
+    let html = flectar_mail_core::mime::sanitize_html(
+        "<body dir=ltr><div>مرحباً</div><div dir=auto><bdi>Ada</bdi> שלום \
+         (<a dir=ltr href='mailto:ada@example.org'>ada@example.org!</a>)</div></body>",
+    );
+    let mut r = renderer(&html);
+    let email = r.email.as_ref().unwrap();
+    assert_line_edge(&email.document, "body > div:first-child", false);
+    assert_line_edge(&email.document, "body > div[dir=auto]", true);
+    assert!(
+        email
+            .links
+            .iter()
+            .any(|link| link.url == "mailto:ada@example.org")
+    );
+    let text = "Ada שלום (ada@example.org!)";
+    assert_eq!(r.find(text, 0).1, 1);
+    assert_eq!(r.selected_text().as_deref(), Some(text));
+    let rich = r.selected_html();
+    assert!(rich.contains("mailto:ada@example.org"), "{rich}");
+    assert!(
+        !rich.contains(['\u{2066}', '\u{2067}', '\u{2069}']),
+        "{rich}"
+    );
+    assert!(r.reader_items().iter().all(|item| {
+        !item
+            .name
+            .as_str()
+            .contains(['\u{2066}', '\u{2067}', '\u{2069}'])
+    }));
+}
+
+#[test]
+fn plain_text_reads_and_copies_mixed_paragraphs_in_logical_order() {
+    use flectar_mail_core::mime::{TextSectionKind, decode_text_section};
+
+    let mut message = crate::mail::fixture_messages().remove(0);
+    message.html_part = false;
+    // Both versions decode to the same paragraph. Only the continuation
+    // contains a strong character. The first space on the wire is stuffing.
+    for (delsp, first) in [("yes", " ١٢ —  "), ("no", " ١٢ — ")] {
+        let header = format!(
+            "Content-Type: text/plain; charset=utf-8; format=flowed; delsp={delsp}\r\n\
+             Content-Transfer-Encoding: 8bit\r\n"
+        );
+        let wire = format!(
+            "{first}\r\nمرحباً يا سارة\r\n\r\n> See you at 12:30\r\n>> שלום ada@team.example"
+        );
+        let part = decode_text_section(
+            TextSectionKind::Plain,
+            None,
+            header.as_bytes(),
+            wire.as_bytes(),
+        )
+        .unwrap();
+        message.text = Some(part.content);
+        let mut r = renderer(&crate::plain_text_view::shown_html(&message).unwrap());
+        let email = r.email.as_ref().unwrap();
+        assert_line_edge(&email.document, "body > div:first-child", true);
+        assert_line_edge(&email.document, "body > blockquote > div", false);
+        assert_line_edge(&email.document, "blockquote blockquote > div", true);
+        assert!(
+            email
+                .links
+                .iter()
+                .any(|link| link.url == "mailto:ada@team.example")
+        );
+        assert!(r.select_all());
+        assert_eq!(
+            r.selected_text().as_deref(),
+            Some("١٢ — مرحباً يا سارة\n\nSee you at 12:30\nשלום ada@team.example")
+        );
+    }
+}
+
+#[test]
+fn plain_text_wraps_from_the_paragraph_edge_and_keeps_each_quote_bar() {
+    let text = format!(
+        "> \u{2066}Ada\u{2069} مرحباً {}\n> Hello\n>> See you\n-- \nשלום",
+        "English words ".repeat(12)
+    );
+    let html = crate::plain_text_view::document(
+        &text,
+        crate::plain_text_view::Look {
+            fixed_width: true,
+            ..Default::default()
+        },
+    );
+    let mut r = renderer(&html);
+    r.render_cpu_if_needed(360, 480, 1.0).unwrap();
+    let doc = &r.email.as_ref().unwrap().document;
+    assert!(assert_line_edge(doc, "blockquote > div:first-child", true) > 1);
+    assert_line_edge(doc, "blockquote > div:nth-child(2)", false);
+    assert_line_edge(doc, ".signature > div:last-child", true);
+    let bar = |selector| {
+        doc.get_node(doc.query_selector(selector).unwrap().unwrap())
+            .unwrap()
+            .final_layout()
+            .border
+    };
+    let outer = bar("body > blockquote");
+    let inner = bar("blockquote > blockquote");
+    assert!(outer.right > 0.0 && outer.left == 0.0);
+    assert!(inner.left > 0.0 && inner.right == 0.0);
+}
+
+#[test]
+fn plain_text_translations_keep_the_target_direction() {
+    for rtl in [false, true] {
+        let html = crate::mail::text_to_html_in("Ada مرحباً\n> שלום", rtl);
+        let email = prepare_email_html(&html).unwrap();
+        assert_line_edge(&email.document, "body > div", rtl);
+        assert_line_edge(&email.document, "blockquote > div", rtl);
+    }
+}
+
 fn font_ctx_with_color_emoji() -> (parley::FontContext, parley::fontique::Blob<u8>) {
     use parley::fontique::{Blob, GenericFamily};
     let mut ctx = create_email_font_ctx_with_system_fonts(false);
@@ -374,6 +518,30 @@ fn issue_16_digits_paint_with_a_deterministic_fallback() {
 }
 
 #[test]
+fn reader_mode_keeps_directions_in_quotes_and_around_anonymous_blocks() {
+    let rows = |html| {
+        renderer(html)
+            .reader_items()
+            .into_iter()
+            .filter(|row| row.url.is_empty())
+            .map(|row| (row.name.to_string(), row.rtl))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows("<blockquote dir=rtl><p>123</p><p dir=ltr>News</p></blockquote>"),
+        [("123".to_owned(), true), ("News".to_owned(), false)],
+    );
+    assert_eq!(
+        rows("<div dir=rtl>مرحبا<p dir=ltr>News</p>123</div>"),
+        [
+            ("مرحبا".to_owned(), true),
+            ("News".to_owned(), false),
+            ("123".to_owned(), true)
+        ],
+    );
+}
+
+#[test]
 fn issue_16_reader_mode_keeps_text_around_nested_blocks() {
     let html = include_str!("../../resources/test-emails/dmarc-report.html");
     let r = renderer(html);
@@ -591,7 +759,7 @@ fn scroll_steps_prioritize_visible_tiles_and_discard_obsolete_work() {
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
     let layouts = r.layout_count;
     let step = |r: &mut GpuEmailRenderer| {
-        r.render_cpu(520, 900, 1.0, PaintExtent::ScrollStep)
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::ScrollStep)
             .unwrap();
         r.tiles.keys().copied().collect::<Vec<_>>()
     };
@@ -651,7 +819,7 @@ fn a_step_paints_all_that_showed_before() {
     r.set_visible_region(0.0, 9000.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
     r.set_zoom(1.1);
-    r.render_cpu(520, 900, 1.0, PaintExtent::ScrollStep)
+    r.render_cpu(520.0, 900.0, 1.0, PaintExtent::ScrollStep)
         .unwrap()
         .expect("the message is painted at its new zoom");
     assert!(!r.needs_repaint());
@@ -696,11 +864,11 @@ fn fitting_a_message_keeps_what_shows() {
     let mut r = renderer(&wide);
     r.set_auto_fit(true);
     // The narrowest takes more than zooming out does.
-    for width in [520, 780, 400, 600] {
-        r.render_scaled_to_width(700.0, width, 500, 1.0)
+    for width in [520.0, 780.0, 400.0, 600.0] {
+        r.render_scaled_to_width(700.0, width, 500.0, 1.0)
             .unwrap()
             .expect("the quote is painted for its new width");
-        shows(&r, width as f32);
+        shows(&r, width);
     }
 }
 
@@ -727,14 +895,14 @@ fn the_view_is_painted_before_the_tiles_around_it() {
     let mut r = renderer(&long_message());
     let tiles = |r: &GpuEmailRenderer| r.tiles.keys().copied().collect::<Vec<_>>();
     r.set_visible_region(1000.0, 500.0);
-    r.render_cpu(520, 900, 1.0, PaintExtent::InView)
+    r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
         .unwrap()
         .expect("the message is painted");
     assert_eq!(tiles(&r), [3, 4, 5]);
     assert!(r.needs_margin() && !r.needs_repaint());
     // Asked again, there is nothing to paint in view.
     assert!(
-        r.render_cpu(520, 900, 1.0, PaintExtent::InView)
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
             .unwrap()
             .is_none()
     );
@@ -752,7 +920,8 @@ fn only_the_part_of_the_pane_the_body_covers_is_painted() {
     let mut r = renderer(&long_message());
     let mut tiles = |top: f32, height: f32| {
         r.set_visible_region(top, height);
-        r.render_cpu(520, 900, 1.0, PaintExtent::InView).unwrap();
+        r.render_cpu(520.0, 900.0, 1.0, PaintExtent::InView)
+            .unwrap();
         r.tiles.keys().copied().collect::<Vec<_>>()
     };
     assert_eq!(tiles(-300.0, 700.0), [0, 1]);
@@ -1227,6 +1396,124 @@ fn copy_preserves_inline_adjacency_blocks_pre_and_alt() {
         r.plain_text(),
         "hello, world\n\nSecond\nline\n\na  b\nc  d\n\nChart"
     );
+}
+
+#[test]
+fn rich_copy_resolves_directions_without_copying_sender_markup() {
+    let mut r = renderer(
+        r#"<body dir="rtl"><p>موعد <a dir="ltr" href="https://example.org/?x=1&amp;y=2"
+            style="color:red" onclick="untrusted()"><strong>Ada</strong> &amp; Ben!</a> اليوم</p>
+            <p dir="auto">Next <bdi><em>שלום</em>!</bdi><span style="visibility:hidden">secret</span></p>
+            <p dir="rtl" style="direction:ltr">123 <a href="javascript:untrusted()">safe</a></p>
+            <img src="https://example.org/image.png"></body>"#,
+    );
+    r.select_all();
+    let rich = r.selected_html();
+    assert_eq!(
+        rich,
+        concat!(
+            r#"<p dir="rtl" style="white-space:pre-wrap">موعد "#,
+            r#"<bdi dir="ltr"><a href="https://example.org/?x=1&amp;y=2"><strong>Ada</strong> &amp; Ben!</a></bdi> اليوم</p>"#,
+            r#"<p dir="ltr" style="white-space:pre-wrap">Next <bdi dir="rtl"><em>שלום</em>!</bdi></p>"#,
+            r#"<p dir="ltr" style="white-space:pre-wrap">123 safe</p>"#,
+        )
+    );
+    let mut pasted = renderer(&rich);
+    pasted.select_all();
+    assert_eq!(pasted.selected_text(), r.selected_text());
+
+    // Direction comes from the source paragraph and isolate even if the
+    // first strong character of the copied part would suggest otherwise.
+    r.find("da & ben!", 0);
+    assert_eq!(r.selected_text().as_deref(), Some("da & Ben!"));
+    let partial = r.selected_html();
+    assert!(
+        partial.starts_with(r#"<p dir="rtl" style="white-space:pre-wrap"><bdi dir="ltr">"#),
+        "{partial}"
+    );
+    assert!(
+        partial.contains("<strong>da</strong> &amp; Ben!"),
+        "{partial}"
+    );
+}
+
+#[test]
+fn mixed_find_and_handle_positions_survive_zoom_and_a_fresh_layout() {
+    const HTML: &str = "<body style='margin:0;font:20px/32px sans-serif'>\
+        <p dir=rtl style='margin:0;padding:12px;align-content:center;height:120px'>\
+        موعد <a dir=ltr href='https://example.org/'>Ada</a> اليوم</p>\
+        <p dir=ltr>Ada replied</p></body>";
+    let mut r = renderer(HTML);
+    r.set_overlay_selection(true);
+    r.set_zoom(1.25);
+    r.render_cpu_if_needed(540, 400, 1.5).unwrap();
+    let (index, count, y) = r.find("ada", 0);
+    assert_eq!((index, count), (1, 2));
+    let (start, end) = r.selection_carets();
+    assert!(start.x < end.x && start.y > 30.);
+    assert_eq!(y, Some(start.y));
+    let rects = r.selection_rects();
+    assert_eq!(rects.len(), 1);
+    assert!((rects[0].x - start.x).abs() < 1.);
+    assert!((rects[0].x + rects[0].width - end.x).abs() < 1.);
+    let x = (start.x + end.x) / 2.;
+    let y = start.y + start.height / 2.;
+    assert_eq!(r.link_at(x, y).as_deref(), Some("https://example.org/"));
+    let pointer = |r: &mut GpuEmailRenderer, x, y, kind| {
+        r.handle_pointer_event(x, y, kind, InputModifiers::default());
+    };
+    for (x, y) in [(x, 18.), (start.x - 3., y), (end.x + 3., y)] {
+        pointer(&mut r, x, y, "down");
+        pointer(&mut r, x, y, "up");
+        assert!(r.take_activation().is_none());
+    }
+    pointer(&mut r, x, y, "down");
+    pointer(&mut r, x, y, "up");
+    assert_eq!(r.take_activation().as_deref(), Some("https://example.org/"));
+
+    let (index, count, _) = r.find("ada", 1);
+    assert_eq!((index, count), (2, 2));
+    let bookmark = r.selection_bookmark();
+    r.set_email(prepare_email_html(HTML).unwrap());
+    r.render_cpu_if_needed(540, 400, 1.5).unwrap();
+    r.restore_selection(bookmark);
+    let (second, last) = r.selection_carets();
+    assert!(second.y > end.y && second.y == last.y);
+    assert_eq!(r.selected_text().as_deref(), Some("Ada"));
+    r.find("موعد", 0);
+    let (first, arabic_end) = r.selection_carets();
+    assert!(first.x > arabic_end.x);
+    let y = first.y + first.height / 2.;
+    pointer(&mut r, arabic_end.x + 1., y, "long-press");
+    pointer(&mut r, arabic_end.x + 1., y, "up");
+    assert_eq!(r.selected_text().as_deref(), Some("موعد"));
+    let bottom = last.y + last.height / 2.;
+    pointer(&mut r, last.x - 1., bottom, "extend-end");
+    pointer(&mut r, last.x - 1., bottom, "up");
+    assert_eq!(r.selected_text().as_deref(), Some("موعد Ada اليوم\n\nAda"));
+    pointer(&mut r, start.x + 1., y, "extend-start");
+    pointer(&mut r, start.x + 1., y, "up");
+    assert_eq!(r.selected_text().as_deref(), Some("Ada اليوم\n\nAda"));
+    assert!(r.take_activation().is_none());
+}
+
+#[test]
+fn shift_arrows_extend_from_rtl_into_ltr_in_logical_copy_order() {
+    let mut r = renderer("<p dir=rtl>אב</p><p>CD</p>");
+    let shift = InputModifiers::new(false, true, false, false);
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("א"));
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("אב"));
+    let (_, end) = r.selection_carets();
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert!(r.focus_caret().y > end.y);
+    r.handle_key_event("\u{f703}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("אב\n\nC"));
+    r.handle_key_event("\u{f702}", true, false, shift);
+    r.handle_key_event("\u{f702}", true, false, shift);
+    assert_eq!(r.selected_text().as_deref(), Some("אב"));
+    assert_eq!(r.focus_caret().y, end.y);
 }
 
 #[test]
@@ -1983,6 +2270,40 @@ fn a_message_zoomed_out_to_the_reader_follows_a_change_of_height() {
     }
 }
 
+/// A message is painted with the pixels it shows with, whatever the zoom: one
+/// more would be squeezed out of it, with rows of the text (#1350).
+#[test]
+fn a_zoomed_message_is_painted_at_the_size_it_shows_at() {
+    let html = "<body style='margin:0'><p style='height:900px'>A message that wraps</p></body>";
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        // A pane's width is whole in the screen's pixels, not in logical ones.
+        for screen_width in [593.0, 741.0, 890.0, 1003.0] {
+            let width: f32 = screen_width / scale;
+            for percent in [90, 100, 110, 120, 150, 200] {
+                let case = format!("{screen_width} pixels at scale {scale}, zoom {percent}%");
+                let mut r = renderer(html);
+                r.set_zoom(percent as f32 / 100.0);
+                r.set_visible_region(0.0, 445.0);
+                let frame = r
+                    .render_cpu(width, 445.3, scale, PaintExtent::Everything)
+                    .unwrap()
+                    .expect("the message is painted");
+                assert_eq!(frame.width, screen_width as u32, "{case}");
+                assert!((r.layout_width - width).abs() < 0.01, "{case}");
+                assert!(frame.tiles.len() > 1, "{case}");
+                for tile in &frame.tiles {
+                    let shown = tile.height * r.layout_width * scale;
+                    let painted = tile.image.size().height as f32;
+                    assert!(
+                        (shown - painted).abs() < 0.05,
+                        "{case}: {shown} of {painted}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A message shows with the layout it was prepared with. Only one that is
 /// wider than the reader is laid out a second time, zoomed out to it.
 #[test]
@@ -1996,7 +2317,7 @@ fn opening_a_message_lays_it_out_once() {
         // The message before one doesn't pass its zoom on.
         for (html, layouts) in [(narrow, 1), (wide, 2), (narrow, 1)] {
             let before = r.layout_count;
-            r.prepare_for(593, 445, scale);
+            r.prepare_for(593.0, 445.0, scale);
             let email = r.prepare_email_html(html, false).unwrap();
             r.set_email(email);
             r.set_visible_region(0.0, 445.0);

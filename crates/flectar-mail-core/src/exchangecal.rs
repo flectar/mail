@@ -28,6 +28,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::caldav::push::sync_failure;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::error_text;
 use crate::calendar::{iana_wall, lone_occurrence, parse_ics_on};
@@ -151,16 +152,20 @@ pub(crate) async fn sync_connection(
                 | CoreError::Auth(_)
                 | CoreError::RateLimited { .. }),
             ) => {
-                tracing::warn!("Exchange calendars stopped syncing: {error}");
+                tracing::warn!(%error, "Exchange calendars stopped syncing");
                 synced.calendar_error = Some(error_text(&signed_out(error)));
                 break;
             }
             Err(error) => {
-                tracing::warn!("Exchange calendar {} sync failed: {error}", calendar.id);
-                let name = calendar.display_name.unwrap_or(calendar.url);
+                tracing::warn!(
+                    calendar_id = calendar.id,
+                    %error,
+                    "Exchange calendar sync failed"
+                );
+                let name = calendar.display_name.as_deref();
                 synced
                     .calendar_error
-                    .get_or_insert(format!("{name}: {error}"));
+                    .get_or_insert_with(|| sync_failure(name, &error));
             }
         }
     }
@@ -713,7 +718,7 @@ impl Reading<'_> {
         }
         match self.client.error(problem) {
             CoreError::Exchange(error) => {
-                tracing::warn!("Exchange: an event couldn't be read this time: {error}");
+                tracing::warn!(%error, "Exchange: an event couldn't be read this time");
                 self.failures += 1;
                 Ok(Missing::Failed(error))
             }

@@ -24,8 +24,8 @@ export global Invitation {
     in property <string> guest-names;
     in property <int> more-guests;
     in property <int> accepted;
-    // The first of the user's other events at the same time, and how many
-    // more there are.
+    // The first of the other events that keep whoever is invited busy at the
+    // same time, and how many more there are.
     in property <string> conflict;
     in property <int> more-conflicts;
     // How many other events the message's calendar holds, such as the
@@ -33,6 +33,12 @@ export global Invitation {
     in property <int> more-events;
     // The user's answer: "ACCEPTED", "TENTATIVE", "DECLINED" or "".
     in property <string> my-answer;
+    // For an invitation to a shared mailbox, its owner's name: it is they who
+    // are invited, organize the event or gave the answer. Empty for the
+    // user's own.
+    in property <string> owner;
+    // Only they can answer it.
+    in property <bool> owners-alone;
     // The user organizes the event.
     in property <bool> organized;
     // The user is on its guest list.

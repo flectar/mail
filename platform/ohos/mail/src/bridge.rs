@@ -1044,12 +1044,13 @@ pub(super) unsafe extern "C" fn reduce_motion(
 }
 
 /// `suspendPreview()`: the app is leaving the foreground; release any preview
-/// resource the core keeps alive.
+/// resource the core keeps alive, and keep the messages being written.
 pub(super) unsafe extern "C" fn suspend_preview(
     env: napi_env,
     _info: ffi::napi_callback_info,
 ) -> napi_value {
     flectar_mail::suspend_file_preview();
+    flectar_mail::platform::app_was_hidden();
     undefined(env)
 }
 

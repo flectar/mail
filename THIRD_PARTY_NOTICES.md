@@ -23,10 +23,15 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patches for Back, read-only text menus, touches outside popups,
-text composition, keyboard event ordering, the keyboard of a turned device and
-change handlers are documented in
+and its patches for Back, read-only text menus, touches outside popups, mouse
+clicks, text composition, keyboard event ordering, the keyboard of a turned
+device, change handlers, the keyboard's movement and the view's focus are
+documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
+The patch for the keyboard's movement is adapted from
+[Jetpack Compose](https://github.com/androidx/androidx), copyright © 2022 The
+Android Open Source Project and used under the Apache-2.0 license, whose text is
+in [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
 [`crates/i-slint-renderer-software/LICENSES`](crates/i-slint-renderer-software/LICENSES),
@@ -85,8 +90,8 @@ retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
 upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
-TLS, compression, null removal, crypto library and capability patches, source
-checksum, and removal condition are documented in
+TLS, compression, null removal, crypto library, capability and existing id
+patches, source checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
 ## web_atoms
@@ -119,6 +124,15 @@ Slint and Blitz use Parley 0.12.0 under the Apache-2.0 option. Its
 under MIT. Its copyright and license are included in
 [`LICENSES/Parley-Emoji-MIT.txt`](LICENSES/Parley-Emoji-MIT.txt).
 Published packages and checksums are pinned in `Cargo.lock`.
+
+## cosmic-text
+
+The composer uses [cosmic-text](https://github.com/pop-os/cosmic-text)
+0.19.0, copyright © 2022 System76, under its `MIT` option. The locally
+patched library retains [LICENSE-MIT](crates/cosmic-text/LICENSE-MIT)
+and [LICENSE-APACHE](crates/cosmic-text/LICENSE-APACHE). The
+[patch notes](patches/cosmic-text/README.md) document the source checksum,
+paragraph direction and ligature changes, and removal conditions.
 
 ## fontique
 
@@ -156,6 +170,7 @@ notices and license texts; the Apache-2.0 license is also included in
 | --- | --- | --- | --- |
 | arboard | 3.6.1 | [1Password/arboard](https://github.com/1Password/arboard) | Desktop HTML and primary-selection clipboard |
 | html5ever | 0.40.1 | [servo/html5ever](https://github.com/servo/html5ever) | HTML preflight and export tokenization |
+| unicode-bidi | 0.3.18 | [servo/unicode-bidi](https://github.com/servo/unicode-bidi) | Plain-text quote direction |
 | unicode-segmentation | 1.13.3 | [unicode-rs/unicode-segmentation](https://github.com/unicode-rs/unicode-segmentation) | Unicode word selection |
 | percent-encoding | 2.3.2 | [servo/rust-url](https://github.com/servo/rust-url/) | Fragment and mailto decoding |
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
@@ -291,6 +306,12 @@ License 1.1. Its license, provenance, and checksum are retained in
 Renderer regression tests also use two fonts derived from it under SIL OFL
 1.1, with bitmap strikes added. Their license and reproduction instructions
 are retained in [`resources/test-fonts`](resources/test-fonts).
+
+## Noto Sans Arabic
+
+The reader and composer tests use a subset of Noto Sans Arabic Regular,
+copyright 2015–2021 Google LLC, under the [SIL Open Font License 1.1](resources/test-fonts/OFL-NotoSansArabic.txt).
+Its source and reproduction instructions are in [the test font notes](resources/test-fonts/README.md#arabic-shaping-fixture).
 
 ## Noto Emoji
 

@@ -283,7 +283,10 @@ light paper and `dark-link` on dark. An error is in
 ## Dialogs
 
 A dialog is a card in the middle of the dimmed window, a `DialogSurface`. It is
-as tall as its contents and scrolls them where the window is lower. Escape,
+as tall as its contents and scrolls them where the window is lower. Under the
+card an `InputShield` (`input-shield.slint`) covers all that is dimmed, so that
+neither a click nor the wheel reaches it. A plain `TouchArea` takes only the
+clicks. A phone's drawer has one over the page beside it as well. Escape,
 Android's back and a mouse's back button close the one on top, and so does a
 window's close button on a computer. For the last three `ui/app.slint` counts up
 `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that Mail or the
@@ -303,7 +306,12 @@ arrives after the answer to `error`, and the question asks again with it, and
 turn `can-confirm` off while the answer is carried out.
 `DeleteQuestion` (`ui/dialogs/delete-question.slint`) is the one that asks
 before a folder, a label, an address book, a calendar or a saved search is
-deleted.
+deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is the one that
+asks before a form with unsaved changes closes. A form that has nothing to lose
+closes without it. A new form gets a value in `UnsavedForm`
+(`ui/unsaved-changes.slint`), tells `UnsavedChanges.answered` what was answered,
+and joins the forms the app asks about before it ends
+(`ask_about_unsaved_changes` in `src/window_controller.rs`).
 
 **A form** starts with a `FormTitle` and ends with `FormAnswers`, which puts
 Cancel and the button that confirms where the look has them. A title beside the
@@ -726,10 +734,11 @@ table with `scripts/check-system-symbols.swift`.
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the seven files that hand it on, when one
 takes a scroll view from Slint's own widgets, when a text takes the red of a
-fill, when a face handles input, when another look lacks a file, a face, a
-value, an input or an icon that the default one has, and when a `slint!` test
-draws the app's UI without naming the look. Its `--fix` writes each look's list
-of icons and turns each icon named by file into its role.
+fill, when a dialog lets the wheel through to what it dims, when a face handles
+input, when another look lacks a file, a face, a value, an input or an icon that
+the default one has, and when a `slint!` test draws the app's UI without naming
+the look. Its `--fix` writes each look's list of icons and turns each icon named
+by file into its role.
 
 ### Menus and questions the system shows
 
@@ -1127,9 +1136,8 @@ have the workspace's checks and tests build the app in that look. On Android
 it is the Android crate built again with its `look-material` feature
 (`scripts/build-android-libraries.sh`). The iOS app takes hours to build
 once, so its two builds are two jobs that run at once, and a third packages
-what they made. The Mac app is built the same way on Intel, where one job
-for both builds would come close to the six hours a job gets. On Apple
-silicon one job builds both, which leaves macOS runners for the iOS builds.
+what they made. The Mac app is built the same way for each of its two
+architectures.
 
 It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
 by turns, each on a fresh profile. Flectar Mail's own look with the check
@@ -1188,19 +1196,44 @@ The program has 121,896,960 bytes of them and the look's library 121,782,272.
 
 The README shows each look on the system it is made for, since a look's font,
 its icons and the ground of its window may be that system's own.
-`scripts/generate-look-screenshots.sh` takes the pictures of the look a build
-has, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux,
-the Windows-style look's on Windows 11 and the Apple-style look's on macOS.
-The Look screenshots workflow runs it on a machine of each when asked to, and
-the pictures in its artifacts go in `resources/screenshots/looks`.
 
-The window is drawn offscreen, where nothing is behind it. Windows draws its
-material behind a window on the screen only, so
-`scripts/photograph-window-material.py` photographs the material by itself, in
-an empty window over a desktop picture of its own, and the Windows-style
-look's frame is laid over the photograph the way Windows lays a window's
-frame over the material.
+Ten pictures are made as photographs of the released app, which the system takes
+from its own screen with its own wallpaper behind the window. Windows 11 takes the
+Windows-style look's and `frameless/windows-*`, and macOS takes the
+Apple-style look's, `frameless/macos-*`, `desktop-light` and `desktop-dark`. Only
+the desktop around the window is cut away, and on Windows the thin border the
+system draws around it. No color is changed and nothing is scaled. Remote images
+are switched on for the pictures, which the app leaves off at first.
+
+GitHub's machines have no screen of high resolution, so the script adds one. On a
+Mac it also shows macOS's own wallpaper file in a window under all others where
+macOS leaves it off, and sets transparency, motion and scroll bars as on a new
+Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
+demo mail's day.
+
+`scripts/photographs/photograph.py` takes them. It starts a small mail
+server with the demo mailbox on the same machine, and the app fetches its mail
+from there. It deletes the app's data on the machine first, so it runs only on
+GitHub's. The Photographs workflow starts it for a release when asked to, with
+the release's tag:
+
+1. Run it once the release is out: `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`.
+2. Look at every picture closely, and at the uncut photographs in `screens`.
+3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
+   `pictures` over `resources/screenshots`.
+
+What a system needs for this is in a module of its own beside the script, such
+as `windows.py` and `mac.py`. The script's first lines say what each of its
+functions does.
+
+`scripts/generate-look-screenshots.sh` draws the pictures of the other looks
+offscreen, from the app's real window and the fixture of the other screenshots
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux
+and the Apple-style look's on macOS. The Look screenshots workflow runs it on a
+machine of each when asked to, and the pictures in its artifacts go in
+`resources/screenshots/looks`. `apple-light.png` and `apple-dark.png` there are
+still drawn ones, until a release's photographs take their place. Don't copy new
+drawn ones over the photographs.
 
 ### Keeping a face free
 

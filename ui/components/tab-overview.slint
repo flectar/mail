@@ -5,10 +5,11 @@ import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { InputShield } from "input-shield.slint";
 import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { Icons } from "../look.slint";
-import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
+import { EndButtonsGround, WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 
 // Opens the tab overview. The number of open tabs sits in a rounded square,
 // as in mobile browsers.
@@ -202,7 +203,7 @@ export component TabOverview inherits Rectangle {
     accessible-label: @tr("Tabs");
 
     // Nothing below the overview takes input while it is open.
-    TouchArea {}
+    InputShield {}
 
     keys := FocusVisibleScope {
         focus-on-tab-navigation: false;
@@ -245,6 +246,11 @@ export component TabOverview inherits Rectangle {
                 root.close();
             }
         }
+    }
+
+    EndButtonsGround {
+        y: parent.height - self.height;
+        page: AppTheme.page-bg;
     }
 
     header := Rectangle {

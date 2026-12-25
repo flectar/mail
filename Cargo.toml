@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -15,6 +15,8 @@ chrono = { version = "0.4", features = ["serde"] }
 [patch.crates-io]
 blitz-dom = { path = "crates/blitz-dom" }
 blitz-paint = { path = "crates/blitz-paint" }
+# Shape mixed-direction drafts one paragraph at a time. See patches/cosmic-text/README.md.
+cosmic-text = { path = "crates/cosmic-text" }
 # winit 0.30 doesn't report files dropped on a Wayland window, so they come
 # through the clipboard's data device, as patches/slint-winit/README.md and
 # patches/smithay-clipboard/README.md explain.
@@ -49,7 +51,7 @@ web_atoms = { path = "crates/web_atoms" }
 
 [package]
 name = "flectar-mail"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 description = "A native email client built with Rust, Slint, and Blitz"
 license = "AGPL-3.0-only"
 repository = "https://github.com/flectar/mail"
@@ -204,6 +206,8 @@ css-inline = { version = "0.23", default-features = false }
 style = { package = "stylo", version = "=0.22.0" }
 style_traits = { package = "stylo_traits", version = "=0.22.0" }
 unicode-segmentation = "1.13"
+# Plain-text quote bars follow the first strong character at their own depth.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 # Web and email addresses in plain-text mail link (#544).
 linkify = "0.12"
 # Parley 0.12 includes the upstream emoji presentation fix.
@@ -324,6 +328,8 @@ libc = "0.2"
 
 # Cargo cannot evaluate build.rs aliases; this is `linux_desktop`.
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+# The app ends as it does with Quit when the session sends it SIGTERM.
+tokio = { version = "1", features = ["signal"] }
 # Portals use zbus's async-io backend, as Slint's tray already does. With
 # zbus 5's `tokio` feature on, the tray connection's driver thread starts
 # a Tokio runtime with one idle worker per CPU.
@@ -416,6 +422,8 @@ rfd = { version = "0.16", default-features = false, features = ["async-std", "xd
 # The official MCP SDK, for `flectar-mail mcp`. Only that bridge process runs
 # it; the running app answers the bridge over its own small protocol.
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
+# The log (src/app_log.rs). `Targets` reads RUST_LOG without a regex engine.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 # OpenHarmony has no desktop command to launch, so the app serves MCP's
 # Streamable HTTP transport itself on loopback while agent access is on.

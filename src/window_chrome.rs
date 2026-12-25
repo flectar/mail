@@ -259,7 +259,7 @@ pub(crate) fn is_quit(
 
 /// Quit for Control+Q, or the key Settings gives Quit, pressed in any of
 /// the app's windows, as GNOME and KDE have it. Messages being written go to
-/// Drafts as the app ends, and an event with unsaved changes is asked about
+/// Drafts as the app ends, and unsaved changes in a form are asked about
 /// first. Returns whether it was that key.
 #[cfg(linux_desktop)]
 pub(crate) fn quit_key(
@@ -272,6 +272,21 @@ pub(crate) fn quit_key(
         crate::window_controller::ask_to_quit(app);
     }
     quits
+}
+
+/// Undo's key, pressed in `window`, takes back what the notice tells of (see
+/// [`crate::undo::key_pressed`]). Returns whether it was that key.
+#[cfg(desktop)]
+pub(crate) fn undo_key(
+    app: &AppWindow,
+    window: &slint::Window,
+    event: &winit::event::KeyEvent,
+    modifiers: winit::keyboard::ModifiersState,
+) -> bool {
+    event.state.is_pressed()
+        && !event.repeat
+        && crate::shortcuts::winit_press(&event.logical_key, modifiers)
+            .is_some_and(|press| crate::undo::key_pressed(app, window, &press))
 }
 
 #[cfg(desktop)]
@@ -317,6 +332,11 @@ fn register_desktop_events(app: &AppWindow) {
         #[cfg(linux_desktop)]
         if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
             && quit_key(&app, event, modifiers.get())
+        {
+            return EventResult::PreventDefault;
+        }
+        if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
+            && undo_key(&app, app.window(), event, modifiers.get())
         {
             return EventResult::PreventDefault;
         }

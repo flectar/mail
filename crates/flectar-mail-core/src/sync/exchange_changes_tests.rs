@@ -23,6 +23,18 @@ impl Fixture {
         }
         ids
     }
+
+    /// Lets the waiting actions of `kind` go out only from `at` on.
+    async fn due_later(&self, kind: &'static str, at: Option<i64>) {
+        let write = self.ctx.db.write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET not_before = ?2 WHERE kind = ?1 AND state = 'pending'",
+                rusqlite::params![kind, at],
+            )?;
+            Ok(())
+        });
+        write.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -79,6 +91,136 @@ async fn a_message_that_cannot_change_holds_up_no_other() {
         panic!("{unfinished:?}");
     };
     assert_eq!((kind.as_str(), state.as_str()), ("archive", "failed"));
+}
+
+/// Whatever changes mail tells once it failed for good, and why (#1407).
+#[tokio::test]
+async fn a_change_that_failed_for_good_says_so() {
+    let mailbox = full(2);
+    let mut fixture = fixture(&mailbox).await;
+    let ids = fixture.all(2).await;
+    let mut events = fixture.ctx.bus.subscribe();
+    let mut failures = || {
+        let mut failures = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::ChangeFailed { action_id, error } = event {
+                failures.push((action_id, error));
+            }
+        }
+        failures
+    };
+    for kind in [
+        ActionKind::MarkRead,
+        ActionKind::Star,
+        ActionKind::Archive,
+        ActionKind::Trash,
+    ] {
+        mailbox.refuse_item("m-1", "ErrorAccessDenied");
+        fixture.act(ids[0], kind, None).await;
+        fixture.act(ids[1], kind, None).await;
+        fixture.actions().await;
+        let failures = failures();
+        assert_eq!(failures.len(), 1, "{kind:?}: {failures:?}");
+        assert!(failures[0].1.contains("ErrorAccessDenied"), "{failures:?}");
+    }
+
+    // Sends and drafts have their own way to tell.
+    fixture.act(ids[1], ActionKind::MarkUnread, None).await;
+    let account_id = fixture.config.id;
+    let due = fixture
+        .ctx
+        .db
+        .read(move |conn| repo::actions::due_except_send(conn, account_id, i64::MAX, 1));
+    let action = due.await.unwrap().remove(0);
+    for (kind, tells) in [
+        ("move", true),
+        ("spam", true),
+        ("copy", true),
+        ("add_label", true),
+        ("remove_label", true),
+        ("mark_folder_read", true),
+        ("delete_permanently", true),
+        ("empty_trash", true),
+        ("send", false),
+        ("save_draft", false),
+        ("append_sent", false),
+    ] {
+        let action = repo::actions::PendingAction {
+            kind: kind.into(),
+            ..action.clone()
+        };
+        crate::queue::fail_action(&fixture.ctx, &action, "No.".into())
+            .await
+            .unwrap();
+        let told = if tells {
+            vec![(action.id, "No.".to_owned())]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(failures(), told, "{kind}");
+    }
+}
+
+/// What the app does by itself, as it marks a message read that was opened,
+/// fails without a word (#1407).
+#[tokio::test]
+async fn a_change_that_nobody_asked_for_fails_quietly() {
+    let mailbox = full(1);
+    let mut fixture = fixture(&mailbox).await;
+    let id = fixture.all(1).await[0];
+    mailbox.refuse_item("m-1", "ErrorAccessDenied");
+    let mut events = fixture.ctx.bus.subscribe();
+    let thread_id = fixture.thread_of(id).await;
+    let write = fixture.ctx.db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let kind = ActionKind::MarkRead;
+        let change = crate::apply_thread_action_in(&tx, thread_id, Some(&[id]), kind, None)?;
+        repo::actions::note_automatic(&tx, &change.ids())?;
+        tx.commit()?;
+        Ok(change.ids())
+    });
+    assert_eq!(write.await.unwrap().len(), 1);
+    fixture.actions().await;
+    let last = fixture.unfinished().await.pop().unwrap();
+    assert_eq!((last.0.as_str(), last.1.as_str()), ("mark_read", "failed"));
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event, CoreEvent::ChangeFailed { .. }),
+            "{event:?}"
+        );
+    }
+}
+
+/// Exchange tells only of what changed there, so a mark that it refused is
+/// taken away here (#1407).
+#[tokio::test]
+async fn a_refused_mark_is_taken_back() {
+    let mailbox = full(1);
+    let mut fixture = fixture(&mailbox).await;
+    let id = fixture.all(1).await[0];
+    let before = [kept("Inbox", "Plan 1", false, false)];
+    mailbox.refuse_item("m-1", "ErrorAccessDenied");
+    fixture.act(id, ActionKind::MarkRead, None).await;
+    fixture.act(id, ActionKind::Star, None).await;
+    assert_ne!(fixture.messages().await, before);
+    fixture.actions().await;
+    assert_eq!(fixture.messages().await, before);
+
+    // One that fails leaves what the user asked for since. That one knows
+    // what the server has all the same, should it fail too.
+    fixture.act(id, ActionKind::MarkRead, None).await;
+    fixture.act(id, ActionKind::MarkUnread, None).await;
+    fixture.due_later("mark_unread", Some(i64::MAX)).await;
+    mailbox.refuse_item("m-1", "ErrorAccessDenied");
+    fixture.actions().await;
+    assert_eq!(fixture.messages().await, before);
+    fixture.due_later("mark_unread", None).await;
+    mailbox.refuse_item("m-1", "ErrorAccessDenied");
+    fixture.actions().await;
+    assert_eq!(fixture.messages().await, before);
+    let states = fixture.unfinished().await;
+    let states: Vec<_> = states.iter().map(|(_, state, _)| state.as_str()).collect();
+    assert_eq!(states, ["failed"; 4]);
 }
 
 #[tokio::test]
@@ -183,4 +325,34 @@ async fn emptying_trash_keeps_its_place_among_the_changes() {
     let left = left.iter().map(|item| item.subject.as_str());
     assert_eq!(left.collect::<Vec<_>>(), ["Plan 2"]);
     assert!(fixture.unfinished().await.is_empty());
+}
+
+/// Outlook deletes drafts that were written on here. They stay as drafts of
+/// this device alone, but what was thrown away goes.
+#[tokio::test]
+async fn a_draft_written_on_here_outlives_its_copy() {
+    let mailbox = Mailbox::new();
+    for (id, folder) in [("d-1", "f-drafts"), ("d-2", "f-deleted")] {
+        mailbox.add_item(Mail {
+            is_draft: true,
+            ..Mail::message(id, folder, "Plans", &ago(1))
+        });
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let thrown_away = fixture.message_id("d-2").await.unwrap();
+    fixture.write_draft(draft, "Local").await;
+    fixture.write_draft(thrown_away, "Local").await;
+    // Its own subject here isn't a change on the server.
+    fixture.pass().await;
+    assert_eq!(fixture.message_id("d-1").await, Some(draft));
+    mailbox.delete_item("d-1");
+    mailbox.delete_item("d-2");
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Drafts", "Local", false, false)]
+    );
+    assert_eq!(fixture.message_id("d-1").await, None);
 }

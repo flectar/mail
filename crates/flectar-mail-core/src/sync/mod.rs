@@ -6,8 +6,11 @@ pub mod folder_map;
 pub mod gmail;
 pub(crate) mod ingest;
 pub(crate) mod local;
+#[cfg(test)]
+pub(crate) mod outage;
 pub mod pacing;
 pub(crate) mod pop3;
+pub(crate) mod stored_body;
 pub mod threading;
 
 use crate::{
@@ -32,16 +35,16 @@ pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> R
 /// Only a draft made here (`drafts_meta`), by the composer or kept from
 /// another device's cancelled send, with no provider identity can be moved
 /// or removed locally once nothing can still create it remotely. A synced draft
-/// whose UID was invalidated has no `drafts_meta` row, while IMAP moves retain
-/// their source UID in the action log; neither can be mistaken for a local-only
-/// draft.
+/// whose UID was invalidated waits to be matched with its copy on the server,
+/// while IMAP moves retain their source UID in the action log; neither can be
+/// mistaken for a local-only draft.
 pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Result<bool> {
     ctx.db
         .read(move |conn| {
             let identity = conn
                 .query_row(
                     "SELECT m.is_draft, m.uid, m.gm_msgid, m.gmail_draft_id,
-                            m.jmap_id, a.mail_protocol, m.ews_id
+                            m.jmap_id, a.mail_protocol, m.ews_id, m.relink_pending
                      FROM messages m JOIN accounts a ON a.id = m.account_id
                      WHERE m.id = ?1",
                     params![message_id],
@@ -54,12 +57,21 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                             row.get::<_, Option<String>>(4)?,
                             row.get::<_, MailProtocol>(5)?,
                             row.get::<_, Option<String>>(6)?,
+                            row.get::<_, bool>(7)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((is_draft, uid, gm_msgid, gmail_draft_id, jmap_id, protocol, ews_id)) =
-                identity
+            let Some((
+                is_draft,
+                uid,
+                gm_msgid,
+                gmail_draft_id,
+                jmap_id,
+                protocol,
+                ews_id,
+                waits_for_copy,
+            )) = identity
             else {
                 return Ok(false);
             };
@@ -80,7 +92,7 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                 // An IMAP account never uploads a draft, and its send leaves
                 // the draft where it is.
                 MailProtocol::Imap => {
-                    if uid.is_some() {
+                    if uid.is_some() || waits_for_copy {
                         return Ok(false);
                     }
                     let moved_from_server: bool = conn.query_row(

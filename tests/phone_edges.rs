@@ -6,7 +6,7 @@
 use flectar_mail::{
     AccountImport, AccountRow, AppWindow, CalendarEventRow, ComposerUi, ContactRow, EmailRow,
     FileRow, FilesUi, ImportAccountRow, MailListEntry, MailboxRow, MotionSettings, SavedSearchUi,
-    SidebarRow, SidebarRowKind,
+    SidebarRow, SidebarRowKind, WindowChrome,
 };
 use i_slint_core::InternalToken;
 use i_slint_core::accessibility::AccessibleStringProperty;
@@ -24,6 +24,7 @@ use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, ModelRc, Rgb8Pixel, SharedString, VecModel,
 };
 use std::{
+    cell::Cell,
     ops::{ControlFlow, Range},
     rc::Rc,
 };
@@ -256,6 +257,22 @@ impl Picture {
             "{page}, behind the bar at the screen's end"
         );
     }
+
+    /// How much of the page shows behind the bar at the screen's end.
+    fn behind_the_bar(&self) -> u8 {
+        let ground = self.at(HEIGHT - 2);
+        let bar = &self.0[((HEIGHT - END) * WIDTH) as usize..];
+        bar.iter().map(|shown| apart(*shown, ground)).max().unwrap()
+    }
+}
+
+fn apart(one: Rgb8Pixel, other: Rgb8Pixel) -> u8 {
+    let [red, green, blue] = [
+        one.r.abs_diff(other.r),
+        one.g.abs_diff(other.g),
+        one.b.abs_diff(other.b),
+    ];
+    red.max(green).max(blue)
 }
 
 #[test]
@@ -287,6 +304,93 @@ fn a_page_goes_on_behind_the_systems_bars() {
         "and the one at the screen's end"
     );
     phone.app.hide().unwrap();
+}
+
+/// The bar at the screen's end has buttons on many Android phones. The page
+/// fades behind them, and all of it shows behind a line for gestures.
+#[test]
+fn a_page_fades_behind_androids_buttons() {
+    let phone = Phone::new();
+    let app = &phone.app;
+    app.set_active_view("settings".into());
+    let everywhere_else = phone.picture().behind_the_bar();
+    assert!(everywhere_else > 100, "the page shows by {everywhere_else}");
+
+    let has_buttons = Rc::new(Cell::new(false));
+    let shown = has_buttons.clone();
+    app.global::<WindowChrome>()
+        .on_end_has_buttons(move || shown.get());
+    // Android's bar has another height with buttons than with gestures, and
+    // the window asks as it changes.
+    let bar_of = |height: u32| {
+        let system = LogicalEdges::new(TOP as f32, height as f32, 0.0, 0.0);
+        WindowInner::from_pub(app.window()).set_window_item_safe_area(system);
+        phone.picture()
+    };
+    bar_of(END - 10);
+    assert_eq!(bar_of(END).behind_the_bar(), everywhere_else);
+    has_buttons.set(true);
+    bar_of(END - 10);
+    let page = bar_of(END);
+    let buttons = page.behind_the_bar();
+    assert!(
+        (everywhere_else / 10..=everywhere_else / 4).contains(&buttons),
+        "the page shows by {buttons} behind buttons, and by {everywhere_else} without them"
+    );
+
+    app.invoke_swiped_from_edge();
+    let dimmed = phone.picture();
+    let beside = |picture: &Picture, y: u32| picture.0[(y * WIDTH + WIDTH - 2) as usize];
+    let above = HEIGHT - END - 4;
+    assert_ne!(
+        beside(&page, above),
+        beside(&dimmed, above),
+        "an open drawer dims the page beside it"
+    );
+    for picture in [page, dimmed] {
+        let (page, ground) = (beside(&picture, above), beside(&picture, HEIGHT - 2));
+        assert!(
+            apart(page, ground) <= 2,
+            "the page is {page:?}, and its buttons stand on {ground:?}"
+        );
+    }
+    app.hide().unwrap();
+}
+
+/// A tablet held upright has a phone's drawer, and none when it is turned.
+#[test]
+fn a_turned_tablets_buttons_stand_on_a_page_that_isnt_dimmed() {
+    const SHORT: u32 = 800;
+    const LONG: u32 = 1280;
+    let tablet = Phone::of_size(SHORT, LONG, LogicalEdges::new(24.0, 48.0, 0.0, 0.0));
+    let app = &tablet.app;
+    app.global::<WindowChrome>().on_end_has_buttons(|| true);
+    // The bar, and the page above it, at the screen's other side.
+    let end_of_page = |tablet: &Phone| {
+        let Picture(shown) = tablet.picture();
+        let row = |up: u32| shown[((tablet.height - up) * tablet.width - 2) as usize];
+        (row(1), row(60))
+    };
+    let (_, page) = end_of_page(&tablet);
+    app.invoke_swiped_from_edge();
+    let (bar, dimmed) = end_of_page(&tablet);
+    assert!(
+        apart(page, dimmed) > 40 && apart(bar, dimmed) <= 16,
+        "beside its drawer the page goes from {page:?} to {dimmed:?}, over {bar:?}"
+    );
+
+    app.window().set_size(slint::PhysicalSize::new(LONG, SHORT));
+    let turned = Phone {
+        width: LONG,
+        height: SHORT,
+        ..tablet
+    };
+    let (bar, page) = end_of_page(&turned);
+    assert!(
+        apart(bar, page) <= 16,
+        "the page is {page:?}, and its buttons stand on {bar:?}"
+    );
+    turned.app.hide().unwrap();
 }
 
 #[test]

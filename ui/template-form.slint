@@ -1,0 +1,56 @@
+import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+
+// What closes the template being written: back to the list, all of the
+// templates, or the composer they are in.
+export enum TemplateExit { editor, templates, composer }
+
+// The email template being written in this window's composer.
+export global TemplateForm {
+    in-out property <bool> editing;
+    // -1 for a new one.
+    in-out property <int> id: -1;
+    in-out property <string> name;
+    in-out property <string> shortcut;
+    in-out property <string> subject;
+    in-out property <string> body;
+    private property <string> started-name;
+    private property <string> started-shortcut;
+    private property <string> started-subject;
+    private property <string> started-body;
+    // Whether to discard its changes, and what closes then.
+    in-out property <bool> asking;
+    in-out property <TemplateExit> exit;
+
+    public function start(id: int, name: string, shortcut: string, subject: string, body: string) {
+        root.id = id;
+        root.name = name;
+        root.shortcut = shortcut;
+        root.subject = subject;
+        root.body = body;
+        root.started-name = name;
+        root.started-shortcut = shortcut;
+        root.started-subject = subject;
+        root.started-body = body;
+        root.editing = true;
+    }
+
+    public pure function unsaved() -> bool {
+        return root.editing && (root.name != root.started-name
+            || root.shortcut != root.started-shortcut
+            || root.subject != root.started-subject
+            || root.body != root.started-body);
+    }
+
+    public function ask(exit: TemplateExit) {
+        // An end of the app that waited for an answer about it is off.
+        UnsavedChanges.answered(UnsavedForm.template, false);
+        root.exit = exit;
+        root.asking = true;
+    }
+
+    // The question closes, and the template stays.
+    public function keep() {
+        root.asking = false;
+        UnsavedChanges.answered(UnsavedForm.template, false);
+    }
+}

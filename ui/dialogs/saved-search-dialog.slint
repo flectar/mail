@@ -1,4 +1,5 @@
 import { LineEdit } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { AppTheme } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -19,7 +20,7 @@ export component SavedSearchDialog inherits Rectangle {
     private property <int> back-presses: DialogBack.presses;
     changed back-presses => { SavedSearchUi.close(); }
 
-    TouchArea { }
+    InputShield { }
 
     FocusScope {
         key-pressed(event) => {
