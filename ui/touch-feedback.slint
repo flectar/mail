@@ -1,0 +1,21 @@
+// What a finger feels on a phone, and how long it holds still on something
+// until that answers. Both are as in the phone's own apps
+// (src/touch_feedback.rs).
+export global TouchFeedback {
+    // On Android people choose it in the accessibility settings.
+    in property <duration> hold-time: Platform.os == OperatingSystemType.android ? 400ms : 500ms;
+    // How long ago the last press reached the window. A page that scrolls keeps
+    // a finger's to itself at first.
+    callback since-press() -> duration;
+    // How long what has just been pressed has to be held still from now on. The
+    // time of a mouse is another one, as people also click slowly.
+    public function left-to-hold(event: PointerEvent, by-mouse: duration) -> duration {
+        return event.touch-finger-id != 0 ? max(0ms, root.hold-time - root.since-press()) : by-mouse;
+    }
+    // A finger has held still for long enough, and what it holds answers.
+    callback held();
+    // A finger starts a swipe or a pull.
+    callback begun();
+    // Letting go of it would act now, or no longer would.
+    callback armed(bool);
+}
