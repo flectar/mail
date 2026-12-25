@@ -78,7 +78,13 @@ pub async fn sync_connection(
 
     let mut synced = Synced::default();
     let mut changed_here = HashSet::new();
-    for pushes in pushes.chunk_by(|a, b| a.calendar.id == b.calendar.id) {
+    let mut chunks: Vec<&[PendingPush]> = pushes
+        .chunk_by(|a, b| a.calendar.id == b.calendar.id)
+        .collect();
+    if let Some(list) = &list {
+        chunks.sort_by_cached_key(|pushes| list.is_further(&pushes[0].calendar));
+    }
+    for pushes in chunks {
         let calendar = &pushes[0].calendar;
         if let Some(list) = &mut list
             && list.lacks(calendar).await?
@@ -99,12 +105,20 @@ pub async fn sync_connection(
         let calendars = db
             .read(move |conn| repo::caldav::connection_calendars(conn, connection_id))
             .await?;
-        let next: Vec<Calendar> = calendars
+        let mut next: Vec<Calendar> = calendars
             .iter()
             .filter(|calendar| calendar.enabled && !done.contains(&calendar.id))
             .cloned()
             .collect();
+        if let Some(list) = &list {
+            next.sort_by_cached_key(|calendar| list.is_further(calendar));
+        }
         if next.is_empty() {
+            if let Some(list) = &mut list
+                && list.read_others().await?
+            {
+                continue;
+            }
             if let Some(list) = list {
                 synced.changed |= list.close(&calendars).await?;
             }
@@ -120,6 +134,13 @@ pub async fn sync_connection(
             };
             let pulled = match said {
                 Ok(Said::Missing) => continue,
+                Ok(Said::LeftOut(why)) => {
+                    let name = cal.display_name.as_deref();
+                    synced
+                        .calendar_error
+                        .get_or_insert_with(|| push::sync_failure(name, &why));
+                    continue;
+                }
                 Ok(Said::Here(state)) => {
                     sync_calendar(db, t, account_id, &cal, principal.as_deref(), state).await
                 }

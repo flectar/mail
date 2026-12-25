@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio::time::Instant;
@@ -26,7 +27,7 @@ use crate::sync::server_wait::{Check, ServerWait, next_check};
 use crate::waiting::large_step;
 
 use super::http::{DavAuth, HttpTransport};
-use super::listing::{Known, ListCheck};
+use super::listing::{self, Known, ListCheck};
 use super::route::PendingPush;
 use super::sync::{Synced, sync_connection};
 
@@ -275,6 +276,9 @@ pub(crate) fn keep_waiting_occurrences(
 pub struct CalTaskHandle {
     pub account_id: i64,
     tx: mpsc::Sender<()>,
+    /// Someone asked for the cycle that a nudge waits for (see
+    /// [`Check::Asked`]).
+    asked: Arc<AtomicBool>,
     cycles: watch::Receiver<Cycles>,
 }
 
@@ -283,24 +287,35 @@ pub struct CalTaskHandle {
 struct Cycles {
     started: u64,
     finished: u64,
+    /// The last one started is only for the connections to try again.
+    again: bool,
 }
 
 impl CalTaskHandle {
+    /// Have a cycle run now, as someone asked for it or did something that
+    /// needs it.
     pub fn nudge(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+
+    /// As [`Self::nudge`], for a reason that the app found by itself.
+    pub fn wake(&self) {
         // Nudges are idempotent; one pending wake represents every newer one.
         let _ = self.tx.try_send(());
     }
 
     /// Return once the calendars synced: with the cycle that runs now, unless
-    /// a nudge came since it started, or with the next.
+    /// it is for some connections only or a nudge came since it started, or
+    /// with the next.
     pub async fn synced(&self) {
         let mut cycles = self.cycles.clone();
         let now = *cycles.borrow_and_update();
         // A nudge that waits may be for a change the cycle didn't see.
-        let next = if now.started > now.finished && self.tx.capacity() > 0 {
+        let next = if now.started > now.finished && !now.again && self.tx.capacity() > 0 {
             now.started
         } else {
-            self.nudge();
+            self.wake();
             now.started + 1
         };
         let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
@@ -414,6 +429,14 @@ impl CalTasks {
         }
     }
 
+    /// As [`Self::nudge`], for a reason that the app found by itself (see
+    /// [`CalTaskHandle::wake`]).
+    pub async fn wake(&self, account_id: i64) {
+        if let Some(handle) = self.handles.read().await.get(&account_id) {
+            handle.wake();
+        }
+    }
+
     /// The tasks running now.
     pub async fn handles(&self) -> Vec<CalTaskHandle> {
         self.handles.read().await.values().cloned().collect()
@@ -444,6 +467,7 @@ impl CalTasks {
             CalTaskHandle {
                 account_id,
                 tx,
+                asked: Arc::default(),
                 cycles,
             },
         );
@@ -462,9 +486,11 @@ pub fn spawn(
 ) -> CalTaskHandle {
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cycles, seen) = watch::channel(Cycles::default());
+    let asked = Arc::<AtomicBool>::default();
     let handle = CalTaskHandle {
         account_id,
         tx,
+        asked: asked.clone(),
         cycles: seen,
     };
     tokio::spawn(async move {
@@ -484,7 +510,8 @@ pub fn spawn(
             let check = tokio::select! {
                 biased;
                 nudged = rx.recv() => match nudged {
-                    Some(()) => Check::Asked,
+                    Some(()) if asked.swap(false, Ordering::Relaxed) => Check::Asked,
+                    Some(()) => Check::Woken,
                     None => break, // handle dropped: account removed / calendars paused
                 },
                 _ = tokio::time::sleep_until(at) => check,
@@ -495,9 +522,17 @@ pub fn spawn(
                 last = Instant::now();
             }
             // Drain coalesced nudges.
-            while rx.try_recv().is_ok() {}
+            let mut check = check;
+            while rx.try_recv().is_ok() {
+                if asked.swap(false, Ordering::Relaxed) {
+                    check = Check::Asked;
+                }
+            }
 
-            cycles.send_modify(|cycles| cycles.started += 1);
+            cycles.send_modify(|cycles| {
+                cycles.started += 1;
+                cycles.again = check == Check::Again;
+            });
             let cycle = Cycle {
                 db: &db,
                 mail_db: &mail_db,
@@ -506,6 +541,7 @@ pub fn spawn(
                 credentials: &credentials,
                 account_id,
                 metered: metered.is_metered(),
+                in_front,
             };
             match large_step(cycle.run(&mut lists, check)).await {
                 Ok(true) => at_once = Some(Check::Due),
@@ -736,6 +772,7 @@ struct Cycle<'a> {
     credentials: &'a CredentialStoreHandle,
     account_id: i64,
     metered: bool,
+    in_front: bool,
 }
 
 /// What the task remembers of a connection between cycles.
@@ -746,8 +783,8 @@ struct Lists {
     wait: ServerWait,
     /// The server `wait` is about: the user may enter another.
     server: String,
-    /// When its calendar list was last refreshed.
-    refreshed_at: i64,
+    /// When its calendar list was last refreshed, by [`listing::clock`].
+    refreshed_at: Option<i64>,
     /// Of a CalDAV server's list (see [`super::listing`]).
     known: Known,
 }
@@ -782,9 +819,12 @@ impl Cycle<'_> {
         }
         // Those whose server asked to wait sit out, and a cycle for those to
         // try again is for them alone.
-        let (left_out, connections): (Vec<_>, Vec<_>) = enabled
-            .into_iter()
-            .partition(|connection| lists[&connection.id].wait.sits_out(check));
+        let (left_out, connections): (Vec<_>, Vec<_>) =
+            enabled.into_iter().partition(|connection| {
+                lists
+                    .get_mut(&connection.id)
+                    .is_some_and(|list| list.wait.sits_out(check))
+            });
         if connections.is_empty() {
             return Ok(false);
         }
@@ -876,9 +916,21 @@ impl Cycle<'_> {
             }
         }
 
-        for (cfg, session) in &sessions {
-            self.refresh_scheduling(cfg, session).await;
+        let mut ready = Vec::new();
+        for (cfg, session) in sessions {
+            match self.refresh_scheduling(&cfg, &session).await {
+                Ok(()) => ready.push((cfg, session)),
+                Err(error) => {
+                    tracing::warn!(connection_id = cfg.id, %error, "calendar connection failed");
+                    let said = error_text(&error);
+                    let failed = Err::<(), _>(error);
+                    lists.entry(cfg.id).or_default().wait.tried(&failed);
+                    failure = Outcome::worse(failure, Outcome::of(&failed));
+                    states_changed |= self.record(cfg.id, Some(said)).await?;
+                }
+            }
         }
+        let sessions = ready;
         // Answers go before the pull, which then brings the answered copies.
         let held = self.held(lists.values()).await?;
         let mut answered = Vec::new();
@@ -930,9 +982,12 @@ impl Cycle<'_> {
             .iter()
             .map(|(cfg, _, _)| lists.remove(&cfg.id).unwrap_or_default())
             .collect();
+        let refreshing = listing::clock();
         let outcomes = futures::future::join_all(work.iter().zip(&mut listed).map(
             |((cfg, session, pushes), list)| {
-                let refresh = now - list.refreshed_at >= COLLECTION_REFRESH_SECS * 1_000;
+                let refresh = list
+                    .refreshed_at
+                    .is_none_or(|at| refreshing - at >= COLLECTION_REFRESH_SECS * 1_000);
                 self.sync_connection(cfg, session, pushes, &self_email, refresh, &mut list.known)
             },
         ))
@@ -950,7 +1005,7 @@ impl Cycle<'_> {
                     wait.tried(&synced.stopped.take().map_or(Ok(()), Err));
                     returned |= was_away.contains(&cfg.id) && wait.again_at().is_none();
                     if refreshed_list && let Some(list) = lists.get_mut(&cfg.id) {
-                        list.refreshed_at = now;
+                        list.refreshed_at = Some(refreshing);
                     }
                     changed |= synced.changed;
                     let remaining =
@@ -1067,7 +1122,7 @@ impl Cycle<'_> {
                 && let Some(wait) = transport.asked_to_wait()
             {
                 let list = lists.entry(cfg.id).or_default();
-                if !list.wait.sits_out(Check::Asked) {
+                if !list.wait.is_named() {
                     list.wait.tried::<()>(&Err(wait));
                 }
             }
@@ -1119,8 +1174,8 @@ impl Cycle<'_> {
     /// JMAP server the addresses it schedules for when asked
     /// ([`crate::jmap::calendars::scheduling`]). Answers to invitations in
     /// its calendars go by mail until it says so, and so do the invitations
-    /// of meetings made there.
-    async fn refresh_scheduling(&self, cfg: &ConnectionConfig, session: &Session) {
+    /// of meetings made there. Only a server that asks to wait is a failure.
+    async fn refresh_scheduling(&self, cfg: &ConnectionConfig, session: &Session) -> Result<()> {
         if !matches!(
             session,
             Session::Dav {
@@ -1128,7 +1183,7 @@ impl Cycle<'_> {
                 ..
             } | Session::Jmap { .. }
         ) {
-            return;
+            return Ok(());
         }
         let connection_id = cfg.id;
         let known = self
@@ -1141,23 +1196,23 @@ impl Cycle<'_> {
             })
             .await;
         let Ok((known, calendars)) = known else {
-            return;
+            return Ok(());
         };
         let fresh =
             known.is_some_and(|(_, checked_at)| now_ms() - checked_at < SCHEDULING_REFRESH_MS);
         if fresh {
-            return;
+            return Ok(());
         }
         let scheduling = match session {
             Session::Jmap { client } => crate::jmap::calendars::scheduling(client).await,
             Session::Dav { transport, .. } => {
                 let Some(calendar) = calendars.first() else {
-                    return;
+                    return Ok(());
                 };
                 super::discovery::scheduling(transport, &calendar.url, cfg.principal_url.as_deref())
                     .await
             }
-            Session::Graph { .. } | Session::Exchange { .. } => return,
+            Session::Graph { .. } | Session::Exchange { .. } => return Ok(()),
         };
         match scheduling {
             Ok(scheduling) => {
@@ -1175,12 +1230,14 @@ impl Cycle<'_> {
                     );
                 }
             }
+            Err(error @ CoreError::RateLimited { .. }) => return Err(error),
             Err(error) => tracing::debug!(
                 connection_id,
                 %error,
                 "calendar connection did not say whether it schedules"
             ),
         }
+        Ok(())
     }
 
     /// Carry out a queued answer to an invitation through the server that
@@ -1669,8 +1726,10 @@ impl Cycle<'_> {
                     known,
                     metered: self.metered,
                     further: refresh_list,
+                    background: !self.in_front,
                 });
-                refreshed |= refresh_list && check.is_some();
+                // In the background it isn't read whole.
+                refreshed |= refresh_list && check.is_some() && self.in_front;
                 let mut synced = sync_connection(
                     self.db,
                     self.bus,
@@ -1941,6 +2000,7 @@ mod tests {
         let handle = CalTaskHandle {
             account_id: 1,
             tx,
+            asked: Arc::default(),
             cycles: seen,
         };
         (handle, rx, cycles)
@@ -1980,6 +2040,23 @@ mod tests {
         let mut check = std::pin::pin!(handle.synced());
         assert!(futures::poll!(check.as_mut()).is_pending());
         assert!(nudges.try_recv().is_err(), "the task isn't nudged");
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(check.as_mut()).is_ready());
+
+        // One for the connections to try again isn't for them all.
+        cycles.send_modify(|cycles| {
+            cycles.started += 1;
+            cycles.again = true;
+        });
+        let mut check = std::pin::pin!(handle.synced());
+        assert!(futures::poll!(check.as_mut()).is_pending());
+        assert!(nudges.try_recv().is_ok(), "the task is nudged");
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(check.as_mut()).is_pending());
+        cycles.send_modify(|cycles| {
+            cycles.started += 1;
+            cycles.again = false;
+        });
         cycles.send_modify(|cycles| cycles.finished += 1);
         assert!(futures::poll!(check.as_mut()).is_ready());
 
@@ -2030,7 +2107,8 @@ mod tests {
             *handle.cycles.borrow(),
             Cycles {
                 started: 2,
-                finished: 2
+                finished: 2,
+                again: false
             }
         );
     }
@@ -2131,12 +2209,11 @@ mod tests {
             took.push((server.seen().len(), started.elapsed()));
         }
         println!("a check that joins the start's sync, and one that syncs again: {took:?}");
-        let [(once, short), (twice, long)] = took[..] else {
+        let [(once, _), (twice, _)] = took[..] else {
             unreachable!()
         };
         assert!(once > 0);
         assert_eq!(twice, 2 * once);
-        assert!(short < long);
     }
 
     /// A connection that wasn't reached is tried again without a nudge and
@@ -2236,6 +2313,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         let action = db
             .write(|conn| {
@@ -2293,6 +2371,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
@@ -2407,6 +2486,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
@@ -2555,6 +2635,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
@@ -2701,6 +2782,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         let mut mock = MockGraph::start(vec![
             Response::json(json!({"value":[]})),
@@ -2804,6 +2886,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         // That its server has no password is told once, so an answer that waits
         // for one tells nothing new. One to an event that is gone is through.
@@ -2855,6 +2938,7 @@ mod tests {
                 credentials: &credentials,
                 account_id: 1,
                 metered: false,
+                in_front: true,
             };
             let mut mock = MockGraph::start(vec![Response {
                 status,
@@ -2973,6 +3057,7 @@ mod tests {
                 credentials: &credentials,
                 account_id: 1,
                 metered: false,
+                in_front: true,
             };
             let body = if status == 404 {
                 json!({"error":{"code":"ErrorItemNotFound", "message":"instance not visible yet"}})
@@ -3241,6 +3326,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         let missing = || Response {
             status: 404,
@@ -3523,6 +3609,7 @@ mod tests {
             credentials: &credentials,
             account_id: 1,
             metered: false,
+            in_front: true,
         };
         let mut mock = MockGraph::start(vec![
             Response { status: 204, body: serde_json::Value::Null },

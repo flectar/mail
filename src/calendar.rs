@@ -183,6 +183,8 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) connection_id: i64,
     /// Someone else's, where the user may add only events without guests.
     pub(crate) plain_events_only: bool,
+    /// A CalDAV server says it is someone else's.
+    pub(crate) shared_in: bool,
 }
 
 pub(crate) struct LocalCalendarState {
@@ -296,6 +298,7 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
         .map(|calendar| LocalCalendarSource {
             connection_id: calendar.connection_id,
             plain_events_only: calendar.plain_events_only,
+            shared_in: calendar.shared_in && calendar.kind == CalendarConnectionKind::Generic,
             id: calendar.id,
             account_id: calendar.account_id,
             provider: match calendar.kind {
@@ -318,10 +321,10 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
 /// Snapshot the editor's destinations so a background refresh cannot change
 /// what its selected index means. A new event may go to any enabled calendar
 /// it can write to, or stay on this device, and starts in a default calendar
-/// of the user's own: those of shared mailboxes come after theirs, and after
-/// this device when they have none. An event edited stays where it is: in its
-/// calendar, or, saved with an account but no calendar, in the calendar an
-/// edit sends it to.
+/// of the user's own: those of others, such as a shared mailbox, come after
+/// theirs, and after this device when they have none. An event edited stays
+/// where it is: in its calendar, or, saved with an account but no calendar, in
+/// the calendar an edit sends it to.
 /// `paused` are the connections whose sync is off in Settings.
 pub(crate) fn editor_targets(
     state: &LocalCalendarState,
@@ -381,13 +384,27 @@ pub(crate) fn editor_targets(
         .iter()
         .filter(|source| source.enabled && !source.read_only)
         .collect::<Vec<_>>();
-    let someone_elses = |source: &LocalCalendarSource| state.is_someone_elses(source.account_id);
+    let someone_elses = |source: &LocalCalendarSource| {
+        state.is_someone_elses(source.account_id) || !may_choose(state, source)
+    };
     sources.sort_by_key(|source| (someone_elses(source), !source.is_default));
     let none_of_their_own = sources.first().is_none_or(|source| someone_elses(source));
     let mut targets = sources.into_iter().map(target).collect::<Vec<_>>();
     let at = if none_of_their_own { 0 } else { targets.len() };
     targets.insert(at, local());
     targets
+}
+
+/// Whether an event may go to the calendar without the user choosing it: the
+/// account's default calendar, or another of the user's own. The core gives an
+/// account whose calendars are all someone else's no default.
+fn may_choose(state: &LocalCalendarState, source: &LocalCalendarSource) -> bool {
+    source.is_default
+        || (!source.shared_in
+            && state
+                .sources
+                .iter()
+                .any(|other| other.account_id == source.account_id && other.is_default))
 }
 
 /// Where an edit sends an event that has an account but no calendar: the
@@ -403,6 +420,7 @@ fn push_destination<'a>(
         .sources
         .iter()
         .filter(|source| source.account_id == account_id && source.enabled && !source.read_only)
+        .filter(|source| may_choose(state, source))
         .min_by_key(|source| {
             (
                 !source.is_default,
@@ -1358,6 +1376,7 @@ mod tests {
             last_synced_at: None,
             connection_id: id,
             plain_events_only: false,
+            shared_in: false,
         };
         // Calendar 7's connection has its sync turned off.
         let paused = HashSet::from([7]);
@@ -1853,6 +1872,7 @@ mod tests {
             last_synced_at: None,
             connection_id: account_id,
             plain_events_only: false,
+            shared_in: false,
         };
         let order = |state: &LocalCalendarState| {
             editor_targets(state, None, &HashSet::new(), "Calendar", "Local")
@@ -1868,6 +1888,13 @@ mod tests {
         ];
         // This device comes last, without a calendar id.
         assert_eq!(order(&state), ["21", "20", "10", "11", ""]);
+        // Nor does one start in a calendar somebody shares by itself.
+        state.sources[2].shared_in = true;
+        state.sources[3].is_default = false;
+        state.sources[3].shared_in = true;
+        assert_eq!(order(&state), ["", "10", "11", "20", "21"]);
+        state.sources[3].is_default = true;
+        assert_eq!(order(&state)[..2], ["21", "10"]);
         // With calendars of a shared mailbox alone, an event stays here
         // unless the user picks one of them.
         state.sources.truncate(2);
@@ -2038,6 +2065,7 @@ mod tests {
             last_synced_at: None,
             connection_id: 0,
             plain_events_only: false,
+            shared_in: false,
         });
         let days = agenda_occurrences(&state);
         assert_eq!(days.keys().next(), Some(&date(1)));

@@ -4845,6 +4845,10 @@ impl Core {
             .await?;
         // New credentials: work in the background may sign in at once.
         self.pace.account(account_id).signed_in();
+        self.cal_tasks.nudge(Some(account_id)).await;
+        if let Some(card) = self.card_handles.read().await.get(&account_id) {
+            card.nudge();
+        }
         let has_handle = self.handles.read().await.contains_key(&account_id);
         if has_handle {
             if let Some(handle) = self.handles.read().await.get(&account_id) {
@@ -11641,7 +11645,14 @@ impl Core {
             carddav::http::DavAuth::Basic(args.username.clone(), args.password.clone()),
             &base_url,
         )?;
-        let discovered = carddav::discovery::discover(&transport, &base_url).await?;
+        let kept = self
+            .db
+            .read(move |conn| repo::carddav::get_config(conn, account_id))
+            .await?
+            .filter(|config| config.base_url == base_url)
+            .map(|config| config.home_set_url);
+        let discovered =
+            carddav::discovery::discover_again(&transport, &base_url, kept.as_deref()).await?;
 
         let previous_password =
             credentials::load_async(self.credentials.clone(), account_id, Slot::CarddavPassword)
@@ -11665,11 +11676,12 @@ impl Core {
             last_error: None,
         };
         let (books, unread) = (discovered.addressbooks, discovered.unread);
+        let is_own = discovered.is_own;
         let persisted = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::save_discovery(&tx, &config, &books, &unread)?;
+                repo::carddav::save_discovery(&tx, &config, &books, &unread, is_own)?;
                 let result = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
                 tx.commit()?;
                 Ok(result)
@@ -11938,7 +11950,7 @@ impl Core {
             &base_url,
         )?);
         let discovered =
-            carddav::discovery::discover_for(CardDavKind::Google, &transport, &base_url)
+            carddav::discovery::discover_for(CardDavKind::Google, &transport, &base_url, None)
                 .await
                 .map_err(|error| match error {
                     // Right after consent, a refused token means contacts
@@ -11963,7 +11975,7 @@ impl Core {
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::save_discovery(&tx, &config, &found, &[])?;
+                repo::carddav::save_discovery(&tx, &config, &found, &[], false)?;
                 let books = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
                 tx.commit()?;
                 Ok(books)
@@ -13704,7 +13716,11 @@ impl Core {
         let discovery = if caldav::google_calendar_id(&url).is_some() {
             caldav::discovery::discover_known_collection(&transport, &url).await?
         } else {
-            caldav::discovery::discover(&transport, &url).await?
+            let kept = existing
+                .as_ref()
+                .filter(|connection| connection.base_url == url)
+                .and_then(|connection| connection.home_set_url.as_deref());
+            caldav::discovery::discover_again(&transport, &url, kept).await?
         };
 
         let editing = existing.as_ref().map(|connection| connection.id);
@@ -13716,7 +13732,7 @@ impl Core {
             .filter(|calendar| Some(calendar.connection_id) != editing)
             .map(|calendar| caldav::collection_identity(&calendar.url))
             .collect();
-        let unread = discovery.unread;
+        let (unread, is_own) = (discovery.unread, discovery.is_own);
         let calendars: Vec<caldav::discovery::DiscoveredCalendar> = discovery
             .calendars
             .into_iter()
@@ -13756,6 +13772,12 @@ impl Core {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
                         store_discovered_calendars(&tx, &connection, &calendars, &unread)?;
+                        if let Some(before) = existing
+                            .filter(|_| is_own)
+                            .and_then(|before| before.home_set_url)
+                        {
+                            repo::caldav::leave_home_set(&tx, &connection, &before)?;
+                        }
                         jmap::calendars::give_way(&tx, &connection, &logins)?;
                         tx.commit()?;
                         Ok(())

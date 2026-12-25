@@ -6,7 +6,7 @@ use super::{
 };
 use crate::caldav::{
     collection_identity,
-    discovery::{same_origin, same_resource},
+    discovery::{HomeLists, NamedHomes, same_resource},
     origins::may_hold_home_set,
 };
 use crate::error::{CoreError, Result};
@@ -18,15 +18,19 @@ pub struct DiscoveredAddressBook {
     pub url: String,
     pub display_name: Option<String>,
     pub read_only: bool,
+    /// The server says it is somebody else's, or in their home set.
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
     pub principal_url: Option<String>,
     pub home_set_url: String,
+    /// The server says that home set is the user's own.
+    pub is_own: bool,
     pub addressbooks: Vec<DiscoveredAddressBook>,
-    /// Further home sets that didn't list their address books now: nothing
-    /// says that a book in one of them is gone.
+    /// Home sets that didn't list all their address books now: nothing says
+    /// that a book in one of them is gone.
     pub unread: Vec<String>,
 }
 
@@ -91,20 +95,31 @@ async fn propfind(
     xml::parse(&response.body)
 }
 
-/// The address books of a connection of `kind` at `base_url`.
+/// The address books of a connection of `kind` at `base_url`, which keeps
+/// the home set at `kept`.
 pub async fn discover_for(
     kind: CardDavKind,
     t: &dyn Transport,
     base_url: &str,
+    kept: Option<&str>,
 ) -> Result<Discovery> {
     match kind {
-        CardDavKind::Generic => discover(t, base_url).await,
+        CardDavKind::Generic => discover_again(t, base_url, kept).await,
         CardDavKind::Google => super::google::discover(t, base_url).await,
         CardDavKind::Microsoft => Err(super::err("Outlook contacts use Microsoft Graph")),
     }
 }
 
 pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
+    discover_again(t, base_url, None).await
+}
+
+/// As [`discover`], for a connection that keeps the home set at `kept`.
+pub async fn discover_again(
+    t: &dyn Transport,
+    base_url: &str,
+    kept: Option<&str>,
+) -> Result<Discovery> {
     validated_url(base_url)?;
     // A pasted collection URL is a useful and common shortcut.
     if let Ok(multistatus) = propfind(t, "address", base_url, "0", xml::collections()).await
@@ -113,10 +128,12 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         return Ok(Discovery {
             principal_url: None,
             home_set_url: base_url.into(),
+            is_own: false,
             addressbooks: vec![DiscoveredAddressBook {
                 url: base_url.into(),
                 display_name: item.display_name.clone(),
                 read_only: item.can_write == Some(false),
+                shared: false,
             }],
             unread: Vec::new(),
         });
@@ -146,96 +163,84 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         return Err(CoreError::Offline);
     }
     let principal = principal.ok_or_else(|| super::err("no current-user-principal found"))?;
-    let homes = home_sets(t, &principal).await?;
-    let first = homes
+    let named = home_sets(t, &principal).await?;
+    let mut unread = named.unread(&principal);
+    let first = named
+        .homes
         .first()
-        .cloned()
         .ok_or_else(|| super::err("no addressbook-home-set found"))?;
-    t.follow_home_set(&first)?;
-    let mut listed = Vec::new();
-    for home in homes {
-        let books = list_home_set(t, &home, &principal).await;
-        if let Err(
-            error @ (CoreError::NeedsReauth | CoreError::Offline | CoreError::RateLimited { .. }),
-        ) = books
-        {
-            return Err(error);
-        }
-        listed.push((home, books));
+    t.follow_home_set(first)?;
+    let mut lists = HomeLists::of(named.homes, kept, |listed: &Listed| listed.own)
+        .ok_or_else(|| super::err("no addressbook-home-set found"))?;
+    while let Some(home) = lists.pop() {
+        let listed = list_home_set(t, &home, &principal).await;
+        lists.put(home, listed)?;
     }
-    // The user's own is the one to have. Its books come first, as the first
-    // is where new contacts go.
-    let own = listed.iter().position(|(home, books)| {
-        same_origin(home, &first) && books.as_ref().is_ok_and(|books| books.own)
-    });
-    let (home, books) = listed.remove(own.unwrap_or(0));
-    let mut addressbooks = books?.books;
-    let mut unread = Vec::new();
-    for (further, books) in listed {
-        match books {
-            Ok(listing) => addressbooks.extend(listing.books),
-            Err(error) => {
-                tracing::warn!(%error, "a further home set did not list its address books");
-                unread.push(further);
-            }
-        }
+    let chosen = lists.choose()?;
+    unread.extend(chosen.unread);
+    // The user's own come first, as the first is where new contacts go.
+    let mut addressbooks = Vec::new();
+    for listed in chosen.lists {
+        unread.extend(listed.cut_off);
+        addressbooks.extend(listed.books);
     }
     let mut found = HashSet::new();
-    addressbooks.retain(|book| found.insert(collection_identity(&book.url)));
+    addressbooks
+        .retain(|book: &DiscoveredAddressBook| found.insert(collection_identity(&book.url)));
     if addressbooks.is_empty() {
         return Err(super::err("no address books found on the server"));
     }
     Ok(Discovery {
         principal_url: Some(principal),
-        home_set_url: home,
+        home_set_url: chosen.home,
+        is_own: chosen.is_own,
         addressbooks,
         unread,
     })
 }
 
 /// The home sets the principal at `principal` names, in its order, which
-/// means nothing (RFC 6352 §7.1.1). Those after the first count only on the
-/// principal's host or the first one's, as the password goes to no more than
-/// those two.
-async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>> {
+/// means nothing (RFC 6352 §7.1.1).
+async fn home_sets(t: &dyn Transport, principal: &str) -> Result<NamedHomes> {
     let answer = propfind(t, "principal", principal, "0", xml::home_set()).await?;
-    let mut homes: Vec<String> = Vec::new();
+    let mut named = NamedHomes {
+        whole: answer.complete,
+        ..NamedHomes::default()
+    };
     for href in answer.items.iter().flat_map(|item| &item.home_sets) {
-        let Some(first) = homes.first() else {
-            homes.push(resolve_home_set(principal, href)?);
+        if named.homes.is_empty() {
+            named.homes.push(resolve_home_set(principal, href)?);
             continue;
-        };
-        let (principal, home) = join(principal, href)?;
-        if home.origin() == principal.origin()
-            || url::Url::parse(first).is_ok_and(|first| first.origin() == home.origin())
-        {
-            homes.push(home.to_string());
         }
+        let (principal, home) = join(principal, href)?;
+        named.add(&principal, &home);
     }
-    Ok(homes)
+    Ok(named)
 }
 
 /// What a home set lists.
 struct Listed {
     books: Vec<DiscoveredAddressBook>,
-    /// The server says it is the user's own.
-    own: bool,
+    /// Whether it is the user's own, when the server says whose it is
+    /// (DAV:owner, RFC 3744 §5.1).
+    own: Option<bool>,
+    /// The home set, when its answer didn't come to its end.
+    cut_off: Option<String>,
 }
 
 /// The address books in the home set at `home` of the principal at
 /// `principal`.
 async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Result<Listed> {
-    let items = propfind(t, "home set", home, "1", xml::collections())
-        .await?
-        .items;
-    let own = items.iter().any(|item| {
-        same_resource(home, &item.href, home)
-            && item
-                .owner
-                .as_deref()
-                .is_some_and(|owner| same_resource(home, owner, principal))
-    });
-    let books = items
+    let answer = propfind(t, "home set", home, "1", xml::collections()).await?;
+    let is_users = |owner: &String| same_resource(home, owner, principal);
+    let own = answer
+        .items
+        .iter()
+        .find(|item| same_resource(home, &item.href, home))
+        .and_then(|item| item.owner.as_ref())
+        .map(is_users);
+    let books = answer
+        .items
         .iter()
         .filter(|item| item.is_addressbook && !item.href.is_empty())
         .map(|item| {
@@ -243,10 +248,15 @@ async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Result
                 url: resolve(home, &item.href)?,
                 display_name: item.display_name.clone(),
                 read_only: item.can_write == Some(false),
+                shared: !item.owner.as_ref().map(is_users).or(own).unwrap_or(true),
             })
         })
         .collect::<Result<_>>()?;
-    Ok(Listed { books, own })
+    Ok(Listed {
+        books,
+        own,
+        cut_off: (!answer.complete).then(|| home.to_owned()),
+    })
 }
 
 #[cfg(test)]

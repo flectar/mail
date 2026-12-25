@@ -3,6 +3,7 @@
 //! passwords go to the keyring under their connection, Google and Microsoft
 //! ride the account's OAuth tokens.
 
+use crate::caldav::lies_in;
 use crate::error::Result;
 use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, now_ms};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -473,10 +474,15 @@ pub fn take_up_listed(
     for found in listed {
         let identity = crate::caldav::collection_identity(&found.url);
         if let Some(calendar) = known.get(&identity) {
-            if calendar.connection_id == connection.id
-                && found.display_name.is_some()
-                && found.display_name != calendar.display_name
-            {
+            if calendar.connection_id != connection.id {
+                continue;
+            }
+            let whose = crate::caldav::discovery::Rights {
+                writable: None,
+                ..found.rights
+            };
+            changed |= set_calendar_rights(conn, calendar.id, whose)?;
+            if found.display_name.is_some() && found.display_name != calendar.display_name {
                 conn.execute(
                     "UPDATE calendars SET display_name = ?2 WHERE id = ?1",
                     params![calendar.id, found.display_name],
@@ -512,9 +518,16 @@ fn is_current(conn: &Connection, connection: &ConnectionConfig) -> Result<bool> 
     }))
 }
 
-/// Have `connection` keep the home set at `home` instead of its own. False,
-/// with nothing changed, when it was changed or removed meanwhile.
-pub fn set_home_set(conn: &Connection, connection: &ConnectionConfig, home: &str) -> Result<bool> {
+/// Have `connection` keep the home set at `home` instead of the one it has.
+/// When the server says it is the user's own, `is_own`, the default calendar
+/// goes there too (see [`leave_home_set`]). False, with nothing changed, when
+/// the connection was changed or removed meanwhile.
+pub fn set_home_set(
+    conn: &Connection,
+    connection: &ConnectionConfig,
+    home: &str,
+    is_own: bool,
+) -> Result<bool> {
     if !is_current(conn, connection)? {
         return Ok(false);
     }
@@ -522,7 +535,47 @@ pub fn set_home_set(conn: &Connection, connection: &ConnectionConfig, home: &str
         "UPDATE calendar_connections SET home_set_url = ?2 WHERE id = ?1",
         params![connection.id, home],
     )?;
+    if is_own && let Some(before) = &connection.home_set_url {
+        let connection = ConnectionConfig {
+            home_set_url: Some(home.to_owned()),
+            ..connection.clone()
+        };
+        leave_home_set(conn, &connection, before)?;
+    }
     Ok(true)
+}
+
+/// Take the default from a calendar in the home set `before`, which
+/// `connection` kept until it found the user's own, and give it to the first
+/// calendar there that takes events. The user could choose only among
+/// somebody else's calendars, so theirs was no choice against their own.
+pub fn leave_home_set(
+    conn: &Connection,
+    connection: &ConnectionConfig,
+    before: &str,
+) -> Result<()> {
+    let home = connection.home_set_url.as_deref().unwrap_or_default();
+    let calendars = connection_calendars(conn, connection.id)?;
+    let leaves = calendars.iter().any(|calendar| {
+        calendar.is_default && lies_in(&calendar.url, before) && !lies_in(&calendar.url, home)
+    });
+    if !leaves {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE calendars SET is_default = 0 WHERE account_id = ?1",
+        params![connection.account_id],
+    )?;
+    let first = own_calendars(conn, connection.account_id)?
+        .into_iter()
+        .map(|(calendar, _)| calendar)
+        .filter(|calendar| calendar.connection_id == connection.id)
+        .min_by_key(|calendar| (!calendar.enabled, calendar.id));
+    ensure_default_calendar(
+        conn,
+        connection.account_id,
+        first.map(|calendar| calendar.id),
+    )
 }
 
 /// The events of the calendars `calendars`.
@@ -881,23 +934,56 @@ pub fn set_default_calendar(conn: &Connection, account_id: i64, calendar_id: i64
     Ok(())
 }
 
+/// The account's calendars that new events may go to without anyone choosing
+/// one, each with whether its connection syncs: the user's own that take
+/// events. A CalDAV server may list what others share along with those, by
+/// calendar or in home sets of their own (see [`crate::caldav::listing`]), so
+/// of its calendars only those in the home set the connection keeps count,
+/// and none it says is somebody else's.
+fn own_calendars(conn: &Connection, account_id: i64) -> Result<Vec<(Calendar, bool)>> {
+    let connections = account_connections(conn, account_id)?;
+    Ok(list_calendars(conn, Some(account_id))?
+        .into_iter()
+        .filter(|calendar| !calendar.read_only)
+        .filter_map(|calendar| {
+            let connection = connections
+                .iter()
+                .find(|connection| connection.id == calendar.connection_id)?;
+            let home = connection.home_set_url.as_ref();
+            let own = connection.kind != CalendarConnectionKind::Generic
+                || (!calendar.shared_in && home.is_none_or(|home| lies_in(&calendar.url, home)));
+            own.then_some((calendar, connection.enabled))
+        })
+        .collect())
+}
+
 /// Where a new event without a chosen calendar goes: the account's default,
-/// else a writable calendar, preferring connections that sync.
+/// else one of the user's own (see [`own_calendars`]), preferring connections
+/// that sync. Without one the event stays on this device until there is.
 pub fn default_calendar(conn: &Connection, account_id: i64) -> Result<Option<Calendar>> {
-    conn.query_row(
-        calendar_select!(
-            "WHERE c.account_id = ?1 AND c.enabled = 1 AND c.read_only = 0
-             ORDER BY c.is_default DESC, k.enabled DESC, c.id ASC LIMIT 1"
-        ),
-        params![account_id],
-        calendar_row,
-    )
-    .optional()
-    .map_err(Into::into)
+    let chosen = conn
+        .query_row(
+            calendar_select!(
+                "WHERE c.account_id = ?1 AND c.is_default = 1 AND c.enabled = 1
+                   AND c.read_only = 0"
+            ),
+            params![account_id],
+            calendar_row,
+        )
+        .optional()?;
+    if chosen.is_some() {
+        return Ok(chosen);
+    }
+    Ok(own_calendars(conn, account_id)?
+        .into_iter()
+        .filter(|(calendar, _)| calendar.enabled)
+        .min_by_key(|(calendar, syncs)| (!syncs, calendar.id))
+        .map(|(calendar, _)| calendar))
 }
 
 /// Give the account a default calendar when it has none: `preferred` when it
-/// is one of the account's writable calendars, else its first writable one.
+/// is one of those that may be (see [`own_calendars`]), else the first of
+/// them. The user may choose any other calendar that takes events.
 pub fn ensure_default_calendar(
     conn: &Connection,
     account_id: i64,
@@ -911,19 +997,14 @@ pub fn ensure_default_calendar(
     if has_default {
         return Ok(());
     }
-    let chosen: Option<i64> = conn
-        .query_row(
-            "SELECT c.id FROM calendars c
-             JOIN calendar_connections k ON k.id = c.connection_id
-             WHERE c.account_id = ?1 AND c.read_only = 0
-             ORDER BY c.id = ?2 DESC, k.enabled DESC, c.enabled DESC, c.id
-             LIMIT 1",
-            params![account_id, preferred],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = chosen {
-        set_default_calendar(conn, account_id, id)?;
+    let chosen = own_calendars(conn, account_id)?
+        .into_iter()
+        .min_by_key(|(calendar, syncs)| {
+            let is_preferred = Some(calendar.id) == preferred;
+            (!is_preferred, !syncs, !calendar.enabled, calendar.id)
+        });
+    if let Some((calendar, _)) = chosen {
+        set_default_calendar(conn, account_id, calendar.id)?;
     }
     Ok(())
 }
@@ -1326,6 +1407,51 @@ pub(crate) mod tests {
                 .filter_map(|c| c.display_name.as_deref())
                 .collect();
             assert_eq!(names, sorted);
+        }
+    }
+
+    /// Whether the server says whose a calendar is or only keeps it in
+    /// another home set, new events go there only when the user says so.
+    #[test]
+    fn the_app_chooses_no_calendar_of_somebody_else() {
+        for says_so in [true, false] {
+            let c = testutil::calendar_conn();
+            let mut cfg = connection(1, CalendarConnectionKind::Generic);
+            cfg.home_set_url = Some("https://a.example/me/".into());
+            cfg.id = insert_connection(&c, &cfg).unwrap();
+            let add = |url: &str| upsert_calendar(&c, &cfg, url, None, None, false).unwrap();
+            // Theirs came first.
+            let theirs = add(if says_so {
+                "https://a.example/me/kim.plans/"
+            } else {
+                "https://a.example/kim/plans/"
+            });
+            c.execute(
+                "UPDATE calendars SET shared_in = ?2 WHERE id = ?1",
+                params![theirs, says_so],
+            )
+            .unwrap();
+            let default = || default_calendar(&c, 1).unwrap().map(|calendar| calendar.id);
+            ensure_default_calendar(&c, 1, Some(theirs)).unwrap();
+            assert_eq!(default(), None);
+            let mine = add("https://a.example/me/work/");
+            ensure_default_calendar(&c, 1, None).unwrap();
+            assert_eq!(default(), Some(mine));
+
+            set_calendar_enabled(&c, mine, false).unwrap();
+            assert_eq!(default(), None);
+            set_calendar_enabled(&c, mine, true).unwrap();
+            assert_eq!(default(), Some(mine));
+            assert!(forget_gone_calendars(&c, &cfg, &[mine]).unwrap());
+            assert_eq!(default(), None);
+            // It is back.
+            let mine = add("https://a.example/me/work/");
+            ensure_default_calendar(&c, 1, None).unwrap();
+            assert_eq!(default(), Some(mine));
+
+            set_default_calendar(&c, 1, theirs).unwrap();
+            ensure_default_calendar(&c, 1, None).unwrap();
+            assert_eq!(default(), Some(theirs));
         }
     }
 

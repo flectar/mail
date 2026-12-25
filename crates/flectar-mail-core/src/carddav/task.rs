@@ -18,7 +18,7 @@ use crate::{
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
+const COLLECTION_REFRESH: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone)]
 pub struct CardDavTaskHandle {
@@ -68,7 +68,7 @@ pub fn spawn(
     let task = tokio::spawn(async move {
         // The first cycle refreshes them: the app may not run for as long as
         // a refresh takes to come due.
-        let mut last_collection_refresh_ms = 0;
+        let mut collections_refreshed: Option<Instant> = None;
         let mut last = Instant::now();
         let mut wait = ServerWait::default();
         let mut front = crate::foreground::watch();
@@ -92,8 +92,9 @@ pub fn spawn(
                 cycles.send_modify(|cycles| cycles.finished += 1);
                 continue;
             }
-            let refresh_collections = crate::models::now_ms() - last_collection_refresh_ms
-                >= COLLECTION_REFRESH_SECS * 1_000;
+            let refresh_collections =
+                collections_refreshed.is_none_or(|at| at.elapsed() >= COLLECTION_REFRESH);
+            let mut refreshed = false;
             let result = large_step(run_cycle(
                 &db,
                 &bus,
@@ -101,10 +102,11 @@ pub fn spawn(
                 &tokens,
                 account_id,
                 refresh_collections,
+                &mut refreshed,
             ))
             .await;
-            if result.is_ok() && refresh_collections {
-                last_collection_refresh_ms = crate::models::now_ms();
+            if refreshed {
+                collections_refreshed = Some(Instant::now());
             }
             wait.tried(&result);
             let error = result.err().map(|error| match error {
@@ -186,6 +188,7 @@ async fn run_cycle(
     tokens: &TokenProvider,
     account_id: i64,
     refresh_collections: bool,
+    refreshed: &mut bool,
 ) -> Result<()> {
     let config = db
         .read(move |conn| repo::carddav::get_config(conn, account_id))
@@ -197,17 +200,27 @@ async fn run_cycle(
         return crate::graph::contacts::sync(db, bus, tokens, account_id).await;
     }
     let transport = sign_in(&config, credentials, tokens).await?;
-    sync_books(db, bus, transport.as_ref(), config, refresh_collections).await
+    sync_books(
+        db,
+        bus,
+        transport.as_ref(),
+        config,
+        refresh_collections,
+        refreshed,
+    )
+    .await
 }
 
 /// Sync the address books, after a look at which there are when `refresh`.
-/// Without an answer to that, those known sync all the same.
+/// Without an answer to that, those known sync all the same. Notes in `done`
+/// that the look succeeded.
 async fn sync_books(
     db: &Db,
     bus: &EventBus,
     transport: &dyn Transport,
     config: repo::carddav::CardDavConfig,
     refresh: bool,
+    done: &mut bool,
 ) -> Result<()> {
     let account_id = config.account_id;
     let refreshed = if refresh {
@@ -220,6 +233,7 @@ async fn sync_books(
     {
         return refreshed;
     }
+    *done = refresh && refreshed.is_ok();
     sync_account(db, bus, transport, account_id).await?;
     refreshed
 }
@@ -233,9 +247,13 @@ async fn refresh_books(
     config: repo::carddav::CardDavConfig,
 ) -> Result<()> {
     let account_id = config.account_id;
+    let kept = Some(config.home_set_url.as_str());
     let discovered =
-        super::discovery::discover_for(config.kind, transport, &config.base_url).await?;
+        super::discovery::discover_for(config.kind, transport, &config.base_url, kept).await?;
     let (books, unread) = (discovered.addressbooks, discovered.unread);
+    // Another home set that fails is read at the next refresh.
+    let is_own = discovered.is_own;
+    let own_failed = unread.contains(&discovered.home_set_url);
     let refreshed = repo::carddav::CardDavConfig {
         principal_url: discovered.principal_url,
         home_set_url: discovered.home_set_url,
@@ -246,7 +264,7 @@ async fn refresh_books(
         .write(move |conn| {
             let tx = conn.transaction()?;
             let before = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
-            repo::carddav::save_discovery(&tx, &refreshed, &books, &unread)?;
+            repo::carddav::save_discovery(&tx, &refreshed, &books, &unread, is_own)?;
             let changed = before != repo::carddav::list_addressbooks(&tx, Some(account_id))?;
             tx.commit()?;
             Ok(changed)
@@ -254,6 +272,9 @@ async fn refresh_books(
         .await?;
     if changed {
         bus.emit(crate::events::CoreEvent::ContactsUpdated { account_id });
+    }
+    if own_failed {
+        return Err(super::err("the home set did not list its address books"));
     }
     Ok(())
 }
@@ -451,7 +472,7 @@ mod tests {
             unchanged(),
             unchanged(),
         ]);
-        let failed = sync_books(&db, &bus, &t, config.clone(), true).await;
+        let failed = sync_books(&db, &bus, &t, config.clone(), true, &mut false).await;
         assert!(failed.unwrap_err().to_string().contains("principal"));
         assert!(t.responses.lock().unwrap().is_empty());
         assert_eq!(books().await.len(), 2);
@@ -468,7 +489,9 @@ mod tests {
             answer(207, &[("/books/work/", book)]),
             unchanged(),
         ]);
-        sync_books(&db, &bus, &t, config, true).await.unwrap();
+        sync_books(&db, &bus, &t, config, true, &mut false)
+            .await
+            .unwrap();
         assert!(t.responses.lock().unwrap().is_empty());
         assert_eq!(books().await, ["https://dav.test/books/work/"]);
         assert!(told.try_recv().is_ok(), "open windows hear of it");
@@ -533,7 +556,6 @@ mod tests {
                 answer(207, &[("/", "")]),
                 answer(207, &[("/", principal)]),
                 answer(207, &[("/me/", homes)]),
-                answer(207, &[("/card/me/own/", book)]),
             ]
         };
         let refresh = async |answers| {
@@ -559,6 +581,7 @@ mod tests {
         // One that fails keeps its books, and hides none of the others'.
         let mut answers = found();
         answers.push(answer(403, &[]));
+        answers.push(answer(207, &[("/card/me/own/", book)]));
         answers.push(answer(207, &[("/card/lee/club/", book)]));
         let (home, books) = refresh(answers).await;
         assert_eq!(home, "https://dav.test/card/me/");
@@ -568,12 +591,216 @@ mod tests {
         // list counts once.
         let mut answers = found();
         answers.push(answer(207, &[("/card/kim/team/", book)]));
+        answers.push(answer(207, &[("/card/me/own/", book)]));
         answers.push(answer(
             207,
             &[("/card/kim/team", book), ("/card/lee/club/", book)],
         ));
         let (_, books) = refresh(answers).await;
         assert_eq!(books, ["kim/team/", "lee/club/", "me/own/"]);
+    }
+
+    /// A server whose principal names the home sets of Kim and of the user,
+    /// with what it answers for them by path.
+    struct Homes(std::sync::Mutex<std::collections::HashMap<&'static str, (u16, String)>>);
+
+    impl Homes {
+        const OWN: &'static str = "<d:owner><d:href>/me/</d:href></d:owner>";
+        const KIMS: &'static str = "<d:owner><d:href>/kim/</d:href></d:owner>";
+
+        fn new() -> Self {
+            let homes = Self(std::sync::Mutex::default());
+            let principal =
+                "<d:current-user-principal><d:href>/me/</d:href></d:current-user-principal>";
+            homes.answers("/", 207, &[("/", principal)]);
+            let named = "<c:addressbook-home-set><d:href>/card/kim/</d:href>\
+                         <d:href>/card/me/</d:href></c:addressbook-home-set>";
+            homes.answers("/me/", 207, &[("/me/", named)]);
+            homes.has("/card/kim/", Self::KIMS, &["/card/kim/team/"]);
+            homes.has("/card/me/", Self::OWN, &["/card/me/own/"]);
+            for book in ["/card/kim/team/", "/card/me/own/"] {
+                homes.answers(book, 207, &[]);
+            }
+            homes
+        }
+
+        fn has(&self, home: &'static str, owner: &str, books: &[&str]) {
+            let book = "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>";
+            let mut items = vec![(home, owner)];
+            items.extend(books.iter().map(|path| (*path, book)));
+            self.answers(home, 207, &items);
+        }
+
+        fn answers(&self, path: &'static str, status: u16, items: &[(&str, &str)]) {
+            let items: String = items
+                .iter()
+                .map(|(path, props)| {
+                    format!(
+                        "<d:response><d:href>{path}</d:href><d:propstat><d:prop>{props}</d:prop>\
+                         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    )
+                })
+                .collect();
+            let body = format!(
+                "<d:multistatus xmlns:d=\"DAV:\" \
+                 xmlns:c=\"urn:ietf:params:xml:ns:carddav\">{items}</d:multistatus>"
+            );
+            self.0.lock().unwrap().insert(path, (status, body));
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for Homes {
+        fn follow_home_set(&self, _home_set_url: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn request(
+            &self,
+            _method: &str,
+            url: &str,
+            _depth: Option<&str>,
+            _headers: &[(&str, &str)],
+            _content_type: Option<&str>,
+            _body: Option<String>,
+        ) -> Result<DavResponse> {
+            let url = url::Url::parse(url).unwrap();
+            let answer = self.0.lock().unwrap().get(url.path()).cloned();
+            match answer.unwrap_or((404, String::new())) {
+                (0, _) => Err(CoreError::Offline),
+                (401, _) => Err(CoreError::NeedsReauth),
+                (status, body) => Ok(DavResponse {
+                    status,
+                    body,
+                    ..DavResponse::default()
+                }),
+            }
+        }
+    }
+
+    /// The contacts of an account that keeps the home set at `home`.
+    async fn contacts_in(home: &str) -> (Db, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let config = repo::carddav::CardDavConfig {
+            account_id: 1,
+            kind: CardDavKind::Generic,
+            base_url: "https://dav.test/".into(),
+            username: "me".into(),
+            principal_url: None,
+            home_set_url: format!("https://dav.test{home}"),
+            enabled: true,
+            last_error: None,
+        };
+        db.write(move |conn| {
+            crate::db::testutil::seed_account(conn);
+            repo::carddav::upsert_config(conn, &config)
+        })
+        .await
+        .unwrap();
+        (db, dir)
+    }
+
+    async fn refreshed(db: &Db, server: &Homes) -> Result<()> {
+        let config = db
+            .read(|conn| repo::carddav::get_config(conn, 1))
+            .await?
+            .unwrap();
+        sync_books(db, &EventBus::new(), server, config, true, &mut false).await
+    }
+
+    /// The default book and the one a new contact goes to, by path.
+    async fn defaults(db: &Db) -> (Option<String>, Option<String>) {
+        let path = |url: String| url.replace("https://dav.test/card/", "");
+        db.read(move |conn| {
+            let marked = repo::carddav::list_addressbooks(conn, Some(1))?
+                .into_iter()
+                .find(|book| book.is_default)
+                .map(|book| path(book.url));
+            let used = repo::carddav::new_contact_book(conn, 1)?.map(|(_, url, _)| path(url));
+            Ok((marked, used))
+        })
+        .await
+        .unwrap()
+    }
+
+    /// An account set up while only somebody else's home set was known has
+    /// its new contacts go to the user's own book once that is, unless the
+    /// user chooses otherwise after.
+    #[tokio::test]
+    async fn new_contacts_go_to_the_users_own_book_once_it_is_known() {
+        let (db, _dir) = contacts_in("/card/kim/").await;
+        let theirs = || {
+            db.write(|conn| {
+                Ok(conn.execute_batch(
+                    "UPDATE carddav_addressbooks SET is_default = 0;
+                     UPDATE carddav_addressbooks SET is_default = 1 WHERE url LIKE '%/kim/%'",
+                )?)
+            })
+        };
+        db.write(|conn| {
+            let url = "https://dav.test/card/kim/team/";
+            repo::carddav::upsert_addressbook(conn, 1, url, None, false)
+        })
+        .await
+        .unwrap();
+        theirs().await.unwrap();
+        let server = Homes::new();
+        refreshed(&db, &server).await.unwrap();
+        let own = Some("me/own/".to_owned());
+        assert_eq!(defaults(&db).await, (own.clone(), own));
+
+        theirs().await.unwrap();
+        refreshed(&db, &server).await.unwrap();
+        let team = Some("kim/team/".to_owned());
+        assert_eq!(defaults(&db).await, (team.clone(), team));
+    }
+
+    /// The user's own home set lists nothing for a moment.
+    #[tokio::test]
+    async fn an_own_book_that_is_only_unavailable_stays_the_default() {
+        let (db, _dir) = contacts_in("/card/me/").await;
+        let server = Homes::new();
+        refreshed(&db, &server).await.unwrap();
+        let own = Some("me/own/".to_owned());
+        assert_eq!(defaults(&db).await, (own.clone(), own.clone()));
+        server.has("/card/me/", Homes::OWN, &[]);
+        refreshed(&db, &server).await.unwrap();
+        assert_eq!(defaults(&db).await, (own.clone(), None));
+        server.has("/card/me/", Homes::OWN, &["/card/me/own/"]);
+        refreshed(&db, &server).await.unwrap();
+        assert_eq!(defaults(&db).await, (own.clone(), own));
+    }
+
+    /// Kim's home set hangs or refuses: the user's contacts sync, and theirs
+    /// stay as they are. Theirs is no default while the user's own fails.
+    #[tokio::test]
+    async fn a_further_home_set_that_fails_stops_no_contacts() {
+        for status in [0, 401] {
+            let (db, _dir) = contacts_in("/card/me/").await;
+            let server = Homes::new();
+            refreshed(&db, &server).await.unwrap();
+            server.answers("/card/kim/", status, &[]);
+            server.answers("/card/kim/team/", status, &[]);
+            server.has("/card/me/", Homes::OWN, &["/card/me/own/", "/card/me/new/"]);
+            server.answers("/card/me/new/", 207, &[]);
+            let failed = refreshed(&db, &server).await.unwrap_err();
+            assert!(matches!(failed, CoreError::CardDav(_)), "{failed}");
+            let there = db
+                .read(|conn| repo::carddav::list_addressbooks(conn, Some(1)))
+                .await
+                .unwrap();
+            assert_eq!(there.iter().filter(|book| book.enabled).count(), 3);
+
+            let server = Homes::new();
+            server.answers("/card/me/", status, &[]);
+            let found = super::super::discovery::discover(&server, "https://dav.test/")
+                .await
+                .unwrap();
+            assert_eq!(found.home_set_url, "https://dav.test/card/me/");
+            assert_eq!(found.unread, ["https://dav.test/card/me/"]);
+            assert!(found.addressbooks.iter().all(|book| book.shared));
+        }
     }
 
     fn handle() -> (CardDavTaskHandle, mpsc::Receiver<()>, watch::Sender<Cycles>) {

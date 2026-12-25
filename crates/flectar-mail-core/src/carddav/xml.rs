@@ -31,6 +31,8 @@ pub struct Item {
 pub struct Multistatus {
     pub items: Vec<Item>,
     pub sync_token: Option<String>,
+    /// The answer came to its end.
+    pub complete: bool,
 }
 
 fn local(value: &str) -> std::borrow::Cow<'_, str> {
@@ -185,6 +187,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                 path.pop();
                 let value = text.trim();
                 match name.as_ref() {
+                    "multistatus" if path.is_empty() => out.complete = true,
                     "response" => {
                         if let Some(mut item) = current.take() {
                             if out.items.len() >= MAX_ITEMS {

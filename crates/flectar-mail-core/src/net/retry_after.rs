@@ -2,6 +2,7 @@
 //! Retry-After field (RFC 9110 section 10.2.3), in seconds or as a date.
 
 use crate::error::{CoreError, LimitKind};
+use crate::sync::server_wait::now;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -59,7 +60,7 @@ impl NamedWait {
     pub fn goes_on(&self) -> Option<CoreError> {
         let named = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let named = named.as_ref()?;
-        let left = named.until.checked_duration_since(Instant::now())?;
+        let left = named.until.checked_duration_since(now())?;
         (!left.is_zero()).then(|| CoreError::RateLimited {
             service: named.service.clone(),
             kind: named.kind,
@@ -83,7 +84,7 @@ impl NamedWait {
         if let Some(wait) = wait {
             let most = crate::sync::pacing::NAMED_MOST;
             *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Named {
-                until: Instant::now() + wait.min(most),
+                until: now() + wait.min(most),
                 service: service.clone(),
                 kind,
                 detail: detail.clone(),

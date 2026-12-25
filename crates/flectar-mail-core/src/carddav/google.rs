@@ -71,10 +71,12 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     Ok(Discovery {
         principal_url: None,
         home_set_url: base_url.into(),
+        is_own: false,
         addressbooks: vec![DiscoveredAddressBook {
             url: base_url.into(),
             display_name: item.display_name,
             read_only: item.can_write == Some(false),
+            shared: false,
         }],
         unread: Vec::new(),
     })
@@ -213,6 +215,7 @@ mod tests {
                 url: url.clone(),
                 display_name: Some("Address Book".into()),
                 read_only: false,
+                shared: false,
             }]
         );
         {
