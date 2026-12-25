@@ -4584,12 +4584,38 @@ pub fn list_id(raw: &str) -> Option<String> {
 }
 
 /// The address a List-Post value names (RFC 2369 section 3.4). None for a
-/// list that takes no mail, or takes it on a website only.
+/// list that takes no mail, or takes it on a website only. The value is URLs
+/// in angle brackets with commas between them, and what stands before or
+/// after those means nothing (section 2).
 pub fn list_post(raw: &str) -> Option<String> {
-    raw.split('<')
-        .filter_map(|part| crate::mailto::parse(part.split_once('>')?.0))
-        .find_map(|message| message.to.into_iter().next())
-        .map(|mailbox| mailbox.email)
+    let mut rest = raw;
+    loop {
+        let (url, after) = past_comments(rest).strip_prefix('<')?.split_once('>')?;
+        let mailbox = crate::mailto::parse(url).and_then(|message| message.to.into_iter().next());
+        if let Some(mailbox) = mailbox {
+            return Some(mailbox.email);
+        }
+        rest = past_comments(after).strip_prefix(',')?;
+    }
+}
+
+/// `text` from the first letter that isn't blank space or in a comment, which
+/// stands in parentheses and can hold others (RFC 5322 section 3.2.2).
+fn past_comments(text: &str) -> &str {
+    let mut depth = 0_usize;
+    let mut letters = text.char_indices();
+    while let Some((at, letter)) = letters.next() {
+        match letter {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            '\\' if depth > 0 => {
+                letters.next();
+            }
+            _ if depth > 0 || letter.is_whitespace() => {}
+            _ => return &text[at..],
+        }
+    }
+    ""
 }
 
 /// Parse a full raw RFC 5322 message.
@@ -7018,7 +7044,16 @@ mod tests {
                 "<https://lists.example/post>, <MAILTO:users@lists.example> (Moderated)",
                 Some("users@lists.example"),
             ),
+            (
+                " (A (nested\\)) note) <mailto:users@lists.example>",
+                Some("users@lists.example"),
+            ),
             ("NO (posting not allowed)", None),
+            ("NO, ask <mailto:owner@lists.example>", None),
+            (
+                "<https://lists.example/post> or <mailto:owner@lists.example>",
+                None,
+            ),
             ("<https://lists.example/post>", None),
             ("<mailto:>", None),
             ("", None),
