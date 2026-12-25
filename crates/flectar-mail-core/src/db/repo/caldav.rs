@@ -512,6 +512,19 @@ fn is_current(conn: &Connection, connection: &ConnectionConfig) -> Result<bool> 
     }))
 }
 
+/// Have `connection` keep the home set at `home` instead of its own. False,
+/// with nothing changed, when it was changed or removed meanwhile.
+pub fn set_home_set(conn: &Connection, connection: &ConnectionConfig, home: &str) -> Result<bool> {
+    if !is_current(conn, connection)? {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE calendar_connections SET home_set_url = ?2 WHERE id = ?1",
+        params![connection.id, home],
+    )?;
+    Ok(true)
+}
+
 /// The events of the calendars `calendars`.
 pub fn events_in(conn: &Connection, calendars: &[i64]) -> Result<HashSet<i64>> {
     let mut statement = conn.prepare("SELECT id FROM calendar_events WHERE calendar_id = ?1")?;

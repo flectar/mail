@@ -21,6 +21,8 @@ const HOME: &str = "/home/";
 pub(crate) struct Server {
     /// The paths of the calendars it has, and their names.
     calendars: Mutex<Vec<(String, String)>>,
+    /// The home sets its principal names, only [`HOME`] while empty.
+    homes: Mutex<Vec<&'static str>>,
     /// What it answers instead to a PROPFIND, by path. A calendar that isn't
     /// found has no events either.
     instead: Mutex<HashMap<String, (u16, String)>>,
@@ -77,15 +79,41 @@ impl Server {
         std::mem::take(&mut *self.seen.lock().unwrap())
     }
 
+    fn homes(&self) -> Vec<&'static str> {
+        let homes = self.homes.lock().unwrap();
+        if homes.is_empty() {
+            vec![HOME]
+        } else {
+            homes.clone()
+        }
+    }
+
+    /// Its principal names the home sets `homes`.
+    fn names_homes(&self, homes: &[&'static str]) {
+        *self.homes.lock().unwrap() = homes.to_vec();
+    }
+
+    /// The calendar `name` in the home set `home`.
+    fn add_in(&self, home: &str, name: &str) {
+        self.calendars
+            .lock()
+            .unwrap()
+            .push((format!("{home}{name}/"), name.to_owned()));
+    }
+
     /// The home set's list.
     fn list(&self) -> String {
+        self.list_of(HOME)
+    }
+
+    fn list_of(&self, home: &str) -> String {
         let calendars = self.calendars.lock().unwrap();
         let entries: String = calendars
             .iter()
-            .filter(|(path, _)| path.starts_with(HOME))
+            .filter(|(path, _)| path.starts_with(home))
             .map(|(path, name)| self.calendar(path, name, true))
             .collect();
-        multistatus(&format!("{}{entries}", collection(HOME, "")))
+        multistatus(&format!("{}{entries}", collection(home, "")))
     }
 
     fn calendar(&self, path: &str, name: &str, listed: bool) -> String {
@@ -126,10 +154,10 @@ impl Server {
                 return instead.clone();
             }
             if path == PRINCIPAL {
-                return (207, multistatus(&homes(&[HOME])));
+                return (207, multistatus(&homes(&self.homes())));
             }
-            if path == HOME {
-                return (207, self.list());
+            if self.homes().contains(&path) {
+                return (207, self.list_of(path));
             }
         }
         let calendars = self.calendars.lock().unwrap().clone();
@@ -194,6 +222,15 @@ fn collection(path: &str, more: &str) -> String {
     )
 }
 
+/// The answer at `path` that names the principal.
+fn signed_in(path: &str) -> String {
+    format!(
+        "<d:response><d:href>{path}</d:href><d:propstat><d:prop><d:current-user-principal>\
+         <d:href>{PRINCIPAL}</d:href></d:current-user-principal></d:prop>\
+         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+    )
+}
+
 fn homes(paths: &[&str]) -> String {
     let hrefs: String = paths
         .iter()
@@ -208,6 +245,10 @@ fn homes(paths: &[&str]) -> String {
 
 #[async_trait::async_trait]
 impl Transport for Server {
+    fn follow_home_set(&self, _home_set_url: &str) -> Result<()> {
+        Ok(())
+    }
+
     async fn request(
         &self,
         method: &str,
@@ -943,6 +984,143 @@ async fn further_home_sets_add_their_calendars() {
             .iter()
             .any(|request| request.ends_with("/me/"))
     );
+}
+
+/// An account set up when only the last home set was read keeps the user's
+/// own from now on, and each check reads all of them.
+#[tokio::test]
+async fn the_users_own_home_set_joins_one_that_was_kept_alone() {
+    let server = Server::with(&["shared"]);
+    let mut device = Device::synced(&server).await;
+    server.names_homes(&["/me/", HOME]);
+    server.add_in("/me/", "work");
+    device.further = true;
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["shared", "work"]);
+    let kept = device
+        .db
+        .read(|conn| repo::caldav::get_connection(conn, 1))
+        .await
+        .unwrap()
+        .unwrap()
+        .home_set_url;
+    assert_eq!(kept.as_deref(), Some("https://dav.example.com/me/"));
+    // The lists say what each calendar would.
+    device.further = false;
+    server.seen();
+    device.check(&server).await;
+    assert_eq!(server.seen(), ["PROPFIND /me/", "PROPFIND /home/"]);
+}
+
+#[tokio::test]
+async fn a_calendar_goes_only_once_every_home_set_was_read() {
+    let server = Server::with(&["work"]);
+    server.names_homes(&[HOME, "/kim/"]);
+    server.add_in("/kim/", "plans");
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["work", "plans"]);
+    device.further = false;
+
+    server.remove("plans");
+    for status in [403, 500, 0] {
+        server.answer_instead("/kim/", status, "");
+        for _ in 0..3 {
+            device.check_later(&server, 20).await;
+        }
+        assert_eq!(device.names().await, ["work", "plans"], "{status}");
+    }
+    // Nor while the principal doesn't say which there are.
+    server.answer_again();
+    server.answer_instead(PRINCIPAL, 500, "");
+    for _ in 0..3 {
+        device.check_later(&server, 70).await;
+    }
+    assert_eq!(device.names().await, ["work", "plans"]);
+    // A new calendar shows though another home set fails.
+    server.answer_again();
+    server.answer_instead("/kim/", 403, "");
+    server.add("family");
+    device.check_later(&server, 70).await;
+    assert_eq!(device.names().await, ["work", "plans", "family"]);
+
+    server.answer_again();
+    device.check_later(&server, 70).await;
+    assert_eq!(device.names().await, ["work", "plans", "family"]);
+    device.check_later(&server, 20).await;
+    assert_eq!(device.names().await, ["work", "family"]);
+}
+
+/// Someone stops sharing: their home set is no longer named, and the user's
+/// own calendars stay as they are.
+#[tokio::test]
+async fn a_home_set_that_is_no_longer_named_takes_its_calendars_along() {
+    let server = Server::with(&["work"]);
+    server.names_homes(&[HOME, "/kim/"]);
+    server.add_in("/kim/", "plans");
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    device.check(&server).await;
+    device.further = false;
+    server.names_homes(&[HOME]);
+    server.remove("plans");
+    device.check_later(&server, 20).await;
+    assert_eq!(device.names().await, ["work", "plans"]);
+    device.check_later(&server, 20).await;
+    assert_eq!(device.names().await, ["work"]);
+}
+
+#[tokio::test]
+async fn a_calendar_in_two_home_sets_counts_once() {
+    let server = Server::with(&["work"]);
+    server.names_homes(&[HOME, "/kim/"]);
+    let both = |path: &str| {
+        multistatus(&format!(
+            "{}{}",
+            collection(path, ""),
+            server.calendar("/home/work/", "work", true)
+        ))
+    };
+    server.answer_instead("/kim/", 207, &both("/kim/"));
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["work"]);
+    assert_eq!(device.events().await.len(), 1);
+}
+
+/// Connecting again takes up what the home sets list that answer, and
+/// leaves the calendars of one that fails.
+#[tokio::test]
+async fn connecting_again_keeps_the_calendars_of_a_home_set_that_fails() {
+    let server = Server::with(&["work", "old"]);
+    server.names_homes(&[HOME, "/kim/"]);
+    server.add_in("/kim/", "plans");
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    device.check(&server).await;
+    server.remove("old");
+    server.answer_instead("/", 207, &multistatus(&signed_in("/")));
+    server.answer_instead("/kim/", 403, "");
+    let found = discovery::discover(&server, "https://dav.example.com/")
+        .await
+        .unwrap();
+    assert_eq!(found.unread, ["https://dav.example.com/kim/"]);
+    device
+        .db
+        .write(move |conn| {
+            let connection = repo::caldav::get_connection(conn, 1)?.unwrap();
+            crate::store_discovered_calendars(conn, &connection, &found.calendars, &found.unread)
+        })
+        .await
+        .unwrap();
+    assert_eq!(device.names().await, ["work", "plans"]);
+
+    // Without the user's own there is nothing to go by.
+    server.answer_instead(HOME, 403, "");
+    let failed = discovery::discover(&server, "https://dav.example.com/").await;
+    assert!(failed.is_err());
 }
 
 #[tokio::test]

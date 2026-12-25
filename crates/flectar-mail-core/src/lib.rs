@@ -13688,6 +13688,7 @@ impl Core {
             .filter(|calendar| Some(calendar.connection_id) != editing)
             .map(|calendar| caldav::collection_identity(&calendar.url))
             .collect();
+        let unread = discovery.unread;
         let calendars: Vec<caldav::discovery::DiscoveredCalendar> = discovery
             .calendars
             .into_iter()
@@ -13726,7 +13727,7 @@ impl Core {
                     .write(move |conn| {
                         let tx = conn.transaction()?;
                         repo::caldav::update_connection(&tx, &connection)?;
-                        store_discovered_calendars(&tx, &connection, &calendars)?;
+                        store_discovered_calendars(&tx, &connection, &calendars, &unread)?;
                         jmap::calendars::give_way(&tx, &connection, &logins)?;
                         tx.commit()?;
                         Ok(())
@@ -13743,7 +13744,7 @@ impl Core {
                     .write(move |conn| {
                         let tx = conn.transaction()?;
                         connection.id = repo::caldav::insert_connection(&tx, &connection)?;
-                        store_discovered_calendars(&tx, &connection, &calendars)?;
+                        store_discovered_calendars(&tx, &connection, &calendars, &unread)?;
                         tx.commit()?;
                         Ok(connection.id)
                     })
@@ -18261,8 +18262,14 @@ fn store_discovered_calendars(
     conn: &rusqlite::Connection,
     connection: &repo::caldav::ConnectionConfig,
     calendars: &[caldav::discovery::DiscoveredCalendar],
+    unread: &[String],
 ) -> Result<()> {
-    let mut urls = HashSet::new();
+    // Those in a home set that didn't say what it has stay.
+    let mut urls: HashSet<String> = repo::caldav::connection_calendars(conn, connection.id)?
+        .into_iter()
+        .map(|calendar| calendar.url)
+        .filter(|url| unread.iter().any(|home| caldav::lies_in(url, home)))
+        .collect();
     let mut first = None;
     for calendar in calendars {
         let id = repo::caldav::upsert_calendar(

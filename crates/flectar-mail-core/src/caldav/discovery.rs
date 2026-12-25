@@ -23,6 +23,9 @@ pub struct Discovery {
     pub principal_url: Option<String>,
     pub home_set_url: String,
     pub calendars: Vec<DiscoveredCalendar>,
+    /// Further home sets that didn't list their calendars now: nothing says
+    /// that a calendar in one of them is gone.
+    pub unread: Vec<String>,
 }
 
 /// Resolve a (possibly relative) href against the URL it came from, whose
@@ -311,6 +314,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
                 color: item.color.clone(),
                 rights: Rights::of(item, base_url, None),
             }],
+            unread: Vec::new(),
         });
     }
 
@@ -346,18 +350,22 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         .cloned()
         .ok_or_else(|| err("no calendar-home-set on principal"))?;
     t.follow_home_set(&home)?;
-    let mut found = HashSet::new();
-    let mut calendars = Vec::new();
-    for home in &homes {
-        let listing = list_home_set(t, home, &principal).await?;
-        calendars.extend(
-            listing
-                .calendars
-                .into_iter()
-                .filter(|calendar| found.insert(super::collection_identity(&calendar.url))),
-        );
+    let mut calendars = list_home_set(t, &home, &principal).await?.calendars;
+    let mut unread = Vec::new();
+    for further in homes.into_iter().skip(1) {
+        match list_home_set(t, &further, &principal).await {
+            Ok(listing) => calendars.extend(listing.calendars),
+            Err(
+                error @ (crate::error::CoreError::NeedsReauth | crate::error::CoreError::Offline),
+            ) => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "a further home set did not list its calendars");
+                unread.push(further);
+            }
+        }
     }
-
+    let mut found = HashSet::new();
+    calendars.retain(|calendar| found.insert(super::collection_identity(&calendar.url)));
     if calendars.is_empty() {
         return Err(err("no calendars found on the server"));
     }
@@ -365,6 +373,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         principal_url: Some(principal),
         home_set_url: home,
         calendars,
+        unread,
     })
 }
 
@@ -401,18 +410,18 @@ pub async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>
     Ok(homes)
 }
 
-/// What a home set's server lists in it.
+/// What the server lists in a home set, or in several.
 #[derive(Debug, Clone, Default)]
 pub struct Listing {
     /// The calendars that hold events.
     pub calendars: Vec<DiscoveredCalendar>,
     /// Everything listed, by [`super::collection_identity`].
     items: HashMap<String, xml::DavItem>,
-    /// Nothing says that something is left out: the answer came to its end,
-    /// has the home set itself as RFC 4918 §10.2 asks for, no entry failed,
-    /// and there is a calendar. A server that lost its data lists none.
+    /// Nothing says that something is left out: each answer came to its end,
+    /// has the home set itself as RFC 4918 §10.2 asks for, and no entry
+    /// failed.
     pub whole: bool,
-    /// How many bytes the answer took.
+    /// How many bytes the answers took.
     pub size: usize,
 }
 
@@ -427,6 +436,22 @@ impl Listing {
         self.items
             .get(&super::collection_identity(url))
             .filter(|item| (200..300).contains(&item.status))
+    }
+
+    /// Go on with what `further` lists, another home set. What both have
+    /// stays as it is here.
+    pub fn go_on(&mut self, further: Self) {
+        self.calendars
+            .extend(further.calendars.into_iter().filter(|calendar| {
+                !self
+                    .items
+                    .contains_key(&super::collection_identity(&calendar.url))
+            }));
+        for (identity, item) in further.items {
+            self.items.entry(identity).or_insert(item);
+        }
+        self.whole &= further.whole;
+        self.size += further.size;
     }
 }
 
@@ -478,7 +503,7 @@ pub async fn list_home_set(t: &dyn Transport, home: &str, principal: &str) -> Re
         }
         listing.items.insert(super::collection_identity(&url), item);
     }
-    listing.whole &= has_home && !listing.calendars.is_empty();
+    listing.whole &= has_home;
     Ok(listing)
 }
 
@@ -506,6 +531,7 @@ pub async fn discover_known_collection(t: &dyn Transport, url: &str) -> Result<D
             color: item.color.clone(),
             rights: Rights::of(item, url, None),
         }],
+        unread: Vec::new(),
     })
 }
 
