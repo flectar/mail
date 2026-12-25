@@ -11612,9 +11612,10 @@ impl Core {
     /// with their name and address, in one step. It goes to the account's
     /// address book when it has one that takes new contacts, and stays on
     /// this device otherwise, as it does from a shared mailbox's mail, whose
-    /// address books are someone else's. A suggestion mail made of the address becomes
-    /// the contact and keeps what mail counted of it. An address a saved
-    /// contact has already changes nothing, and that contact is returned.
+    /// address books are someone else's. A suggestion mail made of the
+    /// address becomes the contact and keeps what mail counted of it. An
+    /// address a saved contact has already, in any account's address book,
+    /// changes nothing, and that contact is returned.
     pub async fn add_contact_from_message(
         &self,
         account_id: i64,
@@ -11715,7 +11716,8 @@ impl Core {
     }
 
     /// The saved contact of each of `addresses` that has one among its
-    /// addresses, by the address in lowercase, found in one read.
+    /// addresses, by the address in lowercase, found in one read. A card of
+    /// `account_id` comes before one of another account.
     pub async fn saved_contacts_with(
         &self,
         account_id: i64,
@@ -31483,7 +31485,7 @@ mod sender_contact_tests {
     }
 
     #[tokio::test]
-    async fn duplicate_addresses_are_resolved_in_the_message_account() {
+    async fn a_card_of_another_account_counts_as_saved_after_the_message_account_s_own() {
         let (_temp, core) = core(true).await;
         core.db
             .write(|conn| {
@@ -31504,16 +31506,38 @@ mod sender_contact_tests {
             .add_contact_from_message(1, "Personal", address)
             .await
             .unwrap();
-        assert!(
-            core.saved_contacts_with(2, vec![address.into()])
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        let work = core
-            .add_contact_from_message(2, "Work", address)
+        // Contacts lists every account's cards together, so a message of
+        // account 2 opens that card rather than adding a second.
+        let found = core
+            .saved_contacts_with(2, vec![address.into()])
             .await
             .unwrap();
+        assert_eq!(found[address], personal.id);
+        assert_eq!(
+            core.add_contact_from_message(2, "Work", address)
+                .await
+                .unwrap()
+                .id,
+            personal.id
+        );
+        // Others made in Contacts come first: one only on this device, and
+        // before it one in the message account's address book.
+        let made_in = |account_ids: Vec<i64>| ContactRecord {
+            id: 0,
+            account_ids,
+            details: ContactDetails {
+                emails: personal.details.emails.clone(),
+                ..Default::default()
+            },
+            ..personal.clone()
+        };
+        let here = core.save_contact(made_in(vec![])).await.unwrap();
+        let found = core
+            .saved_contacts_with(2, vec![address.into()])
+            .await
+            .unwrap();
+        assert_eq!(found[address], here.id);
+        let work = core.save_contact(made_in(vec![2])).await.unwrap();
         assert_ne!(personal.id, work.id);
         for (account, id) in [(1, personal.id), (2, work.id)] {
             let found = core

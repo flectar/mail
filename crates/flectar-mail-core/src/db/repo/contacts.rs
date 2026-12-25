@@ -582,7 +582,8 @@ pub fn get_record(conn: &Connection, id: i64) -> Result<Option<ContactRecord>> {
     Ok(records.pop())
 }
 
-/// The saved contact that has `email` among its addresses, if any. A contact
+/// The saved contact that has `email` among its addresses, if any, for a
+/// message of `account_id`, whose own card is preferred. A contact
 /// deleted here and waiting to be removed from its address book no longer
 /// counts, as the directory no longer lists it.
 pub fn saved_with_email(conn: &Connection, account_id: i64, email: &str) -> Result<Option<i64>> {
@@ -607,21 +608,22 @@ pub fn saved_with_emails(
             .map(|email| email.trim().to_ascii_lowercase())
             .collect::<Vec<_>>(),
     )?;
-    // Prefer this account's card over a shared, device-only entry. Never
-    // substitute a card from a different account with the same address.
+    // This account's card comes first, then one that is only on this device,
+    // then another account's, as Contacts lists them all together.
     let mut statement = conn.prepare(
         "SELECT lower(v.value),
                 COALESCE(MIN(v.contact_id) FILTER (WHERE b.account_id = ?2 OR j.account_id = ?2),
+                         MIN(v.contact_id) FILTER (WHERE o.entry_id IS NULL AND j.entry_id IS NULL),
                          MIN(v.contact_id))
          FROM contact_values v
          LEFT JOIN carddav_objects o ON o.entry_id = v.contact_id
          LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
          LEFT JOIN jmap_cards j ON j.entry_id = v.contact_id
          WHERE v.kind = 'EMAIL' AND v.value COLLATE NOCASE IN (SELECT value FROM json_each(?1))
-           AND (o.entry_id IS NULL OR (b.account_id = ?2 AND
-                (o.deleted = 0 OR o.conflict_vcard IS NOT NULL OR o.conflict_deleted = 1)))
-           AND (j.entry_id IS NULL OR (j.account_id = ?2 AND
-                (j.deleted = 0 OR j.conflict_card IS NOT NULL OR j.conflict_deleted = 1)))
+           AND (o.entry_id IS NULL OR o.deleted = 0
+                OR o.conflict_vcard IS NOT NULL OR o.conflict_deleted = 1)
+           AND (j.entry_id IS NULL OR j.deleted = 0
+                OR j.conflict_card IS NOT NULL OR j.conflict_deleted = 1)
          GROUP BY lower(v.value)",
     )?;
     let saved = statement
