@@ -355,6 +355,15 @@ fn finished(work: &Work) {
     unfinished().retain(|(other, _)| other != work);
 }
 
+/// `work` won't get any further when it is too long.
+fn too_long(work: &Work) -> impl Fn(&TranslationError) {
+    move |error| {
+        if *error == TranslationError::TooLong {
+            finished(work);
+        }
+    }
+}
+
 fn check_size(pieces: &[Piece]) -> std::result::Result<(), TranslationError> {
     let characters: usize = pieces.iter().map(|piece| piece.text.chars().count()).sum();
     if characters > MOST_CHARACTERS {
@@ -751,12 +760,15 @@ impl Core {
         let (html, text, source) = match (html_body, text_body) {
             (Some(html), _) if !html.trim().is_empty() => {
                 let (html, source) =
-                    translate_html(&service, html, &target, &subject, true, &progress).await?;
+                    translate_html(&service, html, &target, &subject, true, &progress)
+                        .await
+                        .inspect_err(too_long(&work))?;
                 (Some(html), None, source)
             }
             (_, Some(text)) if !text.trim().is_empty() => {
-                let (text, source) =
-                    translate_text(&service, &text, &target, &subject, &progress).await?;
+                let (text, source) = translate_text(&service, &text, &target, &subject, &progress)
+                    .await
+                    .inspect_err(too_long(&work))?;
                 (None, Some(text), source)
             }
             _ => {
@@ -815,7 +827,9 @@ impl Core {
         let target = service_target(&service, &target, &targets);
         let work = (html.clone(), target, service.id());
         let progress = begin(&work);
-        let (translated, _) = translate_html(&service, html, &work.1, "", false, &progress).await?;
+        let (translated, _) = translate_html(&service, html, &work.1, "", false, &progress)
+            .await
+            .inspect_err(too_long(&work))?;
         finished(&work);
         Ok(translated)
     }
@@ -831,7 +845,9 @@ impl Core {
         let target = service_target(&service, &target, &targets);
         let work = (text, target, service.id());
         let progress = begin(&work);
-        let (translated, _) = translate_text(&service, &work.0, &work.1, "", &progress).await?;
+        let (translated, _) = translate_text(&service, &work.0, &work.1, "", &progress)
+            .await
+            .inspect_err(too_long(&work))?;
         finished(&work);
         Ok(translated)
     }

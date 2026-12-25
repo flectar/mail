@@ -353,6 +353,26 @@ async fn a_message_that_failed_goes_on_where_it_stopped() {
     assert_eq!(once.len(), answered.len(), "no text is translated twice");
 }
 
+/// It would take the place of one that can go on.
+#[tokio::test]
+async fn a_message_too_long_to_translate_isn_t_remembered() {
+    let directory = tempfile::tempdir().unwrap();
+    let text = format!("{GERMAN}\n\n").repeat(MOST_CHARACTERS / GERMAN.len() + 100);
+    let (core, message_id) = core_with_message(&directory, Some(&text), None).await;
+    let (url, requests) = shouting_model().await;
+    use_model(&core, &url).await;
+    let error = core
+        .translate_message(message_id, english_reader())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, CoreError::Translation(TranslationError::TooLong)),
+        "{error:?}"
+    );
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(!unfinished().iter().any(|((_, _, id), _)| id.contains(&url)));
+}
+
 #[tokio::test]
 async fn a_text_message_is_translated_as_text() {
     let directory = tempfile::tempdir().unwrap();
