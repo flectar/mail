@@ -1241,6 +1241,7 @@ export component ComposerFooter inherits Rectangle {
     in property <bool> compact: false;
     // As low as its buttons, where there is no more room.
     in property <bool> short: false;
+    out property <length> bar-height: root.short ? 44px : 54px;
     in property <bool> attachment-picker-supported: true;
     // How many files are attached, and their size in all, which the label beside the
     // paperclip gives.
@@ -1297,7 +1298,7 @@ export component ComposerFooter inherits Rectangle {
     // all, as the paperclip says it too, 12 px before what follows it.
     private property <length> attach-label-room: (root.save-draft-in-bar ? save-draft.x : more-area.x) - attach-label.x - 12px;
 
-            height: root.short ? 44px : 54px;
+            height: root.bar-height;
             background: root.raised-color;
 
             Rectangle {

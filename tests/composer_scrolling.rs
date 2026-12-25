@@ -11,7 +11,7 @@ use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, PlatformError};
+use slint::{ComponentHandle, ModelRc, PlatformError, VecModel};
 use std::{cell::Cell, iter, ops::ControlFlow, ops::Range, rc::Rc, time::Duration};
 
 #[path = "../src/recipient_chips.rs"]
@@ -27,8 +27,8 @@ slint::slint! {
     import { EmailComposer } from "../ui/components/email-composer.slint";
     import { ComposeDialog } from "../ui/dialogs/compose-dialog.slint";
     import { ComposerUi } from "../ui/components/composer-ui.slint";
-    import { RecipientChip, RecipientChips } from "../ui/models.slint";
-    export { ComposerUi, RecipientChip, RecipientChips }
+    import { ComposeAttachment, LocalizedMessage, RecipientChip, RecipientChips } from "../ui/models.slint";
+    export { ComposeAttachment, ComposerUi, LocalizedMessage, RecipientChip, RecipientChips }
     export { MotionSettings } from "../ui/design-system.slint";
 
     export component ComposerHarness inherits Window {
@@ -212,8 +212,9 @@ impl Harness<PhoneHarness> {
     }
 
     fn tap(&self, label: &str) {
-        let row = place(&self.item(label));
-        self.tap_at((row.start + row.end) / 2.0);
+        let field = self.item(label);
+        let (at, page) = (place(&field), page_around(&field));
+        self.tap_at((at.start.max(page.start) + at.end.min(page.end)) / 2.0);
     }
 
     fn tap_at(&self, y: f32) {
@@ -244,6 +245,33 @@ impl Harness<PhoneHarness> {
         assert!(
             at.start >= page.start && at.end <= page.end,
             "{label} is at {at:?} and {page:?} shows"
+        );
+    }
+
+    /// Send has to be whole above the keyboard.
+    #[track_caller]
+    fn assert_send_above(&self, edge: u32) {
+        let send = self.item("Send");
+        let at = place(&send);
+        assert!(
+            send.is_visible() && at.end - at.start >= 32.0 && at.end <= edge as f32,
+            "Send is at {at:?} and the keyboard at {edge}"
+        );
+    }
+
+    #[track_caller]
+    fn assert_cursor_in(&self, label: &str) {
+        let focused = WindowInner::from_pub(self.ui.window())
+            .focus_item
+            .borrow()
+            .upgrade();
+        let around = |item: &ItemRc| item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        let names: Vec<_> = iter::successors(focused, around)
+            .filter_map(|item| item.accessible_string_property(AccessibleStringProperty::Label))
+            .collect();
+        assert!(
+            names.iter().any(|name| name == label),
+            "the cursor is in {names:?}, not in {label}"
         );
     }
 
@@ -422,11 +450,7 @@ fn a_phones_keyboard_leaves_the_row_with_the_cursor_in_view() {
         for keyboard in [250, 320, 390] {
             phone.raise_keyboard(keyboard);
             phone.assert_in_view(shown);
-            let (send, edge) = (place(&phone.item("Send")), 600 - keyboard);
-            assert!(
-                send.end <= edge as f32,
-                "Send is at {send:?} and the keyboard at {edge}"
-            );
+            phone.assert_send_above(600 - keyboard);
         }
         let above = phone.item("From");
         assert!(
@@ -445,34 +469,98 @@ fn a_phones_keyboard_leaves_the_row_with_the_cursor_in_view() {
 }
 
 /// Beside its keyboard, a phone held sideways has a page as low as a row, a line of
-/// the text and Send, and a small one has less. Send is whole then too, and so is
-/// the row with the cursor, or the line while the cursor is in the text.
+/// the text and Send, and a small one has less. The place with the cursor is whole
+/// then too. While that is a row, enough of the text shows for a finger, and on the
+/// lowest pages the bar with Send goes for it. While it is in the text, Send is there.
 #[test]
 fn a_low_page_keeps_send_and_the_place_with_the_cursor() {
     let phone = Harness::phone(844, 600);
     phone.write();
-    let text = "Write your message…";
-    for field in ["To", "Subject", text] {
+    for field in ["To", "Subject", TEXT] {
         phone.tap(field);
-        for page in [124, 100, 88] {
+        for page in [124, 111, 101, 88] {
             phone.raise_keyboard(600 - page);
-            let send = place(&phone.item("Send"));
-            assert!(
-                send.end <= page as f32,
-                "{field}: Send is at {send:?} and the keyboard at {page}"
-            );
-            if field != text {
+            if field == TEXT || page >= 111 {
+                phone.assert_send_above(page);
+            } else {
+                assert!(!phone.item("Send").is_visible(), "{field} on {page}");
+            }
+            if field != TEXT {
                 phone.assert_in_view(field);
             }
-            // The lowest pages have only one of the two.
-            let shown = page_around(&phone.item(text));
+            let shown = page_around(&phone.item(TEXT));
+            let least = if field == TEXT { 36.0 } else { 24.0 };
             assert!(
-                shown.end - shown.start >= 36.0 || page < 124 && field != text,
-                "{field}: {shown:?} is left for the text"
+                shown.end - shown.start >= least && shown.end <= page as f32,
+                "{field} on {page}: {shown:?} is left for the text"
             );
         }
         phone.raise_keyboard(0);
         phone.assert_in_view("New message");
+    }
+}
+
+/// On a low page the text moves up as it gets the cursor, away from the finger. So a
+/// tap there is not one on the place in the text under it, which would select what the
+/// finger seems to pass, and a finger that is still down moves nothing.
+#[test]
+fn a_tap_on_a_low_page_goes_on_writing() {
+    let phone = Harness::phone(844, 600);
+    let composer = phone.ui.global::<ComposerUi>();
+    let heard = Rc::new(Cell::new(0));
+    let count = heard.clone();
+    composer.on_editor_pointer_event(move |_, _, _, _, _, _, _, _, _, _| {
+        count.set(count.get() + 1);
+    });
+    phone.write();
+    for page in [122, 111, 101, 88] {
+        phone.tap("Subject");
+        phone.raise_keyboard(600 - page);
+        let shown = page_around(&phone.item(TEXT));
+        let (x, y) = (400.0, (shown.start + shown.end) / 2.0);
+        phone.press(x, y);
+        phone.frame();
+        phone.assert_cursor_in("Subject");
+        assert_eq!(page_around(&phone.item(TEXT)), shown, "on {page}");
+        phone.release(x, y);
+        phone.frame();
+        phone.assert_cursor_in(TEXT);
+        phone.assert_send_above(page);
+        assert_eq!(heard.get(), 0, "on {page}");
+        phone.raise_keyboard(0);
+    }
+}
+
+/// What the app says about a message, and its files, take their room from the rows and
+/// the text, not from Send.
+#[test]
+fn send_is_whole_beside_a_notice_and_files() {
+    let phone = Harness::phone(844, 600);
+    let composer = phone.ui.global::<ComposerUi>();
+    phone.write();
+    phone.tap(TEXT);
+    let notice = LocalizedMessage {
+        key: "The message couldn't be sent. It is in Drafts.".into(),
+        ..Default::default()
+    };
+    composer.set_message(notice.clone());
+    for page in (124..=300).step_by(8) {
+        phone.raise_keyboard(600 - page);
+        phone.assert_send_above(page);
+    }
+
+    composer.set_attachments(ModelRc::new(VecModel::from(vec![ComposeAttachment {
+        name: "Plan.pdf".into(),
+        format: "PDF".into(),
+        size: "88 KB".into(),
+    }])));
+    composer.set_photo_count(2);
+    for with in [notice, LocalizedMessage::default()] {
+        composer.set_message(with);
+        for page in (300..=400).step_by(10) {
+            phone.raise_keyboard(600 - page);
+            phone.assert_send_above(page);
+        }
     }
 }
 
@@ -481,8 +569,7 @@ fn a_low_page_keeps_send_and_the_place_with_the_cursor() {
 fn a_low_page_shows_the_line_being_written() {
     let phone = Harness::phone(844, 600);
     phone.write();
-    let text = "Write your message…";
-    phone.tap(text);
+    phone.tap(TEXT);
     let composer = phone.ui.global::<ComposerUi>();
     let height = composer.get_editor_caret_height();
     for page in [124, 100, 88] {
@@ -492,11 +579,11 @@ fn a_low_page_shows_the_line_being_written() {
             composer.set_editor_content_height(lines as f32 * height);
             composer.set_editor_caret_y((lines - 1) as f32 * height);
             phone.settle();
-            let shown = page_around(&phone.item(text));
+            let shown = page_around(&phone.item(TEXT));
             let start =
                 shown.start + 14.0 + composer.get_editor_caret_y() - composer.get_editor_scroll_y();
             assert!(
-                start >= shown.start && start + height <= shown.end + 1.0,
+                start >= shown.start - 0.5 && start + height <= shown.end.min(page as f32) + 0.5,
                 "line {lines} starts at {start} and {shown:?} shows on a page of {page}"
             );
         }
