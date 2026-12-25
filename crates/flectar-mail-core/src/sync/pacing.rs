@@ -366,7 +366,9 @@ impl Pace {
         Returned(lock(&self.asks).entry(account_id).or_default().subscribe())
     }
 
-    /// Someone asked for a check of the account.
+    /// Someone asked for a check of the account, or a phone checks for mail
+    /// in the background, where no push connection opens before the app is in
+    /// front.
     pub(crate) fn note_asked(&self, account_id: i64) {
         lock(&self.asks)
             .entry(account_id)
