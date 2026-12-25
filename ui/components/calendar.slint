@@ -577,6 +577,15 @@ export component FunctionalCalendarView inherits Rectangle {
     }
 
     private property <bool> detail-open: false;
+    // Escape and Close give the keyboard back to the calendar. The agenda
+    // takes it instead while it is showing, and the event editor when Edit
+    // opens it.
+    changed detail-open => {
+        if !root.detail-open && !root.delete-confirmation-open && !root.editor-open
+            && root.view-mode != "agenda" {
+            calendar-start.focus();
+        }
+    }
     private property <string> detail-kind: "event";
     private property <string> detail-title: "";
     private property <string> detail-subtitle: "";
@@ -1343,6 +1352,10 @@ export component FunctionalCalendarView inherits Rectangle {
         changed editor-open => {
             if !self.editor-open { self.focus-list(); }
         }
+        private property <bool> details-open: root.detail-open;
+        changed details-open => {
+            if !self.details-open && !root.editor-open { self.focus-list(); }
+        }
         rows: root.agenda-rows;
         event-count: root.agenda-event-count;
         filter-count: root.agenda-filter-count;
@@ -1442,12 +1455,13 @@ export component FunctionalCalendarView inherits Rectangle {
         clicked => { root.new-event(); }
     }
 
-    CalendarDetailsDialog {
+    event-details := CalendarDetailsDialog {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height - root.end-cover;
         open <=> root.detail-open;
+        covered: root.delete-confirmation-open;
         compact: root.compact;
         kind: root.detail-kind;
         title: root.detail-title;
@@ -1519,6 +1533,11 @@ export component FunctionalCalendarView inherits Rectangle {
         title-color: root.title-color;
         body-color: root.body-color;
         muted-color: root.secondary-color;
+        cancelled => {
+            if root.detail-open {
+                event-details.take-focus();
+            }
+        }
         confirmed => {
             root.detail-open = false;
             root.delete-event(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
