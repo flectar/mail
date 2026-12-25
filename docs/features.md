@@ -1342,6 +1342,20 @@ there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
 is written in the font it's read in. A draft opens again as it was saved.
 
+A message is kept on this device while you write it, a second or two after you
+pause and every ten seconds while you type on. If the app or the computer stops
+without warning, the message waits in **Drafts** at the next start, with its
+attachments and the recipients you hadn't finished, and a notice says so. Gmail
+and JMAP accounts without mail security also get it as a draft on the server
+every few minutes. Leaving the app on a phone does that too. If the server got
+the message only a moment ago, the newer version waits a few minutes, and then
+goes at the next check for mail in the background or when you open the app
+again. A message with more than 2 MB of files goes there only when you save it,
+or when you leave the app on a phone whose connection isn't metered. A new
+message or reply you haven't written in isn't kept, and one you discard is gone
+from both places. A forward saved before its files have arrived fetches them
+when you open it again, and can't be sent without them unless you remove them.
+
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its
@@ -1492,7 +1506,8 @@ stays open until the message is sent, and keeps it to fix if sending fails.
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. Quitting Flectar Mail
 during the delay sends the waiting messages right away rather than at the next
-start.
+start. So does logging out or shutting down, for as long as the system waits,
+and what hasn't left by then goes at the next start.
 
 ## Snooze
 

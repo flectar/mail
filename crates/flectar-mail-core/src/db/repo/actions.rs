@@ -1470,6 +1470,17 @@ pub fn draft_upload_waiting(conn: &Connection, draft_id: i64) -> Result<bool> {
     )?)
 }
 
+/// Whether an upload of the draft is queued that hasn't started, and so takes
+/// the draft's latest edit along.
+pub fn draft_upload_queued(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE kind = 'save_draft' AND state = 'pending' AND message_id = ?1)",
+        params![draft_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Whether local intent may recreate or submit an Email that disappeared
 /// remotely. Ordinary flag/move actions cannot resurrect a destroyed Email and
 /// therefore must not keep a stale local row alive. Gmail and JMAP sync ask
