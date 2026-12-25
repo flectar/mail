@@ -1909,7 +1909,31 @@ pub fn process_mouse_input(
         return MouseInputResult { state: moved.state, accepted: true };
     }
 
+    // What is around a Flickable that glides doesn't hold back the finger that stops it
+    if comes_down_on_a_glide(&result, window_adapter) {
+        result = process_delayed_event(window_adapter, result);
+    }
+
     MouseInputResult { state: result, accepted }
+}
+
+/// Whether a press that is held back is a finger's on a Flickable that glides. That one takes a
+/// drag of any length.
+fn comes_down_on_a_glide(
+    mouse_input_state: &MouseInputState,
+    window_adapter: &Rc<dyn WindowAdapter>,
+) -> bool {
+    let Some(DelayedPress { event_for_children: press, .. }) = &mouse_input_state.delayed else {
+        return false;
+    };
+    let Some((holder, at)) = mouse_input_state.top_item().zip(press.position()) else {
+        return false;
+    };
+    let mut taker = DragTaker::default();
+    visit_children_front_to_back(&holder, &mut |child| {
+        find_drag_taker(child, press, at, at, window_adapter, &mut taker)
+    });
+    taker.item.is_some()
 }
 
 pub(crate) fn process_delayed_event(
