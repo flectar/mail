@@ -138,6 +138,14 @@ extern "C" fn flectar_app_became_active() {
     let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
 }
 
+/// Called by BackgroundChecks.m on the main thread when the app is about to
+/// leave the front, as for a call or the Control Center, and each time before
+/// it goes to the background, which flectar_memory_pressure hears of.
+#[unsafe(no_mangle)]
+extern "C" fn flectar_app_leaves_the_front() {
+    let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
+}
+
 /// Called by BackgroundChecks.m on the main thread when Background App
 /// Refresh or Low Power Mode changes.
 #[unsafe(no_mangle)]
