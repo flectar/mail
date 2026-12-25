@@ -113,6 +113,18 @@ pub fn shown_email(address: &str) -> String {
     format!("{local}@{shown}{trailing_dot}")
 }
 
+/// Whether a person's name holds what reads as an email address: an "@", in
+/// any of its widths, with something other than a space on both sides.
+/// "Doe, Jane @ Berlin" doesn't.
+pub fn reads_as_address(name: &str) -> bool {
+    let characters: Vec<char> = name.chars().collect();
+    characters.windows(3).any(|around| {
+        matches!(around[1], '@' | '＠' | '﹫')
+            && !around[0].is_whitespace()
+            && !around[2].is_whitespace()
+    })
+}
+
 /// The longest site name shown whole, in characters. A longer one loses
 /// its start, so that the end, which says whose site it is, stays in view
 /// in a tooltip or a dialog, as the WHATWG URL Standard's rendering
@@ -686,6 +698,20 @@ mod tests {
             shown_address(&format!("https://www.{site}/")),
             format!("https://…{site}/")
         );
+    }
+
+    #[test]
+    fn a_name_with_an_at_sign_between_spaces_is_no_address() {
+        for name in [
+            "ada@example.com",
+            "Support <ada＠example.com>",
+            "ada﹫example",
+        ] {
+            assert!(reads_as_address(name), "{name}");
+        }
+        for name in ["", "@", "Ada", "Doe, Jane @ Berlin", "Ada @Berlin", "Ada@"] {
+            assert!(!reads_as_address(name), "{name}");
+        }
     }
 
     #[test]

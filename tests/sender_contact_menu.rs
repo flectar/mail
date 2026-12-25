@@ -20,48 +20,14 @@ use std::{
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
-    import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
-    import { Palette } from "std-widgets.slint";
-    import { AppTheme } from "../ui/design-system.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
-    import { BoundReadingPane } from "../ui/reader-ui.slint";
-    export { ReaderUi } from "../ui/reader-ui.slint";
-    export { SenderContact } from "../ui/sender-contact.slint";
-    export { EmailReader, MessageDetails, MessagePerson } from "../ui/models.slint";
+    export * from "sender_contact_menu.slint";
+}
 
-    export component SenderContactHarness inherits Window {
-        // The phone layout.
-        in property <bool> compact;
-        // Tall enough for the whole More menu.
-        preferred-width: 900px;
-        preferred-height: 1400px;
-        background: AppTheme.surface;
-        changed width => { PopupMenuSpace.window-width = self.width; }
-        changed height => { PopupMenuSpace.window-height = self.height; }
-        public function theme(dark: bool) {
-            Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
-        }
-        BoundReadingPane {
-            width: parent.width;
-            height: parent.height;
-            compact: root.compact;
-            full-width: true;
-            window-width: root.width;
-            list-navigation: false;
-            show-avatars: true;
-            accent: AppTheme.accent;
-            accent-soft: AppTheme.accent-soft;
-            border: AppTheme.border;
-            border-subtle: AppTheme.border-subtle;
-            control-bg: AppTheme.control-bg;
-            heading: AppTheme.heading;
-            muted-control-bg: AppTheme.muted-control-bg;
-            muted-text: AppTheme.muted;
-            secondary-text: AppTheme.secondary;
-            surface: AppTheme.surface;
-            surface-raised: AppTheme.surface-raised;
-            title-color: AppTheme.title;
-        }
+mod windows {
+    slint::slint! {
+        #[edition = "1.19"]
+        #[library_path(look) = "ui/looks/windows"]
+        export * from "sender_contact_menu.slint";
     }
 }
 
@@ -179,6 +145,11 @@ fn a_sender_with_an_international_domain_is_saved_by_the_address_of_the_message(
     ui.window().set_size(slint::PhysicalSize::new(900, 1400));
     slint::platform::update_timers_and_animations();
     let window = ui.window();
+
+    let name = find(window, "Actions for Ada Lovelace").unwrap();
+    click_at(window, &name, 4.0);
+    click(window, &find(window, "Copy email address").unwrap());
+    assert_eq!(copied(), "ada@xn--bcher-kva.example");
 
     for (more, entry) in [
         ("Add sender to contacts", "Add to contacts"),
@@ -538,7 +509,13 @@ fn keyboard_reaches_sender_and_recipient_menus() {
     assert!(find(window, "Add to contacts").is_some());
     press(window, Key::Escape);
     assert!(find(window, "Add to contacts").is_none());
-    tab_to(window, "Show who it was sent to");
+    // Tab goes on from the name to the line under it.
+    tab_to(window, "Actions for Ada Lovelace");
+    press(window, Key::Tab);
+    assert_eq!(
+        WindowInner::from_pub(window).focus_item.borrow().upgrade(),
+        find(window, "Show who it was sent to")
+    );
     press(window, Key::Return);
     tab_to(window, "Actions for Grace Hopper <grace@hopper.example>");
     press(window, Key::Space);
@@ -605,4 +582,42 @@ fn recipient_menus_fit_reader_sizes_in_both_themes() {
             }
         }
     }
+}
+
+/// This look's menus cover the window, so they need to know where the details
+/// they open in are.
+#[test]
+fn in_the_windows_look_a_menu_in_the_details_starts_under_the_person() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = windows::SenderContactHarness::new().unwrap();
+    ui.global::<windows::MotionSettings>().set_enabled(false);
+    let reader = ui.global::<windows::ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_to("me@home.example".into());
+    reader.set_selected_details(windows::MessageDetails {
+        from: windows::MessagePerson {
+            name: "Ada Lovelace".into(),
+            address: "ada@lovelace.example".into(),
+            text: "Ada Lovelace <ada@lovelace.example>".into(),
+            offered: true,
+            saved: false,
+        },
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(900, 700));
+    slint::platform::update_timers_and_animations();
+    let window = ui.window();
+
+    open_details(window);
+    let person = find(window, "Actions for Ada Lovelace <ada@lovelace.example>").unwrap();
+    click_at(window, &person, 4.0);
+    let entry = find(window, "Add to contacts").expect("their menu");
+    let corner = |item: &ItemRc| item.map_to_native_window(item.geometry().origin);
+    let (person_at, entry_at) = (corner(&person), corner(&entry));
+    let across = entry_at.x - person_at.x;
+    let under = entry_at.y - person_at.y - person.geometry().height();
+    assert!((0.0..=16.0).contains(&across), "{across} px across");
+    assert!((0.0..=16.0).contains(&under), "{under} px under");
 }

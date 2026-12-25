@@ -308,7 +308,7 @@ component PersonMenu {
                 }
                 return;
             }
-            root.copy-text(id == "address" ? root.address : EmailReader.mailbox-text(root.name, root.address));
+            root.copy-text(id == "address" ? root.contact-address : EmailReader.mailbox-text(root.name, root.contact-address));
         }
     }
 }
@@ -999,31 +999,9 @@ component ThreadMessageHeader inherits Rectangle {
     }
 
     // Keep the pointer hit area shared, with distinct keyboard targets.
-    if root.selected : details-focus := FocusVisibleScope {
-        x: detail-line.x;
-        y: detail-line.y;
-        width: detail-line.width;
-        height: detail-line.height;
-        focus-on-tab-navigation: true;
-        accessible-role: button;
-        accessible-label: @tr("Show who it was sent to");
-        accessible-action-default => { root.activate(); }
-        key-pressed(event) => {
-            if event.text == Key.Return || event.text == Key.Space {
-                root.activate();
-                return accept;
-            }
-            reject
-        }
-        if details-focus.focus-visible : FocusRing {
-            radius: LayoutMetrics.small-radius;
-            around-width: parent.width;
-            around-height: parent.height;
-        }
-    }
-
-    // Screen readers reach the open message's sender menu from the name,
-    // as a click on it does.
+    // Tab goes to the name first, which is above the line under it. Screen
+    // readers reach the open message's sender menu from the name, as a click on
+    // it does.
     if root.selected && root.address != "" : sender-focus := FocusVisibleScope {
         x: sender-label.x;
         y: sender-label.y;
@@ -1045,6 +1023,29 @@ component ThreadMessageHeader inherits Rectangle {
         }
         accessible-label: @tr("Actions for {}", sender-label.text);
         accessible-action-default => { root.open-sender-menu(true); }
+    }
+
+    if root.selected : details-focus := FocusVisibleScope {
+        x: detail-line.x;
+        y: detail-line.y;
+        width: detail-line.width;
+        height: detail-line.height;
+        focus-on-tab-navigation: true;
+        accessible-role: button;
+        accessible-label: @tr("Show who it was sent to");
+        accessible-action-default => { root.activate(); }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.activate();
+                return accept;
+            }
+            reject
+        }
+        if details-focus.focus-visible : FocusRing {
+            radius: LayoutMetrics.small-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
     }
 
     header-hit := TouchArea {
@@ -1091,7 +1092,7 @@ component ThreadMessageHeader inherits Rectangle {
     address-menu := PersonMenu {
         name: root.sender;
         address: root.address;
-        contact-address: root.details.from.address;
+        contact-address: root.selected ? root.details.from.address : root.address;
         // The open message's sender, whom SenderContact is about.
         offered: root.selected && SenderContact.available;
         saved: SenderContact.saved;

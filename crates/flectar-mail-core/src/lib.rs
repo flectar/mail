@@ -11634,10 +11634,10 @@ impl Core {
             &mime::without_bidi_controls(name).replace(char::is_control, " "),
             Some(sender_identities::MAX_DISPLAY_NAME_CHARS),
         );
-        // An address in an untrusted display name can conceal the actual
-        // recipient in completion chips. Show the mailbox itself instead.
+        // A name that reads as an address, or shows nothing, is no name.
+        let invisible = |c: char| c.is_whitespace() || mailto::is_invisible_format(c);
         let name = Some(name)
-            .filter(|name| !name.contains(['@', '＠', '﹫']))
+            .filter(|name| !link_safety::reads_as_address(name) && !name.chars().all(invisible))
             .unwrap_or_default();
         let (saved, added, uploads) = self
             .db
@@ -31733,6 +31733,11 @@ mod sender_contact_tests {
             assert_eq!(saved.name, address);
         }
         let saved = core
+            .add_contact_from_message(1, "Doe, Jane @ Berlin", "jane@sender.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "Doe, Jane @ Berlin");
+        let saved = core
             .add_contact_from_message(1, "\u{202e}Ada\r\nLovelace", "name@sender.example")
             .await
             .unwrap();
@@ -31754,6 +31759,12 @@ mod sender_contact_tests {
             .await
             .unwrap();
         assert_eq!(saved.name, "alan@turing.example");
+        // And so does one that shows nothing.
+        let saved = core
+            .add_contact_from_message(1, "\u{200b} \u{2060}", "kurt@goedel.example")
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "kurt@goedel.example");
     }
 
     #[tokio::test]

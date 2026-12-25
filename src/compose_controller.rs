@@ -666,10 +666,12 @@ pub(super) fn complete_compose_recipient(
         return recipients.to_owned();
     }
     let prefix = prefix.trim_end();
-    // Use the same quoting and control handling as replies. A name
-    // resembling a mailbox must not hide the selected address in a chip.
+    // The same quoting and control handling as replies. A name that reads as
+    // an address is left out.
     let recipient = match contact.name.as_deref() {
-        Some(name) if name.contains(['@', '＠', '﹫']) => contact.email.clone(),
+        Some(name) if flectar_mail_core::link_safety::reads_as_address(name) => {
+            contact.email.clone()
+        }
         _ => format_address(contact),
     };
     if prefix.is_empty() {
@@ -1131,6 +1133,11 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(emails, ["jane@sender.example", "next@sender.example"]);
         }
+        let jane = address("Doe, Jane @ Berlin", "jane@sender.example");
+        assert_eq!(
+            complete_compose_recipient("ja", &jane),
+            "\"Doe, Jane @ Berlin\" <jane@sender.example>, "
+        );
     }
 
     #[test]
