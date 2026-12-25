@@ -29,6 +29,8 @@ pub(crate) struct Server {
     /// Properties it doesn't have at all.
     unknown: Mutex<Vec<&'static str>>,
     seen: Mutex<Vec<String>>,
+    /// What was PUT.
+    pub(crate) puts: Mutex<Vec<String>>,
 }
 
 impl Server {
@@ -53,7 +55,7 @@ impl Server {
     }
 
     /// Its calendar `name` moves to the address `to`.
-    fn moves(&self, name: &str, to: &str) {
+    pub(crate) fn moves(&self, name: &str, to: &str) {
         let mut calendars = self.calendars.lock().unwrap();
         let calendar = calendars.iter_mut().find(|(_, there)| there == name);
         calendar.unwrap().0 = format!("{HOME}{to}/");
@@ -155,6 +157,9 @@ impl Server {
             ),
             "REPORT" => (207, event("")),
             "PUT" | "DELETE" => {
+                if method == "PUT" {
+                    self.puts.lock().unwrap().push(body.to_owned());
+                }
                 let instead = self.instead.lock().unwrap();
                 let away = instead
                     .get(calendar)

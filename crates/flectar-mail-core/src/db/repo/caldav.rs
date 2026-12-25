@@ -531,35 +531,101 @@ pub fn forget_gone_calendars(
 }
 
 /// Let the event `id`, which an invitation in the mail keeps here without a
-/// calendar, go when a shown calendar of its account has it too: the event
-/// there, one of `connection` first, is the message's from now on, with the
-/// answer and the reminders chosen here.
+/// calendar, go when a shown calendar of the account's own has it too: the
+/// event there, one of `connection` first, is the message's from now on,
+/// with the answer and the reminders chosen here. An answer that still waits
+/// goes to the same connection only, and not over one given there.
 fn leave_to_other_copy(conn: &Connection, connection: &ConnectionConfig, id: i64) -> Result<()> {
-    let copy: Option<(i64, i64, Option<String>, Option<String>)> = conn
+    struct Copy {
+        id: i64,
+        same_connection: bool,
+        answered: bool,
+        message_id: i64,
+        answer: Option<String>,
+        reminders: Option<String>,
+    }
+    let copy = conn
         .query_row(
-            "SELECT copy.id, kept.message_id, kept.rsvp_status, kept.chosen_reminders
+            "SELECT copy.id, c.connection_id = ?2, copy.rsvp_status IS NOT NULL,
+                    kept.message_id, kept.rsvp_status, kept.chosen_reminders
              FROM calendar_events kept
              JOIN calendar_events copy ON copy.account_id = kept.account_id
                AND copy.ical_uid = kept.ical_uid AND copy.deleted = 0
-             JOIN calendars c ON c.id = copy.calendar_id AND c.enabled = 1
+             JOIN calendars c ON c.id = copy.calendar_id AND c.enabled = 1 AND c.shared_in = 0
              WHERE kept.id = ?1 AND kept.message_id IS NOT NULL
              ORDER BY c.connection_id = ?2 DESC, copy.id LIMIT 1",
             params![id, connection.id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok(Copy {
+                    id: row.get(0)?,
+                    same_connection: row.get(1)?,
+                    answered: row.get(2)?,
+                    message_id: row.get(3)?,
+                    answer: row.get(4)?,
+                    reminders: row.get(5)?,
+                })
+            },
         )
         .optional()?;
-    if let Some((copy, message_id, answer, reminders)) = copy {
-        conn.execute("DELETE FROM calendar_events WHERE id = ?1", params![id])?;
-        conn.execute(
-            "UPDATE calendar_events
-             SET message_id = ?2, rsvp_status = COALESCE(rsvp_status, ?3),
-                 chosen_reminders = COALESCE(chosen_reminders, ?4)
-             WHERE id = ?1",
-            params![copy, message_id, answer, reminders],
-        )?;
-        if reminders.is_some() {
-            super::event_reminders::send_choice(conn, connection.account_id, copy)?;
+    let Some(copy) = copy else {
+        return Ok(());
+    };
+    let answer_waits: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                        WHERE kind = 'cal_answer' AND state = 'pending'
+                          AND json_extract(payload, '$.eventId') = ?1)",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if answer_waits && copy.same_connection && !copy.answered {
+        let answers = conn
+            .prepare(
+                "UPDATE pending_actions SET payload = json_set(payload, '$.eventId', ?2)
+                 WHERE kind = 'cal_answer' AND state = 'pending'
+                   AND json_extract(payload, '$.eventId') = ?1
+                 RETURNING payload",
+            )?
+            .query_map(params![id, copy.id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        // The copy's text says it at once too, as when it is answered here.
+        for answer in answers {
+            write_answer(conn, copy.id, &serde_json::from_str(&answer)?)?;
         }
+    }
+    let answer = copy
+        .answer
+        .filter(|_| copy.same_connection || !answer_waits);
+    conn.execute("DELETE FROM calendar_events WHERE id = ?1", params![id])?;
+    conn.execute(
+        "UPDATE calendar_events
+         SET message_id = ?2, rsvp_status = COALESCE(rsvp_status, ?3),
+             chosen_reminders = COALESCE(chosen_reminders, ?4)
+         WHERE id = ?1",
+        params![copy.id, copy.message_id, answer, copy.reminders],
+    )?;
+    if copy.reminders.is_some() {
+        super::event_reminders::send_choice(conn, connection.account_id, copy.id)?;
+    }
+    Ok(())
+}
+
+/// Write `answer`, which waits to go up, into the text of the event `id`.
+fn write_answer(
+    conn: &Connection,
+    id: i64,
+    answer: &crate::caldav::task::QueuedAnswer,
+) -> Result<()> {
+    let raw = super::calendar::sync_row_for(conn, id)?.and_then(|row| row.ical_raw);
+    let (attendee, partstat) = (&answer.attendee, &answer.partstat);
+    let answered = raw.and_then(|raw| match answer.occurrence {
+        Some(occurrence) => {
+            let now = crate::models::now_ms();
+            crate::calendar::with_occurrence_partstat(&raw, occurrence, attendee, partstat, now)
+        }
+        None => crate::calendar::with_partstat(&raw, attendee, partstat),
+    });
+    if let Some(answered) = answered {
+        super::calendar::set_ical_raw(conn, id, &answered)?;
     }
     Ok(())
 }
@@ -1181,6 +1247,80 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(left, expected);
+    }
+
+    /// An answer the organizer hasn't heard of yet doesn't read as given
+    /// where it can't go any more.
+    #[test]
+    fn a_waiting_answer_goes_to_the_same_connection_and_not_over_another() {
+        for (same_connection, shared, answered, waits) in [
+            (true, false, None, true),
+            (false, false, None, true),
+            (false, false, None, false),
+            (true, false, Some("DECLINED"), true),
+            (true, true, None, true),
+        ] {
+            let c = testutil::calendar_conn();
+            let cfg = add_connection(&c, 1, CalendarConnectionKind::Generic);
+            let other = add_connection(&c, 1, CalendarConnectionKind::Generic);
+            let gone = upsert_calendar(&c, &cfg, "https://a.example/old/", None, None, false);
+            let gone = gone.unwrap();
+            let home = if same_connection { &cfg } else { &other };
+            let left = upsert_calendar(&c, home, "https://a.example/new/", None, None, false);
+            let left = left.unwrap();
+            c.execute(
+                "UPDATE calendars SET shared_in = ?2 WHERE id = ?1",
+                params![left, shared],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO calendar_events
+                 (id, account_id, ical_uid, starts_at, calendar_id, caldav_href, message_id,
+                  rsvp_status)
+                 VALUES (1, 1, 'meeting', 1000, ?1, 'a', 5, 'ACCEPTED'),
+                        (2, 1, 'meeting', 1000, ?2, 'a', NULL, ?3)",
+                params![gone, left, answered],
+            )
+            .unwrap();
+            let payload = serde_json::json!({
+                "eventId": 1, "partstat": "ACCEPTED", "attendee": "me@test.dev",
+                "comment": null, "notify": true,
+            });
+            let state = if waits { "pending" } else { "done" };
+            let queue = crate::db::repo::actions::enqueue;
+            let action = queue(&c, 1, "cal_answer", None, None, &payload, None).unwrap();
+            crate::db::repo::actions::set_state(&c, action, state, None).unwrap();
+
+            assert!(forget_gone_calendars(&c, &cfg, &[gone]).unwrap());
+
+            let case = format!("{same_connection} {shared} {answered:?} {waits}");
+            let events: Vec<(i64, Option<i64>, Option<String>)> = c
+                .prepare("SELECT id, message_id, rsvp_status FROM calendar_events ORDER BY id")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let accepted = Some("ACCEPTED".to_owned());
+            let goes_along = same_connection && !shared && answered.is_none();
+            let expected = if shared {
+                // Somebody else's calendar takes nothing over.
+                vec![(1, Some(5), accepted), (2, None, None)]
+            } else {
+                let answer = answered.map(str::to_owned);
+                let answer = answer.or(accepted.filter(|_| goes_along || !waits));
+                vec![(2, Some(5), answer)]
+            };
+            assert_eq!(events, expected, "{case}");
+            let named: i64 = c
+                .query_row(
+                    "SELECT json_extract(payload, '$.eventId') FROM pending_actions",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(named, if goes_along { 2 } else { 1 }, "{case}");
+        }
     }
 
     /// The server's copy comes beside a change kept here, and takes over

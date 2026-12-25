@@ -2093,6 +2093,97 @@ mod tests {
         );
     }
 
+    /// An answer that waits as its calendar moves to a new address is given
+    /// there.
+    #[tokio::test]
+    async fn a_waiting_answer_moves_along_with_its_calendar() {
+        use crate::caldav::listing::tests::{Server, connected, later, serve};
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let server = Arc::new(Server::with(&["work"]));
+        connected(&db, &serve(server.clone()).await).await;
+        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+        credentials
+            .store(1, Slot::CaldavPassword(1), "secret")
+            .unwrap();
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &mail_db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+        };
+        let mut lists = HashMap::new();
+        cycle.run(&mut lists).await.unwrap();
+        server.moves("work", "moved");
+        cycle.run(&mut lists).await.unwrap();
+        // Both copies invite the user, who answers the one from the mail.
+        db.write(|conn| {
+            conn.execute_batch(
+                "UPDATE calendar_events
+                 SET ical_raw = replace(ical_raw, 'END:VEVENT',
+                     'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@test.dev' || char(13, 10)
+                         || 'END:VEVENT');
+                 UPDATE calendar_events SET message_id = 5, rsvp_status = 'ACCEPTED'
+                 WHERE caldav_href LIKE '%/work/%';",
+            )?;
+            let event_id = conn.query_row(
+                "SELECT id FROM calendar_events WHERE message_id = 5",
+                [],
+                |row| row.get(0),
+            )?;
+            let answer = serde_json::to_value(QueuedAnswer {
+                event_id,
+                partstat: "ACCEPTED".into(),
+                attendee: "me@test.dev".into(),
+                comment: None,
+                notify: true,
+                meeting: None,
+                calendar_id: None,
+                occurrence: None,
+                schedule: false,
+            })?;
+            repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &answer, None)
+        })
+        .await
+        .unwrap();
+        later(&mut lists.get_mut(&1).unwrap().known, 20 * 60_000);
+        cycle.run(&mut lists).await.unwrap();
+        db.write(|conn| {
+            conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        server.seen();
+        cycle.run(&mut lists).await.unwrap();
+
+        let put = "PUT /home/moved/a.ics".to_owned();
+        assert!(server.seen().contains(&put));
+        let sent = server.puts.lock().unwrap().join("");
+        assert!(sent.contains("PARTSTAT=ACCEPTED"), "{sent}");
+        let (events, answer, copy): (i64, String, String) = db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*), rsvp_status, ical_raw FROM calendar_events",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!((events, answer.as_str()), (1, "ACCEPTED"));
+        assert!(copy.contains("PARTSTAT=ACCEPTED"), "{copy}");
+    }
+
     #[test]
     fn an_action_whose_calendar_was_not_reached_waits() {
         let failed = |error| Outcome::of(&Err::<(), _>(error));
