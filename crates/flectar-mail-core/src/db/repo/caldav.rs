@@ -809,7 +809,7 @@ pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<
         Some(id) => {
             let mut stmt = conn.prepare(calendar_select!(
                 "WHERE c.account_id = ?1
-                 ORDER BY c.is_default DESC, c.display_name COLLATE NOCASE, c.id"
+                 ORDER BY c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
             ))?;
             for row in stmt.query_map(params![id], calendar_row)? {
                 out.push(row?);
@@ -817,7 +817,7 @@ pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<
         }
         None => {
             let mut stmt = conn.prepare(calendar_select!(
-                "ORDER BY c.account_id, c.is_default DESC, c.display_name COLLATE NOCASE, c.id"
+                "ORDER BY c.account_id, c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
             ))?;
             for row in stmt.query_map([], calendar_row)? {
                 out.push(row?);
@@ -830,7 +830,7 @@ pub fn list_calendars(conn: &Connection, account_id: Option<i64>) -> Result<Vec<
 pub fn connection_calendars(conn: &Connection, connection_id: i64) -> Result<Vec<Calendar>> {
     let mut stmt = conn.prepare(calendar_select!(
         "WHERE c.connection_id = ?1
-         ORDER BY c.is_default DESC, c.display_name COLLATE NOCASE, c.id"
+         ORDER BY c.is_default DESC, c.shared_in, c.display_name COLLATE NOCASE, c.id"
     ))?;
     let rows = stmt
         .query_map(params![connection_id], calendar_row)?
@@ -1290,6 +1290,43 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(left, expected);
+    }
+
+    #[test]
+    fn calendars_others_share_come_after_the_users_own() {
+        let c = testutil::calendar_conn();
+        let cfg = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        for (name, shared) in [
+            ("Birthdays", true),
+            ("work", false),
+            ("Allotment", true),
+            ("Family", false),
+        ] {
+            let url = format!("https://a.example/{name}/");
+            let id = upsert_calendar(&c, &cfg, &url, Some(name), None, false).unwrap();
+            c.execute(
+                "UPDATE calendars SET shared_in = ?2 WHERE id = ?1",
+                params![id, shared],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "UPDATE calendars SET is_default = display_name = 'work'",
+            [],
+        )
+        .unwrap();
+        let sorted = ["work", "Family", "Allotment", "Birthdays"];
+        for calendars in [
+            list_calendars(&c, Some(1)).unwrap(),
+            list_calendars(&c, None).unwrap(),
+            connection_calendars(&c, cfg.id).unwrap(),
+        ] {
+            let names: Vec<_> = calendars
+                .iter()
+                .filter_map(|c| c.display_name.as_deref())
+                .collect();
+            assert_eq!(names, sorted);
+        }
     }
 
     /// An answer the organizer hasn't heard of yet doesn't read as given
