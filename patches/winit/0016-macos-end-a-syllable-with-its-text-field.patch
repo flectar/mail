@@ -1,0 +1,57 @@
+diff --git a/crates/winit/src/platform_impl/macos/view.rs b/crates/winit/src/platform_impl/macos/view.rs
+index 2625197dc..7df1c3e8c 100644
+--- a/crates/winit/src/platform_impl/macos/view.rs
++++ b/crates/winit/src/platform_impl/macos/view.rs
+@@ -8,7 +8,8 @@ use objc2::runtime::{AnyObject, Sel};
+ use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
+ use objc2_app_kit::{
+     NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSEventPhase, NSResponder,
+-    NSTextInputClient, NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
++    NSTextInputClient, NSTextInputContext, NSTrackingRectTag, NSView,
++    NSViewFrameDidChangeNotification,
+ };
+ use objc2_foundation::{
+     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSCopying,
+@@ -1056,6 +1057,8 @@ impl WinitView {
+             if let Some(input_context) = self.inputContext() {
+                 input_context.discardMarkedText();
+             }
++        } else {
++            self.discard_unmarked_composition();
+         }
+ 
+         // Clear markedText
+@@ -1109,6 +1112,18 @@ impl WinitView {
+         }
+     }
+ 
++    /// Tells an input method that replaces text as it composes, and marks none, to drop its
++    /// composition. It would put the last syllable in again at its old place later. A view that
++    /// hasn't got the input has none, and this would take the input away from the one that has.
++    fn discard_unmarked_composition(&self) {
++        let mtm = MainThreadMarker::from(self);
++        let current = unsafe { NSTextInputContext::currentInputContext(mtm) };
++        if let Some(input_context) = self.inputContext().filter(|own| current.as_ref() == Some(own))
++        {
++            input_context.discardMarkedText();
++        }
++    }
++
+     /// Converts the range of the input context's text that an input method replaces to the
+     /// `Ime::DeleteSurrounding` that removes it around the selection, which the commit or
+     /// marked text that follows replaces. A range apart from the selection is skipped, since
+@@ -1275,6 +1290,14 @@ impl WinitView {
+     }
+ 
+     fn mouse_click(&self, event: &NSEvent, button_state: ElementState) {
++        // A click can put the cursor elsewhere, so AppKit's text views end a composition with it.
++        if button_state == ElementState::Pressed
++            && self.ivars().ime_allowed.get()
++            && self.ivars().marked_text.borrow().length() == 0
++        {
++            self.discard_unmarked_composition();
++        }
++
+         let button = mouse_button(event);
+ 
+         self.update_modifiers(event, false);

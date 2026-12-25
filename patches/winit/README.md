@@ -154,7 +154,7 @@ with text start the composition again, and an empty one end it.
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
-`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus fifteen patches.
+`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus sixteen patches.
 
 `0001-dependency-scanner.patch` lists four dependencies that `cargo machete`
 can't see used: `cfg_aliases`, which only the build script imports, and `ndk`,
@@ -247,6 +247,16 @@ committed text when a command came with it, as Return after a Korean syllable
 does. A Return that only confirms a word in Chinese or Japanese brings no
 command, so it still adds no line. Upstream has no change for this yet.
 
+`0016-macos-end-a-syllable-with-its-text-field.patch` tells the input method
+when a text input is gone, or a mouse button is pressed, also when no text is
+marked. Apple's Korean method marks none as it composes, and on the next change
+of the keyboard it put its last syllable in once more, into the text input that
+had the focus by then or at the place of the click. AppKit gives each of its
+text views an input context of its own, and ends a composition at a click. Qt
+tells the input method at every change of the text input as well
+(`QCocoaInputContext::setFocusObject`). Upstream has no change for this yet, and
+winit#4905 reports the click.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -290,10 +300,13 @@ Mail runs on has
 Patch 0013 stays until such a release commits text that wasn't marked first and
 counts it at once. After a change to it, type on a Mac with Apple's Korean input
 method, right after switching to it, 한글 and a full stop, and with Pinyin a
-comma and quotation marks, in the subject and in a long message.
+comma and quotation marks, in the subject and in a long message. For patch
+0016 type 한글, click in front of it, change to another keyboard and back, and
+type 하나. It has to read 하나한글.
 
-Patch 0014 stays until winit leaves out the keys AppKit keeps, and patch 0015
-until it sends a key whose command follows a commit.
+Patch 0014 stays until winit leaves out the keys AppKit keeps, patch 0015 until
+it sends a key whose command follows a commit, and patch 0016 until it ends a
+composition without marked text as well.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and
