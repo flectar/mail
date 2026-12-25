@@ -7589,14 +7589,28 @@ impl Core {
     }
 
     /// A new rule for mail like `message_id`, not saved yet: for the list
-    /// it came from, when it came from one, otherwise for its sender.
+    /// it came from, when it came from one, otherwise for its sender. For the
+    /// user's own message, that is the newest one of its conversation that
+    /// someone else sent, if any.
     pub async fn rule_from_message(&self, message_id: i64) -> Result<MailRule> {
         self.db
-            .read(move |conn| rules::draft_for(conn, message_id))
+            .read(move |conn| {
+                let from_others: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM messages
+                         WHERE thread_id = (SELECT thread_id FROM messages WHERE id = ?1)
+                           AND is_outgoing = 0 AND is_draft = 0
+                         ORDER BY id = ?1 DESC, date DESC, id DESC LIMIT 1",
+                        [message_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                rules::draft_for(conn, from_others.unwrap_or(message_id))
+            })
             .await
     }
 
-    /// [`Self::rule_from_message`] for the newest message of conversation
+    /// Like [`Self::rule_from_message`], for the newest message of conversation
     /// `thread_id` that someone else sent.
     pub async fn rule_from_thread(&self, thread_id: i64) -> Result<MailRule> {
         self.db

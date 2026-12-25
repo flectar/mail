@@ -789,6 +789,98 @@ fn the_source_is_of_the_message_open_in_the_conversation() {
     reader_window::close_all();
 }
 
+/// Conversation 1 with list mail from Ann, newer list mail from Bob, message
+/// 3, and the user's own newest message, 4. Returns its row in the inbox.
+fn mail_from_two_lists(inbox: &Inbox) -> MailMessage {
+    write(
+        inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (2,1,'Sent','sent');
+         UPDATE messages SET from_addr='ann@example.test',
+             list_unsubscribe='<https://one.example.test/leave>' WHERE id=1;
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,list_unsubscribe,date,is_read,is_outgoing,body_state)
+         VALUES (3,1,1,1,3,'Re: Quarterly plan','bob@example.test','<https://two.example.test/leave>',3,1,0,'cached'),
+                (4,1,1,2,4,'Re: Quarterly plan','fixture@example.test',NULL,4,1,1,'cached');
+         UPDATE threads SET message_count=3, last_message_at=4 WHERE id=1;",
+    );
+    list(inbox, Scope::UNIFIED_INBOX)
+}
+
+/// Opens each of `ids` in conversation `row`, in the main window and then in
+/// a window of its own, and checks its reader.
+fn in_both_readers(inbox: &Inbox, row: &MailMessage, ids: &[i64], check: impl Fn(&ReaderRef, i64)) {
+    let main = ReaderRef::main(&inbox.app);
+    for id in ids {
+        show_in_main(inbox, row, *id);
+        check(&main, *id);
+    }
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let window = reader_window::host(1).unwrap().upgrade().unwrap();
+    for id in ids {
+        show_in_window(inbox, *id);
+        check(&window, *id);
+    }
+    reader_window::close_all();
+}
+
+/// "Create rule…" is for the sender of the message open in the conversation,
+/// and from the user's own message for the last one to write to them.
+#[test]
+fn a_rule_is_for_the_sender_of_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    inbox.app.show().unwrap();
+    mail_rules::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    let rules = inbox.app.global::<MailRules>();
+    in_both_readers(&inbox, &row, &[3, 1, 4], |reader, id| {
+        reader.global::<MailRules>().invoke_create_from_message();
+        until(&inbox, &events, || rules.get_editing());
+        let condition = rules.get_conditions().row_data(0).unwrap();
+        let sender = if id == 1 {
+            "ann@example.test"
+        } else {
+            "bob@example.test"
+        };
+        assert_eq!(condition.value, sender, "from message {id}");
+        rules.invoke_close();
+    });
+}
+
+/// "Unsubscribe…" leaves the list of the message open in the conversation,
+/// and is there for the messages that name a way to.
+#[test]
+fn unsubscribing_leaves_the_list_of_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    unsubscribe::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        ExternalUrlOpener::new(|_| Ok(())),
+    );
+    // The reader's window attaches to it as it opens.
+    in_both_readers(&inbox, &row, &[3, 1, 4], |reader, id| {
+        let ui = reader.global::<Unsubscribe>();
+        assert_eq!(ui.get_available(), id != 4, "for message {id}");
+        if id == 4 {
+            return;
+        }
+        ui.invoke_start();
+        until(&inbox, &events, || !ui.get_stage().is_empty());
+        let host = if id == 1 {
+            "one.example.test"
+        } else {
+            "two.example.test"
+        };
+        assert_eq!(ui.get_host(), host, "for message {id}");
+        ui.invoke_close();
+    });
+}
+
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
 /// its buttons act on the draft it shows. `show` opens a message there.
 fn each_draft_has_its_own_send(

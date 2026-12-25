@@ -3661,8 +3661,8 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The message a row leaves its mailing list from: the message itself,
-    /// or the newest of a conversation's that names a way to.
+    /// The message to leave a mailing list from: the open one, or while its
+    /// conversation loads, the newest that names a way to.
     pub async fn unsubscribe_message_of(&self, target: MailTarget) -> Result<Option<i64>, String> {
         match target {
             MailTarget::Message { id, .. } => Ok(Some(id)),
