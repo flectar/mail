@@ -2351,3 +2351,30 @@ fn a_folder_nobody_can_tell_of_counts_as_changed() {
         assert!(!same_contents(&node, &node));
     }
 }
+
+#[tokio::test]
+async fn a_waiting_change_goes_to_no_other_drive() {
+    let drive = drive(|drive| drive.add("a", "root", "plan.txt", Some(b"plan"))).await;
+    let profile = profile(&drive).await;
+    let mut files = profile.connected().await;
+    let folder = profile
+        .queue(&mut files, "folder", "plan.txt", ("Reports", ""))
+        .await;
+    let deletion = profile
+        .queue(&mut files, "delete", "plan.txt", ("", ""))
+        .await;
+    profile
+        .core
+        .files_db
+        .write(|c| {
+            c.execute("UPDATE spaces SET remote_id='EARLIER-DRIVE'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for waited in [folder, deletion] {
+        profile.assert_refused(&mut files, waited).await;
+    }
+    let drive = drive.lock().unwrap();
+    assert_eq!(drive.items.keys().collect::<Vec<_>>(), ["a"]);
+}

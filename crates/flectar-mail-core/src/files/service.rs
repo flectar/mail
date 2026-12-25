@@ -369,17 +369,7 @@ impl FilesService {
                     if let (Some(space), Some(FileClient::Jmap(client))) =
                         (space, pending.client.as_mut())
                     {
-                        let remote = core
-                            .files_db
-                            .read(move |c| {
-                                Ok(c.query_row(
-                                    "SELECT remote_id FROM spaces WHERE id=?1",
-                                    [space],
-                                    |r| r.get::<_, String>(0),
-                                )?)
-                            })
-                            .await
-                            .map_err(|e| e.to_string())?;
+                        let remote = remote_id(core, space).await?;
                         client.select_account(&remote).map_err(|e| e.to_string())?;
                         let current = client
                             .list(None, "", 0)
@@ -415,6 +405,13 @@ impl FilesService {
                         {
                             return Err(CHANGED_SINCE.into());
                         }
+                    }
+                    // The account can lead to another drive by now.
+                    if let (Some(space), Some(FileClient::OneDrive(client))) =
+                        (space, &pending.client)
+                        && remote_id(core, space).await? != client.drive_id
+                    {
+                        return Err(CHANGED_SINCE.into());
                     }
                     if let Some(FileClient::OneDrive(client)) = &pending.client
                         && matches!(kind.as_str(), "rename" | "move" | "delete")
@@ -1090,6 +1087,20 @@ impl FilesService {
 
 /// Why a waiting change isn't sent any more.
 const CHANGED_SINCE: &str = "Storage changed since this operation was queued. Cancel it and repeat the action from a refreshed view.";
+
+/// What the storage calls the space that is kept as `space`.
+async fn remote_id(core: &Core, space: i64) -> Result<String> {
+    core.files_db
+        .read(move |c| {
+            Ok(
+                c.query_row("SELECT remote_id FROM spaces WHERE id=?1", [space], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
 
 /// What the user chose for a name that exists, and whether its case counts.
 /// Only the dialogs of these actions ask. For any other the choice is left over
