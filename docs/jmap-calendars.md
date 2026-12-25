@@ -339,14 +339,16 @@ on a Cyrus server.
    `FLECTAR_CONTACTS_TEST_OTHER_USER` and
    `FLECTAR_CONTACTS_TEST_OTHER_PASSWORD`. Each test starts by taking every
    event out of the account.
-2. Run `real_server_shares_calendars_and_address_books_with_mail` on both
-   servers with two new accounts named the same way, of which the second shares
-   its mail, a calendar and an address book with the first. On Stalwart, also
-   run `real_server_pushes_a_teams_events`, with the first account in a group
-   whose address `FLECTAR_SHARED_MAILBOX_TEST_ADDRESS` names.
+2. Run `real_server_shares_calendars_and_address_books_with_mail` and
+   `real_server_shares_a_calendar_without_mail` on both servers, each with two
+   new accounts named the same way, of which the second shares with the first.
+   On Stalwart, also run `real_server_pushes_a_teams_events`, with the first
+   account in a group whose address `FLECTAR_SHARED_MAILBOX_TEST_ADDRESS` names.
 3. Add the account in the app and check that its calendars and events show,
    and that **Calendars** on its row in Settings → Accounts lists, creates,
-   renames, recolors and deletes calendars as the server has them.
+   renames, recolors and deletes calendars as the server has them. Share a
+   calendar with it from another account, and check that it is listed there
+   under the other account's name, and shows once it syncs.
 4. Add the account's calendars over CalDAV too, check that their row offers
    **Switch to JMAP**, and switch. Each event must show once and keep its
    dismissed reminders.
