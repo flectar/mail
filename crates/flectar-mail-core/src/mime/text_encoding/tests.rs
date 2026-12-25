@@ -363,6 +363,46 @@ fn text_in_utf_8_that_names_none_stays_though_a_letter_broke() {
 }
 
 #[test]
+fn a_short_text_in_utf_8_stays_though_a_letter_broke() {
+    let whole = "Grüße aus Köln";
+    let cut = [whole.as_bytes(), b"\xc3"].concat();
+    let mut inside = whole.as_bytes().to_vec();
+    let at = find(&inside, b"aus").unwrap();
+    inside.insert(at, 0xc3);
+    for (bytes, start) in [(&cut, whole), (&inside, "Grüße ")] {
+        assert!(is_utf8(bytes));
+        let part = decode_part_text(false, b"\r\n", bytes, Some("de")).unwrap();
+        assert!(part.content.starts_with(start), "{}", part.content);
+    }
+    let cut = ["Grüße".as_bytes(), b"\xc3"].concat();
+    let body = read(&message("de", b"", &cut));
+    assert!(text(&body).starts_with("Grüße"), "{}", text(&body));
+    // The last letter of a text in another encoding looks cut off as well.
+    assert!(!is_utf8(&encoded("windows-1252", "Olé")));
+}
+
+#[test]
+fn text_in_another_encoding_is_not_taken_for_utf_8() {
+    for sample in SAMPLES
+        .iter()
+        .filter(|sample| sample.encoding != "iso-2022-jp")
+    {
+        for text in [sample.text, sample.subject] {
+            let count = text.chars().count();
+            for length in [2, 4, 6, 8, count] {
+                let start: String = text.chars().take(length).collect();
+                let bytes = encoded(sample.encoding, &start);
+                assert!(
+                    bytes.is_ascii() || !is_utf8(&bytes),
+                    "{} {start}",
+                    sample.encoding
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_quoted_content_type_line_stays_in_the_text() {
     let sample = &SAMPLES[0];
     let quoted = format!(

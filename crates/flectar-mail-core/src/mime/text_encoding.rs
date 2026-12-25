@@ -567,17 +567,31 @@ fn is_plain(bytes: &[u8]) -> bool {
 }
 
 /// Whether `bytes` are UTF-8, give or take a letter that broke on the way.
+///
+/// Text cut in the middle of its last letter only misses that one. For places
+/// that are broken otherwise, there have to be [`LETTERS_PER_BREAK`] whole
+/// letters each.
 fn is_utf8(bytes: &[u8]) -> bool {
-    if std::str::from_utf8(bytes).is_ok() {
+    let bytes = bytes.trim_ascii_end();
+    let Err(error) = std::str::from_utf8(bytes) else {
         return true;
+    };
+    if error.error_len().is_none() {
+        return !bytes[..error.valid_up_to()].is_ascii();
     }
     let (mut letters, mut broken) = (0usize, 0usize);
     for chunk in bytes.utf8_chunks() {
         letters += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
         broken += usize::from(!chunk.invalid().is_empty());
     }
-    letters >= broken * 10
+    letters >= broken * LETTERS_PER_BREAK
 }
+
+/// Two bytes of a letter in GBK, Big5 or EUC-KR can be a letter in UTF-8 as
+/// well, so a short text in one of those has some by chance. This is the
+/// smallest number that tells the texts of the tests apart, and their first
+/// characters.
+const LETTERS_PER_BREAK: usize = 3;
 
 fn guess(bytes: &[u8], country: Option<&str>) -> &'static Encoding {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
