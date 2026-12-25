@@ -1164,30 +1164,54 @@ impl ItemRc {
     /// Scrolls every `Flickable` ancestor up to the nearest popup by the smallest amount that brings `self` into view.
     /// Does nothing if no such ancestor is a `Flickable`.
     pub fn try_scroll_into_visible(&self, scroll_behavior: ScrollBehavior) {
-        self.try_scroll_rect_into_visible(self.geometry(), scroll_behavior);
+        let geo = self.geometry();
+        self.try_scroll_rect_into_visible(geo, geo, scroll_behavior);
     }
 
-    /// Like [`Self::try_scroll_into_visible`], but brings only `geo` into view.
-    /// `geo` is relative to the parent item, like [`Self::geometry`].
+    /// Like [`Self::try_scroll_into_visible`], but brings only `geo` into view, and `least`
+    /// where a `Flickable` is too small for all of `geo`.
+    /// Both are relative to the parent item, like [`Self::geometry`].
     pub(crate) fn try_scroll_rect_into_visible(
         &self,
         geo: LogicalRect,
+        least: LogicalRect,
         scroll_behavior: ScrollBehavior,
     ) {
         let supports_transformations = self
             .window_adapter()
             .is_none_or(|adapter| adapter.renderer().supports_transformations());
-        let mut points = [geo.min(), geo.max()];
+        let mut points = [geo.min(), geo.max(), least.min(), least.max()];
+        let is_in_flickable = |item: &ItemRc| {
+            let mut item = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            while let Some(parent) = item {
+                if parent.downcast::<crate::items::Flickable>().is_some() {
+                    return true;
+                }
+                item = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            false
+        };
         let mut current = self.clone();
         while let Some(parent) = current.parent_item(ParentItemTraversalMode::StopAtPopups) {
             if let Some(flickable) =
                 vtable::VRef::downcast_pin::<crate::items::Flickable>(parent.borrow())
             {
+                // What a virtual keyboard covers of an inner Flickable, the outermost one scrolls
+                // above it, so only that one has less room.
+                let room = if is_in_flickable(&parent) {
+                    parent.geometry()
+                } else {
+                    crate::items::Flickable::geometry_without_virtual_keyboard(&parent)
+                };
                 let offset =
                     LogicalVector::from_lengths(flickable.content_x(), flickable.content_y());
                 let content_points = points.map(|p| p - offset);
-                let target = flickable.reveal_points(&parent, &content_points, scroll_behavior);
-                points = content_points.map(|p| p + target);
+                let (geo, least) = content_points.split_at(2);
+                let target =
+                    flickable.reveal_points(&parent, room.size, geo, least, scroll_behavior);
+                // The Flickables around this one can only bring into view what this one shows.
+                let shown = parent.geometry().size.to_vector().to_point();
+                points = content_points.map(|p| (p + target).clamp(LogicalPoint::default(), shown));
             }
             let step = parent.step_transform(supports_transformations);
             points = points.map(|p| step.transform_point(p.cast()).cast());

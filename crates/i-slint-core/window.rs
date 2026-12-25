@@ -2918,10 +2918,40 @@ impl WindowInner {
         let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item) else {
             return;
         };
+        // A keyboard that goes hides nothing, so the content stays where it was scrolled to.
+        let covers_more = size.height > 0.
+            && self.window_item_virtual_keyboard().is_none_or(|(old_origin, old_size)| {
+                origin.y < old_origin.y || size.width != old_size.width
+            });
         window_item.virtual_keyboard_position.set(origin);
         window_item.virtual_keyboard_size.set(size);
-        if let Some(focus_item) = self.focus_item.borrow().upgrade() {
-            focus_item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+        if covers_more {
+            self.scroll_focus_item_into_visible(crate::items::ScrollBehavior::Smooth);
+        }
+    }
+
+    /// Brings the focused item into view after the room for the content has changed.
+    pub(crate) fn scroll_focus_item_into_visible(
+        &self,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let focus_item = || self.focus_item.borrow().upgrade();
+        let has_keyboard = self.window_item_virtual_keyboard().is_some();
+        if has_keyboard && focus_item().is_some() {
+            // The application can lay out its content for the keyboard in a `changed` callback.
+            self.ensure_tree_instantiated();
+        }
+        let Some(focus_item) = focus_item() else {
+            return;
+        };
+        match focus_item.downcast::<crate::items::TextInput>().filter(|_| has_keyboard) {
+            // It may be higher than the room that is left.
+            Some(text_input) => text_input.as_pin_ref().scroll_into_visible(
+                &self.window_adapter(),
+                &focus_item,
+                scroll_behavior,
+            ),
+            None => focus_item.try_scroll_into_visible(scroll_behavior),
         }
     }
 

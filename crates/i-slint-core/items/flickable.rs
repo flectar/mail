@@ -406,7 +406,7 @@ impl Flickable {
         view_len: Coord,           // w or h
         content_len: Coord,        // cw or ch
         points: impl Iterator<Item = Coord>,
-    ) -> Coord {
+    ) -> Option<Coord> {
         // Feasible translations t such that for all p: cx+t <= p <= cx+t+w
         // -> t in [max_i(p_i - (cx + w)), min_i(p_i - cx)]
         let zero = 0 as Coord;
@@ -419,9 +419,8 @@ impl Flickable {
         }
 
         if lower > upper {
-            // No translation can include all points simultaneously; pick nearest bound direction.
-            // This happens only with NaNs; guard anyway.
-            return zero;
+            // No translation can include all points simultaneously.
+            return None;
         }
 
         // Allowed translation interval due to scroll limits
@@ -432,7 +431,7 @@ impl Flickable {
         let i_min = lower.max(tmin);
         let i_max = upper.min(tmax);
 
-        if i_min <= i_max {
+        Some(if i_min <= i_max {
             if zero < i_min {
                 i_min
             } else if zero > i_max {
@@ -446,24 +445,24 @@ impl Flickable {
             tmax
         } else {
             tmin
-        }
+        })
     }
 
-    /// Scroll the Flickable so that all of the points are visible at the same time (if possible).
+    /// Scroll the Flickable so that all of the points are visible at the same time in `room`.
+    /// Along an axis that they don't fit in, all of `least_pts` are, if possible.
     /// The points have to be in the content's coordinate space.
     /// Returns the `content-x` and `content-y` that the Flickable scrolls to.
     pub(crate) fn reveal_points(
         self: Pin<&Self>,
         self_rc: &ItemRc,
+        room: LogicalSize,
         pts: &[LogicalPoint],
+        least_pts: &[LogicalPoint],
         scroll_behavior: ScrollBehavior,
     ) -> LogicalVector {
         if pts.is_empty() {
             return LogicalVector::from_lengths(self.content_x(), self.content_y());
         }
-
-        // visible viewport size from base Item
-        let geo = Self::geometry_without_virtual_keyboard(self_rc);
 
         // content extents and current content origin
         let cw = Self::FIELD_OFFSETS.content_width().apply_pin(self).get().0;
@@ -472,8 +471,16 @@ impl Flickable {
         let cy = -Self::FIELD_OFFSETS.content_y().apply_pin(self).get().0;
 
         // choose minimal translation along each axis
-        let tx = Self::choose_min_move(cx, geo.width(), cw, pts.iter().map(|p| p.x));
-        let ty = Self::choose_min_move(cy, geo.height(), ch, pts.iter().map(|p| p.y));
+        let min_move = |view_start, view_len, content_len, axis: fn(&LogicalPoint) -> Coord| {
+            [pts, least_pts]
+                .into_iter()
+                .find_map(|pts| {
+                    Self::choose_min_move(view_start, view_len, content_len, pts.iter().map(axis))
+                })
+                .unwrap_or_default()
+        };
+        let tx = min_move(cx, room.width, cw, |p| p.x);
+        let ty = min_move(cy, room.height, ch, |p| p.y);
         if tx == 0 as Coord && ty == 0 as Coord {
             return LogicalVector::from_lengths(self.content_x(), self.content_y());
         }
