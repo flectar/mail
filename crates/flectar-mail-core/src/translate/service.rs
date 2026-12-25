@@ -781,6 +781,10 @@ async fn model_translate(
         };
         if malformed {
             json_mode = false;
+            // A malformed answer is asked again whole once, without JSON
+            // mode, rather than split: the model may write all entries then.
+            queue.push(group);
+            continue;
         }
         let mut missing = Vec::new();
         for (&index, text) in group.iter().zip(found) {
@@ -789,30 +793,17 @@ async fn model_translate(
                 None => missing.push(index),
             }
         }
-        if missing.is_empty() && !malformed {
-            continue;
-        }
-        if group.len() == 1 {
-            if malformed {
-                // The one piece was tried in JSON mode and gave nothing
-                // readable; ask it again once without JSON mode.
-                queue.push(group);
-            }
+        if missing.is_empty() || group.len() == 1 {
             continue;
         }
         // Unsolved pieces are tried again in halves, whether the model
         // answered the rest or not, so a short or partial answer makes the
-        // requests smaller rather than repeating the same one. A malformed
-        // answer is asked again whole once, without JSON mode.
-        let retry = if malformed || missing.len() == group.len() {
+        // requests smaller rather than repeating the same one.
+        let retry = if missing.len() == group.len() {
             group
         } else {
             missing
         };
-        if retry.len() == 1 {
-            queue.push(retry);
-            continue;
-        }
         let (first, second) = retry.split_at(retry.len() / 2);
         queue.push(second.to_vec());
         queue.push(first.to_vec());
