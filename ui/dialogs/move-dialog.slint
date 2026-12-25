@@ -1,11 +1,11 @@
-import { AppTheme, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
 import { PickerCard, PickerRowArea } from "../components/picker-card.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { Icons } from "../look.slint";
+import { Icons, PressSurface } from "../look.slint";
 
 // One destination in the Move to picker, or a heading above a group of them.
 export struct MoveTargetRow {
@@ -140,13 +140,18 @@ export component MoveDialog inherits Rectangle {
                 accessible-role: none;
             }
 
-            if row.key >= 0 : Rectangle {
+            if row.key >= 0 : PressSurface {
                 property <length> start: 10px + row.depth * root.indent;
 
                 property <string> shown-name: MovePickerUi.display-name(row.kind, row.label);
+                property <bool> lit: index == picker.highlighted || hit.pressed;
+                property <bool> inverse: ControlMetrics.contrast && self.lit;
 
+                pressed: hit.pressed;
+                press-x: hit.pressed-x;
+                press-y: hit.pressed-y;
                 border-radius: LayoutMetrics.small-radius;
-                background: index == picker.highlighted || hit.pressed ? AppTheme.control-bg : transparent;
+                background: self.lit ? picker.row-fill : transparent;
 
                 icon := Image {
                     x: parent.start;
@@ -161,7 +166,8 @@ export component MoveDialog inherits Rectangle {
                         : Icons.file-directory-filled;
                     // One color where the look's sidebars show their
                     // mailboxes so.
-                    colorize: SidebarMetrics.plain-icons ? AppTheme.heading
+                    colorize: parent.inverse ? ControlMetrics.contrast-ink
+                        : SidebarMetrics.plain-icons ? AppTheme.heading
                         : row.kind == "inbox" ? MailIconPalette.inbox
                         : row.kind == "archive" ? MailIconPalette.archive
                         : row.kind == "spam" ? MailIconPalette.spam
@@ -176,7 +182,7 @@ export component MoveDialog inherits Rectangle {
                     width: min(self.preferred-width, parent.width - self.x - 10px);
                     height: parent.height;
                     text: parent.shown-name;
-                    color: AppTheme.heading;
+                    color: parent.inverse ? ControlMetrics.contrast-ink : AppTheme.heading;
                     font-size: TypeScale.body;
                     font-weight: SidebarMetrics.label-weight;
                     font-family: row.label_has_emoji ? "Noto Emoji" : "";
@@ -189,7 +195,7 @@ export component MoveDialog inherits Rectangle {
                     width: max(0px, parent.width - self.x - 10px);
                     height: parent.height;
                     text: row.detail;
-                    color: AppTheme.muted;
+                    color: parent.inverse ? ControlMetrics.contrast-ink : parent.lit ? picker.row-muted : AppTheme.muted;
                     font-size: TypeScale.secondary;
                     vertical-alignment: center;
                     overflow: elide;

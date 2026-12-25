@@ -62,6 +62,10 @@ export component PickerCard inherits Rectangle {
     out property <length> row-height: max(root.compact ? LayoutMetrics.touch-target : 34px,
         root.two-lines ? 14px + max(20px, name-probe.preferred-height) + max(16px, detail-probe.preferred-height) : 0px);
     out property <length> row-width: choices.visible-width;
+    // What a row is filled with while it is marked or pressed, and its small
+    // text by then.
+    out property <color> row-fill: card.row-fill;
+    out property <color> row-muted: card.row-muted;
     public pure function row-y(row: int) -> length {
         4px + row * root.row-height
     }
@@ -160,7 +164,7 @@ export component PickerCard inherits Rectangle {
         clicked => { root.close(); }
     }
 
-    DialogSurface {
+    card := DialogSurface {
         width: root.compact ? root.width - 24px : min(root.pointer-width, root.width - 32px);
         height: min(root.height - (root.short ? 8px : root.compact ? 48px : 64px),
             root.chrome-height + root.row-height * max(4, root.most-rows == 0 ? root.opened-rows : min(root.opened-rows, root.most-rows)));
