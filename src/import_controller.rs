@@ -1162,6 +1162,9 @@ pub(super) fn register_import_callbacks(
                         };
                         inspect(read, label, documents);
                     }
+                    Err(error) if error.starts_with(documents::TOO_MANY_FILES) => {
+                        show_error(&app, "too-many-files", MAX_CHOSEN_FILES.to_string());
+                    }
                     Err(error) => show_error(&app, "unreadable", error),
                 }
             },

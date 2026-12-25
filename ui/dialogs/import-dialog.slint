@@ -93,7 +93,7 @@ export global AccountImport {
     in property <string> mail-progress-total;
     in property <int> mail-progress-count;
     in property <bool> stopping;
-    // unreadable | too-large | unknown-format | malformed | unsupported-version
+    // too-many-files | unreadable | too-large | unknown-format | malformed | unsupported-version
     // | no-accounts | no-mail | multiple-profiles | not-a-profile
     // | network-profile | restore-failed | failed | mail-failed
     in property <string> error-code;
@@ -168,6 +168,7 @@ global ImportText {
     }
 
     public pure function error(code: string, detail: string) -> string {
+        if code == "too-many-files" { return @tr("Add at most {} files at a time.", detail); }
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
         if code == "too-large" { return @tr("The settings file is too large."); }
         if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }

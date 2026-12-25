@@ -1923,6 +1923,7 @@ msgid "Nothing you shared could be added to this message."
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/import-dialog.slint
 msgid "Add at most {} files at a time."
 msgstr ""
 
