@@ -503,7 +503,8 @@ fn back_closes_the_translate_editor_and_the_pickers() {
     ui.set_translate_open(true);
     draw();
     let key = slint::SharedString::from(Key::Escape);
-    ui.window().dispatch_event(WindowEvent::KeyPressed { text: key });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key });
     draw();
     assert!(!ui.get_translate_open(), "Escape closes it as well");
     assert_eq!(ui.get_translate_cancels(), 2);
