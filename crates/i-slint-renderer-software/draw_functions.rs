@@ -225,9 +225,7 @@ pub(super) fn draw_texture_line(
     ) {
         match format {
             TexturePixelFormat::Rgb if alpha == 0xff => {
-                for (pix, p) in line_buffer.iter_mut().zip(src.as_chunks::<3>().0) {
-                    *pix = TargetPixel::from_rgb(p[0], p[1], p[2]);
-                }
+                TargetPixel::copy_rgb(line_buffer, src.as_chunks::<3>().0);
             }
             TexturePixelFormat::Rgb => {
                 for (pix, p) in line_buffer.iter_mut().zip(src.as_chunks::<3>().0) {
@@ -1551,6 +1549,13 @@ pub trait TargetPixel: Sized + Copy {
     }
     /// Create a pixel from the red, gree, blue component in the range 0..=255
     fn from_rgb(red: u8, green: u8, blue: u8) -> Self;
+
+    /// Draw a row of opaque pixels, given as their red, green and blue, over the slice.
+    fn copy_rgb(slice: &mut [Self], rgb: &[[u8; 3]]) {
+        for (pixel, [red, green, blue]) in slice.iter_mut().zip(rgb) {
+            *pixel = Self::from_rgb(*red, *green, *blue);
+        }
+    }
 
     /// Pixel which will be filled as the background in case the slint view has transparency
     fn background() -> Self {
