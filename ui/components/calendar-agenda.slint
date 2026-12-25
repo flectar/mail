@@ -10,6 +10,7 @@ import { ScrollFade } from "scroll-fade.slint";
 import { Badge } from "badge.slint";
 import { ListScrollbar } from "hide-on-scroll.slint";
 import { Icons, PressSurface } from "../look.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
 import { WindowChrome } from "../window-chrome.slint";
 
 export global CalendarAgendaStyle {
@@ -50,9 +51,9 @@ export component CalendarAgendaFilter inherits Rectangle {
     }
     popup := PopupWindow {
         x: root.width - self.width;
-        y: root.height + 4px;
+        y: PopupMenuSpace.clear-y(root.height + 4px, self.height, root.absolute-position.y, 0px);
         width: 288px;
-        height: min(400px, 90px + root.filters.length * 52px);
+        height: PopupMenuSpace.clear-height(min(400px, 90px + root.filters.length * 52px));
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
         Rectangle {

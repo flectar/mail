@@ -2174,7 +2174,7 @@ export component AppWindow inherits Window {
     // above the on-screen keyboard while it's open.
     private property <length> content-height: root.height - root.content-y - root.keyboard-inset;
     private property <length> end-inset: root.safe-area-insets.bottom;
-    changed end-inset => { root.sync-window-chrome(); }
+    changed safe-area-insets => { root.sync-window-chrome(); }
     // A keyboard that floats over a tablet's page takes no room from it, as
     // UIKit's layout guide for the keyboard has it. iOS moves the keyboard's
     // place as it opens and closes, and Android changes its height.
@@ -2689,6 +2689,10 @@ export component AppWindow inherits Window {
         WindowChrome.top-bar = root.top-bar;
         WindowChrome.end-inset = root.end-inset;
         WindowChrome.keyboard-inset = root.keyboard-inset;
+        PopupMenuSpace.covered-top = root.safe-area-insets.top;
+        PopupMenuSpace.covered-bottom = root.end-inset;
+        PopupMenuSpace.covered-left = root.safe-area-insets.left;
+        PopupMenuSpace.covered-right = root.safe-area-insets.right;
         AppTheme.top-bar = root.top-bar;
         TabsUi.enabled = root.tabs-on;
         TabsUi.compact = root.compact-layout;
