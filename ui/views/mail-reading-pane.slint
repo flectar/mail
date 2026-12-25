@@ -2512,6 +2512,10 @@ export component MailReadingPane inherits FocusScope {
                                                     Text { text: @tr("Some images could not be loaded."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ReaderControl { compact: root.compact; icon: Icons.sync; tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
                                                 }
+                                                if EmailReader.limited-images > 0 && !root.remote-images-blocked && !root.alternate-body-active : HorizontalBox {
+                                                    height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; padding-right: root.card-notice-padding; spacing: 6px;
+                                                    Text { text: @tr("Some images are too large to show."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                }
                                                 if EmailReader.body-pending && EmailReader.body-failure == "" : HorizontalBox {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 8px;
                                                     Text { text: @tr("Loading message…"); color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }

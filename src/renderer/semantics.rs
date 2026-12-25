@@ -373,7 +373,10 @@ impl GpuEmailRenderer {
 }
 
 impl GpuEmailRenderer {
-    pub fn failed_images(&self) -> i32 {
+    fn count_missing_images(
+        &self,
+        predicate: impl Fn(Option<&crate::remote::ResourceState>) -> bool,
+    ) -> i32 {
         let Some(email) = &self.email else {
             return 0;
         };
@@ -397,14 +400,28 @@ impl GpuEmailRenderer {
                 return;
             }
             let source = node.data.attr(local_name!("src")).unwrap_or("");
-            if !matches!(
-                ledger.get(&crate::remote::resource_key(email.document.id(), source)),
-                Some(crate::remote::ResourceState::Loading | crate::remote::ResourceState::Blocked)
-            ) {
+            if predicate(ledger.get(&crate::remote::resource_key(email.document.id(), source))) {
                 count += 1;
             }
         });
         count
+    }
+    pub fn failed_images(&self) -> i32 {
+        self.count_missing_images(|state| {
+            !matches!(
+                state,
+                Some(
+                    crate::remote::ResourceState::Loading
+                        | crate::remote::ResourceState::Blocked
+                        | crate::remote::ResourceState::Limited
+                )
+            )
+        })
+    }
+    pub fn limited_images(&self) -> i32 {
+        self.count_missing_images(|state| {
+            matches!(state, Some(crate::remote::ResourceState::Limited))
+        })
     }
     pub fn image_placeholders(&self) -> Vec<crate::ReaderImage> {
         let Some(email) = &self.email else {

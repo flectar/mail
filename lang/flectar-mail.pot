@@ -17275,6 +17275,10 @@ msgid "Retry images"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "Some images are too large to show."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Reload message"
 msgstr ""
 

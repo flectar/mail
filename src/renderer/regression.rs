@@ -1601,6 +1601,47 @@ fn blocked_images_keep_room_for_their_alt_text() {
 }
 
 #[test]
+fn limited_images_are_counted_separately_from_failed_images() {
+    use crate::remote::{ResourceState, resource_key};
+    let set_state = |r: &GpuEmailRenderer, url: &str, state: ResourceState| {
+        let id = r.email.as_ref().unwrap().document.id();
+        r.resources
+            .lock()
+            .unwrap()
+            .insert(resource_key(id, url), state);
+    };
+
+    let mut r = renderer(
+        "<body style='margin:0'>\
+         <img src='https://a.example/tall.png' width='100' height='100'>\
+         </body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    set_state(&r, "https://a.example/tall.png", ResourceState::Limited);
+    assert_eq!(r.limited_images(), 1);
+    assert_eq!(r.failed_images(), 0);
+    let placeholders = r.image_placeholders();
+    assert_eq!(placeholders.len(), 1);
+    assert_eq!(placeholders[0].state.as_str(), "limited");
+
+    let mut mixed = renderer(
+        "<body style='margin:0'>\
+         <img src='https://a.example/limited.png' width='100' height='100'>\
+         <img src='https://a.example/failed.png' width='100' height='100'>\
+         <img src='https://a.example/blocked.png' width='100' height='100'>\
+         <img src='https://a.example/loading.png' width='100' height='100'>\
+         </body>",
+    );
+    mixed.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    set_state(&mixed, "https://a.example/limited.png", ResourceState::Limited);
+    set_state(&mixed, "https://a.example/failed.png", ResourceState::Failed);
+    set_state(&mixed, "https://a.example/blocked.png", ResourceState::Blocked);
+    set_state(&mixed, "https://a.example/loading.png", ResourceState::Loading);
+    assert_eq!(mixed.limited_images(), 1);
+    assert_eq!(mixed.failed_images(), 1);
+}
+
+#[test]
 fn xhtml_mail_parses_as_html() {
     // Browsers parse mail as HTML whatever its doctype, so a `<br>` or an
     // `<img>` without a closing slash doesn't swallow the text after it, as

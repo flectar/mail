@@ -874,6 +874,7 @@ export global EmailReader {
     callback retry-body(int);
     callback retry-images();
     in-out property <int> failed-images;
+    in-out property <int> limited-images;
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
