@@ -1753,6 +1753,19 @@ without showing it, such as with a rule. A long list shows the first two
 receipts and a button for the rest. Deleting a receipt keeps what it said on
 your message.
 
+## Unconfirmed senders
+
+Anyone can write any address in a message's From line, so mail servers check
+whether the domain in it confirms the message, with SPF, DKIM and DMARC. When
+your server reports that a message failed, a line above it says that the
+server couldn't confirm the sender, and **Show checks** names the checks that
+failed. A message that somebody forwarded or a mailing list passed on can fail
+them too. The warning never moves or hides the message.
+
+As with [remote images](#remote-images), Flectar Mail reads these results only
+in Gmail and Microsoft accounts, whose servers put their own at the top of each
+message.
+
 ## Remote images
 
 Loading an image from the web can tell a sender when you read their mail.

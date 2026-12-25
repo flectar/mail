@@ -144,6 +144,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     block.set_blocked(false);
     crate::invitation::clear(host);
     crate::read_receipts::clear(host);
+    crate::sender_warning::clear(host);
     let reader = host.email();
     reader.set_available(false);
     reader.set_body_pending(false);
@@ -311,6 +312,7 @@ pub(super) fn apply_email(
     block.set_blocked(email.sender_blocked);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
+    crate::sender_warning::project(host, &email);
     crate::translation::project(host, &email);
     crate::ai_features::project(host, &email);
     let reader = host.email();

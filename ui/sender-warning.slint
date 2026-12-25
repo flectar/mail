@@ -1,0 +1,98 @@
+import { Button } from "components/button.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Icons } from "look.slint";
+
+// The mail server couldn't confirm who sent the open message
+// (src/sender_warning.rs).
+export global SenderWarning {
+    in property <bool> shown;
+    in property <string> address;
+    // The checks that failed.
+    in property <bool> spf;
+    in property <bool> dkim;
+    in property <bool> dmarc;
+    in-out property <bool> checks-open;
+}
+
+component CheckLine inherits Text {
+    color: AppTheme.secondary;
+    font-size: TypeScale.secondary;
+    wrap: word-wrap;
+}
+
+// Above the message, like a request for a read receipt: whom the server
+// couldn't confirm, and the checks that failed for whoever asks.
+export component SenderWarningBar {
+    in property <bool> compact;
+    private property <string> message: @tr("The mail server couldn't confirm that {} sent this message.", SenderWarning.address);
+    private property <length> button-height: root.compact ? 36px : 26px;
+    private property <length> text-left: LayoutMetrics.icon-size + 8px;
+    // One line with the button beside it where it fits, as on a desktop;
+    // otherwise the text wraps and the button goes under it.
+    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-left - toggle.width - 8px;
+    private property <length> line-height: root.inline
+        ? (root.compact ? 44px : 32px)
+        : 4px + max(LayoutMetrics.icon-size, label.preferred-height) + 8px + root.button-height + 4px;
+
+    accessible-role: groupbox;
+    accessible-label: root.message;
+    height: root.line-height + (SenderWarning.checks-open ? checks.preferred-height : 0px);
+
+    label-probe := Text {
+        // With a place of its own it doesn't widen the bar to one line.
+        x: 0px;
+        visible: false;
+        text: root.message;
+        font-size: TypeScale.body;
+    }
+
+    Image {
+        x: 0px;
+        y: root.inline ? (root.line-height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
+        width: LayoutMetrics.icon-size;
+        height: LayoutMetrics.icon-size;
+        source: Icons.alert;
+        colorize: AppTheme.destructive-text;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    label := Text {
+        x: root.text-left;
+        y: root.inline ? 0px : 4px;
+        width: root.inline ? parent.width - self.x - toggle.width - 8px : parent.width - self.x;
+        height: root.inline ? root.line-height : self.preferred-height;
+        text: root.message;
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.body;
+        vertical-alignment: root.inline ? center : top;
+        wrap: root.inline ? no-wrap : word-wrap;
+        overflow: elide;
+    }
+
+    toggle := Button {
+        x: root.inline ? parent.width - self.width : root.text-left;
+        y: root.inline ? (root.line-height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 8px;
+        width: max(96px, self.content-width);
+        height: root.button-height;
+        text: SenderWarning.checks-open ? @tr("Hide checks") : @tr("Show checks");
+        clicked => { SenderWarning.checks-open = !SenderWarning.checks-open; }
+    }
+
+    checks := VerticalLayout {
+        visible: SenderWarning.checks-open;
+        x: root.text-left;
+        y: root.line-height;
+        width: parent.width - self.x;
+        height: self.preferred-height;
+        padding-bottom: 8px;
+        spacing: 4px;
+
+        CheckLine { text: @tr("Failed checks:"); }
+        if SenderWarning.dmarc : CheckLine { text: @tr("DMARC: the sender's domain doesn't confirm this message."); }
+        if SenderWarning.dkim : CheckLine { text: @tr("DKIM: the domain's signature under the message is wrong."); }
+        if SenderWarning.spf : CheckLine { text: @tr("SPF: the server that sent the message isn't on its domain's list."); }
+        CheckLine { text: @tr("A forwarded message can fail them too. If in doubt, ask the sender another way."); }
+    }
+}

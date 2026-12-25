@@ -6932,7 +6932,7 @@ impl Core {
                 crate::file_io::read_headers(raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
                     .await
             && let Ok(headers) = crate::mime::parse_header_block(&raw)
-            && headers.sender_verification.is_verified()
+            && headers.sender_verification != SenderVerification::None
         {
             let verification = self
                 .db

@@ -126,12 +126,27 @@ pub enum SenderVerification {
     /// BIMI passed and the receiver reports valid authority evidence
     /// (for example a VMC or CMC).
     Brand,
+    /// The receiver couldn't confirm that the sender sent the message.
+    Failed(FailedChecks),
+}
+
+/// The checks of the sender that the receiver says failed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedChecks {
+    /// The domain doesn't let the server that sent the message send its mail.
+    pub spf: bool,
+    /// The domain's signature is wrong.
+    pub dkim: bool,
+    /// The domain of the From address didn't confirm the message.
+    pub dmarc: bool,
 }
 
 impl SenderVerification {
+    /// How the messages table has it. Failed checks have a table of their
+    /// own.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::None => "",
+            Self::None | Self::Failed(_) => "",
             Self::Domain => "domain",
             Self::Microsoft => "microsoft",
             Self::Bimi => "bimi",
@@ -150,7 +165,14 @@ impl SenderVerification {
     }
 
     pub fn is_verified(self) -> bool {
-        self != Self::None
+        !matches!(self, Self::None | Self::Failed(_))
+    }
+
+    pub fn failed_checks(self) -> Option<FailedChecks> {
+        match self {
+            Self::Failed(checks) => Some(checks),
+            Self::None | Self::Domain | Self::Microsoft | Self::Bimi | Self::Brand => None,
+        }
     }
 }
 
