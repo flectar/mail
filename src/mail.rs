@@ -451,6 +451,31 @@ pub enum MailCursor {
     MessageSearch(MessageSearchCursor),
 }
 
+/// Why a draft doesn't open in a composer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftRefused {
+    /// The user has to sign in to its account again first.
+    SignIn,
+    /// Some of it is still on the server, which can't be reached.
+    Unreachable,
+    /// The server doesn't send its text.
+    NotDownloaded,
+    Failed(String),
+}
+
+impl DraftRefused {
+    fn from_core(error: CoreError) -> Self {
+        match error {
+            CoreError::NeedsReauth => Self::SignIn,
+            CoreError::Offline | CoreError::NotConnected(_) => Self::Unreachable,
+            CoreError::NotFound(what) if what == flectar_mail_core::DRAFT_TEXT => {
+                Self::NotDownloaded
+            }
+            error => Self::Failed(error.to_string()),
+        }
+    }
+}
+
 /// What an action on a mail-list row applies to: its conversation, or the one
 /// message the row shows. Tab routing and snooze are a conversation's either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2435,10 +2460,19 @@ impl CoreMailSource {
     pub async fn load_draft(
         &self,
         row: &MailMessage,
-    ) -> Result<(SaveDraftArgs, DraftHold), String> {
+    ) -> Result<(SaveDraftArgs, DraftHold), DraftRefused> {
+        let draft_id = self.draft_of(row).await.map_err(DraftRefused::Failed)?;
+        let hold = self.core.hold_draft(draft_id);
+        let draft = self.core.draft_to_go_on_with(draft_id).await;
+        draft
+            .map(|draft| (draft, hold))
+            .map_err(DraftRefused::from_core)
+    }
+
+    async fn draft_of(&self, row: &MailMessage) -> Result<i64, String> {
         // A draft listed on its own is the one to edit.
         if let Some(draft_id) = row.message_id {
-            return self.draft_to_edit(draft_id).await;
+            return Ok(draft_id);
         }
         let thread_id = row
             .thread_id
@@ -2448,14 +2482,13 @@ impl CoreMailSource {
             .get_thread(thread_id)
             .await
             .map_err(|error| error.to_string())?;
-        let draft_id = thread
+        thread
             .messages
             .iter()
             .rev()
             .find(|message| message.is_draft)
             .map(|message| message.id)
-            .ok_or_else(|| "thread has no editable draft".to_owned())?;
-        self.draft_to_edit(draft_id).await
+            .ok_or_else(|| "thread has no editable draft".to_owned())
     }
 
     /// Subscribe before opening a message so the native shell can replace the
