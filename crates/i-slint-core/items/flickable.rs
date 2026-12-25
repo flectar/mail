@@ -73,6 +73,12 @@ const VELOCITY_TRACKER_SAMPLES: usize = 20;
 /// How long a pause between two tracked move samples is still considered part of the same
 /// flick
 const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
+/// Content that moves slower than this, in logical pixels per second, has all but stopped.
+const MINIMUM_GLIDE_VELOCITY: f32 = 10.;
+/// How long a finger still stops a glide that an edge has cut short, instead of pressing what is
+/// there. As long as Android's own lists show their stretch, which is 200 to 400 ms, they keep
+/// such a finger too.
+const CUT_SHORT_DURATION: Duration = Duration::from_millis(300);
 
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/VectorizedAnimationSpec.kt#L801
 // https://github.com/androidx/androidx/blob/6c35dc9bdc74b5521a03319c5d98dc4dcfc3a4f9/compose/animation/animation-core/src/commonMain/kotlin/androidx/compose/animation/core/AnimationSpec.kt#L144-L145
@@ -268,9 +274,10 @@ impl Item for Flickable {
     fn render(
         self: Pin<&Self>,
         backend: &mut ItemRendererRef,
-        _self_rc: &ItemRc,
+        self_rc: &ItemRc,
         size: LogicalSize,
     ) -> RenderingResult {
+        self.data.remember_glide(self, self_rc);
         (*backend).combine_clip(
             LogicalRect::new(LogicalPoint::default(), size),
             LogicalBorderRadius::zero(),
@@ -389,10 +396,12 @@ impl Flickable {
         delta: LogicalVector,
         self_rc: &ItemRc,
     ) -> InputEventFilterResult {
-        if self.accepts_pan_event(press) && FlickableData::can_pan(self, self_rc) {
-            self.data.filter_drag(delta, self, self_rc)
-        } else {
+        if !self.accepts_pan_event(press) || !FlickableData::can_pan(self, self_rc) {
             InputEventFilterResult::ForwardAndIgnore
+        } else if self.data.inner.borrow().is_stopped_by(press, self, self_rc) {
+            InputEventFilterResult::Intercept
+        } else {
+            self.data.filter_drag(delta, self, self_rc)
         }
     }
 
@@ -585,6 +594,9 @@ struct FlickableDataInner {
     /// This allows us to add the missing delta of the animation to the next scroll event if the user scrolls again
     /// before the animation is finished.
     running_animation: Option<RunningSimulation>,
+    /// Where the last frame showed the content, if it was gliding then. A glide that no frame has
+    /// shown yet is where it began.
+    drawn_gliding: Option<LogicalPoint>,
 
     retained_velocity: Velocity,
 
@@ -901,6 +913,56 @@ impl FlickableDataInner {
             .unwrap_or_default();
     }
 
+    /// Whether the content moves by itself between its limits, after a flick or as the application
+    /// scrolls it. The way back from beyond a limit doesn't count, as on iOS.
+    fn is_gliding(&self, flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
+        let Some(running) = &self.running_animation else {
+            return false;
+        };
+        // This also ends a simulation that has arrived since the last frame
+        let position = LogicalPoint::from_lengths(flick.content_x(), flick.content_y());
+        let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        let (inside_bounds_x, inside_bounds_y) = inside_bounds(flick, position, &geo);
+        let now = crate::animations::current_tick();
+        let moves = |simulation: &Option<Rc<RefCell<dyn PositionSimulation>>>| {
+            simulation.as_ref().is_some_and(|simulation| {
+                // The content lets go of one that has arrived, which an edge can bring about early
+                Rc::weak_count(simulation) > 0
+                    && simulation.borrow().remaining_velocity(now).abs() >= MINIMUM_GLIDE_VELOCITY
+            })
+        };
+        inside_bounds_x && moves(&running.x_simulation)
+            || inside_bounds_y && moves(&running.y_simulation)
+    }
+
+    /// Whether an edge has just ended a glide by the time `press` came down.
+    fn is_cut_short(&self, press: &MouseEvent) -> bool {
+        let landed = match press {
+            MouseEvent::Pressed { event_time: Some(time), .. } => *time,
+            _ => crate::animations::current_tick(),
+        };
+        self.running_animation.as_ref().is_some_and(|running| {
+            [&running.x_simulation, &running.y_simulation].into_iter().flatten().any(|simulation| {
+                let cut_short = simulation.borrow().cut_short();
+                cut_short.is_some_and(|time| landed - time < CUT_SHORT_DURATION)
+            })
+        })
+    }
+
+    /// Whether `press` is a finger that comes down on gliding content, or on content that was
+    /// gliding when the finger was already on its way. The content can have arrived by the clock
+    /// without a frame that shows it.
+    fn is_stopped_by(&self, press: &MouseEvent, flick: Pin<&Flickable>, flick_rc: &ItemRc) -> bool {
+        let has_moved = |drawn: LogicalPoint| {
+            let moved = LogicalPoint::from_lengths(flick.content_x(), flick.content_y()) - drawn;
+            moved.x.abs() >= 1 as Coord || moved.y.abs() >= 1 as Coord
+        };
+        press.is_from_touch()
+            && (self.drawn_gliding.is_some_and(has_moved)
+                || self.is_gliding(flick, flick_rc)
+                || self.is_cut_short(press))
+    }
+
     fn flick_limits(
         flick_rc: &ItemRc,
         flick_velocity: f32,
@@ -1186,6 +1248,8 @@ impl FlickableDataInner {
 
             if x_simulation.is_some() || y_simulation.is_some() {
                 self.pending_flicked = true;
+                self.drawn_gliding =
+                    Some(LogicalPoint::from_lengths(flick.content_x(), flick.content_y()));
             }
 
             self.running_animation = Some(RunningSimulation {
@@ -1287,6 +1351,17 @@ pub struct FlickableData {
 }
 
 impl FlickableData {
+    /// Notes whether this frame shows a glide, for a finger that comes down before the next one.
+    fn remember_glide(&self, flick: Pin<&Flickable>, flick_rc: &ItemRc) {
+        let mut inner = self.inner.borrow_mut();
+        let drawn = crate::properties::evaluate_no_tracking(|| {
+            inner
+                .is_gliding(flick, flick_rc)
+                .then(|| LogicalPoint::from_lengths(flick.content_x(), flick.content_y()))
+        });
+        inner.drawn_gliding = drawn;
+    }
+
     fn scroll_delta(
         window_adapter: &Rc<dyn WindowAdapter>,
         delta_x: Coord,
@@ -1322,6 +1397,9 @@ impl FlickableData {
                     return InputEventFilterResult::ForwardAndIgnore;
                 }
 
+                // A finger that stops the content presses nothing in it
+                let stops_a_glide = inner.is_stopped_by(event, flick, flick_rc);
+                let drawn = inner.drawn_gliding.take();
                 inner.pressed_mouse_state = Some((crate::animations::current_tick(), *position));
                 inner.track_press(event_time.unwrap_or_else(crate::animations::current_tick));
                 inner.capture_momentum();
@@ -1330,8 +1408,13 @@ impl FlickableData {
                 content_x.remove_binding(); // Stop animation by removing the binding
                 let content_y = (Flickable::FIELD_OFFSETS.content_y()).apply_pin(flick);
                 content_y.remove_binding(); // Stop animation by removing the binding
+                if let Some(drawn) = drawn.filter(|_| stops_a_glide) {
+                    // It stays where the finger met it
+                    content_x.set(drawn.x_length());
+                    content_y.set(drawn.y_length());
+                }
 
-                if inner.capture_events.is_some() {
+                if inner.capture_events.is_some() || stops_a_glide {
                     InputEventFilterResult::Intercept
                 } else {
                     InputEventFilterResult::DelayForwarding(FORWARD_DELAY.as_millis() as _)
