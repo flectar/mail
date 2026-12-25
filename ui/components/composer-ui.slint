@@ -160,6 +160,10 @@ export global ComposerUi {
     in property <bool> editor-menu-touch: false;
     in property <length> editor-menu-word-bottom: 0px;
 
+    // Something the message is kept or saved with may have changed.
+    callback changed();
+    // Another number with each change to the text or its formatting.
+    in property <int> text-revision: 0;
     callback close();
     callback save-signature();
     callback pop-out();
@@ -346,6 +350,25 @@ export component BoundComposer inherits EmailComposer {
     muted-color: AppTheme.muted;
     accent-color: AppTheme.accent;
     accent-background: AppTheme.accent-soft;
+
+    // By the user or the app: whoever keeps the message looks at what is new.
+    property <int> text-revision: ComposerUi.text-revision;
+    changed text-revision => { ComposerUi.changed(); }
+    changed body => { ComposerUi.changed(); }
+    changed to => { ComposerUi.changed(); }
+    changed cc => { ComposerUi.changed(); }
+    changed bcc => { ComposerUi.changed(); }
+    changed subject => { ComposerUi.changed(); }
+    changed selected-account-id => { ComposerUi.changed(); }
+    changed from-label => { ComposerUi.changed(); }
+    changed attachments => { ComposerUi.changed(); }
+    changed links => { ComposerUi.changed(); }
+    changed shrinking-photos => { ComposerUi.changed(); }
+    changed request-receipt => { ComposerUi.changed(); }
+    changed importance => { ComposerUi.changed(); }
+    changed plain-text => { ComposerUi.changed(); }
+    // A send that failed leaves the message open.
+    changed sending => { ComposerUi.changed(); }
 
     close => { ComposerUi.close(); }
     save-signature => { ComposerUi.save-signature(); }

@@ -22,9 +22,6 @@ const GESTURE_NOTICE_FOR: Duration = Duration::from_secs(10);
 const WORKING_NOTICE_AFTER: Duration = Duration::from_secs(1);
 /// How long a notice that something could not be undone stays.
 const ANSWER_NOTICE_FOR: Duration = Duration::from_secs(4);
-/// At exit, how long messages still in their delay may take to leave, so
-/// that they don't wait for the next start.
-const EXIT_SEND_LIMIT: Duration = Duration::from_secs(10);
 
 /// A message on its way out this run.
 struct Pending {
@@ -303,8 +300,8 @@ fn gesture_message(batch: UndoableBatch) -> UiMessage {
 }
 
 /// The app is ending: messages still waiting out their delay leave now
-/// rather than at the next start.
-pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle) {
+/// rather than at the next start, as far as `limit` allows.
+pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration) {
     with_undo(|undo| {
         let waiting = undo
             .pending
@@ -321,7 +318,7 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle) {
         }
         // The time limit is set inside the runtime, whose timer it needs.
         let _ = runtime.block_on(async {
-            tokio::time::timeout(EXIT_SEND_LIMIT, async {
+            tokio::time::timeout(limit, async {
                 for &action_id in &waiting {
                     let _ = core.send_now(action_id).await;
                 }

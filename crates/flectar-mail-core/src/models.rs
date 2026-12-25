@@ -3220,8 +3220,10 @@ pub struct DraftAttachmentIn {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What an open message keeps is read by later versions too, so a field added
+/// here has its default where it was written without one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SaveDraftArgs {
     pub draft_id: Option<i64>,
     pub account_id: i64,
@@ -3253,6 +3255,42 @@ pub struct SaveDraftArgs {
     /// How important the message says it is.
     #[serde(default)]
     pub importance: Importance,
+}
+
+/// What was typed as a recipient of a draft and is no address yet, such as a
+/// name, in the order it was typed. A message goes out once there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnfinishedRecipients {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+}
+
+impl UnfinishedRecipients {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+}
+
+/// A file of the message a draft forwards that isn't here yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFile {
+    /// The forwarded message, and its Message-ID as saves record it.
+    pub message_id: i64,
+    pub header_id: Option<String>,
+    /// The message's file, or with `None` the message itself, forwarded as
+    /// an attachment.
+    pub attachment_id: Option<i64>,
+    pub filename: Option<String>,
+    pub size: Option<i64>,
+}
+
+impl MissingFile {
+    pub fn name(&self) -> String {
+        self.filename.clone().unwrap_or_else(|| "attachment".into())
+    }
 }
 
 /// How important a message's sender marked it, from its Importance or

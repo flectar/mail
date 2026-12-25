@@ -185,7 +185,8 @@ pub(super) fn create_and_register_window_lifecycle(
     Ok(tray)
 }
 
-/// End the app, whatever is open in it.
+/// End the app, whatever is open in it, and ask nothing: the closing work
+/// keeps what it can. This is the way out when the system ends the app.
 pub(super) fn quit(app: &AppWindow) {
     let _ = app.hide();
     let _ = slint::quit_event_loop();
@@ -314,6 +315,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         lifecycle.hidden_state.take()
     });
     restore_window_state(app, maximized, fullscreen);
+    crate::composer::tell_what_came_back(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {

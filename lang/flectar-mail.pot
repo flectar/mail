@@ -3520,6 +3520,10 @@ msgid "Could not open draft: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not discard the draft: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not open draft: invalid account identifier"
 msgstr ""
 

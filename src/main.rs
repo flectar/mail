@@ -6179,6 +6179,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     notifications::ui::core_ready(start_for_reader);
                     auto_replies::core_ready(&app, &startup_runtime, core.file_core());
                     mail_rules::core_ready(&startup_runtime, core.file_core());
+                    composer::tell_what_came_back(&app);
                     network::watch_metered(core.file_core(), app.as_weak(), &startup_runtime);
                     translation::core_ready(core.file_core());
                     ai_features::core_ready();
@@ -9973,7 +9974,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let closing_state = Rc::downgrade(&state);
     let closing_runtime = runtime.clone();
     let closing_notifications = platform.notifications.clone();
-    closing::prepare(move || {
+    closing::prepare(move |send_limit| {
         // An app that ends before its first frame started well enough.
         #[cfg(desktop)]
         gpu_start::abandoned();
@@ -9989,7 +9990,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // So are the messages still being written.
         composer::save_open_messages();
         // Messages sent with an undo delay leave now, not at the next start.
-        undo::send_before_exit(&closing_runtime);
+        undo::send_before_exit(&closing_runtime, send_limit);
         // Agents can't reach a closing app, and its endpoint goes with it.
         #[cfg(any(desktop, http_agents))]
         agents::shutdown();
@@ -9998,6 +9999,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // The runtime ends with `run`, or with the process.
         notifications::core_closed();
     });
+    #[cfg(linux_desktop)]
+    {
+        let app = app.as_weak();
+        closing::quit_when_told(&runtime, move || {
+            if let Some(app) = app.upgrade() {
+                window_controller::quit(&app);
+            }
+        });
+    }
     #[cfg(target_os = "macos")]
     {
         let app = app.as_weak();
