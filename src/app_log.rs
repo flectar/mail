@@ -252,6 +252,13 @@ fn lock_within(log: &Mutex<Log>, wait: Duration) -> Option<MutexGuard<'_, Log>> 
 /// the machine that built the app.
 fn in_crate(file: &str) -> String {
     let file = file.replace('\\', "/");
+    // A phone's crate is a workspace of its own, so Cargo gives the compiler
+    // the whole path of the app's and the core's files.
+    let own = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
+    let file = file
+        .strip_prefix(&own)
+        .and_then(|inside| inside.strip_prefix('/'))
+        .unwrap_or(&file);
     let absolute = file.starts_with('/') || file.as_bytes().get(1) == Some(&b':');
     // Where Cargo and the compiler keep the sources of others, with the
     // number of folders before the crate's own: a registry's name, a
@@ -270,7 +277,7 @@ fn in_crate(file: &str) -> String {
     if absolute || file.contains("..") {
         return file.rsplit('/').next().unwrap_or_default().to_owned();
     }
-    file.strip_prefix("crates/").unwrap_or(&file).to_owned()
+    file.strip_prefix("crates/").unwrap_or(file).to_owned()
 }
 
 struct LogLayer {
@@ -1059,7 +1066,17 @@ pub(crate) mod tests {
 
     #[test]
     fn a_panics_place_starts_at_its_crate() {
+        let own = env!("CARGO_MANIFEST_DIR");
         for (file, said) in [
+            (
+                &*format!("{own}/src/sync_controller.rs"),
+                "src/sync_controller.rs",
+            ),
+            (
+                &*format!("{own}/crates/flectar-mail-core/src/sync/mod.rs"),
+                "flectar-mail-core/src/sync/mod.rs",
+            ),
+            (&*format!("{own}-old/src/app.rs"), "app.rs"),
             ("src/main.rs", "src/main.rs"),
             (
                 "crates/blitz-dom/src/node/mod.rs",
