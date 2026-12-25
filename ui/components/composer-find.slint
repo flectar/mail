@@ -1,0 +1,141 @@
+import { Button } from "button.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { Icons } from "../look.slint";
+import { TypeScale } from "../typography.slint";
+
+// Finding text in the message being written, and replacing it
+// (src/composer/find.rs).
+export global FindInText {
+    in-out property <bool> open;
+    // Each selects a place that says `sought` and gives which one of how many
+    // it is, such as 2/5.
+    callback find(/* sought */ string, /* direction */ int) -> string;
+    callback replace(/* sought */ string, /* with */ string) -> string;
+    callback replace-all(/* sought */ string, /* with */ string) -> string;
+}
+
+// The bar for it, between the composer's toolbar and the text.
+export component ComposerFind inherits FocusScope {
+    in property <bool> compact;
+    // The message is on its way and can't change.
+    in property <bool> sending;
+    // Another place is selected, and the text may be another.
+    callback moved();
+    callback closed();
+
+    private property <string> place;
+    private property <length> control-size: root.compact ? 44px : LayoutMetrics.medium-control-height;
+
+    focus-on-tab-navigation: false;
+    height: rows.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: @tr("Find and replace");
+
+    init => {
+        sought.focus();
+        sought.select-all();
+    }
+
+    function show(place: string) {
+        root.place = place;
+        root.moved();
+    }
+    function find(direction: int) {
+        root.show(FindInText.find(sought.text, direction));
+    }
+    function replace() {
+        if !root.sending {
+            root.show(FindInText.replace(sought.text, substitute.text));
+        }
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.closed();
+            return accept;
+        }
+        reject
+    }
+
+    rows := VerticalLayout {
+        padding: 8px;
+        padding-left: 18px;
+        padding-right: root.compact ? 8px : 18px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 4px;
+
+            sought := LineEdit {
+                horizontal-stretch: 1;
+                height: root.control-size;
+                placeholder-text: @tr("Find in this message");
+                input-label: self.placeholder-text;
+                input-description: root.place;
+                edited => { root.find(0); }
+                accepted => { root.find(1); }
+            }
+            Text {
+                min-width: 40px;
+                text: root.place;
+                color: AppTheme.secondary;
+                font-size: TypeScale.secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            IconButton {
+                width: root.control-size;
+                height: root.control-size;
+                icon: Icons.chevron-up;
+                icon-color: AppTheme.secondary;
+                hover-background: AppTheme.muted-control-bg;
+                tooltip-text: @tr("Previous match");
+                clicked => { root.find(-1); }
+            }
+            IconButton {
+                width: root.control-size;
+                height: root.control-size;
+                icon: Icons.chevron-down;
+                icon-color: AppTheme.secondary;
+                hover-background: AppTheme.muted-control-bg;
+                tooltip-text: @tr("Next match");
+                clicked => { root.find(1); }
+            }
+            IconButton {
+                width: root.control-size;
+                height: root.control-size;
+                icon: Icons.x;
+                icon-color: AppTheme.secondary;
+                hover-background: AppTheme.muted-control-bg;
+                tooltip-text: @tr("Close find");
+                clicked => { root.closed(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+
+            substitute := LineEdit {
+                horizontal-stretch: 1;
+                height: root.control-size;
+                placeholder-text: @tr("Replace with");
+                input-label: self.placeholder-text;
+                accepted => { root.replace(); }
+            }
+            Button {
+                width: max(64px, self.content-width);
+                height: root.control-size;
+                enabled: !root.sending;
+                text: @tr("Replace");
+                clicked => { root.replace(); }
+            }
+            Button {
+                width: max(64px, self.content-width);
+                height: root.control-size;
+                enabled: !root.sending;
+                text: @tr("Replace all");
+                clicked => { root.show(FindInText.replace-all(sought.text, substitute.text)); }
+            }
+        }
+    }
+}

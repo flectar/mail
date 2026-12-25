@@ -4,6 +4,7 @@ import { FontPicker, InstalledFonts } from "font-picker.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
+import { ComposerFind, FindInText } from "composer-find.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
@@ -488,6 +489,8 @@ export component EmailComposer inherits Rectangle {
         } else if root.contact-menu-shown {
             root.contact-suggestions-dismissed = true;
             root.contact-menu-open = false;
+        } else if FindInText.open {
+            root.close-find();
         } else {
             root.request-close();
         }
@@ -500,6 +503,11 @@ export component EmailComposer inherits Rectangle {
         InstalledFonts.current = root.active-family;
         InstalledFonts.search("");
         root.font-picker-open = true;
+    }
+
+    function close-find() {
+        FindInText.open = false;
+        body-input.focus();
     }
 
     // Leaves the font picker without a font, back at the text it was for.
@@ -891,6 +899,13 @@ export component EmailComposer inherits Rectangle {
             }
         }
 
+        if FindInText.open : ComposerFind {
+            compact: root.compact;
+            sending: root.sending;
+            moved => { body-input.set-selection-offsets(root.selection-start, root.selection-end); }
+            closed => { root.close-find(); }
+        }
+
         editor-surface := Rectangle {
             vertical-stretch: 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
@@ -1033,6 +1048,13 @@ export component EmailComposer inherits Rectangle {
                         }
                         if ((event.modifiers.control || event.modifiers.meta) && event.text == "\\") {
                             root.apply-format("clear");
+                            return accept;
+                        }
+                        // Ctrl+F, as for a message being read. A Mac's own Control+F moves
+                        // the caret.
+                        if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
+                            && event.text.to-lowercase() == "f") {
+                            FindInText.open = true;
                             return accept;
                         }
                         // Pasting keeps the clipboard's formatting, and with Shift as well pastes

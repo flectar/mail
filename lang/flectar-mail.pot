@@ -7076,6 +7076,10 @@ msgid "Remind me if no reply…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Find and replace…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Request a read receipt"
 msgstr ""
 
@@ -7330,6 +7334,41 @@ msgstr ""
 
 #: ui/components/composer-fields.slint
 msgid "What is this email about?"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Find and replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Find in this message"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Previous match"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Next match"
+msgstr ""
+
+#: ui/components/composer-find.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Close find"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace with"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace"
+msgstr ""
+
+#: ui/components/composer-find.slint
+msgid "Replace all"
 msgstr ""
 
 #: ui/components/confirmation-dialog.slint
@@ -17240,18 +17279,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create label…"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Previous match"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Next match"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Close find"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

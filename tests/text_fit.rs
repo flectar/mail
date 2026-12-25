@@ -17,7 +17,7 @@ use flectar_mail::{
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
     CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
     ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind,
-    ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
+    ContactSyncState, ContactValueRow, EmailRow, FindInText, ImportAccountRow, ImportFailureRow,
     ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
     MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
     MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
@@ -794,6 +794,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_tab("General".into());
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
+    app.global::<FindInText>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
     app.global::<SyncUi>().set_state("off".into());
@@ -1154,6 +1155,13 @@ fn states() -> Vec<State> {
             composer.set_to("jamie.rivera@example.com".into());
             composer.set_subject("Re: Quarterly planning notes".into());
             composer.set_open(true);
+        }),
+        state("compose find", |app| {
+            let composer = app.global::<ComposerUi>();
+            composer.set_to("jamie.rivera@example.com".into());
+            composer.set_subject("Re: Quarterly planning notes".into());
+            composer.set_open(true);
+            app.global::<FindInText>().set_open(true);
         }),
         state("rendering info", |app| {
             app.global::<ReaderUi>().set_rendering_info_open(true)
