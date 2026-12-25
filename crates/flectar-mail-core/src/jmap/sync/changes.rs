@@ -161,8 +161,14 @@ struct Outcome {
 
 impl Outcome {
     /// Notes what `answer` says of the changes made to `mail` by an Email/set.
-    /// Returns the Emails that the server changed.
-    fn note(&mut self, answer: Answer, mail: Vec<Changed>) -> HashSet<String> {
+    /// Returns the Emails that the server changed. Mail refused for what can
+    /// be one of its changes goes to `in_parts`, where there is one.
+    fn note(
+        &mut self,
+        answer: Answer,
+        mail: Vec<Changed>,
+        mut in_parts: Option<&mut Vec<Changed>>,
+    ) -> HashSet<String> {
         let set = methods::done(answer, "Email/set");
         let set = set.and_then(|set| Ok(serde_json::from_value::<EmailSetResponse>(set)?));
         let mut changed = HashSet::new();
@@ -182,6 +188,13 @@ impl Outcome {
                 }
                 Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {
                     self.gone.extend(actions);
+                }
+                Err(error)
+                    if let Some(in_parts) = &mut in_parts
+                        && may_be_one_part(&error)
+                        && keywords_of(&actions).len() > 1 =>
+                {
+                    in_parts.push(Changed { id, actions });
                 }
                 Err(error) => self.fail(actions, not_changed(error, alone)),
             }
@@ -279,15 +292,16 @@ async fn change(
         return outcome.settle(ctx, account_id, c).await;
     }
     let using = [client::CORE_CAPABILITY, client::MAIL_CAPABILITY];
+    let mut refused = Vec::new();
     match c.calls(&using, calls).await {
         Ok(answers) => {
             let mut answers = answers.into_iter();
             let mut answer = || answers.next().expect("calls answers every call");
             if !marks.is_empty() {
-                outcome.note(answer(), marks);
+                outcome.note(answer(), marks, Some(&mut refused));
             }
             if !moves.is_empty() {
-                let moved = outcome.note(answer(), moves);
+                let moved = outcome.note(answer(), moves, None);
                 // They went through, whether or not the server says more.
                 let there = methods::objects(answer(), "Email/get").unwrap_or_default();
                 outcome.there = there
@@ -305,7 +319,84 @@ async fn change(
             outcome.fail(actions_of(marks), client::map_error(error));
         }
     }
+    mark_in_parts(c, refused, &mut outcome).await;
     outcome.settle(ctx, account_id, c).await
+}
+
+/// Whether an Email that the server didn't change can be refused for one of
+/// several changes, such as a label it doesn't take. The others then go
+/// through by themselves: a server makes all changes to an Email or none (RFC
+/// 8620 section 5.3).
+fn may_be_one_part(error: &jmap_client::Error) -> bool {
+    matches!(
+        error,
+        jmap_client::Error::Set(error)
+            if !matches!(
+                error.type_,
+                SetErrorType::NotFound | SetErrorType::RateLimit | SetErrorType::WillDestroy
+            )
+    )
+}
+
+/// The actions on each keyword that `actions` change, in the order they come.
+fn keywords_of(actions: &[PendingAction]) -> Vec<(&str, Vec<&PendingAction>)> {
+    let mut keywords = Vec::<(&str, Vec<&PendingAction>)>::new();
+    for action in actions {
+        let Some((keyword, _)) = keyword_of(action) else {
+            continue;
+        };
+        match keywords.iter_mut().find(|(known, _)| *known == keyword) {
+            Some((_, actions)) => actions.push(action),
+            None => keywords.push((keyword, vec![action])),
+        }
+    }
+    keywords
+}
+
+/// Marks the `refused` mail again, one keyword at a time, so that only what
+/// the server refuses then is undone (#1514). This is one more request however
+/// much was refused: its first call has the first keyword of each message, the
+/// next one the second, up to the calls that a request takes. The last call
+/// has what is left.
+async fn mark_in_parts(c: &ConnectedClient, refused: Vec<Changed>, outcome: &mut Outcome) {
+    let most = c.calls_per_request().max(1);
+    let mut parts = Vec::<Vec<Changed>>::new();
+    for mail in &refused {
+        for (at, (_, actions)) in keywords_of(&mail.actions).into_iter().enumerate() {
+            let at = at.min(most - 1);
+            if parts.len() <= at {
+                parts.resize_with(at + 1, Vec::new);
+            }
+            let actions = actions.into_iter().cloned();
+            match parts[at].last_mut().filter(|last| last.id == mail.id) {
+                Some(last) => last.actions.extend(actions),
+                None => parts[at].push(Changed {
+                    id: mail.id.clone(),
+                    actions: actions.collect(),
+                }),
+            }
+        }
+    }
+    if parts.is_empty() {
+        return;
+    }
+    let calls = parts.iter().map(|part| {
+        let update = part.iter().map(|mail| (&*mail.id, keywords(&mail.actions)));
+        let update = update.collect::<Value>();
+        (
+            "Email/set",
+            json!({"accountId": c.account_id, "update": update}),
+        )
+    });
+    let using = [client::CORE_CAPABILITY, client::MAIL_CAPABILITY];
+    match c.calls(&using, calls.collect()).await {
+        Ok(answers) => {
+            for (answer, part) in answers.into_iter().zip(parts) {
+                outcome.note(answer, part, None);
+            }
+        }
+        Err(error) => outcome.fail(actions_of(refused), client::map_error(error)),
+    }
 }
 
 /// The change to an Email's keywords that `actions` come to.

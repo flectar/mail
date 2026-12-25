@@ -1152,22 +1152,30 @@ pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
     )? != 0)
 }
 
+/// Those of `ids` whose body isn't being downloaded, or whose message is gone.
+pub fn not_fetching(conn: &Connection, ids: Vec<i64>) -> Result<Vec<i64>> {
+    let mut fetching = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND body_state = 'fetching')",
+    )?;
+    let mut others = Vec::new();
+    for id in ids {
+        if !fetching.query_row([id], |row| row.get::<_, bool>(0))? {
+            others.push(id);
+        }
+    }
+    Ok(others)
+}
+
 /// Release every body-fetch claim of an account whose worker stopped, so
 /// that opening those messages asks for them again. A body stored in the
-/// meantime stays. Returns the threads of the released messages.
-pub fn release_account_body_fetches(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
-    let mut statement = conn.prepare(
+/// meantime stays.
+pub fn release_account_body_fetches(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
         "UPDATE messages SET body_state = 'none'
-         WHERE account_id = ?1 AND body_state = 'fetching'
-         RETURNING thread_id",
+         WHERE account_id = ?1 AND body_state = 'fetching'",
+        [account_id],
     )?;
-    let mut thread_ids = statement
-        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
-        .filter_map(|thread_id| thread_id.transpose())
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    thread_ids.sort_unstable();
-    thread_ids.dedup();
-    Ok(thread_ids)
+    Ok(())
 }
 
 pub fn set_mime_plan(conn: &Connection, id: i64, plan: Option<&MimePlan>) -> Result<()> {
@@ -3775,7 +3783,7 @@ mod tests {
         set_body_state(&conn, message_id, "cached").unwrap();
         cancel_body_fetch(&conn, message_id).unwrap();
         assert_eq!(state(&conn), "cached");
-        assert!(release_account_body_fetches(&conn, 1).unwrap().is_empty());
+        release_account_body_fetches(&conn, 1).unwrap();
         assert_eq!(state(&conn), "cached");
     }
 
@@ -3783,7 +3791,7 @@ mod tests {
     fn releasing_an_account_frees_only_its_claims() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
-        let (first_thread, first) = testutil::seed_message(&conn, "a@test.dev", "One", false);
+        let (_, first) = testutil::seed_message(&conn, "a@test.dev", "One", false);
         let (_, second) = testutil::seed_message(&conn, "b@test.dev", "Two", false);
         let (_, third) = testutil::seed_message(&conn, "c@test.dev", "Three", false);
         conn.execute(
@@ -3802,10 +3810,7 @@ mod tests {
         }
         set_body_state(&conn, second, "cached").unwrap();
 
-        assert_eq!(
-            release_account_body_fetches(&conn, 1).unwrap(),
-            [first_thread]
-        );
+        release_account_body_fetches(&conn, 1).unwrap();
         let states = conn
             .prepare("SELECT body_state FROM messages ORDER BY id")
             .unwrap()

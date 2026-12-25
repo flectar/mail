@@ -905,6 +905,30 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
     Ok((n > 0).then_some(ended))
 }
 
+/// Have a send that waits or failed go out at `not_before`, as `payload` says
+/// now. A version of its draft that an earlier try may have left on a JMAP
+/// server stays noted (see [`super::draft_versions`]).
+pub fn queue_send_again(
+    conn: &Connection,
+    id: i64,
+    not_before: i64,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
+                last_error = NULL, finished_at = NULL,
+                payload = CASE WHEN json_extract(payload, '$.jmapImporting') = 1
+                               THEN json_set(?3, '$.jmapImporting', json('true'))
+                               ELSE ?3 END
+         WHERE id = ?1",
+        params![id, not_before, payload.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Why a send that stopped after the end of its message isn't sent again.
+pub(crate) const STOPPED_AFTER_END: &str = "the mail server may have accepted the message, but the app stopped before its reply came; check Sent before sending it again";
+
 /// Reset actions abandoned mid-flight (the app was killed/crashed while one was
 /// executing) back to pending so they get retried. An `inflight` row can only be
 /// orphaned at startup because no actor is running yet; left as-is it would be
@@ -929,10 +953,7 @@ pub fn recover_inflight(conn: &Connection) -> Result<usize> {
              payload = json_set(payload, '$.uncertain', json('true'))
          WHERE state = 'inflight' AND kind = 'send'
            AND json_extract(payload, '$.smtpEndOfData') = 1",
-        params![
-            now,
-            "the mail server may have accepted the message, but the app stopped before its reply came; check Sent before sending it again"
-        ],
+        params![now, STOPPED_AFTER_END],
     )?;
     let changes = tx
         .prepare(&format!(
@@ -955,7 +976,7 @@ pub fn recover_inflight(conn: &Connection) -> Result<usize> {
 
 /// Let the changes that the account's worker was making when it stopped wait
 /// again, as [`recover_inflight`] does when the app starts. A send may have
-/// gone out, so that one is left to it.
+/// gone out, so that one is left to [`recover_sends`].
 pub fn release_account_changes(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
         &format!(
@@ -966,6 +987,83 @@ pub fn release_account_changes(conn: &Connection, account_id: i64) -> Result<()>
         params![account_id],
     )?;
     Ok(())
+}
+
+/// Do for the account's sends what [`recover_inflight`] does when the app
+/// starts, once the worker that was sending them has ended (#1443). The one
+/// that takes its place then sends them, and one whose message reached its
+/// end ends as one that may have gone out. Returns those that did.
+///
+/// This is for a worker of the same server. The sends of an account that
+/// moved to another one aren't tried there (see [`end_sends_elsewhere`]).
+pub fn recover_sends(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    let now = now_ms();
+    let uncertain = conn
+        .prepare(
+            "UPDATE pending_actions
+             SET state = 'failed', last_error = ?3, finished_at = ?2,
+                 payload = json_set(payload, '$.uncertain', json('true'))
+             WHERE account_id = ?1 AND state = 'inflight' AND kind = 'send'
+               AND json_extract(payload, '$.smtpEndOfData') = 1
+             RETURNING id",
+        )?
+        .query_map(params![account_id, now, STOPPED_AFTER_END], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    conn.execute(
+        "UPDATE pending_actions SET state = 'pending', not_before = ?2
+         WHERE account_id = ?1 AND state = 'inflight' AND kind = 'send'",
+        params![account_id, now],
+    )?;
+    Ok(uncertain)
+}
+
+/// Why a send isn't tried on another server than the one it was under way to.
+pub(crate) const SERVER_CHANGED: &str =
+    "account connection changed during submission; check Sent before retrying";
+
+/// End the account's sends that are under way as ones that may have gone out,
+/// as the account signs in elsewhere from now on: nobody can ask the server
+/// they went to any more, so they are never sent again by themselves. Returns
+/// them. Only once the worker that was sending them has ended.
+pub fn end_sends_elsewhere(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare(
+            "UPDATE pending_actions
+             SET state = 'failed', last_error = ?3, finished_at = ?2,
+                 payload = json_set(payload, '$.uncertain', json('true'))
+             WHERE account_id = ?1 AND state = 'inflight' AND kind = 'send'
+             RETURNING id",
+        )?
+        .query_map(params![account_id, now_ms(), SERVER_CHANGED], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// End, as [`end_sends_elsewhere`] does, the account's JMAP sends that wait for
+/// their next try: the Email they are tied to is one of the server before, and
+/// that one may have taken it. Those that a server or another device holds for
+/// their time weren't tried from here, and go on waiting. One that the server
+/// took is only still to be filed (see [`SEND_TAKEN`]).
+pub fn end_prepared_sends_elsewhere(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare(&format!(
+            "UPDATE pending_actions
+             SET state = 'failed', last_error = ?3, finished_at = ?2,
+                 payload = json_set(payload, '$.uncertain', json('true'))
+             WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
+               AND json_extract(payload, '$.jmapPreparedEmailId') IS NOT NULL
+               AND json_extract(payload, '$.jmapHeld.submissionId') IS NULL
+               AND not_before IS NOT ?4
+               AND NOT {SEND_TAKEN}
+             RETURNING id",
+        ))?
+        .query_map(params![account_id, now_ms(), SERVER_CHANGED, HELD], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Note that the end of a send's message is about to go out: from there

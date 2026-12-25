@@ -10,6 +10,7 @@ pub(crate) mod local;
 pub(crate) mod outage;
 pub mod pacing;
 pub(crate) mod pop3;
+pub(crate) mod stored_body;
 pub mod threading;
 
 use crate::{

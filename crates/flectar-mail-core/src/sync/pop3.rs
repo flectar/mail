@@ -9,6 +9,7 @@
 //! before then drops the connection instead, which leaves the mailbox as it
 //! was.
 
+use super::body_failures::{self, BodyFailure};
 use super::engine::{
     PriorityFetchCmd, RestoreRequest, SyncCmd, SyncCtx, caught_up, check_interval, set_state,
     set_state_error, set_throttled, wait_for_turn,
@@ -178,7 +179,13 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             },
             read = inputs.reads.recv() => match read {
                 None => return,
-                Some(PriorityFetchCmd::Body(_)) => {}
+                Some(PriorityFetchCmd::Body(message_id)) => {
+                    if let Err(error) = large_step(read_body(&ctx, &config, message_id)).await {
+                        tracing::warn!(account_id, message_id, %error, "a POP3 message's body could not be read");
+                        let failure = BodyFailure::of(&error);
+                        body_failures::release_all(&ctx, account_id, [message_id], failure).await;
+                    }
+                }
                 Some(PriorityFetchCmd::Attachment { complete, .. }) => {
                     let _ = complete.send(Err(
                         "attachments of POP3 mail are read from the stored message".into(),
@@ -1158,6 +1165,15 @@ async fn store(
         });
     }
     Ok(())
+}
+
+/// Store the body of a message that was stored without one, from its
+/// original, which is downloaded again if it isn't on this device either.
+async fn read_body(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Result<()> {
+    if !super::stored_body::has_original(ctx, message_id).await? {
+        restore(ctx, config, message_id).await?;
+    }
+    super::stored_body::store(ctx, message_id).await
 }
 
 /// Download a stored message's original again after its file went missing

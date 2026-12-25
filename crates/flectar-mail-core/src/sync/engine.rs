@@ -300,6 +300,11 @@ impl AccountHandle {
         primary_woken || sender_woken
     }
 
+    /// The queue of requests to the worker that reads for the user.
+    pub(crate) fn reads(&self) -> mpsc::Sender<PriorityFetchCmd> {
+        self.body_tx.clone()
+    }
+
     /// Stop every worker owned by this account immediately. This is used when
     /// credentials or the remote account identity change, so an old in-flight
     /// worker cannot commit data from the previous server after replacement.
@@ -956,10 +961,10 @@ async fn run_body_fetcher(
             }
             PriorityFetchCmd::Body(first) => first,
         };
-        // Coalesce every request already queued (plus a brief window for the
-        // rest of a thread's messages to land) into ONE batch, so opening a
-        // thread pulls all its bodies in a single FETCH round-trip instead of
-        // one per message. Opening a single message just fetches that one.
+        // Take every request already queued (plus a brief window for the
+        // rest of a thread's messages to land) together, so each folder is
+        // selected once for all of them. Each message is still asked for by
+        // itself.
         let mut ids = vec![first];
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         while let Ok(command) = rx.try_recv() {
@@ -1015,7 +1020,19 @@ async fn run_body_fetcher(
                 }
             }
         }
-        if !fetched {
+        if fetched {
+            failure = BodyFailure::Failed;
+            ids = body_failures::still_claimed(&ctx, ids).await;
+            if !ids.is_empty()
+                && let Err(e) = fetch_bodies_batch(&ctx, &config, &mut session, &ids).await
+            {
+                tracing::warn!(account_id, error = %e, "body fetcher: moved messages failed");
+                note_limit(&ctx, account_id, &e);
+                drop(session.take());
+                failure = BodyFailure::of(&e);
+            }
+        }
+        if !ids.is_empty() {
             // Fetch didn't land. Roll body_state back to "none" for all, so
             // the bulk backfill (which only scans body_state = 'none') can
             // pick them up, and tell the reader they failed. Opening them
@@ -1115,8 +1132,8 @@ async fn attachment_location(
         }))
 }
 
-/// Fetch bodies for a set of messages, grouping by folder so each folder's UIDs
-/// go out in a single batched FETCH. Idempotent: already-cached messages are
+/// Fetch bodies for a set of messages, one after the other, grouped by folder
+/// so each folder is selected once. Idempotent: already-cached messages are
 /// skipped, so a retry after a partial failure only refetches what's missing.
 async fn fetch_bodies_batch(
     ctx: &SyncCtx,
@@ -1166,7 +1183,7 @@ async fn fetch_bodies_batch(
         items.sort_unstable_by_key(|(uid, _)| *uid);
         for (uid, message_id) in items {
             if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
-                body_failures::release_all(ctx, config.id, [message_id], BodyFailure::Failed).await;
+                // It moved. The end of the request asks for it once more.
                 continue;
             }
             if let Err(e) =
