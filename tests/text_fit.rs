@@ -20,9 +20,9 @@ use flectar_mail::{
     ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
     ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
     MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow,
+    MotionSettings, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -794,6 +794,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_tab("General".into());
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
+    app.global::<QuickReply>().set_offered(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
     app.global::<SyncUi>().set_state("off".into());
@@ -1036,6 +1037,14 @@ fn states() -> Vec<State> {
                 .collect(),
             ))
         }),
+        State {
+            desktop_only: true,
+            ..state("mail quick reply", |app| {
+                let reply = app.global::<QuickReply>();
+                reply.set_offered(true);
+                reply.set_written("Thanks, see you on Friday.".into());
+            })
+        },
         state("message details", |app| {
             // The phone shows the message on a page of its own.
             app.global::<TabsUi>().set_shown_conversation(true);

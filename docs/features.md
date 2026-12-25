@@ -1403,6 +1403,14 @@ message or reply you haven't written in isn't kept, and one you discard is gone
 from both places. A forward saved before its files have arrived fetches them
 when you open it again, and can't be sent without them unless you remove them.
 
+With **Reply under the open message** on in Settings → General → Composing,
+**Your reply** under the message takes a short answer without opening the
+composer first, in a window with room for it. **Send** and **Schedule send**
+there hand it to the composer, which quotes the original, adds the signature and
+makes its usual checks, and which stays open when something keeps the reply from
+going out. What you write there waits with its message while you read others,
+until you quit Flectar Mail.
+
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its
