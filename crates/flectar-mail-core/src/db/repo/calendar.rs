@@ -2344,13 +2344,6 @@ pub fn message_meeting(conn: &Connection, message_id: i64) -> Result<Option<Stri
         .optional()?)
 }
 
-/// The stored iCal UID + sequence (needed to build an RSVP reply).
-pub fn uid_and_sequence(conn: &Connection, event_id: i64) -> Result<Option<(String, i64)>> {
-    let mut stmt = conn.prepare("SELECT ical_uid, sequence FROM calendar_events WHERE id = ?1")?;
-    let mut rows = stmt.query_map(params![event_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.next().transpose()?)
-}
-
 /// The events of [`list_range`]. It runs for every month shown, and passes
 /// over the events that ended before the window in an index that holds both
 /// ends of each.
@@ -2969,7 +2962,7 @@ mod tests {
         let ev2 = get(&c, ev.id).unwrap().unwrap();
         assert_eq!(ev2.summary.as_deref(), Some("Sync v2"));
         assert_eq!(ev2.rsvp_status.as_deref(), Some("ACCEPTED"));
-        assert_eq!(uid_and_sequence(&c, ev.id).unwrap().unwrap().1, 1);
+        assert_eq!(sync_row_for(&c, ev.id).unwrap().unwrap().sequence, 1);
     }
 
     fn own() -> OwnAddresses {
@@ -4728,7 +4721,7 @@ mod tests {
         upsert(&c, 1, msg, &sample_ics_event()).unwrap();
         let ev = get(&c, id).unwrap().unwrap();
         assert_eq!(ev.summary.as_deref(), Some("Moved to Friday"));
-        assert_eq!(uid_and_sequence(&c, id).unwrap().unwrap().1, 5);
+        assert_eq!(sync_row_for(&c, id).unwrap().unwrap().sequence, 5);
     }
 
     #[test]

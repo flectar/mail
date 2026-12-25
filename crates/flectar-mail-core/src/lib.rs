@@ -13508,25 +13508,42 @@ impl Core {
     /// goes up, when that schedules for the organizer: a CalDAV one of itself
     /// (RFC 6638 section 3.2.1.3), and a JMAP one as it's asked to, unless
     /// the meeting is over (see [`event_edit::is_over`]). With `notify` they
-    /// hear of it in any case, otherwise by mail from here (see
-    /// [`Self::mail_cancellation`]). CalDAV-backed rows become tombstones
+    /// hear of it in any case, those no server tells by mail from here (see
+    /// [`guests_of`] and [`Self::mail_cancellation`]). CalDAV-backed rows become tombstones
     /// deleted at the next push, purely local rows disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
-        let raw = row.ical_raw;
-        let ev = row.event;
-        event_edit::check_deletion(&ev, calendar.as_ref())?;
-        let tell = notify || (ev.is_local && !event_edit::is_over(&ev, raw.as_deref(), now_ms()));
+        let ev = &row.event;
+        event_edit::check_deletion(ev, calendar.as_ref())?;
+        let tell =
+            notify || (ev.is_local && !event_edit::is_over(ev, row.ical_raw.as_deref(), now_ms()));
         let server_tells =
-            tell && event_edit::server_schedules(&ev, calendar.as_ref(), scheduling.as_ref(), true);
-        if notify && !server_tells && ev.is_local && !ev.attendees.is_empty() {
-            let (uid, sequence) = self
-                .calendar_db
-                .read(move |conn| repo::calendar::uid_and_sequence(conn, event_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("event".into()))?;
-            let meeting = calendar_mail::Cancelled::of(&ev, &uid, sequence);
-            self.mail_cancellation(ev.account_id, &meeting).await?;
+            tell && event_edit::server_schedules(ev, calendar.as_ref(), scheduling.as_ref(), true);
+        if notify && ev.is_local && !ev.attendees.is_empty() {
+            let account_id = ev.account_id;
+            let (account, own) = self
+                .db
+                .read(move |conn| {
+                    Ok((
+                        repo::accounts::get(conn, account_id)?,
+                        repo::sender_identities::own_addresses(conn, account_id)?,
+                    ))
+                })
+                .await?;
+            let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+            let attendees = guests_of(
+                &row,
+                calendar.as_ref(),
+                scheduling.as_ref(),
+                server_tells,
+                &own,
+                &account.email,
+            );
+            let meeting = calendar_mail::Cancelled {
+                attendees,
+                ..calendar_mail::Cancelled::of(ev, &row.ical_uid, row.sequence)
+            };
+            self.mail_cancellation(account_id, &meeting).await?;
         }
 
         // CalDAV rows need the server-side DELETE; keep a tombstone and let
@@ -13554,21 +13571,32 @@ impl Core {
     }
 
     /// Mail the guests of the meeting `meeting`, which the account
-    /// `account_id` organizes, its cancellation (iMIP, RFC 6047).
+    /// `account_id` organizes, its cancellation (iMIP, RFC 6047). The user is
+    /// no guest to tell.
     async fn mail_cancellation(
         &self,
         account_id: i64,
         meeting: &calendar_mail::Cancelled,
     ) -> Result<()> {
-        let (account, identities) = self
+        let (account, identities, own) = self
             .db
             .read(move |conn| {
                 Ok((
                     repo::accounts::get(conn, account_id)?,
                     repo::sender_identities::list(conn, account_id)?,
+                    repo::sender_identities::own_addresses(conn, account_id)?,
                 ))
             })
             .await?;
+        let guests: Vec<Address> = meeting
+            .attendees
+            .iter()
+            .filter(|guest| !own.contains_exactly(&guest.email))
+            .cloned()
+            .collect();
+        if guests.is_empty() {
+            return Ok(());
+        }
         let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
         let organizer = Address {
             name: sender_identities::sign_in_name(&identities, account.display_name.as_deref()),
@@ -13586,7 +13614,7 @@ impl Core {
             location: meeting.location.as_deref(),
             join_url: None,
             organizer: &organizer,
-            attendees: &meeting.attendees,
+            attendees: &guests,
             starts_at_ms: meeting.starts_at,
             ends_at_ms: meeting.ends_at.unwrap_or(meeting.starts_at + 1_800_000),
             dtstamp_ms: now_ms(),
@@ -13594,7 +13622,7 @@ impl Core {
         self.send_calendar_mail(CalendarMail {
             account_id,
             from: None,
-            to: meeting.attendees.clone(),
+            to: guests.clone(),
             subject: format!("Cancelled: {title}"),
             body_text: format!("{title} has been cancelled."),
             ics: &ics,
