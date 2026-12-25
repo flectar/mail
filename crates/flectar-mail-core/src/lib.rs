@@ -289,10 +289,10 @@ const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
     )
     RETURNING file_path";
 /// The accounts that own rows of the calendar store. Launch waits for it, and
-/// each part is read from an index that holds the account.
+/// each part is read from an index that holds the account. A calendar is of
+/// its connection's account.
 const CALENDAR_ROW_ACCOUNTS_SQL: &str = "
     SELECT account_id FROM calendar_events WHERE account_id != 0
-    UNION SELECT account_id FROM calendars WHERE account_id != 0
     UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
     UNION SELECT account_id FROM pending_actions WHERE account_id != 0
     UNION SELECT account_id FROM message_calendars WHERE account_id != 0";
@@ -16129,9 +16129,11 @@ impl Core {
         let account_id = self
             .calendar_db
             .write(move |conn| {
-                let connection = repo::caldav::get_connection(conn, connection_id)?
+                let tx = conn.transaction()?;
+                let connection = repo::caldav::get_connection(&tx, connection_id)?
                     .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
-                repo::caldav::set_connection_enabled(conn, connection_id, enabled)?;
+                repo::caldav::set_connection_enabled(&tx, connection_id, enabled)?;
+                tx.commit()?;
                 Ok(connection.account_id)
             })
             .await?;
@@ -33278,6 +33280,7 @@ mod answer_route_tests {
             color_here: false,
             read_only: false,
             shared_in: false,
+            owner: None,
             plain_events_only: false,
             enabled: true,
             is_default: true,

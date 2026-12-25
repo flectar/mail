@@ -5831,6 +5831,17 @@ impl CalendarConnectionKind {
     }
 }
 
+/// Who a calendar belongs to that someone else shares with an account.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarOwner {
+    /// What their server calls them, a person or a team.
+    pub name: String,
+    /// The address their server sends and answers invitations from, if it
+    /// does for them.
+    pub address: Option<String>,
+}
+
 /// A calendar collection synced through one connection.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5848,15 +5859,17 @@ pub struct Calendar {
     pub color_here: bool,
     pub read_only: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]), or one of a shared
-    /// mailbox on a JMAP server. The user's own meetings there are their
-    /// guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]), or on a JMAP server one
+    /// of a shared mailbox or of an `owner`. The user's own meetings there
+    /// are their guests' copies.
     pub shared_in: bool,
-    /// The user may write only events without guests there: in a shared
-    /// mailbox's calendar on a JMAP server that lets them write their own
-    /// events alone (`mayWriteOwn` without `mayWriteAll`,
-    /// draft-ietf-jmap-calendars section 4), as every meeting in it is its
-    /// owner's.
+    /// Whose it is, on a JMAP server where someone shares it with the user
+    /// whose mailbox isn't open here.
+    pub owner: Option<CalendarOwner>,
+    /// The user may write only events without guests there: in another's
+    /// calendar on a JMAP server that lets them write their own events alone
+    /// (`mayWriteOwn` without `mayWriteAll`, draft-ietf-jmap-calendars
+    /// section 4), as every meeting in it is its owner's.
     pub plain_events_only: bool,
     pub enabled: bool,
     pub is_default: bool,

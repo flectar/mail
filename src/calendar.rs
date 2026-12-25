@@ -1576,6 +1576,7 @@ mod tests {
             color_here: false,
             read_only: false,
             shared_in: false,
+            owner: None,
             plain_events_only: false,
             enabled: true,
             is_default: false,

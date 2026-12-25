@@ -4,7 +4,10 @@
 //! the server and how far their sync got. Every calendar the server has is
 //! kept as the server sent it, and those the user subscribed to are
 //! calendars here, whose `url` is the calendar's id. So is every event in
-//! those, with the iCalendar it converts to.
+//! those, with the iCalendar it converts to. Whoever shares calendars with
+//! the user on that server has them in an account of their own there, which
+//! is a connection beside the account's own, one for each owner (see
+//! [`keep_others`]).
 //!
 //! The events show through rows of `calendar_events`, as those of a CalDAV
 //! server do. An event shows in its home: the first of its calendars here,
@@ -22,7 +25,8 @@ use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
 use crate::models::{
-    Calendar, CalendarChange, CalendarConnectionKind, CalendarEvent, JmapCalendar, JmapCalendars,
+    Calendar, CalendarChange, CalendarConnectionKind, CalendarEvent, CalendarOwner, JmapCalendar,
+    JmapCalendars,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -34,6 +38,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct JmapConnection {
     pub id: i64,
     pub account_id: i64,
+    /// Whose calendars they are, when someone else shares them with the
+    /// account.
+    pub owner: Option<CalendarOwner>,
     /// The server's JMAP address, as the account's mail connects to it.
     pub base_url: String,
     /// The account on the server that holds the calendars.
@@ -47,11 +54,20 @@ pub struct JmapConnection {
     pub enabled: bool,
 }
 
+impl JmapConnection {
+    /// Whether it is to the account `remote_account_id` on the server at
+    /// `base_url`.
+    fn is_to(&self, base_url: &str, remote_account_id: &str) -> bool {
+        self.base_url == base_url && self.remote_account_id == remote_account_id
+    }
+}
+
 macro_rules! connection_select {
     ($tail:literal) => {
         concat!(
-            "SELECT id, account_id, base_url, remote_account_id, calendar_state, event_state, ",
-            "enabled FROM calendar_connections WHERE kind = 'jmap' AND ",
+            "SELECT id, account_id, owner_name, owner_address, base_url, remote_account_id, ",
+            "calendar_state, event_state, enabled FROM calendar_connections ",
+            "WHERE kind = 'jmap' AND ",
             $tail
         )
     };
@@ -59,25 +75,100 @@ macro_rules! connection_select {
 
 fn connection_row(row: &rusqlite::Row) -> rusqlite::Result<JmapConnection> {
     Ok(JmapConnection {
-        id: row.get(0)?,
-        account_id: row.get(1)?,
-        base_url: row.get(2)?,
-        remote_account_id: row.get(3)?,
-        calendar_state: row.get(4)?,
-        event_state: row.get(5)?,
-        enabled: row.get(6)?,
+        id: row.get("id")?,
+        account_id: row.get("account_id")?,
+        owner: caldav::owner_of(row)?,
+        base_url: row.get("base_url")?,
+        remote_account_id: row.get("remote_account_id")?,
+        calendar_state: row.get("calendar_state")?,
+        event_state: row.get("event_state")?,
+        enabled: row.get("enabled")?,
     })
 }
 
-/// The account's JMAP connection, if its server offers calendars.
+/// The account's own JMAP connection, if its server offers calendars.
 pub fn of_account(conn: &Connection, account_id: i64) -> Result<Option<JmapConnection>> {
     Ok(conn
         .query_row(
-            connection_select!("account_id = ?1"),
+            connection_select!("account_id = ?1 AND owner_name IS NULL"),
             [account_id],
             connection_row,
         )
         .optional()?)
+}
+
+/// The account's connections to calendars that others share with it, whose
+/// mailboxes aren't open here, by their owners' names.
+pub fn others(conn: &Connection, account_id: i64) -> Result<Vec<JmapConnection>> {
+    let mut statement = conn.prepare(connection_select!(
+        "account_id = ?1 AND owner_name IS NOT NULL ORDER BY owner_name COLLATE NOCASE, id"
+    ))?;
+    let connections = statement
+        .query_map([account_id], connection_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(connections)
+}
+
+/// Someone who shares calendars with the user, by the account that holds
+/// them on the user's server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sharer {
+    pub remote_account_id: String,
+    pub owner: CalendarOwner,
+}
+
+/// Has the calendars of `sharers`, and of no others, sync beside the
+/// account's own, on the same server and while those do. What this device
+/// had of anyone else's goes, as they stopped sharing them or the user
+/// turned them all off. Returns whether anything changed.
+pub fn keep_others(conn: &Connection, account_id: i64, sharers: &[Sharer]) -> Result<bool> {
+    let Some(own) = of_account(conn, account_id)? else {
+        return Ok(false);
+    };
+    let mut changed = false;
+    let mut kept = HashSet::new();
+    for connection in others(conn, account_id)? {
+        let sharer = sharers.iter().find(|sharer| {
+            sharer.remote_account_id == connection.remote_account_id
+                && connection.base_url == own.base_url
+        });
+        let Some(sharer) = sharer else {
+            caldav::remove_connection(conn, connection.id)?;
+            changed = true;
+            continue;
+        };
+        kept.insert(connection.remote_account_id);
+        if connection.owner.as_ref() != Some(&sharer.owner) {
+            conn.execute(
+                "UPDATE calendar_connections SET owner_name = ?2, owner_address = ?3
+                 WHERE id = ?1",
+                params![connection.id, sharer.owner.name, sharer.owner.address],
+            )?;
+            changed = true;
+        }
+    }
+    for sharer in sharers {
+        if sharer.remote_account_id == own.remote_account_id
+            || !kept.insert(sharer.remote_account_id.clone())
+        {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO calendar_connections
+               (account_id, kind, base_url, remote_account_id, enabled, owner_name, owner_address)
+             VALUES (?1, 'jmap', ?2, ?3, ?4, ?5, ?6)",
+            params![
+                account_id,
+                own.base_url,
+                sharer.remote_account_id,
+                own.enabled,
+                sharer.owner.name,
+                sharer.owner.address,
+            ],
+        )?;
+        changed = true;
+    }
+    Ok(changed)
 }
 
 pub fn get(conn: &Connection, connection_id: i64) -> Result<Option<JmapConnection>> {
@@ -153,9 +244,8 @@ pub fn offered(
     remote_account_id: &str,
 ) -> Result<bool> {
     Ok(offer_noted(conn, account_id, base_url, remote_account_id)?
-        && of_account(conn, account_id)?.is_some_and(|connection| {
-            connection.base_url == base_url && connection.remote_account_id == remote_account_id
-        }))
+        && of_account(conn, account_id)?
+            .is_some_and(|connection| connection.is_to(base_url, remote_account_id)))
 }
 
 /// The calendars a JMAP account's server offers, as [`offer`] or
@@ -387,7 +477,9 @@ pub fn standing_by(
 }
 
 /// The connection, ready to sync the calendars of the server at
-/// `base_url` in its account `remote_account_id`. None when it is gone.
+/// `base_url` in its account `remote_account_id`. None when it is gone, or
+/// is to the calendars of someone else elsewhere: whose the user has there
+/// is that server's to say.
 pub fn open(
     conn: &Connection,
     connection_id: i64,
@@ -397,25 +489,29 @@ pub fn open(
     let Some(connection) = get(conn, connection_id)? else {
         return Ok(None);
     };
+    if connection.owner.is_some() {
+        return Ok(Some(connection).filter(|theirs| theirs.is_to(base_url, remote_account_id)));
+    }
     if move_to(conn, &connection, base_url, remote_account_id)? {
         return get(conn, connection_id);
     }
     Ok(Some(connection))
 }
 
-/// Points the connection at the server at `base_url` and its account
-/// `remote_account_id`. Calendars elsewhere are other calendars, so it
-/// starts over without what it had of those it was at. Returns whether it
-/// moved.
+/// Points the account's own connection at the server at `base_url` and its
+/// account `remote_account_id`. Calendars elsewhere are other calendars, so
+/// it starts over without what it had of those it was at, and others' go.
+/// Returns whether it moved.
 fn move_to(
     conn: &Connection,
     connection: &JmapConnection,
     base_url: &str,
     remote_account_id: &str,
 ) -> Result<bool> {
-    if connection.base_url == base_url && connection.remote_account_id == remote_account_id {
+    if connection.is_to(base_url, remote_account_id) {
         return Ok(false);
     }
+    keep_others(conn, connection.account_id, &[])?;
     clear(conn, connection.id)?;
     conn.execute(
         "UPDATE calendar_connections SET base_url = ?2, remote_account_id = ?3 WHERE id = ?1",
@@ -426,8 +522,8 @@ fn move_to(
 
 /// Forgets the account's JMAP calendars, as when its server stops offering
 /// them or the account reads its mail another way: their events go, but
-/// for those [`caldav::forget_calendar`] keeps. Returns whether the account
-/// had them.
+/// for those [`caldav::forget_calendar`] keeps, and so do others' calendars
+/// there. Returns whether the account had them.
 pub fn withdraw(conn: &Connection, account_id: i64) -> Result<bool> {
     let offered = conn.execute(
         "DELETE FROM jmap_calendar_offers WHERE account_id = ?1",
@@ -439,7 +535,8 @@ pub fn withdraw(conn: &Connection, account_id: i64) -> Result<bool> {
 /// Stops syncing the account's JMAP calendars while a CalDAV server on
 /// their server's site syncs them for the same user, keeping the note of
 /// what the server offers: their events go, but for those
-/// [`caldav::forget_calendar`] keeps. Returns whether they synced.
+/// [`caldav::forget_calendar`] keeps. So do others' calendars there, which
+/// a CalDAV server lists among the user's own. Returns whether they synced.
 pub fn give_way(conn: &Connection, account_id: i64) -> Result<bool> {
     let Some(connection) = of_account(conn, account_id)? else {
         return Ok(false);
@@ -486,9 +583,10 @@ pub fn set_event_state(conn: &Connection, connection_id: i64, state: Option<&str
     Ok(())
 }
 
-/// Has the next sync of the account's calendars list them and their events
-/// again, as someone else signs in to its server: which calendars they see,
-/// and what they may do there, may differ, and no change tells of that.
+/// Has the next sync of the account's calendars, and of those others share
+/// with it, list them and their events again, as someone else signs in to
+/// its server: which calendars they see, and what they may do there, may
+/// differ, and no change tells of that.
 pub fn list_again(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE calendar_connections SET calendar_state = NULL, event_state = NULL
@@ -550,9 +648,9 @@ pub struct CalendarsPut {
 /// write as the server's rights say. Whether they show (`isVisible`) and
 /// their color are as the server says at first and when that changes
 /// there, and as the user chose here otherwise. So is the calendar new
-/// events go to, when the account has none or the server's default moves.
-/// The events of the other calendars go, and rows move to the homes they
-/// have now.
+/// events go to, when the account has none or the server's default moves,
+/// and it never is someone else's. The events of the other calendars go,
+/// and rows move to the homes they have now.
 pub fn put_calendars(
     conn: &Connection,
     connection: &JmapConnection,
@@ -671,13 +769,14 @@ pub fn put_calendars(
     // So is the calendar new events go to, once the server's default moved
     // to one here, as the user chose it on another device, also before it
     // came here (see `chosen_here` for this one).
+    let own = connection.owner.is_none();
     let default_of = |calendars: &HashMap<String, Value>| {
         calendars
             .iter()
             .find(|(_, calendar)| is_default(calendar))
             .map(|(id, _)| id.clone())
     };
-    if let Some(chosen) = default_of(&after)
+    if let Some(chosen) = default_of(&after).filter(|_| own)
         && !before.is_empty()
         && default_of(&before).as_ref() != Some(&chosen)
         && let Some(local) = caldav::connection_calendars(conn, connection_id)?
@@ -691,7 +790,7 @@ pub fn put_calendars(
     }
     // A switch from CalDAV left what the user chose for its calendars,
     // which theirs take as they first arrive, all of them listed.
-    if listed && apply_carried(conn, connection)? {
+    if listed && own && apply_carried(conn, connection)? {
         put.changed = true;
     }
     if put.changed {
@@ -750,12 +849,15 @@ pub fn put_calendars(
 /// Gives the account a default calendar here when it has none: the
 /// server's default, as `calendars` has them, when it syncs here and the
 /// user may write in it, else a calendar they may write in (see
-/// [`caldav::ensure_default_calendar`]).
+/// [`caldav::ensure_default_calendar`]). Others' calendars have no say.
 fn keep_a_default(
     conn: &Connection,
     connection: &JmapConnection,
     calendars: &HashMap<String, Value>,
 ) -> Result<()> {
+    if connection.owner.is_some() {
+        return Ok(());
+    }
     let server_default = calendars
         .iter()
         .find(|(_, calendar)| is_default(calendar))
@@ -1161,7 +1263,7 @@ pub fn rehome(conn: &Connection, calendar_id: i64) -> Result<bool> {
 /// are (draft section 5.7), also when a mail tells more of them. It shows a
 /// team's to its members in full.
 pub fn mark_private(conn: &Connection, events: &mut [CalendarEvent]) -> Result<()> {
-    // None, unless the user opens a shared mailbox.
+    // None, unless someone shares a mailbox or calendars with the user.
     let theirs: HashSet<i64> = conn
         .prepare_cached(
             "SELECT c.id FROM calendars c JOIN calendar_connections n ON n.id = c.connection_id
@@ -1201,7 +1303,7 @@ pub fn mark_private(conn: &Connection, events: &mut [CalendarEvent]) -> Result<(
 }
 
 /// Marks the calendars of the connection as someone else's: those of a
-/// shared mailbox.
+/// shared mailbox, or of an owner whose mailbox isn't open here.
 pub fn mark_shared_in(conn: &Connection, connection_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE calendars SET shared_in = 1 WHERE connection_id = ?1 AND shared_in = 0",
@@ -1926,6 +2028,187 @@ mod tests {
         assert!(of_account(&conn, 1).unwrap().is_none());
         assert!(!withdraw(&conn, 1).unwrap());
         assert!(open(&conn, moved.id, elsewhere, "u2").unwrap().is_none());
+    }
+
+    fn sharer(remote: &str, name: &str) -> Sharer {
+        Sharer {
+            remote_account_id: remote.into(),
+            owner: CalendarOwner {
+                name: name.into(),
+                address: Some(format!("{remote}@example.com")),
+            },
+        }
+    }
+
+    /// Whose calendars sync beside the account's own, and in which account
+    /// of the server.
+    fn sharing(conn: &Connection) -> Vec<(String, String)> {
+        others(conn, 1)
+            .unwrap()
+            .into_iter()
+            .map(|theirs| (theirs.owner.unwrap().name, theirs.remote_account_id))
+            .collect()
+    }
+
+    #[test]
+    fn others_calendars_sync_beside_the_accounts_own() {
+        let conn = testutil::calendar_conn();
+        let (ann, team) = (sharer("u2", "Ann"), sharer("t1", "Team"));
+        // They are on the server that has the account's own.
+        assert!(!keep_others(&conn, 1, std::slice::from_ref(&ann)).unwrap());
+        assert!(sharing(&conn).is_empty());
+        let own = connected(&conn);
+        assert!(keep_others(&conn, 1, &[team.clone(), ann.clone()]).unwrap());
+        let shared = |name: &str, remote: &str| (name.to_owned(), remote.to_owned());
+        assert_eq!(sharing(&conn), [shared("Ann", "u2"), shared("Team", "t1")]);
+        assert!(!keep_others(&conn, 1, &[ann.clone(), team.clone()]).unwrap());
+        assert_eq!(of_account(&conn, 1).unwrap().unwrap(), own);
+        assert_eq!(offer(&conn, 1, URL, "u1").unwrap(), Offered::Kept);
+
+        // Every account of the server names its calendars and its events by
+        // ids of its own, which may read the same, and an event may be in
+        // the calendars of several people.
+        let anns = others(&conn, 1).unwrap().remove(0);
+        put_events(
+            &conn,
+            &own,
+            &[event("e1", "u1", &["a"], "Mine")],
+            &[],
+            false,
+        )
+        .unwrap();
+        put_calendars(&conn, &anns, &[calendar("a", 1, true)], Removed::Unlisted).unwrap();
+        put_events(
+            &conn,
+            &anns,
+            &[event("e1", "u1", &["a"], "Hers")],
+            &[],
+            false,
+        )
+        .unwrap();
+        let titles = |conn: &Connection| -> Vec<Option<String>> {
+            rows(conn, "u1").into_iter().map(|row| row.3).collect()
+        };
+        assert_eq!(titles(&conn), [Some("Mine".into()), Some("Hers".into())]);
+        let owners = |conn: &Connection| -> Vec<Option<CalendarOwner>> {
+            let mut calendars = caldav::list_calendars(conn, Some(1)).unwrap();
+            calendars.retain(|calendar| calendar.url == "a");
+            calendars.sort_by_key(|calendar| calendar.id);
+            calendars
+                .into_iter()
+                .map(|calendar| calendar.owner)
+                .collect()
+        };
+        assert_eq!(owners(&conn), [None, Some(ann.owner.clone())]);
+
+        // Their server's name for them follows.
+        let renamed = sharer("u2", "Ann Example");
+        assert!(keep_others(&conn, 1, &[renamed.clone(), team.clone()]).unwrap());
+        assert_eq!(owners(&conn), [None, Some(renamed.owner)]);
+        assert_eq!(others(&conn, 1).unwrap()[0].id, anns.id);
+
+        // What someone stops sharing goes, and nothing else does.
+        assert!(keep_others(&conn, 1, std::slice::from_ref(&team)).unwrap());
+        assert_eq!(sharing(&conn), [shared("Team", "t1")]);
+        assert_eq!(titles(&conn), [Some("Mine".into())]);
+        assert!(get(&conn, anns.id).unwrap().is_none());
+        assert!(calendars(&conn, anns.id).unwrap().is_empty());
+
+        // They go with the server, as others there may have the same ids.
+        assert_eq!(offer(&conn, 1, URL, "u9").unwrap(), Offered::Moved);
+        assert!(sharing(&conn).is_empty());
+        assert!(keep_others(&conn, 1, std::slice::from_ref(&team)).unwrap());
+        assert!(give_way(&conn, 1).unwrap());
+        assert!(of_account(&conn, 1).unwrap().is_none() && sharing(&conn).is_empty());
+    }
+
+    #[test]
+    fn others_calendars_are_part_of_the_accounts_own_connection() {
+        let conn = testutil::calendar_conn();
+        let own = connected(&conn);
+        keep_others(&conn, 1, &[sharer("u2", "Ann"), sharer("t1", "Team")]).unwrap();
+        let theirs = others(&conn, 1).unwrap();
+        for connection in &theirs {
+            let mut calendar = calendar("a", 1, true);
+            calendar["name"] = json!(connection.owner.as_ref().unwrap().name);
+            put_calendars(&conn, connection, &[calendar], Removed::Unlisted).unwrap();
+        }
+        let shown = |conn: &Connection| {
+            let mut listed = caldav::list_connections(conn).unwrap();
+            assert_eq!(listed.len(), 1);
+            let shown = listed.remove(0);
+            assert_eq!(shown.id, own.id);
+            (shown.enabled, shown.calendars.join(" "), shown.last_error)
+        };
+        let error = |id: i64, error: Option<&str>| {
+            caldav::set_connection_error(&conn, id, error).unwrap();
+        };
+        let all = "A B Ann Team".to_owned();
+        assert_eq!(shown(&conn), (true, all.clone(), None));
+        // What goes wrong with them shows, after what does with the user's.
+        error(theirs[1].id, Some("theirs"));
+        assert_eq!(shown(&conn).2.as_deref(), Some("theirs"));
+        error(own.id, Some("mine"));
+        assert_eq!(shown(&conn).2.as_deref(), Some("mine"));
+
+        // One switch pauses them all, also those that come later.
+        assert!(caldav::set_connection_enabled(&conn, own.id, false).unwrap());
+        assert_eq!(shown(&conn), (false, all, None));
+        let sharers = ["u2", "t1", "u3"].map(|remote| sharer(remote, remote));
+        keep_others(&conn, 1, &sharers).unwrap();
+        let syncing = |conn: &Connection| {
+            let syncing = others(conn, 1).unwrap();
+            syncing.iter().filter(|theirs| theirs.enabled).count()
+        };
+        assert_eq!((others(&conn, 1).unwrap().len(), syncing(&conn)), (3, 0));
+        assert!(caldav::set_connection_enabled(&conn, own.id, true).unwrap());
+        assert_eq!(syncing(&conn), 3);
+
+        // The lookups of an account's connections find its own.
+        let kind = CalendarConnectionKind::Jmap;
+        let found = caldav::provider_connection(&conn, 1, kind)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.id, own.id);
+        let connections = caldav::account_connections(&conn, 1).unwrap();
+        assert_eq!(connections.len(), 1);
+        // Removed, it takes them along.
+        caldav::remove_connection(&conn, own.id).unwrap();
+        assert!(others(&conn, 1).unwrap().is_empty());
+        assert!(caldav::list_calendars(&conn, Some(1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn new_events_never_go_to_someone_elses_calendar_by_themselves() {
+        let conn = testutil::calendar_conn();
+        offer(&conn, 1, URL, "u1").unwrap();
+        keep_others(&conn, 1, &[sharer("t1", "Team")]).unwrap();
+        let own = of_account(&conn, 1).unwrap().unwrap();
+        let team = others(&conn, 1).unwrap().remove(0);
+        let writable = |id: &str, default: bool| json!({"id": id, "name": id, "isDefault": default, "myRights": {"mayWriteAll": true}});
+        let put = |connection: &JmapConnection, calendars: &[Value]| {
+            put_calendars(&conn, connection, calendars, Removed::Unlisted).unwrap();
+        };
+        let default = |conn: &Connection| {
+            caldav::default_calendar(conn, 1)
+                .unwrap()
+                .map(|calendar| (calendar.url, calendar.owner.is_none(), calendar.is_default))
+        };
+        // A team's members see its default calendar, which is the team's.
+        put(&team, &[writable("a", true), writable("b", false)]);
+        assert_eq!(default(&conn), None);
+        caldav::ensure_default_calendar(&conn, 1, None).unwrap();
+        assert_eq!(default(&conn), None);
+        put(&own, &[writable("a", false), writable("b", true)]);
+        assert_eq!(default(&conn), Some(("b".into(), true, true)));
+        // Neither does the team's moving to another change it.
+        put(&team, &[writable("a", false), writable("b", true)]);
+        assert_eq!(default(&conn), Some(("b".into(), true, true)));
+        put(&own, &[writable("a", true), writable("b", false)]);
+        assert_eq!(default(&conn), Some(("a".into(), true, true)));
+        // Nor does one left alone take its place.
+        put(&own, &[]);
+        assert_eq!(default(&conn), None);
     }
 
     #[test]
