@@ -92,6 +92,8 @@ export global AccountMailPreferences {
     callback edit-signature(int);
     // Opens the chosen signature, or a new one, in the composer to write.
     callback open-signature(bool);
+    // Whether to delete the chosen signature, which the settings page asks.
+    in-out property <bool> asking-delete-signature: false;
     callback delete-signature;
     callback save-defaults;
     callback refresh-sender-identities;
@@ -497,7 +499,7 @@ export component AccountMailSection inherits VerticalLayout {
                         } else if index == 1 {
                             AccountMailPreferences.open-signature(true);
                         } else {
-                            AccountMailPreferences.delete-signature();
+                            AccountMailPreferences.asking-delete-signature = true;
                         }
                     }
                 }

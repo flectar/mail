@@ -973,6 +973,7 @@ export component SettingsDialog inherits Rectangle {
         || root.sync-delete-confirmation
         || root.sync-remove-confirmation
         || root.reset-shortcuts-confirmation
+        || AccountMailPreferences.asking-delete-signature
         || RemoteImages.clearing;
     out property <DialogArea> dialog-area: {
         open: root.form-open || root.asking,
@@ -6885,6 +6886,17 @@ export component SettingsDialog inherits Rectangle {
             body-color: root.body-text;
             muted-color: root.secondary-text;
             confirmed => { SyncUi.remove-device(root.sync-remove-id); }
+        }
+
+        // Built only while it asks, like the Sync dialogs above.
+        if AccountMailPreferences.asking-delete-signature : DeleteQuestion {
+            z: 1000;
+            width: parent.width;
+            height: parent.height;
+            open <=> AccountMailPreferences.asking-delete-signature;
+            item-kind: "signature";
+            name: AccountMailPreferences.signature-names[AccountMailPreferences.editing-index];
+            confirmed => { AccountMailPreferences.delete-signature(); }
         }
 
         // Built only while it asks, like the Sync dialogs above.

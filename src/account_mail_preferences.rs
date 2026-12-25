@@ -1022,8 +1022,13 @@ pub(super) fn register(
         let signature = usize::try_from(index)
             .ok()
             .and_then(|i| ui.get_signatures().row_data(i));
+        let id = signature.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        // A question about another signature asks no longer.
+        if ui.get_editing_id() != id {
+            ui.set_asking_delete_signature(false);
+        }
         ui.set_editing_index(index);
-        ui.set_editing_id(signature.as_ref().map(|s| s.id.clone()).unwrap_or_default());
+        ui.set_editing_id(id);
         ui.set_signature_text(signature.map(|s| s.text).unwrap_or_default());
     });
     let weak = app.as_weak();

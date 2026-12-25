@@ -615,6 +615,54 @@ fn a_contact_is_deleted_only_after_a_yes() {
     app.hide().unwrap();
 }
 
+/// Settings asks before a signature is deleted, and names it.
+#[test]
+fn a_signature_is_deleted_only_after_a_yes() {
+    const QUESTION: &str = "Delete signature?";
+    // Tall enough for the whole page.
+    let (app, draw) = window(390, 2000, true);
+    let draw = settled(draw);
+    let deleted = Rc::new(Cell::new(0));
+    let preferences = app.global::<AccountMailPreferences>();
+    let count = deleted.clone();
+    preferences.on_delete_signature(move || count.set(count.get() + 1));
+    preferences.set_signature_names(ModelRc::new(VecModel::from(vec![
+        "Private".into(),
+        "Work".into(),
+    ])));
+    preferences.set_editing_index(1);
+    preferences.set_editing_id("work".into());
+    app.set_settings_tab("Accounts".into());
+    app.invoke_open_settings();
+    app.set_settings_open_account(1);
+    preferences.set_account_id(1);
+    draw();
+    press(&app, &draw, "Signatures");
+
+    press(&app, &draw, "Delete");
+    draw();
+    assert!(shown(&app, QUESTION).is_some());
+    let text =
+        "“Work” will be deleted from this account. Messages you have already written keep it.";
+    assert!(shown(&app, text).is_some(), "it names the signature");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, QUESTION).is_none(), "Back answers no");
+    assert!(shown(&app, "Edit signature").is_some(), "its page is open");
+    assert_eq!(deleted.get(), 0);
+
+    press(&app, &draw, "Delete");
+    draw();
+    // Cancel has the focus first, and Delete is after it.
+    key(&app, Key::Tab);
+    draw();
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(deleted.get(), 1);
+    assert!(shown(&app, QUESTION).is_none());
+    app.hide().unwrap();
+}
+
 fn key(app: &AppWindow, key: Key) {
     let text: slint::SharedString = key.into();
     app.window()
