@@ -5,6 +5,7 @@ import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
@@ -342,7 +343,7 @@ export component ImportDialog inherits Rectangle {
     accessible-label: @tr("Import accounts and mail");
 
     // The scrim does not dismiss: an in-progress choice ends explicitly.
-    TouchArea { }
+    InputShield { }
 
     // The buttons of each step: the one that leaves the dialog, another way or
     // the way back, and the way on. Reading can be abandoned; its result is

@@ -16,13 +16,13 @@ use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
     CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
-    ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
-    ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
-    ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
-    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MotionSettings,
-    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
-    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
-    ThreadMessageRow,
+    ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind,
+    ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
+    ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
+    MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
+    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -733,6 +733,11 @@ fn apply_fixture(app: &AppWindow) {
     app.set_contact_has_selection(true);
     app.set_contact_id(1);
     app.set_contact_name("Jamie Rivera".into());
+    let name = app.global::<ContactNameForm>();
+    name.set_given("Jamie".into());
+    name.set_surname("Rivera".into());
+    name.set_has_second_surname(true);
+    name.invoke_show_all();
     app.set_contact_emails(model(vec![
         ContactValueRow {
             value: "jamie.rivera@example.com".into(),

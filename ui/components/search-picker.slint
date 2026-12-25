@@ -2,6 +2,7 @@ import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
+import { InputShield } from "input-shield.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
 
 // One choice a search picker shows.
@@ -89,7 +90,7 @@ export component SearchPicker inherits Rectangle {
     }
 
     // A click outside the card closes the picker.
-    TouchArea {
+    InputShield {
         clicked => { root.close(); }
     }
 

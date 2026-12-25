@@ -345,9 +345,17 @@ fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
             thread_id: 1
         }
     );
-    runtime
-        .block_on(core.perform_message_action(target, "mark_read"))
-        .unwrap();
+    runtime.block_on(core.mark_opened(target)).unwrap();
+    // The user isn't told should the server refuse it.
+    let automatic = runtime.block_on(core.file_core().db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT json_extract(payload, '$.automatic') FROM pending_actions
+             WHERE kind = 'mark_read' AND message_id = 3",
+            [],
+            |row| row.get::<_, Option<bool>>(0),
+        )?)
+    }));
+    assert_eq!(automatic.unwrap(), Some(true));
     assert!(row(1, 1, 1).unwrap().unread);
     assert!(!row(1, 1, 3).unwrap().unread);
     for id in 1..=3 {
@@ -434,9 +442,9 @@ fn the_star_above_a_message_does_not_wait_for_the_list() {
         let target = || MailTarget::of(row).unwrap();
         assert_eq!(shown(row), [(false, false); 2]);
 
-        let Ok(Acted::Done { action_ids, .. }) =
-            runtime.block_on(core.perform_message_action(target(), "star"))
-        else {
+        let star = flectar_mail_core::models::ActionKind::Star;
+        let starred = core.perform_on_each(star, vec![target()], None);
+        let Ok(Acted::Done { action_ids, .. }) = runtime.block_on(starred).remove(0) else {
             panic!("the star wasn't set");
         };
         assert_eq!(shown(row), [(true, false); 2]);
@@ -883,7 +891,7 @@ fn mark_opened(inbox: &Inbox, row: &MailMessage) {
     let target = MailTarget::Thread(row.thread_id.unwrap());
     inbox
         .runtime
-        .block_on(inbox.core.mark_opened_read(target))
+        .block_on(inbox.core.mark_opened(target))
         .unwrap();
 }
 
@@ -1078,10 +1086,9 @@ fn a_conversation_that_opens_notes_what_is_unread() {
         .block_on(inbox.core.load_conversation(&row, None))
         .unwrap();
     let target = MailTarget::Thread(row.thread_id.unwrap());
-    inbox
-        .runtime
-        .block_on(inbox.core.perform_message_action(target, "mark_read"))
-        .unwrap();
+    let read = flectar_mail_core::models::ActionKind::MarkRead;
+    let marked = inbox.core.perform_on_each(read, vec![target], None);
+    inbox.runtime.block_on(marked).remove(0).unwrap();
     assert!(!repeats(&inbox, &row));
 }
 

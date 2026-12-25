@@ -122,6 +122,45 @@ async fn an_event_from_a_message_takes_its_topic_people_notes_and_link() {
 }
 
 #[tokio::test]
+async fn an_event_from_a_message_invites_those_whose_mailbox_is_open_here() {
+    let (_temp, core) = core().await;
+    // Sam shares their mailbox with the user.
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                 incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                 mail_protocol, settings_json)
+                 SELECT 3, 'sam@example.com', provider, auth_kind, username, incoming_host,
+                        incoming_port, smtp_host, smtp_port, created_at, mail_protocol,
+                        settings_json
+                 FROM accounts WHERE id = 1;
+                 INSERT INTO folders (id, account_id, path, role) VALUES (3, 3, 'INBOX', 'inbox');",
+            )?;
+            crate::db::testutil::share_account(conn, 3);
+            let sams = repo::accounts::get_config(conn, 3)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &sams)
+        })
+        .await
+        .unwrap();
+    let invited = async |account| {
+        let id = message(&core, account, "", false, "Lunch?").await;
+        let event = core.event_from_message(id).await.unwrap();
+        event
+            .people
+            .into_iter()
+            .map(|person| person.email)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        invited(1).await,
+        ["pat@example.com", "sam@example.com", "kim@example.com"]
+    );
+    // The user handles Sam's own mail for them.
+    assert_eq!(invited(3).await, ["pat@example.com", "kim@example.com"]);
+}
+
+#[tokio::test]
 async fn mail_from_a_list_or_a_program_invites_nobody_and_long_notes_stop_at_a_line() {
     let (_temp, core) = core().await;
     let line = "Doors open at seven. ".repeat(20);

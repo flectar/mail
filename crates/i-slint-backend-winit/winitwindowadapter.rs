@@ -1753,6 +1753,25 @@ impl WinitWindowAdapter {
         self.window().dispatch_event(WindowEvent::internal(event));
     }
 
+    /// How far steps of the mouse wheel scroll, in logical pixels.
+    fn wheel_distance(&self, x: f32, y: f32) -> (f32, f32) {
+        core::cfg_select! {
+            any(target_os = "windows", xdg_desktop_settings) => {
+                #[cfg(target_os = "windows")]
+                let (across, down) = crate::windows_settings::wheel_steps();
+                #[cfg(xdg_desktop_settings)]
+                let (across, down) = {
+                    let step = self.shared_backend_data.desktop_settings.wheel_step.get();
+                    (step, step)
+                };
+                let window = self.size.get().to_logical(self.window().scale_factor());
+                (across.distance(x, window.width), down.distance(y, window.height))
+            }
+            // A Mac sends more lines the faster the wheel turns.
+            _ => (x * 60., y * 60.),
+        }
+    }
+
     /// Handles a winit window event for this window: applies the window event filter, feeds
     /// accesskit, updates the cursor and dispatches the corresponding Slint event.
     /// The event loop is needed to create the custom cursor.
@@ -1889,6 +1908,13 @@ impl WinitWindowAdapter {
                 }
                 #[allow(unused_mut)]
                 let mut text = to_slint_key(event, &key_code);
+                if key_code == Key::Named(winit::keyboard::NamedKey::Space) {
+                    text = crate::composed_space::text_of_space(
+                        event.text.as_deref(),
+                        event.state.is_pressed(),
+                    )
+                    .into();
+                }
 
                 #[cfg(target_os = "windows")]
                 let text_without_modifiers = {
@@ -2029,7 +2055,9 @@ impl WinitWindowAdapter {
             }
             WinitWindowEvent::MouseWheel { delta, phase, .. } => {
                 let (delta_x, delta_y) = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(lx, ly) => (lx * 60., ly * 60.),
+                    winit::event::MouseScrollDelta::LineDelta(lx, ly) => {
+                        self.wheel_distance(*lx, *ly)
+                    }
                     winit::event::MouseScrollDelta::PixelDelta(d) => {
                         let d = d.to_logical(runtime_window.scale_factor() as f64);
                         (d.x, d.y)

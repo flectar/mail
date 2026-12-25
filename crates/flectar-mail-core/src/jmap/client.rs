@@ -110,7 +110,7 @@ impl Answer {
     /// account: an answer, or a refusal because the account has none of it
     /// for them. Any other error may pass, as a client has to take one it
     /// doesn't know for a failure of the server (RFC 8620 section 3.6.2).
-    fn settles(&self) -> bool {
+    pub(super) fn settles(&self) -> bool {
         match self {
             Self::Done(_) => true,
             Self::Failed { kind, .. } => matches!(
@@ -558,6 +558,35 @@ impl ConnectedClient {
     /// accounts or endpoints may have changed.
     pub fn session_changed(&self) -> bool {
         self.session_changed.load(Ordering::Relaxed)
+    }
+
+    /// The account of the Session that holds what `capability` names, such
+    /// as calendars, of whom the connection is for, when the server offers
+    /// it: the user's primary one (RFC 8620 section 2), or for a mail
+    /// account shared with them, that account.
+    pub(super) fn account_for(&self, capability: &str) -> Option<String> {
+        let session = self.client.session();
+        if !session.has_capability(capability) {
+            return None;
+        }
+        let id = if self.shared {
+            &self.account_id
+        } else {
+            session
+                .primary_accounts()
+                .find(|(primary, _)| primary.as_str() == capability)?
+                .1
+        };
+        session.account(id)?.capability(capability)?;
+        Some(id.clone())
+    }
+
+    /// What the server calls the open account (RFC 8620 section 2), if
+    /// anything: Stalwart by its address, and Cyrus by its user's login.
+    pub(super) fn account_name(&self) -> Option<String> {
+        let session = self.client.session();
+        let name = session.account(&self.account_id)?.name();
+        Some(name.to_owned()).filter(|name| !name.is_empty())
     }
 
     /// Reads the Session again over this session's connection, and tells
@@ -1435,10 +1464,22 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
 }
 
 /// Whether the server doesn't let this account make the change, for the
-/// object (RFC 8620 section 5.3) or the whole account (section 3.6.2).
+/// object (RFC 8620 section 5.3) or the whole account (section 3.6.2), or
+/// can't take it as it is, for its size, its properties, a full quota or too
+/// many labels on the message (RFC 8621 section 4.6). A blob that isn't found
+/// is not among them, as the next try uploads it again.
 pub(crate) fn is_refusal(error: &jmap_client::Error) -> bool {
     match error {
-        jmap_client::Error::Set(error) => error.type_ == SetErrorType::Forbidden,
+        jmap_client::Error::Set(error) => matches!(
+            error.type_,
+            SetErrorType::Forbidden
+                | SetErrorType::OverQuota
+                | SetErrorType::TooLarge
+                | SetErrorType::InvalidPatch
+                | SetErrorType::InvalidProperties
+                | SetErrorType::TooManyKeywords
+                | SetErrorType::TooManyMailboxes
+        ),
         jmap_client::Error::Method(error) => matches!(
             error.p_type,
             MethodErrorType::Forbidden | MethodErrorType::AccountReadOnly
@@ -2216,6 +2257,29 @@ pub(crate) mod tests {
             map_error(problem("maxSizeRequest")),
             CoreError::Jmap(_)
         ));
+    }
+
+    /// A rate limit may let the same change through later (RFC 8620 section
+    /// 5.3), and a blob that is gone can be uploaded again (RFC 8621 section
+    /// 4.6).
+    #[test]
+    fn a_change_that_the_server_cannot_take_is_refused() {
+        for (kind, refused) in [
+            ("forbidden", true),
+            ("overQuota", true),
+            ("tooLarge", true),
+            ("invalidPatch", true),
+            ("invalidProperties", true),
+            ("tooManyKeywords", true),
+            ("tooManyMailboxes", true),
+            ("rateLimit", false),
+            ("blobNotFound", false),
+        ] {
+            let error = serde_json::from_value(serde_json::json!({"type": kind})).unwrap();
+            let error = map_error(jmap_client::Error::Set(error));
+            let is_refused = matches!(error, CoreError::JmapRefused(_));
+            assert_eq!(is_refused, refused, "{kind}");
+        }
     }
 
     #[test]

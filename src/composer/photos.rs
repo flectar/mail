@@ -84,6 +84,15 @@ impl MessagePhotos {
         images.saturating_add(layouts)
     }
 
+    /// The photos that are attached once they're shrunk, as they are until then.
+    pub(super) fn waiting_files(&self) -> Vec<(PathBuf, String, u64)> {
+        self.waiting
+            .borrow()
+            .iter()
+            .map(|file| (file.path.clone(), file.filename.clone(), file.size))
+            .collect()
+    }
+
     /// Whether `path` waits to be attached once it's shrunk.
     pub(super) fn waiting_for(&self, path: &Path) -> bool {
         self.waiting.borrow().iter().any(|file| file.path == path)

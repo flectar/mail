@@ -218,9 +218,17 @@ pub fn set_app_active(active: bool) {
         crate::motion::system_changed();
         crate::notifications::app_became_active();
         let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+        let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
     } else {
         crate::notifications::app_left_the_front();
+        let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
     }
+}
+
+/// The activity was stopped: it isn't on the screen any more, where Android
+/// may end the app without a word.
+pub fn app_was_hidden() {
+    let _ = slint::invoke_from_event_loop(crate::composer::app_was_hidden);
 }
 
 /// Whether the activity is in front of the user.

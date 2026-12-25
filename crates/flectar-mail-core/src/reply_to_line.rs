@@ -2,6 +2,7 @@
 //! isn't plain from the message's sender and recipients (#1111).
 
 use crate::models::{Address, MessageDetail, SenderVerification};
+use std::collections::HashSet;
 
 /// The addresses a message asks replies to go to, as the reader shows them
 /// under its sender.
@@ -58,31 +59,27 @@ fn line(
     verification: SenderVerification,
     draft: bool,
 ) -> Option<ReplyToLine> {
-    let known: Vec<String> = std::iter::once(from)
+    let known: HashSet<String> = std::iter::once(from)
         .chain(to)
         .filter_map(|address| mailbox_key(&address.email))
         .collect();
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     let addresses: Vec<Address> = reply_to
         .iter()
-        .filter(|address| {
-            mailbox_key(&address.email).is_some_and(|key| {
-                let new = !seen.contains(&key);
-                seen.push(key);
-                new
-            })
-        })
+        .filter(|address| mailbox_key(&address.email).is_some_and(|key| seen.insert(key)))
         .cloned()
         .collect();
-    if addresses.is_empty() || seen.iter().all(|key| known.contains(key)) {
+    if seen.is_subset(&known) {
         return None;
     }
     // A draft is one's own words, not yet anyone's mail.
     let warning = !draft
         && !verification.is_verified()
-        && addresses
-            .iter()
-            .any(|address| !same_organization(&address.email, &from.email));
+        && organization(&from.email).is_none_or(|sender| {
+            addresses
+                .iter()
+                .any(|address| organization(&address.email).as_ref() != Some(&sender))
+        });
     Some(ReplyToLine { addresses, warning })
 }
 
@@ -121,17 +118,12 @@ fn organizational_domain(domain: &str) -> String {
     psl::domain_str(domain).unwrap_or(domain).to_owned()
 }
 
-/// Whether two addresses' domains belong to one organization, as in
+/// The organization an address belongs to, the same one for
 /// `help@support.example.com` and `news@example.com`. An address without a
 /// domain, or with one IDNA refuses, belongs to none.
-fn same_organization(a: &str, b: &str) -> bool {
-    let organization = |email: &str| {
-        let (_, domain) = email.trim().rsplit_once('@')?;
-        ascii_domain(domain).map(|domain| organizational_domain(&domain))
-    };
-    organization(a)
-        .zip(organization(b))
-        .is_some_and(|(a, b)| a == b)
+fn organization(email: &str) -> Option<String> {
+    let (_, domain) = email.trim().rsplit_once('@')?;
+    ascii_domain(domain).map(|domain| organizational_domain(&domain))
 }
 
 #[cfg(test)]
@@ -246,6 +238,45 @@ mod tests {
         .unwrap();
         assert_eq!(line.addresses, vec![address("desk@example.com")]);
         assert!(!line.warning);
+    }
+
+    #[test]
+    fn many_addresses_and_a_long_sender_are_read_quickly() {
+        let from = address(&format!("news@{}example.com", "a.".repeat(40_000)));
+        let to: Vec<_> = (0..30_000)
+            .map(|number| address(&format!("{number}@example.com")))
+            .collect();
+        let line = |reply_to: &[Address]| {
+            super::line(&from, &to, reply_to, SenderVerification::None, false)
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(line(&to), None);
+        let mut reply_to = to.clone();
+        reply_to.push(address("desk@example.com"));
+        let shown = line(&reply_to).unwrap();
+        assert!(shown.addresses == reply_to);
+        assert!(!shown.warning);
+        reply_to.push(address("collect@elsewhere.test"));
+        assert!(line(&reply_to).unwrap().warning);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_sender_or_address_of_no_organization_is_emphasized() {
+        // IDNA refuses this domain, on both sides alike.
+        let refused = "ana@xn--a.example";
+        for (from, reply_to) in [
+            ("ana", "desk@example.com"),
+            (refused, "desk@example.com"),
+            ("ana@example.com", refused),
+            (refused, "desk@xn--a.example"),
+        ] {
+            assert_eq!(
+                shown(from, &[], &[reply_to], SenderVerification::None),
+                Some(true),
+                "{from} {reply_to}"
+            );
+        }
     }
 
     #[test]

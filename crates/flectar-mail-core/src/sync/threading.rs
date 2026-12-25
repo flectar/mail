@@ -9,6 +9,7 @@ use crate::db::repo::messages::MessageRow;
 use crate::error::Result;
 use crate::mime::{ParsedHeaders, base_subject, subject_topic};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
 
 pub fn resolve_thread(conn: &Connection, account_id: i64, headers: &ParsedHeaders) -> Result<i64> {
     // Its own Message-ID last, for the replies to it that synced before it.
@@ -40,12 +41,12 @@ pub(crate) fn reply_thread(
         return Ok(Some(tid));
     }
     let (references, in_reply_to) = repo::messages::reply_headers(conn, parent.id)?;
-    let mut ids = Vec::with_capacity(references.len() + 1);
-    for id in in_reply_to.into_iter().chain(references) {
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
+    let mut seen = HashSet::new();
+    let ids: Vec<String> = in_reply_to
+        .into_iter()
+        .chain(references)
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
     existing_thread(conn, parent.account_id, subject, &ids, draft)
 }
 

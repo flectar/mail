@@ -715,7 +715,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
     let app = windows.app.clone();
     let mark = move || {
         runtime.spawn(async move {
-            if let Err(error) = core.mark_opened_read(target).await {
+            if let Err(error) = core.mark_opened(target).await {
                 let _ = app.upgrade_in_event_loop(move |app| {
                     app.set_render_status(UiMessage::detail(
                         "Could not mark message as read: {}",

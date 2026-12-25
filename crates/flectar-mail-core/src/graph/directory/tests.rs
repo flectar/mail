@@ -125,6 +125,7 @@ async fn explicit_probe_then_lookup_never_imports_or_uses_mail_token() {
         Response::json(json!({"value":[
             {
                 "id": "a", "mail": "ada@test.dev", "displayName": "Ada\r\n Lovelace",
+                "givenName": "Ada", "surname": "Lovelace\r\n",
                 "jobTitle": "Analyst", "department": "Math"
             },
             {"id":"b","mail":"ADA@test.dev"},
@@ -145,6 +146,9 @@ async fn explicit_probe_then_lookup_never_imports_or_uses_mail_token() {
     assert!(matches.more);
     assert_eq!(matches.people.len(), 2);
     assert_eq!(matches.people[0].name, "Ada Lovelace");
+    let ada = &matches.people[0];
+    assert_eq!((&*ada.given, &*ada.surname), ("Ada", "Lovelace"));
+    assert_eq!(matches.people[1].given, "");
     assert_eq!(matches.people[0].department, "Math");
     assert_eq!(matches.people[0].job_title, "Analyst");
     assert_eq!(matches.people[1].job_title, "");
