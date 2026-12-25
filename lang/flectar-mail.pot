@@ -10417,7 +10417,7 @@ msgstr ""
 
 #: ui/dialogs/calendar-files-dialog.slint
 msgid ""
-"All events of the calendar are saved to an ICS file, with their guests and "
+"The events of this calendar are saved to an ICS file, with their guests and "
 "notes."
 msgstr ""
 
