@@ -216,6 +216,8 @@ async fn run_with(
     let mut asks = ctx.pace.asked(account_id);
     let mut failures = 0u32;
     let mut refusals = 0u32;
+    // Gmail's own requests to wait.
+    let mut limits = pacing::Backoff::default();
     loop {
         if !wait_until_on(&mut settings, &mut actor).await {
             return;
@@ -229,16 +231,35 @@ async fn run_with(
         let end = match open(&ctx, &config, server).await {
             Ok(session) => {
                 tracing::debug!(account_id, "Gmail IDLE: waiting for new mail");
-                listen(session, &mut settings, &mut actor, timing, account_id).await
+                let end = listen(session, &mut settings, &mut actor, timing, account_id).await;
+                if started.elapsed() >= timing.steady {
+                    limits.reset();
+                }
+                end
             }
             Err(error) => End::Failed(error),
         };
+        // Gmail asked to wait, as with too many connections open. The wait is
+        // an IMAP account's, but the signal's alone: the sync asks Gmail's
+        // API, which has limits of its own.
+        if let End::Failed(error @ CoreError::RateLimited { .. })
+        | End::Dropped(error @ CoreError::RateLimited { .. }) = &end
+        {
+            tracing::debug!(account_id, %error, "Gmail IDLE: Gmail asked to wait");
+            actor.catch_up |= matches!(end, End::Dropped(_));
+            let wait = limits.after(error).duration;
+            if !pause(wait, true, &mut settings, &mut actor, &mut asks).await {
+                return;
+            }
+            continue;
+        }
         let turned_down = matches!(&end, End::Failed(error) if refused(error));
         let wait = match end {
             End::Stopped => return,
             End::Off => {
                 failures = 0;
                 refusals = 0;
+                limits.reset();
                 continue;
             }
             End::Dropped(error) => {
@@ -299,7 +320,8 @@ async fn wait_until_on(settings: &mut watch::Receiver<AccountSettings>, actor: &
 /// a new sign-in. The app leaving the front doesn't cut the wait short:
 /// each return to it would try a refused sign-in again. The network's return
 /// does, and a check someone asked for, unless Gmail `turned_down` the
-/// sign-in. The checks at the interval don't: a network that blocks the port
+/// sign-in or asked to wait. The time the device slept counts as waited. The
+/// checks at the interval don't cut it short: a network that blocks the port
 /// would be tried at each. False when the sync stopped.
 async fn pause(
     wait: Duration,
@@ -309,6 +331,7 @@ async fn pause(
     asks: &mut Returned,
 ) -> bool {
     let failed = Instant::now();
+    let slept = crate::net::slept();
     let mut until = failed + wait;
     loop {
         tokio::select! {
@@ -321,7 +344,9 @@ async fn pause(
                     return false;
                 }
                 let back = std::mem::take(&mut actor.back) && !turned_down;
-                if back || !wanted(settings, actor) {
+                let missed = crate::net::slept().saturating_sub(slept);
+                let over = Instant::now() + missed >= until;
+                if back || over || !wanted(settings, actor) {
                     return true;
                 }
             }

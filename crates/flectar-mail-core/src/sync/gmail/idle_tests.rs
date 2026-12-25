@@ -48,6 +48,13 @@ struct Server {
 impl Server {
     /// `refuse` turns every sign-in down, as Gmail does when IMAP is off.
     async fn start(refuse: bool) -> Self {
+        Self::answering(refuse.then_some("[AUTHENTICATIONFAILED] Invalid credentials (Failure)"))
+            .await
+    }
+
+    /// As [`Self::start`], and turns every sign-in down with the words of
+    /// `refusal`, if any.
+    async fn answering(refusal: Option<&'static str>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -80,7 +87,7 @@ impl Server {
                     let Ok(tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    let _ = serve(BufReader::new(tls), refuse, seen, pushes).await;
+                    let _ = serve(BufReader::new(tls), refusal, seen, pushes).await;
                 });
             }
         });
@@ -124,7 +131,7 @@ impl Server {
 
 async fn serve(
     mut stream: BufReader<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
-    refuse: bool,
+    refusal: Option<&'static str>,
     seen: Arc<Mutex<Seen>>,
     pushes: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<String>>>,
 ) -> std::io::Result<()> {
@@ -145,8 +152,8 @@ async fn serve(
                 stream.write_all(b"+ \r\n").await?;
                 let mut response = String::new();
                 stream.read_line(&mut response).await?;
-                if refuse {
-                    format!("{tag} NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n")
+                if let Some(words) = refusal {
+                    format!("{tag} NO {words}\r\n")
                 } else {
                     format!("{tag} OK me@gmail.example authenticated (Success)\r\n")
                 }
@@ -783,5 +790,37 @@ async fn a_check_someone_asks_for_does_not_try_a_refused_sign_in_again() {
     tokio::time::advance(pacing::SOONEST * 2).await;
     settle().await;
     assert_eq!(server.connections(), 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_limit_gmail_names_is_waited_out_as_an_imap_account_does() {
+    use crate::sync::outage::{settle, until};
+    let server =
+        Server::answering(Some("[ALERT] Too many simultaneous connections. (Failure)")).await;
+    // The waits after plain failures would be over long before.
+    let signal = Signal::start(&server, |_| {}).await;
+    first_failed(&server).await;
+    tokio::time::pause();
+    let nobody_cuts_it_short = async |tries: usize| {
+        signal.ctx.pace.note_asked(1);
+        signal.returns.note_return(1);
+        settle().await;
+        tokio::time::advance(Duration::from_secs(40)).await;
+        settle().await;
+        assert_eq!(server.connections(), tries);
+    };
+    // The first wait is a minute, a quarter longer or shorter.
+    nobody_cuts_it_short(1).await;
+    tokio::time::advance(Duration::from_secs(40)).await;
+    until(|| server.connections() == 2).await;
+    settle().await;
+    // The next is twice as long.
+    nobody_cuts_it_short(2).await;
+    nobody_cuts_it_short(2).await;
+    // A night's sleep counts as waited.
+    crate::net::sleep_for(Duration::from_secs(8 * 3600));
+    signal.returns.note_return(1);
+    until(|| server.connections() == 3).await;
     signal.task.abort();
 }
