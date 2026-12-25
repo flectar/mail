@@ -961,10 +961,10 @@ async fn run_body_fetcher(
             }
             PriorityFetchCmd::Body(first) => first,
         };
-        // Coalesce every request already queued (plus a brief window for the
-        // rest of a thread's messages to land) into ONE batch, so opening a
-        // thread pulls all its bodies in a single FETCH round-trip instead of
-        // one per message. Opening a single message just fetches that one.
+        // Take every request already queued (plus a brief window for the
+        // rest of a thread's messages to land) together, so each folder is
+        // selected once for all of them. Each message is still asked for by
+        // itself.
         let mut ids = vec![first];
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         while let Ok(command) = rx.try_recv() {
@@ -1120,8 +1120,8 @@ async fn attachment_location(
         }))
 }
 
-/// Fetch bodies for a set of messages, grouping by folder so each folder's UIDs
-/// go out in a single batched FETCH. Idempotent: already-cached messages are
+/// Fetch bodies for a set of messages, one after the other, grouped by folder
+/// so each folder is selected once. Idempotent: already-cached messages are
 /// skipped, so a retry after a partial failure only refetches what's missing.
 async fn fetch_bodies_batch(
     ctx: &SyncCtx,
