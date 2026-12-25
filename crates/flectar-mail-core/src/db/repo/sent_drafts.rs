@@ -288,6 +288,21 @@ mod tests {
         assert_eq!(message_id(&conn, draft).unwrap(), None);
     }
 
+    /// A send that the server never answered waits for its next try when the
+    /// user takes it back.
+    #[test]
+    fn a_send_without_an_answer_that_is_taken_back_may_be_out() {
+        for unanswered in [false, true] {
+            let (conn, draft, send) = sending();
+            if unanswered {
+                actions::note_send_unanswered(&conn, send).unwrap();
+            }
+            actions::set_state(&conn, send, "pending", None).unwrap();
+            assert!(actions::take_back_send(&conn, send).unwrap());
+            assert_eq!(actions::draft_may_be_out(&conn, draft).unwrap(), unanswered);
+        }
+    }
+
     /// Sync stores a draft that another app changed as a new one, under the
     /// Message-ID it had.
     #[test]

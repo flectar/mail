@@ -9176,7 +9176,7 @@ impl Core {
             true
         } else {
             self.db
-                .write(move |conn| repo::actions::try_cancel(conn, action_id))
+                .write(move |conn| repo::actions::take_back_send(conn, action_id))
                 .await?
         };
         if let Some((account_id, _)) = action {
@@ -9654,7 +9654,8 @@ impl Core {
                             &format!(
                                 "SELECT kind, state, last_error, not_before,
                                         {}, {}, account_id,
-                                        json_extract(payload, '$.uncertain') IS 1
+                                        json_extract(payload, '$.uncertain') IS 1,
+                                        json_extract(payload, '$.unanswered') IS 1
                                  FROM pending_actions WHERE id = ?1",
                                 repo::actions::SEND_TAKEN,
                                 repo::graph_sends::WAITS_FOR_PERMISSION
@@ -9670,6 +9671,7 @@ impl Core {
                                     row.get::<_, bool>(5)?,
                                     row.get::<_, i64>(6)?,
                                     row.get::<_, bool>(7)?,
+                                    row.get::<_, bool>(8)?,
                                 ))
                             },
                         )
@@ -9685,6 +9687,7 @@ impl Core {
                 needs_permission,
                 account_id,
                 uncertain,
+                unanswered,
             )) = status
             else {
                 return Err(CoreError::NotFound("send action".into()));
@@ -9733,6 +9736,9 @@ impl Core {
                     let tries_again = self.pace.account(account_id).is_send_unreached(action_id)
                         && next - *first_unreached.get_or_insert(now) <= UNREACHED_SEND_LIMIT_MS;
                     if !tries_again && self.cancel_send(action_id).await? {
+                        if unanswered {
+                            continue;
+                        }
                         return Err(CoreError::Other(last_error.unwrap()));
                     }
                 }

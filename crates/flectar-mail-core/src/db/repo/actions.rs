@@ -1448,6 +1448,17 @@ pub fn try_cancel(conn: &Connection, id: i64) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// Cancel a send that waits, as [`try_cancel`] does. One whose earlier try the
+/// server never answered ends as one that may have gone out.
+pub fn take_back_send(conn: &Connection, id: i64) -> Result<bool> {
+    let cancelled = try_cancel(conn, id)?;
+    if cancelled {
+        let error = "the mail server never answered; check Sent before sending it again";
+        fail_if_unanswered(conn, id, error)?;
+    }
+    Ok(cancelled)
+}
+
 pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET attempts = attempts + 1, state = 'pending',
