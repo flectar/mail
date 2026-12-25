@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-nine patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -343,6 +343,16 @@ A glide runs by the clock, also while the application is too busy to draw. The
 finger then stops the content where the last frame showed it. A `Flickable` or
 `SwipeGestureHandler` around the gliding one doesn't hold that finger back
 first, so the content stops at once.
+
+`0030-a-text-the-application-draws.patch` lets an application that draws a text
+itself, with an unseen text input over it, say where the selection starts and
+ends and which letter is at a place. Such an input lies where its cursor is at
+the one drawn, and its other letters are elsewhere. So Android's handle at the
+start of a selection hung beside the word, and took letters away from the finger
+that dragged it. In an input's own text it reports each end beside the letter
+that is selected there, as Android's own handles hang. With an Arabic word in an
+English line both hung on the same side of it. The Android backend's
+`0014-handles-at-the-text-that-shows.patch` goes together with it.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
