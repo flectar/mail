@@ -1,5 +1,5 @@
 diff --git a/crates/i-slint-compiler/generator/rust.rs b/crates/i-slint-compiler/generator/rust.rs
-index aabc83f29..81914d090 100644
+index 7c97a9271..c680af372 100644
 --- a/crates/i-slint-compiler/generator/rust.rs
 +++ b/crates/i-slint-compiler/generator/rust.rs
 @@ -1004,6 +1004,7 @@ fn handle_property_init(
@@ -227,7 +227,7 @@ index aabc83f29..81914d090 100644
          .chain(&popup_id_names)
          .chain(&declared_property_vars)
          .chain(&declared_callbacks)
-@@ -2271,6 +2364,8 @@ fn generate_sub_component_body(
+@@ -2270,6 +2363,8 @@ fn generate_sub_component_body(
          #[repr(C)]
          #pin_macro
          pub struct #inner_component_id {
@@ -236,7 +236,7 @@ index aabc83f29..81914d090 100644
              #(pub(super) #item_names : sp::#item_types,)*
              #(pub(super) #sub_component_names : #sub_component_types,)*
              #(pub(super) #popup_id_names : ::core::cell::Cell<sp::Option<::core::num::NonZeroU32>>,)*
-@@ -2341,6 +2436,8 @@ fn generate_sub_component_body(
+@@ -2340,6 +2435,8 @@ fn generate_sub_component_body(
              #(#declared_functions)*
          }
  
@@ -245,7 +245,7 @@ index aabc83f29..81914d090 100644
          #item_tree_impl
  
          #(#extra_components)*
-@@ -6178,6 +6275,30 @@ fn const_path_offset(
+@@ -6175,6 +6272,30 @@ fn const_path_offset(
      offsets.into_iter().rfold(leaf(sc), |acc, seg| quote!(sp::compose_field_offsets(#seg, #acc)))
  }
  

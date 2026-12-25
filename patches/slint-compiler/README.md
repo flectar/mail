@@ -101,6 +101,11 @@ together.
 resolve the patched crates, so the standalone lockfiles of `slint` and its
 compiler are omitted. The one of `vtable` stays for its tests, which CI runs.
 
+`0040-visit-items-without-children.patch` backports the generated code's part of
+Slint's `f4f183a949c9943d5ec586daf449d993ce29b80b`: an item without children,
+as most are, is left before its component is looked up. The core's part is
+`0045-visit-items-without-cloning.patch` of `patches/slint-core`. The parts for
+C++ and the interpreter are left out.
 
 ## Verification and removal
 

@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-compiler/generator/rust.rs b/crates/i-slint-compiler/generator/rust.rs
-index 45fc24be1..aabc83f29 100644
+index e51ebf3f4..7c97a9271 100644
 --- a/crates/i-slint-compiler/generator/rust.rs
 +++ b/crates/i-slint-compiler/generator/rust.rs
-@@ -2780,7 +2780,7 @@ fn generate_item_tree_body(
+@@ -2779,7 +2779,7 @@ fn generate_item_tree_body(
              Some(quote!(
                  impl sp::PinnedDrop for #inner_component_id {
                      fn drop(self: ::core::pin::Pin<&mut #inner_component_id>) {

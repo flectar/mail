@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-three patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-four patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -428,6 +428,14 @@ takes 24 bytes for it, and one with more a block of just their number. While a
 binding is evaluated again, its places are used again in order, so a binding
 that reads the same properties as before allocates nothing.
 
+`0045-visit-items-without-cloning.patch` backports the core's parts of Slint's
+`8dae287e0956a4c2eb120967fd04548ce131b4b5` and
+`f4f183a949c9943d5ec586daf449d993ce29b80b`. Every frame visits all items, and
+each visit counted a reference to the item's component up and down again. Now
+it borrows the component. An item without children is told apart before its
+component is looked up, which goes together with
+`0040-visit-items-without-children.patch` of `patches/slint-compiler`.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -490,7 +498,8 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth, 0040,
+eighteenth and the twenty-second patch, and that of
+`0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
 0041, 0043, 0050, 0051 and 0052 only save memory and time, and don't have to
 outlive the others. When a Slint release counts clicks by when they were made,
 keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
