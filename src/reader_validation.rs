@@ -1201,6 +1201,7 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
             source: Some("en".to_owned()),
             target: "ar".to_owned(),
             right_to_left: true,
+            service: "deepl".to_owned(),
         }),
     );
     assert_ne!(view.renderer.borrow().loaded_key, Some(original_key));

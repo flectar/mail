@@ -8,6 +8,9 @@
 //! period's characters are used up
 //! (developers.deepl.com/docs/best-practices/error-handling).
 //!
+//! Google Cloud Translation v2: `X-Goog-Api-Key`, `format: "html"` keeps the
+//! numbered tags, up to 128 texts and 30,000 characters a request.
+//!
 //! LibreTranslate: `q` as a list, `source: "auto"`, plain text, the key in
 //! the body. Its HTML mode isn't used, as it unescapes text into markup and
 //! splits sentences at every link.
@@ -29,6 +32,10 @@ use std::time::Duration;
 /// left for the rest of the request.
 const DEEPL_TEXTS: usize = 50;
 const DEEPL_BYTES: usize = 100 * 1024;
+/// Google Cloud Translation v2 allows up to 128 texts and recommends at most
+/// 30,000 code points (and 100 KiB) per request.
+const GOOGLE_TEXTS: usize = 100;
+const GOOGLE_CHARACTERS: usize = 20_000;
 const LIBRE_TEXTS: usize = 25;
 /// Bytes of text in one request to a model. Ollama's default context is
 /// 4,096 tokens, and the answer has to fit too. Bytes tell the tokens of a
@@ -45,6 +52,11 @@ pub(crate) enum Service {
     DeepL {
         key: String,
         /// The API's address, from the key, or a test server's.
+        base: String,
+    },
+    Google {
+        key: String,
+        /// The API's address, or a test server's.
         base: String,
     },
     LibreTranslate {
@@ -88,6 +100,13 @@ impl Service {
         }
     }
 
+    pub(crate) fn google(key: String) -> Self {
+        Service::Google {
+            key,
+            base: "https://translation.googleapis.com".to_owned(),
+        }
+    }
+
     /// Whether the service keeps the numbered tags around words, so links
     /// and bold text keep their place in a sentence.
     pub(crate) fn keeps_tags(&self) -> bool {
@@ -99,6 +118,7 @@ impl Service {
     pub(crate) fn id(&self) -> String {
         match self {
             Service::DeepL { .. } => "deepl".to_owned(),
+            Service::Google { .. } => "google".to_owned(),
             Service::LibreTranslate { url, .. } => format!("libretranslate {url}"),
             Service::Model { url, model, .. } => format!("model {url} {model}"),
         }
@@ -115,6 +135,7 @@ impl Service {
     ) -> Result<Translated, TranslationError> {
         let (most, limit, measure) = match self {
             Service::DeepL { .. } => (DEEPL_TEXTS, DEEPL_BYTES, Measure::Bytes),
+            Service::Google { .. } => (GOOGLE_TEXTS, GOOGLE_CHARACTERS, Measure::Characters),
             // The server limits each text, not the request.
             Service::LibreTranslate { url, .. } => {
                 let limit = libre_char_limit(url).await.unwrap_or(usize::MAX);
@@ -134,6 +155,9 @@ impl Service {
             let (translated, found) = match self {
                 Service::DeepL { key, base } => {
                     deepl_translate(base, key, &batch, target, context).await?
+                }
+                Service::Google { key, base } => {
+                    google_translate(base, key, &batch, target).await?
                 }
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
@@ -161,6 +185,7 @@ impl Service {
     pub(crate) async fn targets(&self) -> Result<Vec<Target>, TranslationError> {
         match self {
             Service::DeepL { key, base } => deepl_targets(base, key).await,
+            Service::Google { key, base } => google_targets(base, key).await,
             Service::LibreTranslate { url, .. } => libre_targets(url).await,
             Service::Model { .. } => Ok(Vec::new()),
         }
@@ -225,6 +250,7 @@ fn join(base: &str, path: &str) -> Result<url::Url, TranslationError> {
 enum Auth<'a> {
     None,
     DeepL(&'a str),
+    Google(&'a str),
     Bearer(&'a str),
 }
 
@@ -251,6 +277,7 @@ async fn send(
                 reqwest::header::AUTHORIZATION,
                 format!("DeepL-Auth-Key {}", key.trim()),
             ),
+            Auth::Google(key) => request.header("X-Goog-Api-Key", key.trim()),
             Auth::Bearer(key) if key.trim().is_empty() => request,
             Auth::Bearer(key) => request.bearer_auth(key.trim()),
         };
@@ -415,6 +442,113 @@ async fn deepl_targets(base: &str, key: &str) -> Result<Vec<Target>, Translation
                 .collect()
         })
         .unwrap_or_default())
+}
+
+// ---- Google Cloud Translation ---------------------------------------------
+
+fn google_error(status: u16, body: &str) -> TranslationError {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let invalid_key = value["error"]["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|detail| detail["reason"].as_str() == Some("API_KEY_INVALID"));
+    if status == 400 && invalid_key {
+        return TranslationError::KeyRefused;
+    }
+    if status == 403 {
+        let reason = value["error"]["errors"]
+            .as_array()
+            .and_then(|errors| errors.first())
+            .and_then(|first| first["reason"].as_str())
+            .unwrap_or_default();
+        return match reason {
+            "dailyLimitExceeded" | "quotaExceeded" => TranslationError::QuotaUsed,
+            "userRateLimitExceeded" | "rateLimitExceeded" => TranslationError::TooMany,
+            _ => TranslationError::KeyRefused,
+        };
+    }
+    status_error(status, body)
+}
+
+async fn google_translate(
+    base: &str,
+    key: &str,
+    texts: &[&str],
+    target: &str,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    let body = json!({
+        "q": texts,
+        "target": target,
+        "format": "html",
+    });
+    let (status, text) = send(
+        join(base, "language/translate/v2")?,
+        Auth::Google(key),
+        Some(&body),
+        Duration::from_secs(120),
+    )
+    .await?;
+    if status != 200 {
+        return Err(google_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let translations = value["data"]["translations"].as_array().ok_or_else(|| {
+        TranslationError::Service("Google Translate sent no translations.".into())
+    })?;
+    let source = translations
+        .iter()
+        .find_map(|item| item["detectedSourceLanguage"].as_str())
+        .map(super::detect::primary);
+    Ok((
+        translations
+            .iter()
+            .map(|item| {
+                item["translatedText"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect(),
+        source,
+    ))
+}
+
+async fn google_targets(base: &str, key: &str) -> Result<Vec<Target>, TranslationError> {
+    let (status, text) = send(
+        join(base, "language/translate/v2/languages?target=en")?,
+        Auth::Google(key),
+        None,
+        Duration::from_secs(30),
+    )
+    .await?;
+    if status != 200 {
+        return Err(google_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let list = value["data"]["languages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let has_he = list
+        .iter()
+        .any(|item| item["language"].as_str() == Some("he"));
+    let has_zh_cn = list
+        .iter()
+        .any(|item| item["language"].as_str() == Some("zh-CN"));
+    Ok(list
+        .iter()
+        .filter_map(|item| {
+            let code = item["language"].as_str()?;
+            if (code == "iw" && has_he) || (code == "zh" && has_zh_cn) {
+                return None;
+            }
+            Some(Target {
+                code: code.to_owned(),
+                name: item["name"].as_str().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect())
 }
 
 // ---- LibreTranslate -------------------------------------------------------
