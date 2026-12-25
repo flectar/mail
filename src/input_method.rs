@@ -1,7 +1,7 @@
 //! What the app asks of a text field and its input method, where Slint
 //! doesn't by itself.
 
-use i_slint_core::{items::TextInput, window::WindowInner};
+use i_slint_core::{InternalToken, items::TextInput, window::WindowInner};
 
 /// Put a word that an input method hasn't finished into the text it is typed
 /// in, as Slint does once the cursor leaves the field. Typing goes on behind
@@ -21,6 +21,17 @@ pub(crate) fn finish_word(window: &slint::Window) -> bool {
         window.set_active(true);
     }
     unfinished
+}
+
+/// Say that a press has moved the cursor in a text that the app draws itself,
+/// as a text field does. Android's long press selects the word at the cursor
+/// once it hears this.
+#[cfg_attr(desktop, allow(dead_code))]
+pub(crate) fn text_pressed(window: &slint::Window) {
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    if let Some(adapter) = adapter.internal(InternalToken) {
+        adapter.text_pressed();
+    }
 }
 
 /// Bring back the keyboard that was put away on a phone or tablet while its

@@ -3886,8 +3886,10 @@ impl ComposeSession {
             });
         self.magnify(&host, kind, touch, dragged, (x, y), window);
         #[cfg(mobile)]
-        if kind == "up" {
-            crate::input_method::show_keyboard_again(host.window());
+        match kind {
+            "down" => crate::input_method::text_pressed(host.window()),
+            "up" => crate::input_method::show_keyboard_again(host.window()),
+            _ => {}
         }
     }
 

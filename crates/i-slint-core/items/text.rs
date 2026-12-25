@@ -1286,6 +1286,7 @@ impl Item for TextInput {
                     2 => self.select_paragraph(window_adapter, self_rc),
                     _ => unreachable!(),
                 };
+                self.tell_press(window_adapter);
 
                 return InputEventResult::GrabMouse;
             }
@@ -1297,7 +1298,10 @@ impl Item for TextInput {
                 self.as_ref().pressed.set(0);
                 self.copy_clipboard(window_adapter, Clipboard::SelectionClipboard);
                 #[cfg(any(target_os = "android", target_os = "ios"))]
-                self.ensure_focus_and_ime(window_adapter, self_rc);
+                {
+                    self.ensure_focus_and_ime(window_adapter, self_rc);
+                    self.tell_press(window_adapter);
+                }
             }
             MouseEvent::Released { position, button: PointerEventButton::Middle, .. } => {
                 if self.read_only() {
@@ -2716,6 +2720,15 @@ impl TextInput {
             );
         } else if !self.read_only() {
             self.enable_input_method(window_adapter, self_rc);
+        }
+    }
+
+    /// Tells the window that the cursor is where this input was pressed, if it has the focus.
+    fn tell_press(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>) {
+        if self.has_focus()
+            && let Some(w) = window_adapter.internal(crate::InternalToken)
+        {
+            w.text_pressed();
         }
     }
 
