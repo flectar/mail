@@ -1016,8 +1016,12 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
 }
 
 fn png(width: u32, height: u32) -> Vec<u8> {
+    png_of([0, 180, 0, 255], width, height)
+}
+
+fn png_of(color: [u8; 4], width: u32, height: u32) -> Vec<u8> {
     let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(width, height, image::Rgba([0, 180, 0, 255]))
+    image::RgbaImage::from_pixel(width, height, image::Rgba(color))
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     png.into_inner()
@@ -1117,16 +1121,26 @@ fn a_css_image_with_an_absurd_density_keeps_its_size() {
 
 #[test]
 fn a_table_gives_way_to_a_css_image_that_arrives_late() {
-    let html = "<style>#logo{content:url(https://example.com/logo.png)}</style><body style='margin:0'><table id='logo'><tr><td>Brand</td></tr></table></body>";
-    let (mut r, images) = deferred(html, 520, 1.0);
-    assert!(r.text_at(10.0, 10.0));
-    images.deliver("logo.png", png(200, 40));
-    r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
-    assert!(!r.text_at(10.0, 10.0));
-    assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
-    let pixels = r.tiles[&0].image.to_rgba8().unwrap();
-    let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
-    assert!(logo.all(|p| p.r < 10 && p.g > 150 && p.b < 10));
+    // Its borders would show over the image, and the row's color behind it.
+    let html = "<style>#logo{border-collapse:collapse;content:url(https://example.com/logo.png)}tr{background:#00f}td{border:6px solid #f00}</style><body style='margin:0'><table id='logo'><tr><td>Brand</td><td>Name</td></tr></table></body>";
+    for (color, shown) in [
+        ([0, 180, 0, 255], [0, 180, 0]),
+        ([0, 0, 0, 0], [255, 255, 255]),
+    ] {
+        let (mut r, images) = deferred(html, 520, 1.0);
+        assert!(r.text_at(12.0, 12.0));
+        images.deliver("logo.png", png_of(color, 200, 40));
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+        assert!(!r.text_at(12.0, 12.0));
+        assert_eq!(size_of(&r, "logo"), (200.0, 40.0));
+        let pixels = r.tiles[&0].image.to_rgba8().unwrap();
+        let mut logo = (0..40).flat_map(|y| &pixels.as_slice()[y * 520..y * 520 + 200]);
+        let other = logo.find(|p| {
+            let near = |a: u8, b: u8| a.abs_diff(b) < 10;
+            !(near(p.r, shown[0]) && near(p.g, shown[1]) && near(p.b, shown[2]))
+        });
+        assert_eq!(other, None, "{color:?}");
+    }
 }
 
 #[test]

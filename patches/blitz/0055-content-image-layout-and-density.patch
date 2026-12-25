@@ -99,6 +99,29 @@ index c871d8e37..9c2c1eb8c 100644
          );
  
          doc.set_viewport(Viewport::new(400, 300, 2.0, ColorScheme::Light));
+diff --git a/crates/blitz-dom/src/layout/construct.rs b/crates/blitz-dom/src/layout/construct.rs
+index 8a3083985..2ada41f92 100644
+--- a/crates/blitz-dom/src/layout/construct.rs
++++ b/crates/blitz-dom/src/layout/construct.rs
+@@ -722,11 +722,14 @@ fn collect_layout_children_with_wrap(
+ 
+     flush_pseudo_elements(doc, container_node_id);
+ 
+-    if doc.nodes[container_node_id]
+-        .data
+-        .downcast_element()
+-        .is_some_and(crate::node::ElementData::has_loaded_content_image)
++    if let Some(element) = doc.nodes[container_node_id].data.downcast_element_mut()
++        && element.has_loaded_content_image()
+     {
++        // A table laid out before its image came would still paint its
++        // collapsed borders and its rows' backgrounds.
++        if matches!(element.special_data, SpecialElementData::TableRoot(_)) {
++            element.special_data = SpecialElementData::None;
++        }
+         return;
+     }
+ 
 diff --git a/crates/blitz-dom/src/layout/damage.rs b/crates/blitz-dom/src/layout/damage.rs
 index 44d86662d..ed8339115 100644
 --- a/crates/blitz-dom/src/layout/damage.rs

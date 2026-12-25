@@ -722,11 +722,14 @@ fn collect_layout_children_with_wrap(
 
     flush_pseudo_elements(doc, container_node_id);
 
-    if doc.nodes[container_node_id]
-        .data
-        .downcast_element()
-        .is_some_and(crate::node::ElementData::has_loaded_content_image)
+    if let Some(element) = doc.nodes[container_node_id].data.downcast_element_mut()
+        && element.has_loaded_content_image()
     {
+        // A table laid out before its image came would still paint its
+        // collapsed borders and its rows' backgrounds.
+        if matches!(element.special_data, SpecialElementData::TableRoot(_)) {
+            element.special_data = SpecialElementData::None;
+        }
         return;
     }
 
