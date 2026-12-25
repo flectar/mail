@@ -40,8 +40,10 @@ pub(super) fn watch(
                 on_change.lock().unwrap_or_else(PoisonError::into_inner)();
                 Ok(())
             });
+            // Followed first, so that no change goes unseen in between.
+            let followed = NetworkInformation::NetworkStatusChanged(&handler);
             tell.lock().unwrap_or_else(PoisonError::into_inner)();
-            if let Err(error) = NetworkInformation::NetworkStatusChanged(&handler) {
+            if let Err(error) = followed {
                 tracing::warn!(%error, "changes to the network won't be followed");
                 return;
             }
