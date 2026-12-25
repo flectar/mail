@@ -8,6 +8,10 @@
 //! period's characters are used up
 //! (developers.deepl.com/docs/best-practices/error-handling).
 //!
+//! Microsoft Translator v3: `Ocp-Apim-Subscription-Key` and optional
+//! `Ocp-Apim-Subscription-Region`, `textType=html` keeps the numbered tags,
+//! up to 1,000 texts and 50,000 characters a request.
+//!
 //! LibreTranslate: `q` as a list, `source: "auto"`, plain text, the key in
 //! the body. Its HTML mode isn't used, as it unescapes text into markup and
 //! splits sentences at every link.
@@ -29,6 +33,10 @@ use std::time::Duration;
 /// left for the rest of the request.
 const DEEPL_TEXTS: usize = 50;
 const DEEPL_BYTES: usize = 100 * 1024;
+/// Azure Translator v3 allows up to 1,000 texts and 50,000 characters per
+/// request.
+const MICROSOFT_TEXTS: usize = 100;
+const MICROSOFT_CHARACTERS: usize = 45_000;
 const LIBRE_TEXTS: usize = 25;
 /// Bytes of text in one request to a model. Ollama's default context is
 /// 4,096 tokens, and the answer has to fit too. Bytes tell the tokens of a
@@ -45,6 +53,13 @@ pub(crate) enum Service {
     DeepL {
         key: String,
         /// The API's address, from the key, or a test server's.
+        base: String,
+    },
+    Microsoft {
+        key: String,
+        /// The Azure resource region, or "" for a global resource.
+        region: String,
+        /// The API's address, or a test server's.
         base: String,
     },
     LibreTranslate {
@@ -88,6 +103,14 @@ impl Service {
         }
     }
 
+    pub(crate) fn microsoft(key: String, region: String) -> Self {
+        Service::Microsoft {
+            key,
+            region: region.trim().to_owned(),
+            base: "https://api.cognitive.microsofttranslator.com".to_owned(),
+        }
+    }
+
     /// Whether the service keeps the numbered tags around words, so links
     /// and bold text keep their place in a sentence.
     pub(crate) fn keeps_tags(&self) -> bool {
@@ -99,6 +122,7 @@ impl Service {
     pub(crate) fn id(&self) -> String {
         match self {
             Service::DeepL { .. } => "deepl".to_owned(),
+            Service::Microsoft { .. } => "microsoft".to_owned(),
             Service::LibreTranslate { url, .. } => format!("libretranslate {url}"),
             Service::Model { url, model, .. } => format!("model {url} {model}"),
         }
@@ -115,6 +139,9 @@ impl Service {
     ) -> Result<Translated, TranslationError> {
         let (most, limit, measure) = match self {
             Service::DeepL { .. } => (DEEPL_TEXTS, DEEPL_BYTES, Measure::Bytes),
+            Service::Microsoft { .. } => {
+                (MICROSOFT_TEXTS, MICROSOFT_CHARACTERS, Measure::Characters)
+            }
             // The server limits each text, not the request.
             Service::LibreTranslate { url, .. } => {
                 let limit = libre_char_limit(url).await.unwrap_or(usize::MAX);
@@ -134,6 +161,9 @@ impl Service {
             let (translated, found) = match self {
                 Service::DeepL { key, base } => {
                     deepl_translate(base, key, &batch, target, context).await?
+                }
+                Service::Microsoft { key, region, base } => {
+                    microsoft_translate(base, key, region, &batch, target).await?
                 }
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
@@ -161,8 +191,21 @@ impl Service {
     pub(crate) async fn targets(&self) -> Result<Vec<Target>, TranslationError> {
         match self {
             Service::DeepL { key, base } => deepl_targets(base, key).await,
+            Service::Microsoft { base, .. } => microsoft_targets(base).await,
             Service::LibreTranslate { url, .. } => libre_targets(url).await,
             Service::Model { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// Checks that the service accepts its address and credentials.
+    pub(crate) async fn check(&self) -> Result<(), TranslationError> {
+        match self {
+            Service::Microsoft { key, region, base } => {
+                microsoft_check(base, key, region).await?;
+                microsoft_targets(base).await.map(|_| ())
+            }
+            Service::Model { .. } => Ok(()),
+            other => other.targets().await.map(|_| ()),
         }
     }
 }
@@ -225,6 +268,7 @@ fn join(base: &str, path: &str) -> Result<url::Url, TranslationError> {
 enum Auth<'a> {
     None,
     DeepL(&'a str),
+    Microsoft { key: &'a str, region: &'a str },
     Bearer(&'a str),
 }
 
@@ -251,6 +295,14 @@ async fn send(
                 reqwest::header::AUTHORIZATION,
                 format!("DeepL-Auth-Key {}", key.trim()),
             ),
+            Auth::Microsoft { key, region } => {
+                let request = request.header("Ocp-Apim-Subscription-Key", key.trim());
+                if region.trim().is_empty() {
+                    request
+                } else {
+                    request.header("Ocp-Apim-Subscription-Region", region.trim())
+                }
+            }
             Auth::Bearer(key) if key.trim().is_empty() => request,
             Auth::Bearer(key) => request.bearer_auth(key.trim()),
         };
@@ -415,6 +467,108 @@ async fn deepl_targets(base: &str, key: &str) -> Result<Vec<Target>, Translation
                 .collect()
         })
         .unwrap_or_default())
+}
+
+// ---- Microsoft Translator -------------------------------------------------
+
+fn microsoft_error(status: u16, body: &str) -> TranslationError {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let code = value["error"]["code"].as_i64().unwrap_or_default();
+    match (status, code) {
+        (401, _) => TranslationError::KeyRefused,
+        (403, 403000 | 403001) => TranslationError::QuotaUsed,
+        (400, 400050) => TranslationError::TooLong,
+        _ => status_error(status, body),
+    }
+}
+
+async fn microsoft_translate(
+    base: &str,
+    key: &str,
+    region: &str,
+    texts: &[&str],
+    target: &str,
+) -> Result<(Vec<String>, Option<String>), TranslationError> {
+    let mut url = join(base, "translate")?;
+    url.query_pairs_mut()
+        .append_pair("api-version", "3.0")
+        .append_pair("to", target)
+        .append_pair("textType", "html");
+    let body = Value::Array(texts.iter().map(|text| json!({ "Text": text })).collect());
+    let (status, text) = send(
+        url,
+        Auth::Microsoft { key, region },
+        Some(&body),
+        Duration::from_secs(120),
+    )
+    .await?;
+    if status != 200 {
+        return Err(microsoft_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let list = value.as_array().ok_or_else(|| {
+        TranslationError::Service("Microsoft Translator sent no translations.".into())
+    })?;
+    let source = list
+        .iter()
+        .find_map(|item| item["detectedLanguage"]["language"].as_str())
+        .map(super::detect::primary);
+    Ok((
+        list.iter()
+            .map(|item| {
+                item["translations"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect(),
+        source,
+    ))
+}
+
+/// Verifies the Microsoft Translator key and region with `/detect`, which is
+/// authenticated without billing characters (unlike `/languages`, which is
+/// public).
+async fn microsoft_check(base: &str, key: &str, region: &str) -> Result<(), TranslationError> {
+    let body = json!([{ "Text": "hello" }]);
+    let (status, text) = send(
+        join(base, "detect?api-version=3.0")?,
+        Auth::Microsoft { key, region },
+        Some(&body),
+        Duration::from_secs(30),
+    )
+    .await?;
+    if status != 200 {
+        return Err(microsoft_error(status, &text));
+    }
+    Ok(())
+}
+
+async fn microsoft_targets(base: &str) -> Result<Vec<Target>, TranslationError> {
+    let (status, text) = send(
+        join(base, "languages?api-version=3.0&scope=translation")?,
+        Auth::None,
+        None,
+        Duration::from_secs(30),
+    )
+    .await?;
+    if status != 200 {
+        return Err(microsoft_error(status, &text));
+    }
+    let value = parse_json(&text)?;
+    let mut targets: Vec<Target> = value["translation"]
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .map(|(code, item)| Target {
+                    code: code.clone(),
+                    name: item["name"].as_str().unwrap_or_default().to_owned(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    targets.sort_by(|a, b| a.code.cmp(&b.code));
+    Ok(targets)
 }
 
 // ---- LibreTranslate -------------------------------------------------------

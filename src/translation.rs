@@ -10,7 +10,7 @@ use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::models::TranslationSettings;
 use flectar_mail_core::translate::{
-    DEEPL, LIBRETRANSLATE, LanguageChoice, MODEL, MessageTranslation, ReaderLanguages,
+    DEEPL, LIBRETRANSLATE, LanguageChoice, MICROSOFT, MODEL, MessageTranslation, ReaderLanguages,
     TranslationError,
 };
 use slint::SharedString;
@@ -18,7 +18,7 @@ use slint::SharedString;
 pub(crate) mod names;
 
 /// The services in Settings' order, after None.
-const SERVICES: [&str; 3] = [DEEPL, LIBRETRANSLATE, MODEL];
+const SERVICES: [&str; 4] = [DEEPL, MICROSOFT, LIBRETRANSLATE, MODEL];
 
 /// What the bar knows of the open message.
 #[derive(Default)]
@@ -520,6 +520,7 @@ fn project_settings(app: &AppWindow) {
         .map_or(0, |index| index + 1);
     ui.set_service_index(i32::try_from(index).unwrap_or(0));
     ui.set_libretranslate_url(settings.libretranslate_url.as_str().into());
+    ui.set_microsoft_region(settings.microsoft_region.as_str().into());
     ui.set_offer(settings.offer);
     ui.set_always_languages(languages(&settings.always));
     ui.set_never_languages(languages(&settings.never));
@@ -668,8 +669,10 @@ fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
 fn save_service(app: &AppWindow, key: String) {
     let ui = app.global::<Translation>();
     let url = ui.get_libretranslate_url().trim().to_owned();
+    let region = ui.get_microsoft_region().trim().to_owned();
     let mut settings = SETTINGS.with_borrow(Clone::clone);
     settings.libretranslate_url = url;
+    settings.microsoft_region = region;
     SETTINGS.set(settings.clone());
     ui.set_settings_state("saving".into());
     ENV.with_borrow(|env| {
@@ -683,7 +686,7 @@ fn save_service(app: &AppWindow, key: String) {
                 result = core.set_translation_key(service, key).await;
             }
             let checked = match result {
-                Ok(()) => core.translation_targets().await.map(|_| ()),
+                Ok(()) => core.check_translation_service().await,
                 Err(error) => Err(error),
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
