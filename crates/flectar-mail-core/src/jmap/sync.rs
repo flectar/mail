@@ -5361,7 +5361,9 @@ pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
         error => error,
     };
     let uncertain = match &error {
-        jmap_client::Error::Transport(_) | jmap_client::Error::Parse(_) => true,
+        // Nothing went out without a connection.
+        jmap_client::Error::Transport(error) => !error.is_connect(),
+        jmap_client::Error::Parse(_) => true,
         jmap_client::Error::Internal(_) => true,
         jmap_client::Error::Problem(problem) => {
             problem.status().is_some_and(|status| status >= 500)
@@ -5860,6 +5862,26 @@ mod tests {
             map_submission_error(jmap_client::Error::Server("rejected".into())),
             CoreError::Jmap(_)
         ));
+    }
+
+    /// Nothing went out when no connection came about. One that ends without
+    /// an answer leaves it open.
+    #[tokio::test]
+    async fn a_submission_without_a_connection_is_not_uncertain() {
+        let http = crate::net::tls::client_builder().build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/jmap/", listener.local_addr().unwrap());
+        let (error, _) = tokio::join!(http.post(&url).send(), async {
+            drop(listener.accept().await.unwrap());
+        });
+        assert!(matches!(
+            map_submission_error(jmap_client::Error::Transport(error.unwrap_err())),
+            CoreError::SendUncertain(_)
+        ));
+        drop(listener);
+        let error = http.post(&url).send().await.unwrap_err();
+        let error = map_submission_error(jmap_client::Error::Transport(error));
+        assert!(!matches!(error, CoreError::SendUncertain(_)), "{error}");
     }
 
     #[tokio::test]
