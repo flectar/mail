@@ -89,7 +89,7 @@ the link under one of them.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-two patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-four patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
