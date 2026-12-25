@@ -1015,6 +1015,30 @@ pub fn end_sends_elsewhere(conn: &Connection, account_id: i64) -> Result<Vec<i64
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// End, as [`end_sends_elsewhere`] does, the account's JMAP sends that wait for
+/// their next try: the Email they are tied to is one of the server before, and
+/// that one may have taken it. Those that a server or another device holds for
+/// their time weren't tried from here, and go on waiting. One that the server
+/// took is only still to be filed (see [`SEND_TAKEN`]).
+pub fn end_prepared_sends_elsewhere(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare(&format!(
+            "UPDATE pending_actions
+             SET state = 'failed', last_error = ?3, finished_at = ?2,
+                 payload = json_set(payload, '$.uncertain', json('true'))
+             WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
+               AND json_extract(payload, '$.jmapPreparedEmailId') IS NOT NULL
+               AND json_extract(payload, '$.jmapHeld.submissionId') IS NULL
+               AND not_before IS NOT ?4
+               AND NOT {SEND_TAKEN}
+             RETURNING id",
+        ))?
+        .query_map(params![account_id, now_ms(), SERVER_CHANGED, HELD], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// Note that the end of a send's message is about to go out: from there
 /// the mail server may take it, whatever happens to this device.
 pub fn note_end_of_data(conn: &Connection, id: i64) -> Result<()> {

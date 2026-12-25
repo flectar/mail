@@ -2251,7 +2251,15 @@ impl Core {
         self.stop_actor_locked(account_id).await;
         let ended = self
             .db
-            .write(move |conn| repo::actions::end_sends_elsewhere(conn, account_id))
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut ended = repo::actions::end_sends_elsewhere(&tx, account_id)?;
+                ended.extend(repo::actions::end_prepared_sends_elsewhere(
+                    &tx, account_id,
+                )?);
+                tx.commit()?;
+                Ok(ended)
+            })
             .await;
         match ended {
             Ok(uncertain) => self.tell_uncertain(uncertain, repo::actions::SERVER_CHANGED),

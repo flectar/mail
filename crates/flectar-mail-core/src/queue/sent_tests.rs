@@ -1263,6 +1263,55 @@ async fn a_send_does_not_go_on_at_another_server() {
     assert!(told);
 }
 
+/// Another device moved a JMAP account to another server while a send waited
+/// for its next try. The Email it is tied to is one of the old server, which
+/// may have sent it. What a server or another device holds for its time goes
+/// on waiting, as does what is only still to be filed, and a change made here ends only what is under way (#1443).
+#[tokio::test]
+async fn a_jmap_send_that_waits_is_not_tried_at_another_server() {
+    let (_temp, core, _, tried) = waiting_send().await;
+    let queued = core.db.write(move |conn| {
+        conn.execute("UPDATE accounts SET mail_protocol = 'jmap'", [])?;
+        let prepared = serde_json::json!({ "jmapPreparedEmailId": "E1" });
+        repo::actions::set_payload(conn, tried, &prepared)?;
+        let send = |payload, at| repo::actions::enqueue(conn, 1, "send", None, None, &payload, at);
+        let held = serde_json::json!({
+            "jmapPreparedEmailId": "E2",
+            "jmapHeld": { "submissionId": "S2", "emailId": "E2" },
+        });
+        let shared = serde_json::json!({ "jmapPreparedEmailId": "E3", "syncedSend": "s3" });
+        let taken =
+            serde_json::json!({ "jmapPreparedEmailId": "E4", "jmapSubmissionAccepted": true });
+        let waiting = [
+            send(held, Some(repo::actions::HELD))?,
+            send(shared, Some(repo::actions::HELD))?,
+            send(serde_json::json!({}), None)?,
+            send(taken, None)?,
+        ];
+        assert!(repo::actions::end_sends_elsewhere(conn, 1)?.is_empty());
+        Ok(waiting)
+    });
+    let waiting = queued.await.unwrap();
+    let mut events = core.bus.subscribe();
+    core.end_sends_elsewhere(1).await;
+    let ended = action(&core, tried).await;
+    assert_eq!(ended.state, "failed");
+    assert_eq!(ended.payload["uncertain"], true);
+    for send in waiting {
+        assert_eq!(action(&core, send).await.state, "pending");
+    }
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let crate::events::CoreEvent::ActionState {
+            action_id, state, ..
+        } = event
+        {
+            told.push((action_id, state));
+        }
+    }
+    assert_eq!(told, [(tried, "uncertain".to_owned())]);
+}
+
 /// The connection starts over after the note that the message is about to end
 /// is saved, and before its end goes out. The app can't tell this from an end
 /// that did go out, so it asks to check Sent.
