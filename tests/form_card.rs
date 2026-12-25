@@ -6,7 +6,7 @@ use i_slint_core::InternalToken;
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::{AccessibleRole, Flickable, ScrollBehavior, TextInput};
+use i_slint_core::items::{AccessibleRole, Clip, Flickable, ScrollBehavior, TextInput};
 use i_slint_core::lengths::LogicalLength;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -295,11 +295,13 @@ impl Phone {
         })
     }
 
-    /// The last element with this label, or the button around its own text.
+    /// The last element on the page with this label, or the button around its own
+    /// text.
     fn item(&self, label: &str) -> ItemRc {
         let mut named = self.items(|item| {
             item.accessible_string_property(AccessibleStringProperty::Label)
                 .is_some_and(|name| name == label)
+                && !hidden(item)
         });
         let button = named
             .iter()
@@ -318,6 +320,15 @@ impl Phone {
         self.settle();
         assert_shows(&item, f32::MAX, edge, &format!("{form}, {label}"));
     }
+}
+
+/// An element that some `visible` around it takes off the page.
+fn hidden(item: &ItemRc) -> bool {
+    iter::successors(Some(item.clone()), |item| {
+        item.parent_item(ParentItemTraversalMode::StopAtPopups)
+    })
+    .filter_map(|item| item.downcast::<Clip>())
+    .any(|clip| clip.as_pin_ref().is_visibility_clip() && clip.as_pin_ref().clip())
 }
 
 /// From where to where an element is in the window.
@@ -429,28 +440,35 @@ fn every_step_of_an_import_can_be_answered_on_a_turned_phone() {
 #[test]
 fn onedrive_can_be_connected_on_a_turned_phone() {
     let phone = Phone::new();
-    phone.ui.global::<AppIcon>().set_platform("android".into());
+    let system = phone.ui.global::<AppIcon>();
     let files = phone.ui.global::<FilesUi>();
     files.set_attachments(false);
     files.set_account_is_microsoft(true);
     for (width, height) in [(640, 336), (865, 387)] {
-        files.set_busy(false);
-        files.set_signing_in(false);
-        phone.open("files", width, height);
-        // Above the line with the status, which has a button of its own later.
-        phone.assert_reaches("Connect OneDrive", height as f32 - 56.0, "files");
-
-        files.set_busy(true);
-        files.set_signing_in(true);
-        phone.settle();
-        phone
-            .item("Having trouble with browser sign-in?")
-            .accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);
-        phone.settle();
-        let edge = place(&phone.item("Cancel")).start;
-        phone.assert_reaches("Copy sign-in link", edge, "files");
-        // The app takes no address there, which would need the keyboard.
-        assert_eq!(phone.fields().len(), 1, "only the search has a field");
+        // Android's browser goes back to the app by itself. HarmonyOS's may not
+        // reach it, and the address it shows then can be pasted.
+        for (platform, last, fields) in [
+            ("android", "Copy sign-in link", 1),
+            ("ohos", "Finish sign-in", 2),
+        ] {
+            system.set_platform(platform.into());
+            files.set_busy(false);
+            files.set_signing_in(false);
+            phone.open("files", width, height);
+            // Above the line with the status, which has a button of its own later.
+            phone.assert_reaches("Connect OneDrive", height as f32 - 56.0, "files");
+            files.set_busy(true);
+            files.set_signing_in(true);
+            phone.settle();
+            phone
+                .item("Having trouble with browser sign-in?")
+                .accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);
+            phone.settle();
+            let edge = place(&phone.item("Cancel")).start;
+            phone.assert_reaches(last, edge, platform);
+            // The search has a field of its own.
+            assert_eq!(phone.fields().len(), fields, "{platform}");
+        }
     }
 }
 
