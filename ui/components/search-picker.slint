@@ -1,5 +1,6 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { PressSurface } from "../look.slint";
 import { PickerCard, PickerRowArea } from "picker-card.slint";
 
 // One choice a search picker shows.
@@ -26,20 +27,25 @@ export component SearchPicker inherits PickerCard {
     changed rows => { root.reset(); }
     picked(index) => { root.choose(root.rows[index].index); }
 
-    for row[index] in root.rows : Rectangle {
+    for row[index] in root.rows : PressSurface {
+        property <bool> lit: index == root.highlighted || hit.pressed;
+
+        pressed: hit.pressed;
+        press-x: hit.pressed-x;
+        press-y: hit.pressed-y;
         x: 0px;
         y: root.row-y(index);
         width: root.row-width;
         height: root.row-height;
         border-radius: LayoutMetrics.small-radius;
-        background: index == root.highlighted || hit.pressed ? AppTheme.control-bg : transparent;
+        background: self.lit ? root.row-fill : transparent;
 
         Text {
             x: 10px;
             width: parent.width - 20px;
             height: parent.height;
             text: row.label;
-            color: AppTheme.heading;
+            color: ControlMetrics.contrast && parent.lit ? ControlMetrics.contrast-ink : AppTheme.heading;
             font-size: TypeScale.body;
             vertical-alignment: center;
             overflow: elide;
