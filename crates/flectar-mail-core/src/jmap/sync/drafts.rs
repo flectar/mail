@@ -410,11 +410,15 @@ pub(super) async fn take_users(
                     delete_destroyed(&tx, account_id, vec![id], &mut threads, &mut originals)?;
                 }
                 // Another message here has what the server has of it.
-                None => {
+                None if !repo::actions::has_pending_remote_creation(&tx, draft_id)? => {
                     let row = repo::messages::get_row(&tx, draft_id)?;
-                    repo::messages::delete(&tx, draft_id)?;
                     threads.extend(row.and_then(|row| row.thread_id));
+                    if !kept_as_draft(&tx, draft_id)? {
+                        repo::messages::delete(&tx, draft_id)?;
+                    }
                 }
+                // Saved here since: that save goes up.
+                None => {}
             }
             for &thread_id in &threads {
                 repo::threads::recompute(&tx, thread_id)?;
