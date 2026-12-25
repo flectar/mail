@@ -16,6 +16,8 @@ thread_local! {
     /// The account's sender addresses as Settings last listed them, which a
     /// search lists again from (#252).
     static IDENTITIES: RefCell<Option<Listed>> = const { RefCell::new(None) };
+    /// The message each reader's OpenPGP view is of.
+    static READ: PerReader<i64> = const { PerReader::new() };
 }
 
 /// An account's sender addresses as Settings lists them.
@@ -1226,6 +1228,55 @@ fn show_message(
     ui.set_reader_status(message.status.into());
     ui.set_reader_open(true);
 }
+
+/// Decrypt or verify the message `target` names, or while its conversation
+/// loads, the newest one. Returns which message that is as well.
+async fn read_openpgp(
+    core: &Core,
+    target: crate::mail::MailTarget,
+) -> (Option<i64>, Result<OpenedMessage, String>) {
+    let message_id = match target {
+        crate::mail::MailTarget::Message { id, .. } => id,
+        crate::mail::MailTarget::Thread(thread_id) => {
+            match core.get_latest_thread_body(thread_id).await {
+                Ok(newest) => newest.id,
+                Err(e) => return (None, Err(e.to_string())),
+            }
+        }
+    };
+    let opened = core.open_openpgp_message(message_id).await;
+    (Some(message_id), opened.map_err(|e| e.to_string()))
+}
+
+/// Whether what was read of `message_id` still belongs on `reader`. When its
+/// conversation arrived meanwhile and opened on another message, it closes.
+fn keep_read(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, message_id: Option<i64>) -> bool {
+    let Some(message_id) = message_id else {
+        return true;
+    };
+    READ.with(|read| read.set(reader.key(), message_id));
+    match crate::reader_host::shown_conversation_message(state, reader.key()) {
+        Some(shown) => opened(reader, shown),
+        None => true,
+    }
+}
+
+/// `reader` shows message `id` of its conversation, so what was read of
+/// another closes. Returns whether it stays.
+pub(super) fn opened(reader: &ReaderRef, id: i64) -> bool {
+    let stays = READ.with(|read| read.get(reader.key()).is_none_or(|read| read == id));
+    if !stays {
+        reader.preferences().invoke_close_reader();
+    }
+    stays
+}
+
+/// A reader's window closed.
+#[cfg(desktop)]
+pub(super) fn forget(key: ReaderKey) {
+    READ.with(|read| read.remove(key));
+}
+
 fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, tasks: &UiWork) {
     let memory = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let reader_generation = Rc::new(Cell::new(0_u64));
@@ -1266,15 +1317,10 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
     ui.on_read_message(move || {
         let Some(app) = weak.upgrade() else { return };
         let Some(core) = core(&state) else { return };
-        let Some((selected_id, target)) = ({
-            let state = state.borrow();
-            state
-                .selected_id
-                .and_then(|id| state.messages.iter().find(|m| m.id == id))
-                .and_then(|m| crate::mail::MailTarget::of(m).map(|target| (m.id, target)))
-        }) else {
+        let Some(target) = crate::reader_host::shown_target(&state, ReaderKey::Main) else {
             return;
         };
+        let selected_id = state.borrow().selected_id;
         let ui = app.global::<AccountMailPreferences>();
         if ui.get_busy() {
             return;
@@ -1283,6 +1329,7 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
         ui.set_reader_status("Opening OpenPGP message…".into());
         ui.set_reader_open(true);
         *opened.lock().unwrap() = Vec::new();
+        READ.with(|read| read.remove(ReaderKey::Main));
         let opened = opened.clone();
         let state = state.clone();
         let generation = generation.clone();
@@ -1290,24 +1337,16 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
         work.spawn(
             &app,
             true,
-            async move {
-                // A conversation opens its newest message; a single message's
-                // row, that message.
-                let message_id = match target {
-                    crate::mail::MailTarget::Message { id, .. } => id,
-                    crate::mail::MailTarget::Thread(thread_id) => {
-                        core.get_latest_thread_body(thread_id)
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .id
-                    }
-                };
-                core.open_openpgp_message(message_id)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
+            async move { Ok(read_openpgp(&core, target).await) },
             move |app, result| {
-                if generation.get() != expected || state.borrow().selected_id != Some(selected_id) {
+                if generation.get() != expected || state.borrow().selected_id != selected_id {
+                    return;
+                }
+                let (message_id, result) = match result {
+                    Ok(read) => read,
+                    Err(e) => (None, Err(e)),
+                };
+                if !keep_read(&ReaderRef::main(&app), &state, message_id) {
                     return;
                 }
                 match result {
@@ -1325,6 +1364,7 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
     let weak = app.as_weak();
     let generation = reader_generation.clone();
     ui.on_close_reader(move || {
+        READ.with(|read| read.remove(ReaderKey::Main));
         generation.set(generation.get().wrapping_add(1));
         *memory_close.lock().unwrap() = Vec::new();
         if let Some(app) = weak.upgrade() {
@@ -1486,10 +1526,7 @@ pub(super) fn attach_reader(
         ui.on_read_message(move || {
             let Some(reader) = host.upgrade() else { return };
             let Some(core) = core(&state) else { return };
-            let Some(row) = crate::reader_host::row(&state, reader.key()) else {
-                return;
-            };
-            let Some(target) = crate::mail::MailTarget::of(&row) else {
+            let Some(target) = crate::reader_host::shown_target(&state, reader.key()) else {
                 return;
             };
             let ui = reader.preferences();
@@ -1497,29 +1534,17 @@ pub(super) fn attach_reader(
             ui.set_reader_status("Opening OpenPGP message…".into());
             ui.set_reader_open(true);
             *memory.lock().unwrap() = Vec::new();
+            READ.with(|read| read.remove(reader.key()));
             generation.set(generation.get().wrapping_add(1));
             let expected = generation.get();
-            let task = runtime.spawn(async move {
-                // A conversation opens its newest message; a single
-                // message's row, that message.
-                let message_id = match target {
-                    crate::mail::MailTarget::Message { id, .. } => id,
-                    crate::mail::MailTarget::Thread(thread_id) => {
-                        core.get_latest_thread_body(thread_id)
-                            .await
-                            .map_err(|e| e.to_string())?
-                            .id
-                    }
-                };
-                core.open_openpgp_message(message_id)
-                    .await
-                    .map_err(|e| e.to_string())
-            });
+            let task = runtime.spawn(async move { read_openpgp(&core, target).await });
             let (host, memory, generation) = (host.clone(), memory.clone(), generation.clone());
+            let state = state.clone();
             let _ = slint::spawn_local(async move {
-                let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+                let (message_id, result) =
+                    task.await.unwrap_or_else(|e| (None, Err(e.to_string())));
                 let Some(reader) = host.upgrade() else { return };
-                if generation.get() != expected {
+                if generation.get() != expected || !keep_read(&reader, &state, message_id) {
                     return;
                 }
                 let ui = reader.preferences();
@@ -1534,6 +1559,7 @@ pub(super) fn attach_reader(
         let host = reader.host();
         let (memory, generation) = (memory.clone(), generation.clone());
         ui.on_close_reader(move || {
+            READ.with(|read| read.remove(host.key()));
             generation.set(generation.get().wrapping_add(1));
             *memory.lock().unwrap() = Vec::new();
             if let Some(reader) = host.upgrade() {

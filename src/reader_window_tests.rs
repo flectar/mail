@@ -789,6 +789,20 @@ fn the_source_is_of_the_message_open_in_the_conversation() {
     reader_window::close_all();
 }
 
+/// Keeps `mail` as the original of message `id`.
+fn keep_original(inbox: &Inbox, id: i64, mail: &str) {
+    let path = inbox._dir.path().join(format!("{id}.eml"));
+    std::fs::write(&path, mail).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute("UPDATE messages SET raw_path=?1 WHERE id=?2", (path, id))?;
+            Ok(())
+        }))
+        .unwrap();
+}
+
 /// Conversation 1 with list mail from Ann, newer list mail from Bob, message
 /// 3, and the user's own newest message, 4. Returns its row in the inbox.
 fn mail_from_two_lists(inbox: &Inbox) -> MailMessage {
@@ -880,6 +894,41 @@ fn unsubscribing_leaves_the_list_of_the_message_open_in_the_conversation() {
         ui.invoke_close();
     });
 }
+
+/// "Decrypt / verify OpenPGP…" reads the message open in the conversation.
+/// What it says tells the messages apart: one is encrypted in a way it doesn't
+/// know, and the original of the others isn't here.
+#[test]
+fn openpgp_reads_the_message_open_in_the_conversation() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    keep_original(&inbox, 1, UNKNOWN_ENCRYPTION);
+    account_mail_preferences::register(&inbox.app, &inbox.state, inbox.runtime.handle());
+    in_both_readers(&inbox, &row, &[3, 1, 4], |reader, id| {
+        let ui = reader.preferences();
+        until(&inbox, &events, || !ui.get_busy());
+        ui.invoke_read_message();
+        until(&inbox, &events, || {
+            !ui.get_reader_status().starts_with("Opening")
+        });
+        assert!(ui.get_reader_open());
+        assert_eq!(
+            ui.get_reader_status()
+                .contains("Unsupported encrypted MIME"),
+            id == 1,
+            "message {id}: {}",
+            ui.get_reader_status()
+        );
+        ui.invoke_close_reader();
+    });
+}
+
+/// An encrypted message of a version there isn't, which no tool is asked to
+/// decrypt.
+const UNKNOWN_ENCRYPTION: &str = "Subject: Quarterly plan\r\n\
+    Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=\"b\"\r\n\r\n\
+    --b\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 2\r\n\
+    --b\r\nContent-Type: application/octet-stream\r\n\r\nnothing\r\n--b--\r\n";
 
 /// `reader` tells of each draft in conversation 1 when that one goes out, and
 /// its buttons act on the draft it shows. `show` opens a message there.

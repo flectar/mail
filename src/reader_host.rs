@@ -180,6 +180,14 @@ pub(crate) fn shown_target(state: &RefCell<InboxState>, key: ReaderKey) -> Optio
     })
 }
 
+/// `reader` shows its message anew. What was asked for while its conversation
+/// loaded was of the newest message, and goes when another one opened.
+pub(crate) fn shown_again(state: &RefCell<InboxState>, reader: &ReaderRef) {
+    if let Some(id) = shown_conversation_message(state, reader.key()) {
+        crate::account_mail_preferences::opened(reader, id);
+    }
+}
+
 /// Every message of the conversations the readers keep, to change what they
 /// keep of it, as whether its sender is blocked.
 pub(crate) fn each_kept_message(state: &RefCell<InboxState>, f: &mut impl FnMut(&mut MailMessage)) {

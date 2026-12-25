@@ -461,6 +461,7 @@ fn close(id: u64) {
     crate::ai_features::forget(key);
     crate::unsubscribe::forget(key);
     crate::message_source::forget(key);
+    crate::account_mail_preferences::forget(key);
     // The window goes once the event that closed it is handled, as the
     // callback that asked may still be running.
     Timer::single_shot(Duration::ZERO, move || {
@@ -656,6 +657,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
     if let Err(error) = apply_email(&host, shown, &reader.renderer, false, allow_remote) {
         app.set_render_status(UiMessage::detail("Could not show the message: {}", error));
     }
+    crate::reader_host::shown_again(&windows.state, &host);
 }
 
 /// The window's row as the list has it now: labels and flags change there.
