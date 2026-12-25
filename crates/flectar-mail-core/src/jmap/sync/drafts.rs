@@ -14,8 +14,9 @@ pub(super) struct NewVersion {
     pub(super) id: String,
     pub(super) blob: Option<String>,
     pub(super) thread: Option<String>,
-    /// It is the draft as it is here now, so no earlier save matters any more.
-    pub(super) current: bool,
+    /// The date of the draft here whose text it has, when it was made from
+    /// that. No earlier save matters any more then.
+    pub(super) made_from: Option<i64>,
 }
 
 impl NewVersion {
@@ -25,7 +26,7 @@ impl NewVersion {
             id,
             blob: None,
             thread: None,
-            current: false,
+            made_from: None,
         }
     }
 }
@@ -41,6 +42,8 @@ pub(super) struct Upload<'a> {
     pub(super) if_in_state: Option<String>,
     /// The dates of the versions that such imports make.
     pub(super) earlier: Vec<i64>,
+    /// The date of the draft here when the message was made from it.
+    pub(super) made_from: i64,
 }
 
 /// What became of the version before the one just saved.
@@ -429,7 +432,7 @@ async fn import(
             .to_owned(),
         blob: email.blob_id().map(str::to_owned),
         thread: email.thread_id().map(str::to_owned),
-        current: true,
+        made_from: Some(upload.made_from),
     })
 }
 

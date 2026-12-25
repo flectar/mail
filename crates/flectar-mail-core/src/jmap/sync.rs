@@ -2609,6 +2609,9 @@ async fn finish_email_sync(
                         if let Some(thread_id) = thread_id {
                             changed_threads.insert(thread_id);
                         }
+                        if kept_as_draft(&tx, id)? {
+                            continue;
+                        }
                         if let Some(path) = path {
                             stale_paths.push(path);
                         }
@@ -2660,6 +2663,22 @@ async fn finish_email_sync(
     Ok(())
 }
 
+/// Whether the message, whose Email is gone, stays as a draft that is only
+/// here: one changed since its last version, whose save failed or couldn't be
+/// queued.
+fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
+    let changed = tx
+        .prepare_cached(
+            "SELECT is_draft = 1 AND body_state = 'cached' AND internal_date IS NOT date
+             FROM messages WHERE id = ?1",
+        )?
+        .query_row([id], |row| row.get(0))?;
+    if changed {
+        repo::messages::forget_jmap_remote(tx, id)?;
+    }
+    Ok(changed)
+}
+
 /// Removes the messages of `destroyed`, by their Email ids, which the server
 /// no longer has, but those still waiting to be created there.
 fn delete_destroyed(
@@ -2675,6 +2694,9 @@ fn delete_destroyed(
         {
             if let Some(thread_id) = row.thread_id {
                 changed_threads.insert(thread_id);
+            }
+            if kept_as_draft(tx, row.id)? {
+                continue;
             }
             if let Some(path) = row.raw_path {
                 stale_paths.push(path);
@@ -4201,7 +4223,7 @@ async fn persist_remote_draft(
         id,
         blob,
         thread,
-        current,
+        made_from,
     } = remote;
     let open_drafts = ctx.open_drafts.clone();
     let (thread_ids, before, gone) = ctx
@@ -4240,8 +4262,14 @@ async fn persist_remote_draft(
             }
             let linked =
                 repo::draft_versions::link(&tx, draft_id, &id, blob.as_deref(), removes_before)?;
-            if current {
+            if let Some(date) = made_from {
                 repo::draft_versions::forget_import(&tx, draft_id)?;
+                // As after a sync, the draft is only changed since then if its
+                // date is another (see `kept_as_draft`).
+                tx.execute(
+                    "UPDATE messages SET internal_date=?2 WHERE id=?1",
+                    params![draft_id, date],
+                )?;
             }
             before.extend(linked.map(|(email, removal)| drafts::Replaced {
                 email,
@@ -4479,6 +4507,14 @@ async fn save_draft_action(
         .as_i64()
         .or(action.message_id)
         .ok_or_else(|| CoreError::Jmap("draft save has no draftId".into()))?;
+    // Read before the message is made, so that a change after it counts as one.
+    let made_from: i64 = ctx
+        .db
+        .read(move |conn| {
+            let sql = "SELECT date FROM messages WHERE id=?1";
+            Ok(conn.query_row(sql, params![draft_id], |row| row.get(0))?)
+        })
+        .await?;
     let (message_id, raw) = build_draft_message(ctx, config, c, draft_id).await?;
     let asks_receipt = !ctx
         .db
@@ -4634,6 +4670,7 @@ async fn save_draft_action(
             asks_receipt,
             if_in_state,
             earlier: noted,
+            made_from,
         },
         replaces,
     )

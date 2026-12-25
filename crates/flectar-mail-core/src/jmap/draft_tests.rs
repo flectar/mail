@@ -1219,3 +1219,98 @@ async fn what_an_interrupted_send_left_is_not_sent_twice() {
     assert_eq!(there(&mock), ["E-uploaded-1", "E1"]);
     mock.task.abort();
 }
+
+/// The draft was changed here and its save failed for good, and then another
+/// device replaced the version on the server. The text here isn't on the
+/// server, so it stays, as a draft of its own beside that device's. One that
+/// is as the server had it goes with that version.
+#[tokio::test]
+async fn a_text_that_is_only_here_stays_when_its_version_goes() {
+    for (changed, full) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("changed: {changed}, full sync: {full}");
+        let change = json!({"created": ["E3"], "updated": [], "destroyed": ["E1"]});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            emails: vec![plans_draft("E1"), plans_draft("E3")],
+            changes: (!full).then_some(change),
+            places: draft_e1(),
+            ..MockJmap::default()
+        })
+        .await;
+        let written = ctx.db.write(move |conn| {
+            repo::messages::store_body(conn, draft, Some("Lunch?"), None, None, false, None)?;
+            conn.execute("UPDATE messages SET internal_date = date", [])?;
+            Ok(())
+        });
+        written.await.unwrap();
+        if changed {
+            let newer = "UPDATE messages SET subject = 'Newer plans', date = 2 WHERE id = ?1";
+            run_sql(&ctx, newer, draft).await;
+            let failed = save(&ctx, draft).await;
+            let refused = ctx.db.write(move |conn| {
+                repo::actions::set_state(conn, failed, "failed", Some("the server refused it"))
+            });
+            refused.await.unwrap();
+        }
+        put(&mock, "E1", Value::Null);
+        put(&mock, "E3", draft_in("drafts-remote"));
+        if full {
+            run_sync(&ctx, &config, &mock.connected).await.unwrap();
+        } else {
+            sync_again(&ctx, &config, &mock).await;
+        }
+        let theirs = Some("E3".to_owned());
+        let left = match changed {
+            true => vec![None, theirs],
+            false => vec![theirs],
+        };
+        assert_eq!(here(&ctx).await, left, "{case}");
+        if changed {
+            let subject = ctx
+                .db
+                .read(move |conn| Ok(repo::messages::get_row(conn, draft)?.unwrap().subject));
+            assert_eq!(subject.await.unwrap(), "Newer plans");
+        }
+        mock.task.abort();
+    }
+}
+
+/// The draft was saved, and before a sync came by, another device deleted that
+/// version. The draft goes here too, unless it was changed here after the save.
+#[tokio::test]
+async fn a_saved_draft_that_is_deleted_elsewhere_goes() {
+    for (changed, full) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("changed: {changed}, full sync: {full}");
+        let change = json!({"created": [], "updated": [], "destroyed": ["E1", "E-uploaded-1"]});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            changes: (!full).then_some(change),
+            places: draft_e1(),
+            ..MockJmap::default()
+        })
+        .await;
+        let written = ctx.db.write(move |conn| {
+            repo::messages::store_body(conn, draft, Some("Lunch?"), None, None, false, None)?;
+            Ok(())
+        });
+        written.await.unwrap();
+        let newer = "UPDATE messages SET date = 5000 WHERE id = ?1";
+        run_sql(&ctx, newer, draft).await;
+        let saved = save(&ctx, draft).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, saved).await.0, "done", "{case}");
+        assert_eq!(here(&ctx).await, [Some("E-uploaded-1".to_owned())]);
+        if changed {
+            run_sql(&ctx, "UPDATE messages SET date = 6000 WHERE id = ?1", draft).await;
+        }
+        for gone in ["E1", "E-uploaded-1"] {
+            put(&mock, gone, Value::Null);
+        }
+        if full {
+            run_sync(&ctx, &config, &mock.connected).await.unwrap();
+        } else {
+            sync_again(&ctx, &config, &mock).await;
+        }
+        let left: &[Option<String>] = if changed { &[None] } else { &[] };
+        assert_eq!(here(&ctx).await, left, "{case}");
+        mock.task.abort();
+    }
+}
