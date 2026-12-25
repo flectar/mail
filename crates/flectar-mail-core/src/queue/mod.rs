@@ -2099,6 +2099,11 @@ async fn send_action(
                 | MailProtocol::Graph => false,
             };
 
+            let (draft_version, draft_size): (Option<String>, Option<i64>) = tx.query_row(
+                "SELECT graph_draft_key, size FROM messages WHERE id = ?1",
+                rusqlite::params![draft_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             tx.execute(
                 "UPDATE messages SET is_draft = 0, graph_draft_key = NULL, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
@@ -2189,7 +2194,11 @@ async fn send_action(
                         "delete_permanently",
                         None,
                         None,
-                        &serde_json::json!({ "ewsId": server_draft }),
+                        &serde_json::json!({
+                            "ewsId": server_draft,
+                            "version": draft_version,
+                            "size": draft_size,
+                        }),
                         None,
                     )?;
                 }

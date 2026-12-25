@@ -20,16 +20,21 @@
 //! server is asked where the message is. EWS gave it a new id if it moved.
 //! It is found by its Message-ID, its sender, date and subject then, and only
 //! if one message alone has them all. Otherwise nothing moves.
+//!
+//! A change from here gives a draft a new version, as an edit in Outlook
+//! does. So a draft goes by itself, with its version read just before: only
+//! if that is the one known here is the new one noted. Otherwise somebody
+//! edited it, which the next sync then sees.
 
 use super::batch::{self, actions_of, in_parts, put_off, release};
 use super::*;
 use crate::db::repo::actions::{PendingAction, marks_mail};
-use crate::db::repo::ews::Removed;
-use crate::exchange::changes::{CHANGED_MOST, FolderRef, Marks, SAME_ID_MOST};
+use crate::db::repo::ews::{KeptMessage, Removed};
+use crate::exchange::changes::{CHANGED_MOST, FolderRef, ItemRef, Marks, SAME_ID_MOST};
 use crate::exchange::mail::{BATCH, ItemKind};
 use crate::exchange::{Client, Problem};
 use crate::graph::mail::{BATCH_MOST, Mail};
-use crate::sync::exchange::{Mailbox, publish, read_items};
+use crate::sync::exchange::{Mailbox, content_changed, item_now, publish, read_items};
 use crate::sync::exchange_actions::{FOLDER_NOT_FOUND, ITEM_NOT_FOUND, server_id};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -86,8 +91,9 @@ enum Change {
 
 /// What became of a message.
 enum Outcome {
-    /// It is changed. Once moved, it has this id, if the server told.
-    Done(Option<String>),
+    /// It is changed. The server has it under this id from then on, if it
+    /// told, and a draft in this version, unless it was edited there.
+    Done(Option<ItemRef>),
     /// The server doesn't have it under its id any more.
     Gone,
     /// It wasn't deleted, as another client had moved it to this folder.
@@ -550,14 +556,104 @@ impl OnExchange<'_> {
         if mail.is_empty() {
             return Ok(());
         }
-        let outcomes = match self.client {
-            Mailbox::Ews(client) => over_ews(client, change, &mail).await,
-            Mailbox::Graph(graph) => self.over_graph(graph, change, &mail).await,
-        };
-        match outcomes {
+        match self.outcomes(change, &mail).await {
             Ok(outcomes) => self.settle(change, mail, outcomes).await,
             Err(error) => self.failed(actions_of(mail), error).await,
         }
+    }
+
+    async fn outcomes(&self, change: &Change, mail: &[Changed]) -> Result<Vec<Outcome>> {
+        let drafts = match change {
+            Change::Mark | Change::Move(_) => self.drafts_in(mail).await?,
+            Change::Delete { .. } => HashMap::new(),
+        };
+        if drafts.is_empty() {
+            return self.together(change, mail).await;
+        }
+        let mut outcomes = Vec::with_capacity(mail.len());
+        let alone = |mail: &Changed| drafts.contains_key(&mail.id.here);
+        for part in mail.chunk_by(|one, next| !alone(one) && !alone(next)) {
+            let made = match drafts.get(&part[0].id.here) {
+                Some(kept) => self.to_draft(change, &part[0], kept).await,
+                None => self.together(change, part).await,
+            };
+            match made {
+                Ok(made) => outcomes.extend(made),
+                // The rest wasn't tried, and goes out with the next plan.
+                Err(error) => {
+                    let reason = error.to_string();
+                    let tried = outcomes.len() + part.len();
+                    outcomes.push(Outcome::Failed(error));
+                    outcomes
+                        .resize_with(tried, || Outcome::Failed(CoreError::Other(reason.clone())));
+                    outcomes.resize_with(mail.len(), || {
+                        Outcome::Stopped(CoreError::Other(reason.clone()))
+                    });
+                    break;
+                }
+            }
+        }
+        Ok(outcomes)
+    }
+
+    async fn together(&self, change: &Change, mail: &[Changed]) -> Result<Vec<Outcome>> {
+        match self.client {
+            Mailbox::Ews(client) => over_ews(client, change, mail).await,
+            Mailbox::Graph(graph) => self.over_graph(graph, change, mail).await,
+        }
+    }
+
+    /// The drafts among `mail`, by their ids here.
+    async fn drafts_in(&self, mail: &[Changed]) -> Result<HashMap<i64, KeptMessage>> {
+        let account_id = self.turn.config.id;
+        let ids = ids(mail);
+        let drafts = self.turn.ctx.db.read(move |conn| {
+            let mut drafts = HashMap::new();
+            for id in ids {
+                let kept = repo::ews::message(conn, account_id, &id)?;
+                drafts.extend(kept.filter(|it| it.is_draft).map(|it| (it.id, it)));
+            }
+            Ok(drafts)
+        });
+        drafts.await
+    }
+
+    /// Makes `change` to a draft, kept here as `kept`.
+    async fn to_draft(
+        &self,
+        change: &Change,
+        draft: &Changed,
+        kept: &KeptMessage,
+    ) -> Result<Vec<Outcome>> {
+        let id = &draft.id.there;
+        let now = match item_now(self.client, id).await {
+            Err(error @ CoreError::ExchangeRefused(_)) => return Ok(vec![Outcome::Failed(error)]),
+            now => now?,
+        };
+        let edited_there = now.is_none_or(|item| content_changed(kept, &item));
+        let answer = match (self.client, change) {
+            (Mailbox::Graph(graph), Change::Mark) => {
+                graph.mark_draft(id, marks_of(&draft.actions)).await
+            }
+            (Mailbox::Graph(graph), Change::Move(to)) => graph.move_draft(id, to).await,
+            _ => {
+                let mut made = self.together(change, std::slice::from_ref(draft)).await?;
+                if let [Outcome::Done(Some(item))] = made.as_mut_slice()
+                    && edited_there
+                {
+                    item.change_key = None;
+                }
+                return Ok(made);
+            }
+        };
+        Ok(vec![match answer {
+            Ok(mut item) => {
+                item.change_key = item.change_key.filter(|_| !edited_there);
+                Outcome::Done(Some(item))
+            }
+            Err(CoreError::NotFound(_)) if *change == Change::Mark => Outcome::Gone,
+            Err(error) => Outcome::Failed(error),
+        }])
     }
 
     async fn over_graph(
@@ -579,7 +675,10 @@ impl OnExchange<'_> {
             Change::Move(to) => {
                 let answers = graph.move_messages(&ids(mail), to).await?.into_iter();
                 let outcomes = answers.map(|answer| match answer {
-                    Ok(id) => Outcome::Done(Some(id)),
+                    Ok(id) => Outcome::Done(Some(ItemRef {
+                        id,
+                        change_key: None,
+                    })),
                     // A missing destination can also give 404. Keep the local
                     // message until delta sync establishes what happened.
                     Err(error) => Outcome::Failed(error),
@@ -708,9 +807,14 @@ impl OnExchange<'_> {
             for (Changed { id, actions }, outcome) in mail {
                 let Ids { here, there } = id;
                 match (outcome, from) {
-                    (Outcome::Done(new), _) if moves => {
-                        let new = new.as_deref();
-                        removed.extend(repo::ews::moved(&tx, account_id, here, &there, new)?);
+                    (Outcome::Done(item), _) => {
+                        if moves {
+                            let new = item.as_ref().map(|item| item.id.as_str());
+                            removed.extend(repo::ews::moved(&tx, account_id, here, &there, new)?);
+                        }
+                        if let Some(version) = item.and_then(|item| item.change_key) {
+                            repo::ews::set_draft_version(&tx, here, &version)?;
+                        }
                     }
                     (Outcome::Gone, _) => {
                         tracing::info!(
@@ -788,12 +892,12 @@ async fn over_ews(client: &Client, change: &Change, mail: &[Changed]) -> Result<
         answers.collect::<Vec<_>>()
     };
     let answers = match change {
-        Change::Mark => no_id(client.mark_items(&marks(mail)).await?),
+        Change::Mark => client.mark_items(&marks(mail)).await?,
         Change::Move(to) => client.move_items(&ids(mail), FolderRef::Id(to)).await?,
         Change::Delete { .. } => no_id(client.delete_items(&ids(mail)).await?),
     };
     let outcomes = answers.into_iter().map(|answer| match answer {
-        Ok(new_id) => Outcome::Done(new_id),
+        Ok(item) => Outcome::Done(item),
         Err(problem) if problem.code() == ITEM_NOT_FOUND => Outcome::Gone,
         Err(problem) if problem.code() == STOPPED => Outcome::Stopped(client.refusal(problem)),
         Err(problem) => Outcome::Failed(client.refusal(problem)),

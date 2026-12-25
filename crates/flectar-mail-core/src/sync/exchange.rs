@@ -29,7 +29,8 @@ use crate::db::repo::{
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::exchange::mail::{
-    BATCH, Delta, ItemChange, ItemKind, MAX_MESSAGE_BYTES, MessagePage, SYNC_ISSUES, WELL_KNOWN,
+    BATCH, Delta, Item, ItemChange, ItemKind, MAX_MESSAGE_BYTES, MessagePage, SYNC_ISSUES,
+    WELL_KNOWN,
 };
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
 use crate::graph::mail::Mail;
@@ -1439,9 +1440,8 @@ async fn apply_page(
                             // A message changed on the server, as a draft
                             // edited on another device, comes again whole,
                             // unless work queued on it waits.
-                            if !content_changed(&kept, item)
-                                || repo::actions::has_pending_for_message(&tx, kept.id)?
-                            {
+                            let changed = content_changed(&kept, item);
+                            if !changed || repo::actions::has_pending_for_message(&tx, kept.id)? {
                                 let kept_changed = repo::ews::keep_message(
                                     &tx,
                                     &kept,
@@ -1449,14 +1449,13 @@ async fn apply_page(
                                     item.is_read,
                                     item.flagged(),
                                 )?;
-                                if kept.is_draft && kept.folder_id == Some(*target) {
-                                    repo::ews::learn_draft_version(
-                                        &tx,
-                                        kept.id,
-                                        *target,
-                                        item.graph_draft_key.as_deref(),
-                                        item.size,
-                                    )?;
+                                // One that an earlier version of the app kept.
+                                if !changed
+                                    && kept.is_draft
+                                    && kept.graph_draft_key.is_none()
+                                    && let Some(version) = &item.graph_draft_key
+                                {
+                                    repo::ews::set_draft_version(&tx, kept.id, version)?;
                                 }
                                 // Another device sent or declined the read
                                 // receipt.
@@ -1655,22 +1654,31 @@ async fn fetch_waiting_bodies(
     Ok(())
 }
 
-/// Outlook changes the version of a draft on every edit. Only compare
-/// versions in this case, since the user can edit the local subject too. A
-/// move from here changes the version as well, and until a sync has met the
-/// draft again there is none to compare.
-fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bool {
-    if kept.is_draft
-        && let Some(key) = &kept.graph_draft_key
-    {
-        return if key.is_empty() {
-            !item.is_draft
-        } else {
-            kept.graph_draft_key != item.graph_draft_key
-        };
+/// The server gives a draft a new version on every edit. Only versions are
+/// compared then, since the user can edit the local subject too. A draft kept
+/// by an earlier version of the app can have none.
+pub(crate) fn content_changed(kept: &KeptMessage, item: &Item) -> bool {
+    if kept.is_draft && kept.graph_draft_key.is_some() {
+        return kept.graph_draft_key != item.graph_draft_key;
     }
     (!kept.edited_here && kept.subject != item.headers().subject)
-        || (kept.is_draft && kept.size.is_some() && kept.size != item.size)
+        || (kept.is_draft && kept.size != item.size)
+}
+
+/// The message `id` as the server has it now, or `None` when it's gone or
+/// can't be read.
+pub(crate) async fn item_now(client: &Mailbox, id: &str) -> Result<Option<Item>> {
+    match client {
+        Mailbox::Graph(graph) => match graph.item(id).await {
+            Ok(item) => Ok(Some(item)),
+            Err(CoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        },
+        Mailbox::Ews(ews) => {
+            let wanted = [(id.to_owned(), ItemKind::Message)];
+            Ok(read_items(ews, &wanted).await?.remove(id))
+        }
+    }
 }
 
 /// The properties of the items `wanted`, by their ids. Items gone since, or
@@ -1678,7 +1686,7 @@ fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bo
 pub(crate) async fn read_items(
     client: &Client,
     wanted: &[(String, ItemKind)],
-) -> Result<HashMap<String, crate::exchange::mail::Item>> {
+) -> Result<HashMap<String, Item>> {
     let mut items = HashMap::new();
     let mut retry = Vec::new();
     for kind in [ItemKind::Message, ItemKind::Post, ItemKind::Item] {

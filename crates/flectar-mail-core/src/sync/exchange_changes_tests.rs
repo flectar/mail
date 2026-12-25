@@ -357,45 +357,193 @@ async fn a_draft_written_on_here_outlives_its_copy() {
     assert_eq!(fixture.message_id("d-1").await, None);
 }
 
+/// A draft in Deleted Items, here after a sync.
+async fn draft_in_trash(mailbox: &Mailbox) -> (Fixture, i64) {
+    mailbox.add_item(Mail {
+        is_draft: true,
+        ..Mail::message("d-1", "f-deleted", "Plans", &ago(1))
+    });
+    let mut fixture = fixture(mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    (fixture, draft)
+}
+
+/// Queues the draft's move to Drafts.
+async fn to_drafts(fixture: &Fixture, draft: i64) {
+    let drafts = fixture.folder_id("Drafts").await;
+    fixture.act(draft, ActionKind::Move, Some(drafts)).await;
+}
+
+/// Outlook changes a letter of the text, which leaves its size as it was.
+fn outlook_edits(mailbox: &Mailbox, id: &str) {
+    mailbox.change_item(id, |item| {
+        let size = item.size();
+        item.mime = item.mime.replace("About Plans", "Above Plans");
+        assert_eq!(item.size(), size);
+    });
+}
+
+fn only_in_drafts(mailbox: &Mailbox) -> Mail {
+    let [moved] = <[Mail; 1]>::try_from(mailbox.items_in("f-drafts")).unwrap();
+    moved
+}
+
 /// A draft goes from Trash back to Drafts as itself, under the id the server
 /// gives it there (#1370).
 #[tokio::test]
 async fn a_draft_leaves_trash_for_drafts() {
     let mailbox = Mailbox::new();
-    mailbox.add_item(Mail {
-        is_draft: true,
-        ..Mail::message("d-1", "f-deleted", "Plans", &ago(1))
-    });
-    let mut fixture = fixture(&mailbox).await;
-    fixture.pass().await;
-    let draft = fixture.message_id("d-1").await.unwrap();
-    let drafts = fixture.folder_id("Drafts").await;
-    fixture.act(draft, ActionKind::Move, Some(drafts)).await;
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    to_drafts(&fixture, draft).await;
     fixture.actions().await;
     assert!(fixture.unfinished().await.is_empty());
     assert!(mailbox.items_in("f-deleted").is_empty());
-    let [moved] = <[Mail; 1]>::try_from(mailbox.items_in("f-drafts")).unwrap();
+    let moved = only_in_drafts(&mailbox);
     assert!(moved.is_draft);
     assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
     assert_eq!(fixture.messages().await.len(), 1);
 
-    // Written on since, it is still that draft once a sync meets it there.
+    // Written on since, it is still that draft once a sync meets it there,
+    // and after a star from here.
     fixture.write_draft(draft, "Local").await;
+    fixture.pass().await;
+    fixture.act(draft, ActionKind::Star, None).await;
+    fixture.actions().await;
     fixture.pass().await;
     assert_eq!(
         fixture.messages().await,
-        [kept("Drafts", "Local", false, false)]
+        [kept("Drafts", "Local", false, true)]
     );
     assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
     // An edit in Outlook stands beside what was written here.
-    mailbox.change_item(&moved.id, |item| {
-        item.subject = "Plans for May".into();
-        item.mime = item.mime.replace("Plans", "Plans for May");
-    });
+    outlook_edits(&mailbox, &moved.id);
     fixture.pass().await;
-    let both = [
-        kept("Drafts", "Local", false, false),
-        kept("Drafts", "Plans for May", false, false),
-    ];
-    assert_eq!(fixture.messages().await, both);
+    fixture.has_both_drafts(draft, "Local", "Plans").await;
+}
+
+/// Outlook edits only the text, while the move waits here or right after it.
+#[tokio::test]
+async fn an_edit_around_a_move_is_seen() {
+    for waits in [true, false] {
+        for written in [true, false] {
+            let mailbox = Mailbox::new();
+            let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+            to_drafts(&fixture, draft).await;
+            if waits {
+                outlook_edits(&mailbox, "d-1");
+            }
+            fixture.actions().await;
+            let moved = only_in_drafts(&mailbox);
+            if !waits {
+                outlook_edits(&mailbox, &moved.id);
+            }
+            if written {
+                fixture.write_draft(draft, "Local").await;
+            }
+            fixture.pass().await;
+            if written {
+                fixture.has_both_drafts(draft, "Local", "Plans").await;
+            } else {
+                // Read again as it is now.
+                assert_ne!(fixture.message_id(&moved.id).await, Some(draft));
+                assert_eq!(fixture.messages().await.len(), 1);
+            }
+        }
+    }
+}
+
+/// A draft that an earlier version of the app kept has no version, and goes by
+/// its size until a change from here gives it one.
+#[tokio::test]
+async fn a_draft_without_a_version_gets_one_as_it_moves() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    let write = fixture.ctx.db.write(|conn| {
+        conn.execute("UPDATE messages SET graph_draft_key = NULL", [])?;
+        Ok(())
+    });
+    write.await.unwrap();
+    to_drafts(&fixture, draft).await;
+    fixture.actions().await;
+    fixture.pass().await;
+    let moved = only_in_drafts(&mailbox);
+    assert_eq!(fixture.message_id(&moved.id).await, Some(draft));
+    fixture.write_draft(draft, "Local").await;
+    outlook_edits(&mailbox, &moved.id);
+    fixture.pass().await;
+    fixture.has_both_drafts(draft, "Local", "Plans").await;
+}
+
+/// A sync that finds such a draft unchanged takes the version it has. The
+/// next edit is seen then, whatever it does to the size.
+#[tokio::test]
+async fn a_draft_without_a_version_gets_one_from_a_sync() {
+    let mailbox = Mailbox::new();
+    let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+    let version = "SELECT graph_draft_key FROM messages";
+    let forget = fixture.ctx.db.write(|conn| {
+        conn.execute("UPDATE messages SET graph_draft_key = NULL", [])?;
+        Ok(())
+    });
+    forget.await.unwrap();
+    mailbox.change_item("d-1", |item| item.is_read = !item.is_read);
+    fixture.pass().await;
+    let known = fixture
+        .ctx
+        .db
+        .read(move |conn| Ok(conn.query_row(version, [], |row| row.get::<_, Option<String>>(0))?));
+    assert!(known.await.unwrap().is_some());
+    assert_eq!(fixture.message_id("d-1").await, Some(draft));
+    outlook_edits(&mailbox, "d-1");
+    fixture.pass().await;
+    assert_ne!(fixture.message_id("d-1").await, Some(draft));
+}
+
+/// Once a draft is sent from here its copy on the server goes, unless it was
+/// edited there: that text wasn't sent, and shows here as a draft. Without a
+/// version, as an earlier version of the app kept it, the size tells.
+#[tokio::test]
+async fn the_draft_of_a_sent_message_goes_unless_it_was_edited() {
+    for (edited, has_version) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mailbox = Mailbox::new();
+        let (mut fixture, draft) = draft_in_trash(&mailbox).await;
+        to_drafts(&fixture, draft).await;
+        fixture.actions().await;
+        fixture.pass().await;
+        let moved = only_in_drafts(&mailbox);
+        if edited && has_version {
+            outlook_edits(&mailbox, &moved.id);
+        } else if edited {
+            mailbox.change_item(&moved.id, |item| {
+                item.mime = item.mime.replace("About Plans", "All about Plans");
+            });
+        }
+        // As filing the sent message leaves it.
+        let id = moved.id.clone();
+        let write = fixture.ctx.db.write(move |conn| {
+            let (version, size): (Option<String>, Option<i64>) = conn.query_row(
+                "SELECT graph_draft_key, size FROM messages WHERE id = ?1",
+                [draft],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert!(version.is_some() && size.is_some());
+            let version = version.filter(|_| has_version);
+            let payload = serde_json::json!({"ewsId": id, "version": version, "size": size});
+            crate::db::repo::messages::delete(conn, draft)?;
+            let kind = "delete_permanently";
+            crate::db::repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+            Ok(())
+        });
+        write.await.unwrap();
+        // A sync passes over the draft while its deletion waits.
+        fixture.pass().await;
+        assert!(fixture.messages().await.is_empty());
+        fixture.actions().await;
+        fixture.pass().await;
+        assert!(fixture.unfinished().await.is_empty());
+        let left = usize::from(edited);
+        assert_eq!(mailbox.items_in("f-drafts").len(), left);
+        assert_eq!(fixture.messages().await.len(), left);
+    }
 }

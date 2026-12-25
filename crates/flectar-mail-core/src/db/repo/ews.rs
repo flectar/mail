@@ -270,7 +270,8 @@ pub fn rename_in_tree(conn: &Connection, account_id: i64, ews_id: &str, name: &s
     Ok(())
 }
 
-fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
+/// The account's folder with this id on the server, by its id here.
+pub fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM folders WHERE account_id = ?1 AND ews_id = ?2",
@@ -531,14 +532,13 @@ pub struct KeptMessage {
     pub is_read: bool,
     pub is_starred: bool,
     pub is_draft: bool,
-    /// The version Graph gave the draft, or empty once a move from here
-    /// changed it, until a sync meets the draft again.
+    /// The version the server gave the draft. One that came over Exchange Web
+    /// Services in an earlier version of the app has none.
     pub graph_draft_key: Option<String>,
     /// It is a draft written on this device.
     pub edited_here: bool,
     pub has_attachments: bool,
-    /// What the server said the message takes, attachments included. A
-    /// draft's is unknown after a move from here, as its version is.
+    /// What the server said the message takes, attachments included.
     pub size: Option<i64>,
 }
 
@@ -606,21 +606,14 @@ pub fn keep_message(
         || is_starred != message.is_starred)
 }
 
-/// Takes the version the server has of a draft that a move from here left
-/// without one, once a sync meets it in the folder it moved to.
-pub fn learn_draft_version(
-    conn: &Connection,
-    id: i64,
-    folder_id: i64,
-    graph_key: Option<&str>,
-    size: Option<i64>,
-) -> Result<()> {
-    conn.prepare_cached(
-        "UPDATE messages SET size = COALESCE(size, ?4),
-           graph_draft_key = CASE graph_draft_key WHEN '' THEN ?3 ELSE graph_draft_key END
-         WHERE id = ?1 AND folder_id = ?2 AND is_draft = 1",
-    )?
-    .execute(params![id, folder_id, graph_key, size])?;
+/// Notes the version that the draft `id` has on the server once a change from
+/// here is made there.
+pub fn set_draft_version(conn: &Connection, id: i64, version: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET graph_draft_key = ?2
+         WHERE id = ?1 AND is_draft = 1 AND ews_id IS NOT NULL",
+        params![id, version],
+    )?;
     Ok(())
 }
 
@@ -922,14 +915,6 @@ pub fn moved(
             params![id, account_id, old, new],
         )?;
         if changed == 1 {
-            // The server gives what moves a new version, which isn't an edit
-            // made there.
-            conn.execute(
-                "UPDATE messages SET size = NULL,
-                   graph_draft_key = CASE WHEN graph_draft_key IS NOT NULL THEN '' END
-                 WHERE id = ?1 AND is_draft = 1",
-                [id],
-            )?;
             return Ok(Removed::default());
         }
     }

@@ -308,6 +308,27 @@ impl<T> Fixture<T> {
             .unwrap();
     }
 
+    /// The draft `id`, written on here as `here`, is a draft of this device
+    /// alone, beside the server's, which says `there`.
+    async fn has_both_drafts(&self, id: i64, here: &'static str, there: &'static str) {
+        let drafts = self.ctx.db.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, subject, ews_id IS NOT NULL FROM messages WHERE is_draft = 1",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<(i64, String, bool)>>>()?)
+        });
+        let drafts = drafts.await.unwrap();
+        assert_eq!(drafts.len(), 2, "{drafts:?}");
+        assert!(drafts.contains(&(id, here.into(), false)), "{drafts:?}");
+        assert!(
+            drafts
+                .iter()
+                .any(|draft| draft.0 != id && draft.1 == there && draft.2),
+            "{drafts:?}"
+        );
+    }
+
     /// Carries out the queued work, as the worker does around each pass.
     async fn actions(&self) {
         match run_actions(&self.ctx, &self.config, &self.session.client, &mut false).await {

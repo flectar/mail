@@ -8,7 +8,7 @@
 //! the app asks the user first, and sends its own (see
 //! [`crate::exchange::changes`]).
 
-use super::exchange::Mailbox;
+use super::exchange::{Mailbox, item_now};
 use crate::db::repo::{self, actions::PendingAction, ews::TreeFolder};
 use crate::error::{CoreError, Result};
 use crate::exchange::changes::{CHANGED_MOST, FolderRef, Marks, Saved};
@@ -37,7 +37,7 @@ pub(crate) async fn execute(
     action: &PendingAction,
 ) -> Result<()> {
     match action.kind.as_str() {
-        "delete_permanently" => delete_sent_draft(client, action).await,
+        "delete_permanently" => delete_sent_draft(ctx, client, action).await,
         "empty_trash" => empty_trash(ctx, config, client, action).await,
         "mark_folder_read" => mark_folder_read(ctx, config, client, action).await,
         "read_receipt" => read_receipt(ctx, config, client, action).await,
@@ -100,11 +100,38 @@ pub(crate) async fn server_id(
 }
 
 /// Deletes the copy in Drafts of a draft that this device sent, unless it's
-/// gone already. The message here is the sent one now.
-async fn delete_sent_draft(client: &Mailbox, action: &PendingAction) -> Result<()> {
+/// gone already. The message here is the sent one now. A draft edited there
+/// since it was last read here has a text that wasn't sent, so it stays.
+async fn delete_sent_draft(ctx: &SyncCtx, client: &Mailbox, action: &PendingAction) -> Result<()> {
     let Some(id) = action.payload["ewsId"].as_str() else {
         return Ok(());
     };
+    // A draft that an earlier version of the app kept can have no version.
+    let version = action.payload["version"].as_str();
+    let size = action.payload["size"].as_i64();
+    if version.is_some() || size.is_some() {
+        let Some(item) = item_now(client, id).await? else {
+            return Ok(());
+        };
+        let edited = match version {
+            Some(version) => item.graph_draft_key.as_deref() != Some(version),
+            None => item.size != size,
+        };
+        if edited {
+            let account_id = action.account_id;
+            // A sync may have passed over the edit while this waited.
+            if let Some(folder) = item.folder_id {
+                let list = ctx.db.write(move |conn| {
+                    match repo::ews::by_ews_id(conn, account_id, &folder)? {
+                        Some(folder) => repo::ews::list_again(conn, folder),
+                        None => Ok(()),
+                    }
+                });
+                list.await?;
+            }
+            return Ok(());
+        }
+    }
     let client = match client {
         Mailbox::Graph(graph) => return graph.delete_draft(id).await,
         Mailbox::Ews(client) => client,
@@ -204,7 +231,7 @@ async fn mark_folder_read(
         let read = ids.iter().map(|id| (id.clone(), Marks::READ));
         for outcome in client.mark_items(&read.collect::<Vec<_>>()).await? {
             match outcome {
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(problem) if problem.code() == ITEM_NOT_FOUND => {}
                 Err(problem) => return Err(client.refusal(problem)),
             }
