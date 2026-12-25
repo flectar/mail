@@ -513,16 +513,8 @@ impl Core {
         let (row, source, calendar, changeable) = self
             .calendar_db
             .read(move |conn| {
-                let row = repo::calendar::sync_row_for(conn, event_id)?;
                 let source = repo::event_reminders::sources(conn, &[event_id])?.remove(&event_id);
-                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
-                    Some(id) => repo::caldav::get_calendar(conn, id)?,
-                    None => None,
-                };
-                let changeable = match &calendar {
-                    Some(calendar) => reminders_changeable(conn, calendar)?,
-                    None => true,
-                };
+                let (row, calendar, changeable) = reminded(conn, event_id)?;
                 Ok((row, source, calendar, changeable))
             })
             .await?;
@@ -566,18 +558,7 @@ impl Core {
     ) -> Result<ReminderChoice> {
         let (row, calendar, changeable) = self
             .calendar_db
-            .read(move |conn| {
-                let row = repo::calendar::sync_row_for(conn, event_id)?;
-                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
-                    Some(id) => repo::caldav::get_calendar(conn, id)?,
-                    None => None,
-                };
-                let changeable = match &calendar {
-                    Some(calendar) => reminders_changeable(conn, calendar)?,
-                    None => true,
-                };
-                Ok((row, calendar, changeable))
-            })
+            .read(move |conn| reminded(conn, event_id))
             .await?;
         let row = row
             .filter(|row| !row.deleted)
@@ -854,8 +835,9 @@ fn dismissed(
 /// user's other devices (see [`crate::caldav::task::QueuedAcknowledgement`]):
 /// when the event is on a server, in a calendar whose reminders the user
 /// may change there (see [`reminders_changeable`]), other than a Google
-/// one, whose reminders stay on each device. The account whose calendars
-/// then have that to do.
+/// one, whose reminders stay on each device, and a shared mailbox's, where
+/// everyone in a team would lose the reminder with the user. The account
+/// whose calendars then have that to do.
 fn send_acknowledgement(
     conn: &rusqlite::Connection,
     event_id: i64,
@@ -878,7 +860,9 @@ fn send_acknowledgement(
             CalendarConnectionKind::Generic | CalendarConnectionKind::Microsoft => {
                 !calendar.read_only
             }
-            CalendarConnectionKind::Jmap => reminders_changeable(conn, calendar)?,
+            CalendarConnectionKind::Jmap => {
+                !calendar.shared_in && reminders_changeable(conn, calendar)?
+            }
             // Exchange calendars only read for now.
             CalendarConnectionKind::Google | CalendarConnectionKind::Exchange => false,
         },
@@ -890,6 +874,29 @@ fn send_acknowledgement(
     let account_id = row.event.account_id;
     repo::event_reminders::send_acknowledgement(conn, account_id, event_id, occurrence, at, until)?;
     Ok(Some(account_id))
+}
+
+/// The event `event_id`, its calendar, and whether the user may choose its
+/// reminders: where its calendar lets them (see [`reminders_changeable`]),
+/// but not those of an event someone else keeps private there, which only
+/// they may change in any way (see [`CalendarEvent::private`]).
+fn reminded(
+    conn: &rusqlite::Connection,
+    event_id: i64,
+) -> Result<(Option<repo::calendar::SyncRow>, Option<Calendar>, bool)> {
+    let Some(mut row) = repo::calendar::sync_row_for(conn, event_id)? else {
+        return Ok((None, None, true));
+    };
+    repo::jmap_calendars::mark_private(conn, std::slice::from_mut(&mut row.event))?;
+    let calendar = match row.event.calendar_id {
+        Some(id) => repo::caldav::get_calendar(conn, id)?,
+        None => None,
+    };
+    let changeable = match &calendar {
+        Some(calendar) => !row.event.private && reminders_changeable(conn, calendar)?,
+        None => true,
+    };
+    Ok((Some(row), calendar, changeable))
 }
 
 /// Whether the user may change the reminders of the events of `calendar`
@@ -1012,10 +1019,17 @@ fn alarms_of(
     let source = source?;
     let raw = source.raw.as_deref().filter(|raw| !raw.trim().is_empty());
     let mut copy = |raw| {
-        parsed
+        let mut alarms = parsed
             .entry(event.id)
             .or_insert_with(|| alarms::parse(raw))
-            .of(event.recurrence_id, span)
+            .of(event.recurrence_id, span)?;
+        if source.shared {
+            alarms.retain(|alarm| !alarm.snooze);
+            for alarm in &mut alarms {
+                (alarm.acknowledged, alarm.snoozed_until) = (None, None);
+            }
+        }
+        Some(alarms)
     };
     if let Some(chosen) = &source.chosen {
         // The copy's other alarms stay, as its server will have them (see

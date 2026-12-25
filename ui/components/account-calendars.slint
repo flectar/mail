@@ -274,8 +274,8 @@ export component AccountCalendars inherits VerticalLayout {
     // Open the calendars of the account's JMAP server.
     callback manage-calendars();
 
-    // A shared mailbox opens for mail only: its Outlook calendar would be
-    // the calendar of the account it opens with.
+    // A Microsoft 365 shared mailbox opens for mail only: its Outlook
+    // calendar would be the calendar of the account it opens with.
     private property <bool> can-connect-provider: (root.account.provider == "gmail" || root.account.provider == "microsoft")
         && !root.account.provider-calendar-connected
         && root.account.opened-with == "";

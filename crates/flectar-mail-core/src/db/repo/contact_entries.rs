@@ -305,6 +305,25 @@ pub fn destination(conn: &Connection, account_id: i64) -> Result<Option<String>>
     Ok(super::jmap_contacts::new_contact_book(conn, account_id)?.map(|(_, name)| name))
 }
 
+/// Queues the contact `id`, just saved from `record`, for upload to the
+/// address book of the account it was made for, when that is a single one
+/// (see [`destination`]). A suggestion from a shared mailbox's mail stays on
+/// this device, as the address books there are someone else's.
+pub fn attach_new(conn: &Connection, record: &ContactRecord, id: i64) -> Result<()> {
+    let [account_id] = record.account_ids[..] else {
+        return Ok(());
+    };
+    // One saved before has its id, and a suggestion a negative one.
+    let suggested = record.id < 0;
+    if record.id > 0 || (suggested && super::accounts::is_shared(conn, account_id)?) {
+        return Ok(());
+    }
+    if !super::carddav::attach_new_contact(conn, account_id, id)? {
+        super::jmap_contacts::attach_new_contact(conn, account_id, id)?;
+    }
+    Ok(())
+}
+
 /// Save an edited or new contact and return its id. Email addresses and phone
 /// numbers come from the value lists; the primary fields are derived. An edit
 /// must be based on the entry's current revision.
@@ -865,30 +884,32 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 /// reads keeps its fields.
 pub fn read_again(conn: &Connection) -> Result<()> {
     type Value = (i64, String, String, String, u8);
-    let entries = conn
-        .prepare(
-            "SELECT id, document, name, email, phone, company, job_title, website, birthday,
-                    postal_address, notes, tags, uid
-             FROM contact_entries",
-        )?
-        .query_map([], |row| {
-            let mut fields = Vec::with_capacity(10);
-            for column in 2..12 {
-                fields.push(row.get::<_, String>(column)?);
-            }
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                fields,
-                row.get::<_, Option<String>>(12)?,
-            ))
-        })?
+    // One card at a time, as each may hold a photo.
+    let ids = conn
+        .prepare("SELECT id FROM contact_entries")?
+        .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut entry = conn.prepare(
+        "SELECT document, name, email, phone, company, job_title, website, birthday,
+                postal_address, notes, tags, uid
+         FROM contact_entries WHERE id = ?1",
+    )?;
     let mut stored_values = conn.prepare(
         "SELECT line, kind, value, label, preference FROM contact_values
          WHERE contact_id = ?1 ORDER BY line, kind",
     )?;
-    for (id, document, fields, uid) in entries {
+    for id in ids {
+        let (document, fields, uid) = entry.query_row([id], |row| {
+            let mut fields = Vec::with_capacity(10);
+            for column in 1..11 {
+                fields.push(row.get::<_, String>(column)?);
+            }
+            Ok((
+                row.get::<_, String>(0)?,
+                fields,
+                row.get::<_, Option<String>>(11)?,
+            ))
+        })?;
         let Ok(card) = Card::parse(document) else {
             continue;
         };
@@ -936,6 +957,23 @@ pub fn read_again(conn: &Connection) -> Result<()> {
             continue;
         }
         store(conn, Some(id), &card)?;
+    }
+    Ok(())
+}
+
+/// [`read_again`] once contacts can be kept from an account that was removed
+/// (migration 98): one that didn't change here since still counts as such, or
+/// it would conflict with its server's when the account is back.
+pub fn read_again_with_kept(conn: &Connection) -> Result<()> {
+    let unchanged = conn
+        .prepare("SELECT id FROM contact_entries WHERE detached_revision = revision")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    read_again(conn)?;
+    let mut follow =
+        conn.prepare("UPDATE contact_entries SET detached_revision = revision WHERE id = ?1")?;
+    for id in unchanged {
+        follow.execute([id])?;
     }
     Ok(())
 }
@@ -988,6 +1026,25 @@ mod tests {
         assert_eq!(book, personal);
         // An account with no address book keeps it on this device.
         assert_eq!(destination(&conn, 2).unwrap(), None);
+    }
+
+    #[test]
+    fn a_suggestion_from_a_shared_mailbox_stays_out_of_its_address_book() {
+        let (conn, _) = setup();
+        let saved = |id| {
+            let mut record = vcard::parse(&card("zoe", "")).unwrap();
+            record.id = id;
+            record.account_ids = vec![1];
+            let saved = save(&conn, &record).unwrap();
+            attach_new(&conn, &record, saved).unwrap();
+            let saved = contacts::get_record(&conn, saved).unwrap().unwrap();
+            saved.details.sync
+        };
+        assert_eq!(saved(-7), ContactSync::Pending);
+        testutil::share_account(&conn, 1);
+        assert_eq!(saved(-7), ContactSync::Local);
+        // One made among its contacts is meant for it.
+        assert_eq!(saved(0), ContactSync::Pending);
     }
 
     fn card(uid: &str, extra: &str) -> String {
@@ -1565,6 +1622,62 @@ mod tests {
             .unwrap();
         assert_eq!(detached_from, None);
         assert_eq!(contacts::list_records(&conn, "", 20).unwrap().len(), 3);
+    }
+
+    /// A server lists the address books of a mailbox shared with the account
+    /// along with the account's own.
+    #[test]
+    fn contacts_of_a_shared_mailboxs_book_are_kept_from_the_mailbox() {
+        // As Stalwart and Cyrus name them.
+        for [own, theirs] in [
+            [
+                "card/me%40test.dev/default/",
+                "card/team%40test.dev/default/",
+            ],
+            [
+                "user/me@test.dev/Default/",
+                "user/me@test.dev/team@test.dev.Default/",
+            ],
+        ] {
+            let (conn, _) = setup();
+            add_account(&conn, 2, "team@test.dev");
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol = 'jmap';
+                 UPDATE accounts SET settings_json = json_set(settings_json,
+                     '$.connection.oauthLoginEmail', 'Me@test.dev') WHERE id = 2;",
+            )
+            .unwrap();
+            let book = |path: &str| {
+                let url = format!("https://dav.example/{path}");
+                carddav::upsert_addressbook(&conn, 1, &url, None, false).unwrap()
+            };
+            // One of them is in both books, as a card copied over keeps its
+            // UID.
+            let mine = sync_cards(&conn, book(own), &["mine", "both"]);
+            let shared = sync_cards(&conn, book(theirs), &["shared", "both"]);
+            carddav::disconnect(&conn, 1).unwrap();
+            let kept_from = |id: i64| {
+                conn.query_row(
+                    "SELECT detached_from FROM contact_entries WHERE id=?1",
+                    [id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .unwrap()
+            };
+            assert_eq!(kept_from(mine[1]).as_deref(), Some("me@test.dev"));
+            assert_eq!(kept_from(shared[1]).as_deref(), Some("team@test.dev"));
+            // The account's books link each its own when they are back,
+            // whichever comes first, though the mailbox is gone since.
+            crate::db::repo::accounts::delete(&conn, 2).unwrap();
+            assert_eq!(kept_from(shared[1]).as_deref(), Some("team@test.dev"));
+            for (path, uid, kept) in [(theirs, "shared", shared), (own, "mine", mine)] {
+                assert_eq!(
+                    sync_cards(&conn, book(path), &[uid, "both"]),
+                    kept,
+                    "{path}"
+                );
+            }
+        }
     }
 
     #[test]

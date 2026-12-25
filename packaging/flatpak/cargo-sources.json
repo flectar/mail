@@ -1841,19 +1841,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/cosmic-text/cosmic-text-0.19.0.crate",
-        "sha256": "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73",
-        "dest": "cargo/vendor/cosmic-text-0.19.0"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73\", \"files\": {}}",
-        "dest": "cargo/vendor/cosmic-text-0.19.0",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/countio/countio-0.3.0.crate",
         "sha256": "b9702aee5d1d744c01d82f6915644f950f898e014903385464c773b96fefdecb",
         "dest": "cargo/vendor/countio-0.3.0"
@@ -3949,14 +3936,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/h2/h2-0.4.19.crate",
-        "sha256": "ef8e5e5a340588f4452631496976cf8636d4a7ecf600239fdc27615d2530bc16",
-        "dest": "cargo/vendor/h2-0.4.19"
+        "url": "https://static.crates.io/crates/h2/h2-0.4.21.crate",
+        "sha256": "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8",
+        "dest": "cargo/vendor/h2-0.4.21"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"ef8e5e5a340588f4452631496976cf8636d4a7ecf600239fdc27615d2530bc16\", \"files\": {}}",
-        "dest": "cargo/vendor/h2-0.4.19",
+        "contents": "{\"package\": \"b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8\", \"files\": {}}",
+        "dest": "cargo/vendor/h2-0.4.21",
         "dest-filename": ".cargo-checksum.json"
     },
     {

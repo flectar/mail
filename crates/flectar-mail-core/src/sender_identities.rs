@@ -382,7 +382,7 @@ impl Core {
                     if error.is_timeout() || error.is_connect() {
                         CoreError::Offline
                     } else {
-                        CoreError::Network(error.to_string())
+                        CoreError::Network(error.without_url().to_string())
                     }
                 })?;
             let status = response.status();

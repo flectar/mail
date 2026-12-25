@@ -396,10 +396,7 @@ async fn actor(
             }
             // Calendars the server offers sync in the account's calendar
             // task, and those of a CalDAV server on its site in their place.
-            if keeps_calendars_and_contacts(&config) {
-                super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered)
-                    .await;
-            }
+            super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered).await;
             Ok::<_, CoreError>((connected, actions_remaining))
         })
         .await;
@@ -461,11 +458,7 @@ async fn actor(
         let deadline = tokio::time::sleep(delay.unwrap_or(std::time::Duration::MAX));
         tokio::pin!(deadline);
         if let Some(connected) = &connected {
-            interest = Interest {
-                mail: Some(connected.account_id.clone()),
-                contacts: own_contacts(&config, connected),
-                calendars: own_calendars(&ctx, &config, connected).await,
-            };
+            interest = Interest::of(&ctx, config.id, connected).await;
         }
         let mut downloading = connected.is_some();
         let mut listing = connected.is_some();
@@ -497,8 +490,8 @@ async fn actor(
                     None => {
                         if contacts_due {
                             contacts_due = false;
-                            contacts_failed = keeps_calendars_and_contacts(&config)
-                                && !large_step(super::contacts::sync(&ctx, config.id, connected))
+                            contacts_failed =
+                                !large_step(super::contacts::sync(&ctx, config.id, connected))
                                     .await;
                             contacts.answer();
                         } else if downloading {
@@ -663,46 +656,6 @@ async fn session_to_reuse(
     Some(connected)
 }
 
-/// The session account whose contacts the worker of `config` syncs, if the
-/// server offers contacts. A shared mailbox has none: its session is that of
-/// the account it was added from, whose own contacts that account syncs.
-fn own_contacts(config: &AccountConfig, connected: &ConnectedClient) -> Option<String> {
-    if !keeps_calendars_and_contacts(config) {
-        return None;
-    }
-    super::contacts::remote_account(connected)
-}
-
-/// Whether the worker of `config` keeps the calendars and contacts its
-/// session offers. A shared mailbox's session is that of the account it was
-/// added from, whose own calendars and contacts it would offer: that
-/// account keeps them.
-fn keeps_calendars_and_contacts(config: &AccountConfig) -> bool {
-    !config.is_shared_mailbox()
-}
-
-/// The session account whose calendars the calendar task of `config`'s
-/// account syncs, if it syncs those its server offers.
-async fn own_calendars(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    connected: &ConnectedClient,
-) -> Option<String> {
-    if !keeps_calendars_and_contacts(config) {
-        return None;
-    }
-    let account_id = config.id;
-    let syncs = ctx
-        .calendar_db
-        .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
-        .await
-        .unwrap_or(false);
-    if !syncs {
-        return None;
-    }
-    super::calendars::remote_account(connected)
-}
-
 /// The server accounts whose pushes a worker follows: the one its mail is
 /// in, and those it keeps contacts and calendars from. Without the first, as
 /// before the worker first connected, it follows the mail of all.
@@ -711,6 +664,25 @@ struct Interest {
     mail: Option<String>,
     contacts: Option<String>,
     calendars: Option<String>,
+}
+
+impl Interest {
+    /// What the worker of `account_id` follows, connected so: of calendars,
+    /// those its calendar task syncs over JMAP.
+    async fn of(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> Self {
+        let syncs_calendars = ctx
+            .calendar_db
+            .read(move |conn| repo::jmap_calendars::syncs(conn, account_id))
+            .await
+            .unwrap_or(false);
+        Self {
+            mail: Some(connected.account_id.clone()),
+            contacts: super::contacts::remote_account(connected),
+            calendars: syncs_calendars
+                .then(|| super::calendars::remote_account(connected))
+                .flatten(),
+        }
+    }
 }
 
 /// Wakes the account's calendar task for a sync. On a task of its own, as
@@ -3238,26 +3210,13 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                 // First, as a code in the body is offered only from a
                 // confirmed sender.
                 if let Some(headers) = &body.headers {
-                    // Mail the account received tells whether its server
-                    // stamps what it receives, and so whether the sender's
-                    // verification can be trusted.
-                    let (account_id, outgoing): (i64, bool) = tx.query_row(
-                        "SELECT account_id, is_outgoing FROM messages WHERE id = ?1",
-                        [message_id],
-                        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
-                    )?;
-                    if !outgoing {
-                        repo::messages::note_authentication_results(
-                            &tx,
-                            account_id,
-                            headers.authentication_results,
-                        )?;
-                    }
-                    repo::messages::set_sender_verification(
+                    let verification = repo::messages::vouched_for_message(
                         &tx,
                         message_id,
-                        repo::messages::vouched(&tx, account_id, headers.sender_verification)?,
+                        headers.authentication_stamp.as_ref(),
+                        headers.sender_verification,
                     )?;
+                    repo::messages::set_sender_verification(&tx, message_id, verification)?;
                 }
                 // The files listed with the body decide the paperclip, as
                 // when the attachments are listed on their own.
@@ -5140,6 +5099,10 @@ pub(super) fn identity_matches(identity: &str, from: &str) -> bool {
 }
 
 pub(super) fn map_submission_error(error: jmap_client::Error) -> CoreError {
+    let error = match error {
+        jmap_client::Error::Transport(error) => jmap_client::Error::Transport(error.without_url()),
+        error => error,
+    };
     let uncertain = match &error {
         jmap_client::Error::Transport(_) | jmap_client::Error::Parse(_) => true,
         jmap_client::Error::Internal(_) => true,
@@ -5485,7 +5448,7 @@ pub(crate) async fn download_message_bounded(
     let response = c.get(url).send().await.map_err(|error| {
         CoreError::Network(format!(
             "JMAP message download failed: {}",
-            client::transport_failure(&error)
+            client::transport_failure(error)
         ))
     })?;
     let status = response.status();
@@ -5517,7 +5480,7 @@ pub(crate) async fn download_message_bounded(
         let chunk = chunk.map_err(|error| {
             CoreError::Network(format!(
                 "JMAP message download failed: {}",
-                client::transport_failure(&error)
+                client::transport_failure(error)
             ))
         })?;
         if bytes.len().saturating_add(chunk.len()) > MAX_JMAP_MESSAGE_BYTES {

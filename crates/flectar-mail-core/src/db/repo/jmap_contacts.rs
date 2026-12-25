@@ -154,6 +154,16 @@ pub fn set_enabled(conn: &Connection, account_id: i64, enabled: bool) -> Result<
     )? > 0)
 }
 
+/// Whether the account's server offers contacts, as the last sync found.
+pub fn is_offered(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jmap_contact_accounts
+          WHERE account_id = ?1 AND available = 1)",
+        [account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The accounts whose servers offer contacts, and whether they sync on
 /// this device.
 pub fn offered(conn: &Connection) -> Result<Vec<JmapContacts>> {
@@ -217,6 +227,18 @@ pub fn set_card_state(conn: &Connection, account_id: i64, state: Option<&str>) -
     Ok(())
 }
 
+/// Has the next sync of the account's contacts list its address books and
+/// their cards again, as someone else signs in to its server, who may see
+/// others there.
+pub fn list_again(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE jmap_contact_accounts SET book_state = NULL, card_state = NULL
+         WHERE account_id = ?1",
+        [account_id],
+    )?;
+    Ok(())
+}
+
 /// Records the outcome of a sync: when it finished, or why it failed.
 pub fn finish(conn: &Connection, account_id: i64, error: Option<&str>, at: i64) -> Result<()> {
     conn.execute(
@@ -229,13 +251,13 @@ pub fn finish(conn: &Connection, account_id: i64, error: Option<&str>, at: i64) 
 }
 
 /// What storing address books changed.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BooksPut {
     /// Whether an address book is new or reads differently.
     pub changed: bool,
-    /// Whether the user subscribed to one that was left out, whose cards no
-    /// change of cards reports.
-    pub widened: bool,
+    /// The address books that came here, by remote id: new ones, and those
+    /// the user subscribed to that were left out before.
+    pub arrived: HashSet<String>,
 }
 
 /// Stores address books the server listed or changed.
@@ -263,7 +285,9 @@ pub fn put_books(conn: &Connection, account_id: i64, books: &[Book]) -> Result<B
             continue;
         }
         put.changed = true;
-        put.widened |= book.is_subscribed && stored.is_some_and(|stored| !stored.is_subscribed);
+        if book.is_subscribed && stored.is_none_or(|stored| !stored.is_subscribed) {
+            put.arrived.insert(book.remote_id.clone());
+        }
         conn.execute(
             "INSERT INTO jmap_address_books
                (account_id, remote_id, name, sort_order, is_default, is_subscribed, may_write)
@@ -1636,10 +1660,59 @@ mod tests {
     }
 
     #[test]
-    fn contacts_stay_on_this_device_when_the_account_moves_server() {
-        let conn = testutil::conn();
-        testutil::seed_account(&conn);
-        let jmap = |url| accounts::NewAccount {
+    fn a_kept_contact_read_again_takes_the_servers_version() {
+        // (whether its note was read with the stray "r", edited here since)
+        for (stray, edited) in [(false, false), (true, false), (true, true)] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            open(&conn, 1, "remote").unwrap();
+            put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
+            let with_note = |name: &str| {
+                Card::parse(format!(
+                    "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:{name}\r\n\
+                     NOTE:Code\\r\\nRing\r\nEND:VCARD\r\n"
+                ))
+                .unwrap()
+            };
+            let personal = books(&["personal"]);
+            put_card(&conn, 1, "c1", "{}", &personal, Ok(&with_note("Ada"))).unwrap();
+            let ada = entry(&conn, 1, "c1").unwrap();
+            accounts::delete(&conn, 1).unwrap();
+            if edited {
+                let mut record = contacts::get_record(&conn, ada).unwrap().unwrap();
+                record.name = "Ada Byron".into();
+                contact_entries::save(&conn, &record).unwrap();
+            }
+            if stray {
+                conn.execute(
+                    "UPDATE contact_entries SET notes = ?2 WHERE id = ?1",
+                    params![ada, "Coder\nRing"],
+                )
+                .unwrap();
+            }
+            contact_entries::read_again_with_kept(&conn).unwrap();
+            add_account(&conn, 3, "me@test.dev");
+            open(&conn, 3, "remote").unwrap();
+            put_books(&conn, 3, &[book("personal", "Personal", true)]).unwrap();
+            put_card(&conn, 3, "c1", "{}", &personal, Ok(&with_note("Ada King"))).unwrap();
+            let record = contacts::get_record(&conn, ada).unwrap().unwrap();
+            let expected = if edited {
+                ("Ada Byron", ContactSync::Conflict)
+            } else {
+                ("Ada King", ContactSync::Synced)
+            };
+            assert_eq!(
+                (record.name.as_str(), record.details.sync),
+                expected,
+                "stray {stray}, edited {edited}"
+            );
+        }
+    }
+
+    /// Has the account `me@test.dev` read its mail from the JMAP server at
+    /// `url`.
+    fn move_server(conn: &Connection, url: &str) {
+        let account = accounts::NewAccount {
             email: "me@test.dev",
             display_name: None,
             avatar_url: None,
@@ -1655,7 +1728,14 @@ mod tests {
             smtp_host: "",
             smtp_port: 465,
         };
-        accounts::update_password(&conn, 1, &jmap("https://old.test.dev")).unwrap();
+        accounts::update_password(conn, 1, &account).unwrap();
+    }
+
+    #[test]
+    fn contacts_stay_on_this_device_when_the_account_moves_server() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        move_server(&conn, "https://old.test.dev");
         open(&conn, 1, "remote").unwrap();
         put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap();
         let ada = card("ada", "Ada");
@@ -1663,7 +1743,7 @@ mod tests {
         let kept = entry(&conn, 1, "c1").unwrap();
         // The new server's cards are other cards, so its sync starts over,
         // and finds out whether that server offers contacts.
-        accounts::update_password(&conn, 1, &jmap("https://new.test.dev")).unwrap();
+        move_server(&conn, "https://new.test.dev");
         assert!(card_ids(&conn, 1).unwrap().is_empty());
         assert!(known_books(&conn, 1).unwrap().is_empty());
         assert!(offered(&conn).unwrap().is_empty());
@@ -1677,17 +1757,53 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_mailboxs_contacts_go_when_its_account_moves_server() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        move_server(&conn, "https://old.test.dev");
+        add_account(&conn, 2, "team@test.dev");
+        conn.execute(
+            "UPDATE accounts SET settings_json = json_set(settings_json,
+                 '$.connection.oauthLoginEmail', 'me@test.dev') WHERE id = 2",
+            [],
+        )
+        .unwrap();
+        open(&conn, 2, "remote").unwrap();
+        put_books(&conn, 2, &[book("team", "Team", true)]).unwrap();
+        for (id, uid) in [("c1", "ada"), ("c2", "bob")] {
+            put_card(&conn, 2, id, "{}", &books(&["team"]), Ok(&card(uid, uid))).unwrap();
+        }
+        let (ada, bob) = (
+            entry(&conn, 2, "c1").unwrap(),
+            entry(&conn, 2, "c2").unwrap(),
+        );
+        // A change that never reached the server is all there is of it.
+        rename(&conn, bob, "Robert");
+        // The same server, signed in to again, still has them.
+        move_server(&conn, "https://old.test.dev");
+        assert!(contacts::get_record(&conn, ada).unwrap().is_some());
+        move_server(&conn, "https://new.test.dev");
+        assert!(offered(&conn).unwrap().is_empty());
+        assert!(contacts::get_record(&conn, ada).unwrap().is_none());
+        let record = contacts::get_record(&conn, bob).unwrap().unwrap();
+        assert_eq!(
+            (record.name.as_str(), record.details.sync),
+            ("Robert", ContactSync::Detached)
+        );
+    }
+
+    #[test]
     fn cards_follow_the_address_books_the_user_subscribed_to() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         open(&conn, 1, "remote").unwrap();
-        let new = BooksPut {
+        let changed = |arrived: &[&str]| BooksPut {
             changed: true,
-            widened: false,
+            arrived: arrived.iter().map(|id| (*id).to_owned()).collect(),
         };
         assert_eq!(
             put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap(),
-            new
+            changed(&["personal"])
         );
         // The same address book again changes nothing.
         assert_eq!(
@@ -1712,25 +1828,22 @@ mod tests {
         assert_eq!(links(&conn), 1);
         assert_eq!(
             put_books(&conn, 1, &[book("later", "Later", false)]).unwrap(),
-            new
+            changed(&[])
         );
         relink_cards(&conn, 1).unwrap();
         assert_eq!(links(&conn), 2);
         assert!(!remove_unsubscribed(&conn, 1).unwrap());
         assert_eq!(
             put_books(&conn, 1, &[book("personal", "Personal", false)]).unwrap(),
-            new
+            changed(&[])
         );
         assert!(remove_unsubscribed(&conn, 1).unwrap());
         assert_eq!(entry(&conn, 1, "c1"), None);
         assert!(card_ids(&conn, 1).unwrap().is_empty());
-        // Subscribing again shows cards no change reports.
+        // One the user subscribes to again comes back.
         assert_eq!(
             put_books(&conn, 1, &[book("personal", "Personal", true)]).unwrap(),
-            BooksPut {
-                changed: true,
-                widened: true
-            }
+            changed(&["personal"])
         );
         assert_eq!(
             subscribed_books(&conn, 1).unwrap(),

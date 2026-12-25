@@ -3217,6 +3217,7 @@ export component MailReadingPane inherits FocusScope {
                                                         }
                                                         if item.url == "" && item.kind != "section" : Text {
                                                             text: item.name; wrap: word-wrap;
+                                                            horizontal-alignment: item.rtl ? right : left;
                                                             font-size: item.kind == "heading" ? 22px * EmailReader.zoom : 16px * EmailReader.zoom;
                                                             font-weight: item.kind == "heading" ? 700 : 400;
                                                             color: MessageColors.foreground;

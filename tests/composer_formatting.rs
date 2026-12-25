@@ -212,6 +212,23 @@ fn toolbar_buttons_format_the_selected_text() {
 }
 
 #[test]
+fn paragraph_menu_keeps_the_selection_for_direction_and_alignment() {
+    let harness = Harness::new();
+    harness.select_first_word();
+    harness.click("Alignment and direction");
+    harness.key(Key::End);
+    harness.key(Key::Return);
+    assert_eq!(harness.take_format(), ("direction:rtl".to_owned(), 0, 5));
+
+    harness.click("Alignment and direction");
+    harness.key(Key::Home);
+    harness.key(Key::Return);
+    assert_eq!(harness.take_format(), ("align:auto".to_owned(), 0, 5));
+    harness.key("x");
+    assert_eq!(harness.ui.get_body(), "x world");
+}
+
+#[test]
 fn the_link_button_links_the_selected_text() {
     let harness = Harness::new();
     harness.select_first_word();

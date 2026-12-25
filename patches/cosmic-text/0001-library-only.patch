@@ -1,0 +1,65 @@
+--- a/crates/cosmic-text/Cargo.toml
++++ b/crates/cosmic-text/Cargo.toml
+@@ -71,48 +71,6 @@
+ [lib]
+ name = "cosmic_text"
+ path = "src/lib.rs"
+-
+-[[test]]
+-name = "editor_modified_state"
+-path = "tests/editor_modified_state.rs"
+-
+-[[test]]
+-name = "ellipsize_rendering"
+-path = "tests/ellipsize_rendering.rs"
+-
+-[[test]]
+-name = "richtext_layout"
+-path = "tests/richtext_layout.rs"
+-
+-[[test]]
+-name = "shaping_and_rendering"
+-path = "tests/shaping_and_rendering.rs"
+-
+-[[test]]
+-name = "text_decorations"
+-path = "tests/text_decorations.rs"
+-
+-[[test]]
+-name = "variable_font_weight"
+-path = "tests/variable_font_weight.rs"
+-
+-[[test]]
+-name = "wrap_stability"
+-path = "tests/wrap_stability.rs"
+-
+-[[test]]
+-name = "wrap_word_fallback"
+-path = "tests/wrap_word_fallback.rs"
+-
+-[[bench]]
+-name = "layout"
+-path = "benches/layout.rs"
+-harness = false
+-
+-[[bench]]
+-name = "text_shaping_benchmarks"
+-path = "benches/text_shaping_benchmarks.rs"
+-harness = false
+
+ [dependencies.bitflags]
+ version = "2.10.0"
+@@ -202,13 +160,5 @@
+ [dependencies.unicode-segmentation]
+ version = "1.12.0"
+
+-[dev-dependencies.criterion]
+-version = "0.8.1"
+-features = ["cargo_bench_support"]
+-default-features = false
+-
+-[dev-dependencies.tiny-skia]
+-version = "0.11.4"
+-
+ [profile.test]
+ opt-level = 1

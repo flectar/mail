@@ -1618,6 +1618,12 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "    flags = '0x10002(adhoc,runtime)' if runtime else '0x2(adhoc)'\n"
                 "    print(f'CodeDirectory v=20500 size=99 flags={flags} hashes=1+7', file=sys.stderr)\n"
             )
+            (tools / "lipo").write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "assert sys.argv[1] == '-archs'\n"
+                "print(os.environ.get('FAKE_ARCHITECTURE', 'arm64'))\n"
+            )
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
@@ -1647,6 +1653,13 @@ for name in {ios_release.LICENSE_FILES!r}:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not signed with the hardened runtime", result.stderr)
             self.assertNotIn("test-pdf-preview", calls.read_text())
+
+            # An app built for the other kind of Mac is refused.
+            result = subprocess.run(
+                command, cwd=root, env={**environment, "FAKE_ARCHITECTURE": "x86_64"}, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("is built for x86_64, not arm64", result.stderr)
 
             # With the library of the Apple-style look, which is signed like
             # PDFium and then started from in the signed app.

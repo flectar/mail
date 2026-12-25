@@ -4314,13 +4314,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let occurrence = occurrence.parse::<i64>().ok();
         // Events created here, and cancelled ones from others, which leave
         // the calendar without telling anyone.
-        let Some(is_local) = calendar_for_delete
-            .borrow()
-            .events
-            .iter()
-            .find(|event| event.id == event_id && (event.deletable() || event.removable()))
-            .map(|event| event.is_local)
-        else {
+        let deleting = {
+            let calendar = calendar_for_delete.borrow();
+            calendar
+                .events
+                .iter()
+                .find(|event| event.id == event_id && (event.deletable() || event.removable))
+                .map(|event| (event.is_local, calendar.in_someone_elses_calendar(event)))
+        };
+        let Some((is_local, someone_elses)) = deleting else {
             undo::warn(
                 &app,
                 UiMessage::plain("Only events created in Flectar Mail can be deleted."),
@@ -4363,6 +4365,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             );
         } else if is_local {
             undo::tell(&app, UiMessage::plain("Event deleted."));
+        } else if someone_elses {
+            undo::tell(&app, UiMessage::plain("Removed from the shared calendar."));
         } else {
             undo::tell(&app, UiMessage::plain("Removed from your calendar."));
         }

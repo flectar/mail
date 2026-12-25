@@ -98,15 +98,21 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   queued answers and occurrence changes), so an address learned meanwhile
   can't double or drop a message. When the server does, the change goes with
   `sendSchedulingMessages` if the event has guests and the change isn't of
-  what is the user's alone.
+  what is the user's alone. So does the deletion of a meeting made here that
+  isn't over, which has the server cancel it with its guests. Deleting one that
+  is over, or taking someone else's cancelled event off the calendar, tells no
+  one.
 - A change the server refuses while asked to send its messages, as Stalwart
   does for a guest without an email address (`noSupportedScheduleMethods`) or
   with scheduling turned off (`forbidden`), goes again without them. When the
-  server takes it then, the app mails the updated invitation or the answer it
-  owes (`calendar_mail` pending actions). Cyrus never refuses, and its delivery
-  failures never reach the app.
+  server takes it then, the app mails the invitation, update, cancellation or
+  answer it owes (`calendar_mail` pending actions). Cyrus never refuses, and its
+  delivery failures never reach the app.
 - An answer to an invitation patches the user's `participationStatus` only.
-  JSCalendar 2.0 has no member for a comment, so one goes by mail.
+  JSCalendar 2.0 has no member for a comment, so one goes by mail. An answer the
+  server refuses is tried again for about two hours. The server's reason shows
+  on the account's calendar row in Settings until it takes an answer, the event
+  is over or a week has passed.
 
 ## Reminders
 
@@ -124,6 +130,71 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
   occurrences changed on their own go along, so they go along whole, as the
   server has them. Nested `iCalendar` members, which Cyrus refuses in alerts,
   never go up.
+
+## Shared mailboxes
+
+A [shared mailbox](features.md#jmap-shared-mailboxes) is another account of the
+JMAP session, a team's or another person's. When that account has calendars for
+the user, the mailbox gets a calendar connection of its own, whose
+`remote_account_id` is the shared account, and everything above holds for it
+with these differences.
+
+- The session doesn't always tell whether calendars are shared. Cyrus lists
+  them only for an account that shares some, and Stalwart for every account
+  that shares anything, answering `accountNotSupportedByMethod` when asked for
+  its events. So the mailbox's worker asks, once for each session, and again
+  when `sessionState` changes, as it does when someone starts or stops sharing.
+  The connection and its events come and go with that answer. New events and
+  changed ones that never reached the server stay on this device, but for a
+  change of one occurrence of a series, and of an event that came by mail.
+- The user's own `isSubscribed` says which of the calendars sync. It starts
+  false for another person's calendars on Stalwart and true on Cyrus.
+- A calendar shared later comes in Calendar/changes as an updated one, and no
+  change of events tells of those it has. So the events are listed again for
+  each calendar that comes here without being among the created ones.
+- The calendars are marked `shared_in`, as another's calendars are over
+  CalDAV. New events start in a calendar of the user's own, or on this device
+  for someone who has none, unless they're made from a message in the mailbox.
+  An invitation to the user is checked for conflicts with the events of all
+  accounts but the shared mailboxes, and one to a mailbox with those of its
+  own account.
+- Meetings are the account owner's. Stalwart and Cyrus make them the organizer
+  of a meeting whoever adds it, and invite its guests in their name. Their
+  address is the `calendarAddress` of their principal (draft section 2.1),
+  which the account names in `urn:ietf:params:jmap:principals:owner` (RFC 9670
+  section 1.5.2). Cyrus gives the address in the account's
+  `urn:ietf:params:jmap:principals` capability instead. ParticipantIdentity/get
+  answers with the user's own identity there, so it isn't asked.
+- With `mayWriteAll` the user changes the owner's meetings, removes cancelled
+  events and answers invitations for the owner, as the servers take such an
+  answer with that right alone. With `mayWriteOwn` and no `mayWriteAll` they
+  write only events without guests, and the event editor says so in place of the
+  attendees field. Stalwart takes these when nobody is named in them, so they go
+  up without an organizer. Cyrus refuses every new event then, which the
+  account's calendar settings tell.
+- An answer for the owner reaches the organizer from the server when it
+  schedules for the owner, and by mail otherwise. Where it does neither, as the
+  user may not send from the mailbox, the invitation can't be answered. For the
+  same reason, a change or an answer that the server refuses while asked to send
+  its messages doesn't go again without them there. It is refused like any
+  other.
+- Another person's private event comes with its times and nothing of what it
+  is. It shows as **Private event**, and it can't be changed, answered or
+  deleted, nor can its reminders. That holds also when a message in the mailbox
+  told more of it. A team's members see the team's private events in full.
+- Another person's reminders don't come along, and the ones the user chooses
+  are theirs alone. In a team's calendar an event has one set of alerts for all
+  members. So a dismissal or a snooze in a shared mailbox's calendar stays on
+  this device, and the app reads none from the server's copy.
+- Servers push the changes of a team's calendars to its members, and none of
+  another person's, which come at the app's sync interval.
+- A CalDAV server lists the calendars shared with a user among their own. While
+  the account that opens the mailbox syncs one of the mailbox's calendars over
+  CalDAV from the same site, the mailbox's JMAP connection gives way with all
+  of its calendars, as below. The calendar's address tells whose it is. Stalwart
+  keeps the calendars of an account in a folder with its name, and Cyrus calls a
+  shared one `owner.calendar`. The name is the one the session gives the
+  account, or the mailbox's address.
 
 ## Switching from CalDAV
 
@@ -163,10 +234,13 @@ events along.
 - **New calendar** shows where the account's capability has
   `mayCreateCalendar`. New calendars are subscribed.
 - Name and color are the user's own, so they can change them in calendars
-  others share with them too. The colors offered are the four the calendar
-  view draws.
+  others share with them too. In a team's calendar on Stalwart they are the
+  same for all members. The colors offered are the four the calendar view
+  draws.
 - **Make default** sets `onSuccessSetIsDefault`. It shows where the server
-  lists a default, for a calendar the user may write to that syncs here.
+  lists a default, for a calendar the user may write to that syncs here. In a
+  shared mailbox it shows only where the user may create calendars too, as a
+  team's default is its members' to choose and another person's is their own.
 - **Delete…** shows where `myRights` has `mayDelete`, which Cyrus never gives
   its default calendar. It sets `onDestroyRemoveEvents`, so events only in
   that calendar go with it, without scheduling messages (draft section 4.3),
@@ -189,9 +263,14 @@ on a Cyrus server.
    `FLECTAR_CONTACTS_TEST_OTHER_USER` and
    `FLECTAR_CONTACTS_TEST_OTHER_PASSWORD`. Each test starts by taking every
    event out of the account.
-2. Add the account in the app and check that its calendars and events show,
+2. Run `real_server_shares_calendars_and_address_books_with_mail` on both
+   servers with two new accounts named the same way, of which the second shares
+   its mail, a calendar and an address book with the first. On Stalwart, also
+   run `real_server_pushes_a_teams_events`, with the first account in a group
+   whose address `FLECTAR_SHARED_MAILBOX_TEST_ADDRESS` names.
+3. Add the account in the app and check that its calendars and events show,
    and that **Calendars** on its row in Settings → Accounts lists, creates,
    renames, recolors and deletes calendars as the server has them.
-3. Add the account's calendars over CalDAV too, check that their row offers
+4. Add the account's calendars over CalDAV too, check that their row offers
    **Switch to JMAP**, and switch. Each event must show once and keep its
    dismissed reminders.

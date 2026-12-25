@@ -94,6 +94,13 @@ fn the_target_is_the_chosen_language_else_the_app_s() {
         ..set_up(DEEPL)
     };
     assert!(!offer_for(Some("de"), &german, &languages).offer);
+    let arabic = ReaderLanguages {
+        reading: vec!["ar".into(), "ar-MA".into()],
+        fallback_target: "ar-MA".into(),
+    };
+    assert_eq!(wanted_target(&set_up(DEEPL), &arabic), "ar-MA");
+    assert!(!offer_for(Some("ar"), &chosen, &arabic).offer);
+    assert_eq!(wanted_target(&chosen, &arabic), "pt-BR");
 }
 
 #[test]
@@ -109,6 +116,8 @@ fn each_service_gets_its_own_code_for_a_language() {
         key: String::new(),
     };
     for (wanted, deepl_code, libre_code) in [
+        ("ar-EG", "ar", "ar"),
+        ("ar_MA", "ar", "ar"),
         ("en", "en-US", "en"),
         ("en-GB", "en-GB", "en"),
         ("en_AU", "en-GB", "en"),
