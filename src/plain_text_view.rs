@@ -9,9 +9,11 @@ use std::rc::Rc;
 
 use flectar_mail_core::mime::flowed::quote_marks;
 use flectar_mail_core::models::MessageView;
+use parley::BaseDirection;
 use slint::ComponentHandle;
+use unicode_bidi::{Direction, get_base_direction};
 
-use crate::email_document::append_escaped;
+use crate::email_document::{LineDirections, append_escaped, close_quotes, quote_directions};
 use crate::mail::MailMessage;
 use crate::reader_host::ReaderRef;
 use crate::{AppWindow, InboxState};
@@ -35,7 +37,7 @@ blockquote{margin:.4em 0;padding-inline-start:1ex;border-inline-start:2px solid}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Look {
     pub(crate) fixed_width: bool,
-    pub(crate) right_to_left: bool,
+    pub(crate) direction: BaseDirection,
 }
 
 /// `text` as an HTML document for the reader. Each line is a `div` that wraps
@@ -46,6 +48,13 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     let mut html = String::with_capacity(text.len() + text.len() / 4 + 1024);
     html.push_str("<html><head><style>");
     html.push_str(STYLE);
+    // Let the layout engine resolve each decoded line independently, but for
+    // those that go on with a paragraph in another direction. This leaves the
+    // container's direction (and thus the quote bar) unchanged.
+    let automatic = look.direction == BaseDirection::Auto;
+    if automatic {
+        html.push_str("div:not(.signature):not([dir]){unicode-bidi:plaintext}");
+    }
     let mut nested = String::from("blockquote");
     for color in LEVEL_COLORS {
         html.push_str(&nested);
@@ -59,10 +68,23 @@ pub(crate) fn document(text: &str, look: Look) -> String {
         html.push_str(" fixed");
     }
     html.push('"');
-    if look.right_to_left {
-        html.push_str(" dir=\"rtl\"");
+    match look.direction {
+        BaseDirection::Auto => {}
+        BaseDirection::Ltr => html.push_str(" dir=\"ltr\""),
+        BaseDirection::Rtl => html.push_str(" dir=\"rtl\""),
     }
     html.push('>');
+    let mut quotes = automatic
+        .then(|| {
+            quote_directions(
+                text.lines()
+                    .take_while(|line| *line != SIGNATURE_SEPARATOR)
+                    .map(quote_marks),
+            )
+        })
+        .into_iter()
+        .flatten();
+    let mut directions = LineDirections::default();
     let mut depth = 0;
     let mut in_signature = false;
     for line in text.lines() {
@@ -78,16 +100,26 @@ pub(crate) fn document(text: &str, look: Look) -> String {
         };
         close_quotes(&mut html, &mut depth, level);
         while depth < level {
-            html.push_str("<blockquote>");
+            html.push_str(match quotes.next() {
+                Some(Direction::Rtl) => "<blockquote dir=\"rtl\">",
+                Some(_) => "<blockquote dir=\"ltr\">",
+                None => "<blockquote>",
+            });
             depth += 1;
         }
+        let rtl = directions.next_is_rtl(level, content);
+        let own = get_base_direction(content) == Direction::Rtl;
+        html.push_str(match (automatic && rtl != own, rtl) {
+            (false, _) => "<div>",
+            (true, true) => "<div dir=\"rtl\">",
+            (true, false) => "<div dir=\"ltr\">",
+        });
         if content.is_empty() {
-            html.push_str("<div><br></div>");
+            html.push_str("<br>");
         } else {
-            html.push_str("<div>");
             push_linked(&mut html, content);
-            html.push_str("</div>");
         }
+        html.push_str("</div>");
     }
     close_quotes(&mut html, &mut depth, 0);
     if in_signature {
@@ -95,14 +127,6 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     }
     html.push_str("</body></html>");
     html
-}
-
-/// Ends the quote levels deeper than `level`.
-fn close_quotes(html: &mut String, depth: &mut usize, level: usize) {
-    while *depth > level {
-        html.push_str("</blockquote>");
-        *depth -= 1;
-    }
 }
 
 /// `text`, escaped, with each web address and email address a link. An
@@ -185,7 +209,7 @@ pub(crate) fn switch_shown(reader: &ReaderRef) {
 pub(crate) fn look() -> Look {
     Look {
         fixed_width: SETTINGS.get().1,
-        right_to_left: false,
+        direction: BaseDirection::Auto,
     }
 }
 
@@ -259,8 +283,8 @@ mod tests {
         assert_eq!(
             body(&html),
             "<div>On Monday, Pat wrote:</div>\
-             <blockquote><div>Hi</div>\
-             <blockquote><div>Earlier</div><div>Still earlier</div></blockquote>\
+             <blockquote dir=\"ltr\"><div>Hi</div>\
+             <blockquote dir=\"ltr\"><div>Earlier</div><div>Still earlier</div></blockquote>\
              <div>Back</div></blockquote>\
              <div>Mine</div>"
         );
@@ -268,12 +292,69 @@ mod tests {
         let html = document("A\n> B\n>\n> > C\n\nD", Look::default());
         assert_eq!(
             body(&html),
-            "<div>A</div><blockquote><div>B</div><div><br></div>\
-             <blockquote><div>C</div></blockquote></blockquote>\
+            "<div>A</div><blockquote dir=\"ltr\"><div>B</div><div><br></div>\
+             <blockquote dir=\"ltr\"><div>C</div></blockquote></blockquote>\
              <div><br></div><div>D</div>"
         );
         // Each level has its own bar color.
         assert!(html.contains("blockquote blockquote{border-color:#ad7fa8}"));
+    }
+
+    #[test]
+    fn quote_bars_use_the_first_strong_text_at_their_own_depth() {
+        let html = document(
+            ">\n> 123!\n>> Hi\n> \u{2066}Ada\u{2069} مرحباً\n> Later\n>> 42\n\n> Ada שלום",
+            Look::default(),
+        );
+        assert_eq!(
+            body(&html),
+            "<blockquote dir=\"rtl\"><div><br></div><div>123!</div>\
+             <blockquote dir=\"ltr\"><div>Hi</div></blockquote>\
+             <div>\u{2066}Ada\u{2069} مرحباً</div><div>Later</div>\
+             <blockquote dir=\"ltr\"><div>42</div></blockquote></blockquote>\
+             <div><br></div><blockquote dir=\"ltr\"><div>Ada שלום</div></blockquote>"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_paragraph_keeps_the_direction_it_started_in() {
+        // Filled up to 72 columns, as mail programs wrap what they send.
+        let filled = |start: &str| format!("{start}{}", ".".repeat(72 - start.chars().count()));
+        let (hebrew, english) = (filled("שלום"), filled("Hello"));
+        let text = format!(
+            "{hebrew}\nOutlook 2026\n2026.\nAda\n\n{english}\nשלום\n> {hebrew}\n> 12:30\n12:30"
+        );
+        assert_eq!(
+            body(&document(&text, Look::default())),
+            format!(
+                "<div>{hebrew}</div><div dir=\"rtl\">Outlook 2026</div><div>2026.</div><div>Ada</div>\
+                 <div><br></div><div>{english}</div><div dir=\"ltr\">שלום</div>\
+                 <blockquote dir=\"rtl\"><div>{hebrew}</div><div dir=\"rtl\">12:30</div></blockquote>\
+                 <div>12:30</div>"
+            )
+        );
+        // A paragraph sent as one long line ends with it, and a chosen direction is for all.
+        let long = format!("{hebrew}{hebrew}\nAda");
+        assert!(!body(&document(&long, Look::default())).contains("dir="));
+        let rtl = Look {
+            direction: BaseDirection::Rtl,
+            ..Look::default()
+        };
+        assert!(!body(&document(&text, rtl)).contains("dir="));
+    }
+
+    #[test]
+    fn switching_to_plain_text_keeps_the_original_html() {
+        let mut message = crate::mail::fixture_messages().remove(0);
+        message.html = Some("<p dir=\"ltr\">مرحباً</p>".into());
+        message.text = Some("مرحباً".into());
+        assert!(shown_html(&message).is_none());
+        switch(message.id);
+        let plain = shown_html(&message).unwrap();
+        switch(message.id);
+        assert_eq!(plain, document("مرحباً", Look::default()));
+        assert!(shown_html(&message).is_none());
+        assert_eq!(message.html.as_deref(), Some("<p dir=\"ltr\">مرحباً</p>"));
     }
 
     #[test]
@@ -309,7 +390,7 @@ mod tests {
             "שלום",
             Look {
                 fixed_width: true,
-                right_to_left: true,
+                direction: BaseDirection::Rtl,
             },
         );
         assert!(html.contains("<body class=\"plain fixed\" dir=\"rtl\">"));

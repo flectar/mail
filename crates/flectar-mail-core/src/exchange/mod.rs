@@ -7,8 +7,8 @@
 //! time ([MS-NTHT]), with Basic when the server offers nothing else, with
 //! an OAuth token from the organization's sign-in page ([`oauth`]), or with
 //! the Kerberos sign-in the computer holds ([`device`]).
-//! [`autodiscover`] finds the address of a mailbox's web services, and
-//! [`mail`] reads the mailbox.
+//! [`autodiscover`] finds the address of a mailbox's web services,
+//! [`mail`] reads the mailbox, and [`calendar`] its calendars.
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
@@ -16,6 +16,7 @@
 mod account_tests;
 mod auth;
 pub mod autodiscover;
+pub(crate) mod calendar;
 pub(crate) mod changes;
 mod channel_bindings;
 mod connection;
@@ -40,9 +41,10 @@ pub(crate) mod test_mailbox;
 pub(crate) mod test_server;
 #[cfg(test)]
 mod tests;
+pub(crate) mod time_zone;
 mod xml;
 
-pub(crate) use soap::Problem;
+pub(crate) use soap::{Problem, TOO_LARGE};
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::net;
@@ -1017,9 +1019,8 @@ impl Client {
                 retry_after,
                 detail: status.to_string(),
             },
-            StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT => {
+            // A 500 without a fault isn't from EWS either.
+            status if status.is_server_error() => {
                 CoreError::Network(format!("{authority} is unavailable for now ({status})"))
             }
             StatusCode::NOT_FOUND => CoreError::Exchange(format!(

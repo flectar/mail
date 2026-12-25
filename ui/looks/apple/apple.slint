@@ -3,10 +3,157 @@
 // its controls. The tokens and the faces of this look read them; nothing else
 // imports this file.
 import { Palette } from "std-widgets.slint";
+import { ThemeUtilities } from "../../theme-utilities.slint";
 
-// Apple's system colors, by their names in AppKit and UIKit. The materials
-// are the opaque ones the system shows with Reduce Transparency on: the
-// default renderer draws on the CPU and can't blur what is behind a pane.
+// The system's colors in one appearance, by AppKit's names. UIKit has the same
+// ones but for the few it is named with. Most have an alpha, as the system
+// gives them.
+export struct AppleColors {
+    // textBackgroundColor and controlBackgroundColor, UIKit's
+    // systemBackground: what content is on, a list, a message or a form.
+    content: color,
+    // labelColor, secondaryLabelColor and tertiaryLabelColor.
+    label: color,
+    secondary-label: color,
+    tertiary-label: color,
+    // linkColor.
+    link: color,
+    // controlAccentColor, the tint of a UIKit app.
+    accent: color,
+    // selectedContentBackgroundColor, a list's chosen row while the list has
+    // the keys, and unemphasizedSelectedContentBackgroundColor, the same row
+    // while it doesn't. UIKit has systemGray4 for both.
+    selected-content: color,
+    unemphasized-selection: color,
+    // keyboardFocusIndicatorColor.
+    focus: color,
+    // separatorColor.
+    separator: color,
+    // systemFillColor, secondarySystemFillColor, tertiarySystemFillColor and
+    // quaternarySystemFillColor.
+    fill: color,
+    secondary-fill: color,
+    tertiary-fill: color,
+    quaternary-fill: color,
+    // systemRedColor and systemGrayColor.
+    red: color,
+    gray: color,
+}
+
+// What only UIKit has, in one appearance.
+export struct PhoneColors {
+    // secondarySystemBackgroundColor: a box on the content.
+    card: color,
+    // systemGreenColor: a switch that is on.
+    green: color,
+    // systemGray2Color to systemGray4Color. They stand in on a Mac, where
+    // systemGrayColor is the only gray.
+    gray2: color,
+    gray3: color,
+    gray4: color,
+}
+
+// The system's colors in the light and the dark appearance. The app sets both
+// to what the system has now: AppKit's with the accent chosen in System
+// Settings (src/look/apple/settings.rs), UIKit's on an iPhone and an iPad
+// (src/look/apple/uikit_colors.rs), and either with Increase Contrast. Until
+// then, and in a viewer, they are iOS 27's on iOS and macOS 27's elsewhere,
+// each with the blue it starts with.
+export global SystemColors {
+    // Whether the window is the one that takes the keys. The app says so on a
+    // Mac, where the controls of any other window are gray.
+    in property <bool> in-front: true;
+    in property <AppleColors> light: Platform.os == OperatingSystemType.ios ? {
+        content: #ffffff,
+        label: #000000,
+        secondary-label: #3c3c4399,
+        tertiary-label: #3c3c434c,
+        link: #007aff,
+        accent: #0088ff,
+        selected-content: #d1d1d6,
+        unemphasized-selection: #d1d1d6,
+        focus: #0088ff7f,
+        separator: #3c3c431f,
+        fill: #78788033,
+        secondary-fill: #78788029,
+        tertiary-fill: #7676801f,
+        quaternary-fill: #74748014,
+        red: #ff383c,
+        gray: #8e8e93,
+    } : {
+        content: #ffffff,
+        label: #000000d8,
+        secondary-label: #0000007f,
+        tertiary-label: #00000042,
+        link: #0068da,
+        accent: #007aff,
+        selected-content: #0064e1,
+        unemphasized-selection: #dcdcdc,
+        focus: #0067f47f,
+        separator: #00000019,
+        fill: #00000019,
+        secondary-fill: #00000014,
+        tertiary-fill: #0000000c,
+        quaternary-fill: #00000007,
+        red: #ff383c,
+        gray: #8e8e93,
+    };
+    in property <AppleColors> dark: Platform.os == OperatingSystemType.ios ? {
+        content: #000000,
+        label: #ffffff,
+        secondary-label: #ebebf599,
+        tertiary-label: #ebebf54c,
+        link: #0984ff,
+        accent: #0091ff,
+        selected-content: #3a3a3c,
+        unemphasized-selection: #3a3a3c,
+        focus: #0091ff7f,
+        separator: #54545880,
+        fill: #7878805c,
+        secondary-fill: #78788052,
+        tertiary-fill: #7676803d,
+        quaternary-fill: #7676802e,
+        red: #ff4245,
+        gray: #8e8e93,
+    } : {
+        content: #1e1e1e,
+        label: #ffffffd8,
+        secondary-label: #ffffff8c,
+        tertiary-label: #ffffff3f,
+        link: #419cff,
+        accent: #007aff,
+        selected-content: #0059d1,
+        unemphasized-selection: #464646,
+        focus: #1aa9ff7f,
+        separator: #ffffff19,
+        fill: #ffffff19,
+        secondary-fill: #ffffff14,
+        tertiary-fill: #ffffff0c,
+        quaternary-fill: #ffffff07,
+        red: #ff4245,
+        gray: #98989d,
+    };
+    in property <PhoneColors> phone-light: {
+        card: #f2f2f7,
+        green: #34c759,
+        gray2: #aeaeb2,
+        gray3: #c7c7cc,
+        gray4: #d1d1d6,
+    };
+    in property <PhoneColors> phone-dark: {
+        card: #1c1c1e,
+        green: #30d158,
+        gray2: #636366,
+        gray3: #48484a,
+        gray4: #3a3a3c,
+    };
+}
+
+// What the look draws with: the colors of the appearance the window has, and
+// what the look makes from them. Glass that floats over the content is opaque
+// here, in the color it has over a plain ground: the default renderer draws on
+// the CPU and can't blur what is behind a shape. The sidebar's is AppKit's own
+// (src/look/apple/sidebar.rs).
 export global Apple {
     // "System" sets Palette.color-scheme to unknown, and Slint's style then
     // follows the OS. Slint gives app code no other view of the scheme it
@@ -14,15 +161,28 @@ export global Apple {
     out property <bool> dark: Palette.color-scheme == ColorScheme.unknown
         ? Palette.background.to-oklch().lightness < 0.5
         : Palette.color-scheme == ColorScheme.dark;
+    private property <AppleColors> system: root.dark ? SystemColors.dark : SystemColors.light;
+    private property <PhoneColors> phone: root.dark ? SystemColors.phone-dark : SystemColors.phone-light;
 
-    // textBackgroundColor and controlBackgroundColor: what content is on, a
-    // list, a message or a form.
-    out property <color> content: dark ? #1e1e1e : #ffffff;
-    // windowBackgroundColor: a sidebar without its material.
-    out property <color> window: dark ? #323232 : #ececec;
-    // tertiarySystemBackground: what floats over the window, a menu or a
-    // popover, without its material.
-    out property <color> floating: dark ? #2c2c2e : #ffffff;
+    // The window is the one in front. The accent and the glass are its alone,
+    // and what names a place in another window is fainter.
+    out property <bool> in-front: SystemColors.in-front;
+
+    out property <color> content: root.system.content;
+    // A grouped form's box on the content: quaternarySystemFill, and UIKit's
+    // secondarySystemBackground.
+    out property <color> card: Platform.os == OperatingSystemType.ios ? root.phone.card
+        : root.quaternary-fill-on-content;
+    // A sidebar's material where AppKit doesn't draw it: what it shows in a
+    // window that isn't in front, which lets nothing through. It is the color
+    // of a box on an iPhone and an iPad.
+    out property <color> sidebar: Platform.os == OperatingSystemType.ios ? root.card : dark ? #242424 : #f2f2f2;
+    // What floats over the window, a menu or a popover: the fill that macOS
+    // 27's glass comes to over a plain window, the hairline around it, and in
+    // the dark the rim that catches the light at its top and its bottom.
+    out property <color> floating: !dark ? #fefefe : Platform.os == OperatingSystemType.ios ? #38383b : #353535;
+    out property <color> floating-edge: dark ? #040404 : #c4c4c4;
+    out property <brush> floating-rim: @linear-gradient(180deg, #6b6b6b 0%, #494949 12%, #474747 50%, #494949 88%, #6b6b6b 100%);
 
     // A color the system gives an alpha, as it shows on a ground. AppTheme
     // takes its colors opaque, since views mix them into colors of their own.
@@ -30,71 +190,86 @@ export global Apple {
         return wash.with-alpha(1).mix(ground, wash.alpha / 255);
     }
 
-    // systemBlue, the accent where the system names none.
-    private property <color> blue: dark ? #0a84ff : #007aff;
-    // What Slint's style paints its own controls with. Where the system
-    // reports no accent, as iOS does, it is the style's default, #005fb8 or
-    // #60cdff. On a Mac it is that default's lightness with the chroma and
-    // the hue of the accent chosen in System Settings.
-    private property <color> style-accent: Palette.accent-background;
-    private property <bool> system-accent: root.style-accent != (dark ? #60cdff : #005fb8);
-    // A color that goes with systemBlue, turned to the system's accent: as far
-    // around the color wheel as that accent is from systemBlue, no more
-    // colorful than it, and at its own lightness, so text on it keeps its
-    // contrast. Without a system accent it is the color itself.
-    pure function tint(of-blue: color) -> color {
-        if (!root.system-accent) {
-            return of-blue;
-        }
-        let base = of-blue.to-oklch();
-        let from = root.blue.to-oklch();
-        let to = root.style-accent.to-oklch();
-        return oklch(base.lightness, base.chroma * min(1, to.chroma / from.chroma), base.hue + to.hue - from.hue);
-    }
-
     // controlAccentColor, and a shade lighter under the pointer and darker
-    // while pressed.
-    out property <color> accent: tint(root.blue);
+    // while pressed. UIKit's gets lighter there, measured on iOS 27.
+    out property <color> accent: root.system.accent;
     out property <color> accent-hover: root.accent.mix(#ffffff, 0.92);
-    out property <color> accent-pressed: root.accent.mix(#000000, 0.88);
+    out property <color> accent-pressed: Platform.os == OperatingSystemType.ios ? root.accent.mix(#ffffff, dark ? 0.8 : 0.75)
+        : root.accent.mix(#000000, 0.88);
+    // The accent as text on the content. linkColor is this shade of a Mac's
+    // blue accent, on either appearance, and another accent gets the same one.
+    // UIKit's is easier to read on white than its tint too.
+    out property <color> accent-text: Platform.os == OperatingSystemType.ios ? root.system.link
+        : dark ? root.accent.mix(#ffffff, 0.745) : root.accent.mix(#000000, 0.855);
     // The accent as a wash over the content: a mark that doesn't shout.
     out property <color> accent-soft: over(root.accent.with-alpha(dark ? 0.24 : 0.16), root.content);
     out property <color> accent-pale: over(root.accent.with-alpha(dark ? 0.14 : 0.08), root.content);
-    // keyboardFocusIndicatorColor: the accent at half strength, and a little
-    // more of it on the dark appearance, where it has less to stand out from.
-    out property <color> focus: root.accent.with-alpha(dark ? 0.6 : 0.5);
-    // alternateSelectedControlTextColor: text and glyphs on the accent.
-    out property <color> on-accent: #ffffff;
-    // linkColor.
-    out property <color> link-on-light: #0068da;
-    out property <color> link-on-dark: #419cff;
+    // selectedContentBackgroundColor and its unemphasized form: a list's
+    // chosen row in the window in front, and in another.
+    out property <color> selected-content: root.system.selected-content;
+    out property <color> selection: root.system.unemphasized-selection;
+    // A source list's chosen row while the list doesn't have the keys, a wash
+    // over the sidebar's material, and a row under the pointer. UIKit's chosen
+    // row has the fainter of the two washes.
+    out property <color> sidebar-selection: Platform.os == OperatingSystemType.ios ? root.quaternary-fill
+        : dark ? #ffffff21 : #00000018;
+    out property <color> sidebar-hover: Platform.os == OperatingSystemType.ios
+        ? root.quaternary-fill.with-alpha(root.quaternary-fill.alpha / 510) : root.quaternary-fill;
+    // The fill of a control that is on and the mark on it: the accent under
+    // white, and in a window that isn't in front a gray under labelColor.
+    out property <color> control-accent: in-front ? root.accent : dark ? #ffffff24 : #00000024;
+    out property <color> control-accent-pressed: in-front ? root.accent-pressed : root.control-accent;
+    out property <color> on-control-accent: in-front ? root.on-accent : root.system.label;
+    // selectedTextBackgroundColor, a wash that leaves the text its own color.
+    // On the light appearance it is the accent at 30 percent to the digit. The
+    // dark one is a grayer blue, #3f638b, which no strength of the accent
+    // gives, so this is the nearest in lightness: Slint draws the text cursor
+    // in this color at full strength on Apple's systems, and that has to be
+    // the accent. A window that isn't in front has no cursor, and its
+    // selection is unemphasizedSelectedTextBackgroundColor.
+    out property <color> text-selection: in-front ? root.accent.with-alpha(dark ? 0.6 : 0.3) : root.selection;
+    // keyboardFocusIndicatorColor: the accent at half strength.
+    out property <color> focus: root.system.focus;
+    // alternateSelectedControlTextColor: text and glyphs on the accent. The
+    // light blue UIKit has in the dark with Increase Contrast takes black, as
+    // on the system's own prominent glass button.
+    out property <color> on-accent: Platform.os == OperatingSystemType.ios && ThemeUtilities.contrast(root.accent, #ffffff) < 3
+        ? #000000 : #ffffff;
+    // linkColor and labelColor, on either appearance's content, for a message
+    // that keeps its own colors.
+    out property <color> link-on-light: SystemColors.light.link;
+    out property <color> link-on-dark: SystemColors.dark.link;
+    out property <color> label-on-light: over(SystemColors.light.label, SystemColors.light.content);
+    out property <color> label-on-dark: over(SystemColors.dark.label, SystemColors.dark.content);
 
-    // labelColor, secondaryLabelColor and tertiaryLabelColor: black at 85, 50
-    // and 26 percent, or white at 85, 55 and 25.
-    out property <color> label: over(dark ? #ffffffd9 : #000000d9, root.content);
-    out property <color> secondary-label: over(dark ? #ffffff8c : #00000080, root.content);
-    out property <color> tertiary-label: over(dark ? #ffffff40 : #00000042, root.content);
-    // labelColor on the other appearance's content, for a message that keeps
-    // its own colors.
-    out property <color> label-on-light: #262626;
-    out property <color> label-on-dark: #dddddd;
+    // labelColor, secondaryLabelColor and tertiaryLabelColor.
+    out property <color> label: over(root.system.label, root.content);
+    out property <color> secondary-label: over(root.system.secondary-label, root.content);
+    out property <color> tertiary-label: over(root.system.tertiary-label, root.content);
+    // disabledControlTextColor, which has tertiaryLabelColor's strength, on
+    // whatever the control's face is.
+    out property <color> disabled-label: root.system.tertiary-label;
+    // A control's face while it can't be used: half its strength. One that is
+    // on, a switch or a chosen segment, keeps the accent at this strength.
+    out property <float> off-strength: 0.5;
+    out property <float> off-accent-strength: 0.7;
 
-    // systemGray, and systemGray2 to systemGray5.
-    out property <color> gray: #8e8e93;
-    out property <color> gray2: dark ? #636366 : #aeaeb2;
-    out property <color> gray3: dark ? #48484a : #c7c7cc;
-    out property <color> gray4: dark ? #3a3a3c : #d1d1d6;
-    out property <color> gray5: dark ? #2c2c2e : #e5e5ea;
+    // systemGray, and systemGray2 to systemGray4.
+    out property <color> gray: root.system.gray;
+    out property <color> gray2: root.phone.gray2;
+    out property <color> gray3: root.phone.gray3;
+    out property <color> gray4: root.phone.gray4;
+    // The ring of a phone list's empty mark: UIKit's has tertiaryLabelColor.
+    out property <color> empty-mark: Platform.os == OperatingSystemType.ios ? root.system.tertiary-label : root.gray2;
 
-    // systemFill, secondarySystemFill, tertiarySystemFill and
-    // quaternarySystemFill, with the alpha the system gives them, so they
-    // darken whatever they are on: a sidebar, a card or the content.
-    out property <color> fill: dark ? #7878805c : #78788033;
-    out property <color> secondary-fill: dark ? #78788052 : #78788029;
-    out property <color> tertiary-fill: dark ? #7676803d : #7676801f;
-    out property <color> quaternary-fill: dark ? #7676802e : #74748014;
+    // The system's fills, from the strongest, with the alpha the system gives
+    // them, so they darken whatever they are on: a sidebar, a card or the
+    // content.
+    out property <color> fill: root.system.fill;
+    out property <color> secondary-fill: root.system.secondary-fill;
+    out property <color> tertiary-fill: root.system.tertiary-fill;
+    out property <color> quaternary-fill: root.system.quaternary-fill;
     // The same fills as they show on the content.
-    out property <color> fill-on-content: over(root.fill, root.content);
     out property <color> secondary-fill-on-content: over(root.secondary-fill, root.content);
     out property <color> tertiary-fill-on-content: over(root.tertiary-fill, root.content);
     out property <color> quaternary-fill-on-content: over(root.quaternary-fill, root.content);
@@ -108,76 +283,125 @@ export global Apple {
     // AppTheme takes them as they show on the content.
     out property <color> control: root.secondary-fill;
     out property <color> control-hover: root.fill;
-    out property <color> control-pressed: dark ? #78788085 : #7878804d;
+    out property <color> control-pressed: root.fill.with-alpha(root.fill.alpha * 1.6 / 255);
+    // A pressed button's face on an iPhone, which fades in light and brightens
+    // in dark.
+    out property <color> phone-control-pressed: root.control.with-alpha(root.control.alpha * (dark ? 1.28 : 0.75) / 255);
     out property <color> control-on-content: over(root.control, root.content);
     out property <color> control-hover-on-content: over(root.control-hover, root.content);
     out property <color> control-pressed-on-content: over(root.control-pressed, root.content);
+    // An answer of an iPhone's alert, which fades while it's pressed.
+    out property <color> answer: dark ? #ffffff23 : #00000022;
+    out property <color> answer-pressed: dark ? #ffffff0e : #0000000d;
     // The track of a switch that's off, and an empty check box or radio
-    // button: systemFill, a shade stronger, so they show on a card.
-    out property <color> track: dark ? #78788075 : #7878803d;
+    // button: systemFill.
+    out property <color> track: root.fill;
+    // An iPhone's switch: systemGreen, and tertiaryLabelColor for one that's
+    // off.
+    out property <color> switch-on: root.phone.green;
+    out property <color> switch-off: root.system.tertiary-label;
 
-    // separatorColor: black or white at 10 percent, and at half of that.
+    // The hairline around a text field: separatorColor, and what UIKit has
+    // around a rounded one.
+    out property <color> field-edge: Platform.os == OperatingSystemType.ios ? (dark ? #333333 : #cccccc) : root.separator;
+    // separatorColor, and half of it.
     out property <color> separator: over(root.separator-wash, root.content);
-    out property <color> faint-separator: over(dark ? #ffffff0d : #0000000d, root.content);
+    out property <color> faint-separator: over(root.separator-wash.with-alpha(root.separator-wash.alpha / 510), root.content);
     // separatorColor with its alpha, for a line on something else than the
     // content: it darkens what it is on.
-    out property <color> separator-wash: dark ? #ffffff1a : #0000001a;
+    out property <color> separator-wash: root.system.separator;
+    // The line between two groups of a menu, a little stronger on its glass.
+    out property <color> menu-rule: dark ? #ffffff24 : #0000001b;
+    // Where the text of a pop-up button starts, and what is after its chevrons.
+    // AppKit has the chosen title of its menu on that text.
+    out property <length> pop-up-text-x: 12px;
+    out property <length> pop-up-end: 8px;
+    // A menu's corners, and those of the row it points at with its fill, the
+    // accent and on an iPhone a gray.
+    out property <length> menu-corner: Platform.os == OperatingSystemType.ios ? 34px : 13px;
+    out property <length> menu-row-corner: Platform.os == OperatingSystemType.ios ? 22px : 7px;
+    out property <color> menu-row: Platform.os == OperatingSystemType.ios ? (dark ? #ffffff23 : #0000001f) : root.accent;
+    // The corners of a help tag, inside the hairline around it.
+    out property <length> help-corner: 5px;
+
+    // An alert, which asks, and a sheet, which holds a form: their corners, the
+    // alert's glass over a plain window, the rim where light catches either, the
+    // hairline around it and the shadow under it.
+    out property <length> alert-corner: Platform.os == OperatingSystemType.ios ? 34px : 28px;
+    out property <length> sheet-corner: 18px;
+    out property <color> alert: !dark ? #eaeaea : Platform.os == OperatingSystemType.ios ? #2d2d2e : #333333;
+    out property <brush> alert-rim: dark ? @linear-gradient(180deg, #6a6a6a 0%, #494949 12%, #464646 50%, #494949 88%, #6a6a6a 100%)
+        : @linear-gradient(180deg, #fdfdfd 0%, #e9e9e9 12%, #e7e7e7 50%, #e9e9e9 88%, #fdfdfd 100%);
+    out property <brush> sheet-rim: @linear-gradient(180deg, #404040 0%, #333333 12%, #323232 100%);
+    out property <color> window-edge: dark ? #000000 : #00000040;
+    out property <color> window-shadow: dark ? #000000a0 : #00000050;
 
     // Glass, the material of what floats over the content: a toolbar's
-    // capsules and round buttons, and a sidebar's panel. This is the opaque
-    // material the system shows where nothing shows through it, which is
-    // what a renderer that can't blur what is behind can draw: a raised
-    // fill, a dark hairline around it, a bright rim inside that, and a soft
-    // shadow under it (glass.slint).
-    out property <brush> glass: dark
-        ? @linear-gradient(180deg, #323234 0%, #2c2c2e 100%)
-        : @linear-gradient(180deg, #ffffff 0%, #f7f7f8 100%);
-    out property <brush> panel-glass: dark
-        ? @linear-gradient(180deg, #2a2a2c 0%, #262628 100%)
-        : @linear-gradient(180deg, #f0f0f1 0%, #ebebed 100%);
-    out property <color> glass-edge: dark ? #00000066 : #00000014;
-    // The rim is brightest where light catches the glass, at its top and at
-    // its bottom.
-    out property <brush> glass-rim: dark
-        ? @linear-gradient(180deg, #ffffff24 0%, #ffffff09 38%, #ffffff05 62%, #ffffff1f 100%)
-        : @linear-gradient(180deg, #ffffff 0%, #ffffff40 38%, #ffffff26 62%, #ffffffd9 100%);
-    // Light, as the system's are: the edge and the rim tell the shape, the
-    // shadow only lifts it.
-    out property <color> glass-shadow: dark ? #00000066 : #00000014;
-    out property <color> panel-shadow: dark ? #00000040 : #00000014;
+    // capsules and round buttons. This is what macOS 27's shows over a plain
+    // ground: a raised fill that is lighter towards its top and its bottom, a
+    // hairline around it, a bright rim inside that where light catches it, and
+    // hardly a shadow (glass.slint). In a window that isn't in front it is a
+    // flat gray. On an iPhone's black page it is darker.
+    out property <brush> glass: !in-front ? (dark ? #2f2f2f : #f0f0f0)
+        : Platform.os == OperatingSystemType.ios && dark ? @linear-gradient(180deg, #292929 0%, #202020 28%, #202020 72%, #292929 100%)
+        : dark ? @linear-gradient(180deg, #414141 0%, #3b3b3b 28%, #3b3b3b 72%, #414141 100%)
+        : @linear-gradient(180deg, #fdfdfd 0%, #f9f9f9 28%, #f9f9f9 72%, #fdfdfd 100%);
+    out property <color> glass-edge: dark ? (in-front ? #00000040 : #00000055) : in-front ? #0000001a : #0000002b;
+    out property <brush> glass-rim: !in-front ? transparent
+        : dark ? @linear-gradient(180deg, #ffffff2c 0%, #ffffff0a 30%, #ffffff06 70%, #ffffff26 100%)
+        : @linear-gradient(180deg, #ffffff 0%, #ffffff40 30%, #ffffff26 70%, #ffffff 100%);
+    out property <color> glass-shadow: !in-front ? transparent : dark ? #00000033 : #0000000d;
+    // The glyphs on it are all black or all white. They fade with the window.
+    out property <color> on-glass: dark ? (in-front ? #ffffff : #ffffff40) : in-front ? #000000 : #00000052;
+    // The line between two buttons of one capsule.
+    out property <color> glass-rule: dark ? #ffffff38 : #00000034;
+    // Glass on a sidebar is a wash over the sidebar's own material.
+    out property <color> sidebar-glass: dark ? (in-front ? #ffffff1f : #ffffff17) : in-front ? #ffffff52 : #00000008;
+    out property <color> sidebar-glass-edge: dark ? #00000038 : #0000001e;
 
-    // A window's tabs, as macOS 26 draws the tab bar of a window. The track
-    // the tabs stand in is black at 13 percent, or white at 9, over what the
-    // bar is on. The active tab is a pill in it: nearly white, with a white
-    // rim and a soft shadow. On the dark appearance the pill is the track with
-    // white at 14 percent over it, its rim is the pill with white at 16
-    // percent over that, and it casts no shadow.
-    out property <color> tab-track: over(dark ? #ffffff16 : #00000021, root.content);
-    out property <color> tab-pill: dark ? over(#ffffff24, root.tab-track) : #f9f9f9;
-    out property <color> tab-pill-rim: dark ? over(#ffffff28, root.tab-pill) : #ffffff;
-    out property <color> tab-pill-shadow: dark ? transparent : #00000014;
+    // What names a place beside the content, a toolbar's title. In a window
+    // that isn't in front it is tertiaryLabelColor.
+    out property <color> place: in-front ? root.label : root.tertiary-label;
 
-    // Whether the open workspace's sidebar shows its panel, said by the panel
-    // (sidebar-surface.slint) for the destinations' slot (switcher.slint),
-    // which is told so for every workspace but one.
-    in-out property <bool> panel-shows: true;
-    // unemphasizedSelectedContentBackgroundColor: the chosen row of a list,
-    // under text in its own colors.
-    out property <color> selection: dark ? #464646 : #dcdcdc;
+    // A window's tabs, as macOS 27 draws the tab bar of a window: a track with
+    // a hairline around it, and the active tab as a pill in it. That is plain
+    // white, or on the dark appearance glass a shade lighter than the track,
+    // with a bright line at its top and its bottom. In a window that isn't in
+    // front it is nearly the track's own color.
+    out property <color> tab-track: dark ? #343434 : #e8e8e8;
+    out property <color> tab-track-edge: dark ? #444444 : #dcdcdc;
+    out property <brush> tab-pill: !in-front ? (dark ? #2f2f2f : #f0f0f0)
+        : dark ? @linear-gradient(180deg, #424242 0%, #3a3a3a 32%, #3a3a3a 68%, #424242 100%) : #ffffff;
+    out property <brush> tab-pill-rim: !in-front || !dark ? transparent
+        : @linear-gradient(180deg, #606060 0%, #414141 16%, #404040 84%, #606060 100%);
 
-    // systemRed, and the darker red the system gives it with Increase
-    // Contrast, for red text on a light ground.
-    out property <color> red: dark ? #ff453a : #ff3b30;
-    out property <color> red-text: dark ? #ff453a : #d70015;
+    // The chosen segment of a control that switches between tabs
+    // (tab-face.slint): glass over the control's track, and on a phone plain
+    // white, or gray on the dark appearance.
+    out property <brush> segment: !in-front ? (dark ? #404040 : #e8e8e8)
+        : dark ? @linear-gradient(180deg, #515151 0%, #4a4a4a 34%, #4a4a4a 66%, #515151 100%)
+        : @linear-gradient(180deg, #f7f7f7 0%, #f5f5f5 34%, #f5f5f5 66%, #f7f7f7 100%);
+    out property <color> raised-segment: dark ? #5a5a5f : #ffffff;
+
+    // A scroll view's bar (scroll-bar-face.slint): a round knob, half black or
+    // half white, and the track.
+    out property <color> scroll-knob: dark ? #ffffff8c : #00000080;
+    out property <color> scroll-track: dark ? #ffffff0c : #0000000c;
+
+    // systemRed, and for red text on a light ground the darker red that macOS
+    // gave it with Increase Contrast before version 26. The one it gives now,
+    // #e9152d, is too light for small text on a card.
+    out property <color> red: root.system.red;
+    out property <color> red-text: dark ? root.red : #d70015;
 
     // The corners of a sidebar's row, as AppKit rounds a source list's
-    // selection.
-    out property <length> row-radius: 8px;
-    // AppKit's regular control is 24 px tall. A push button's corners grow
-    // with it, up to twice: 6 px on a Mac's button and 12 px on a phone's,
-    // which is 44 px tall.
+    // selection. UIKit's are a capsule's up to a row of 52 px.
+    out property <length> row-radius: Platform.os == OperatingSystemType.ios ? 26px : 8px;
+    // AppKit's regular control is 24 px tall with 6 px corners. A large one is
+    // a capsule, 28 px on a Mac and up to 48 px on a phone, and a button that
+    // takes more than one line keeps a phone's corners.
     public pure function grown(radius: length, height: length) -> length {
-        return radius * clamp(height / 24px, 1, 2);
+        return height >= 28px ? min(height, 48px) / 2 : radius;
     }
 }
 
@@ -195,15 +419,28 @@ export component CheckMark inherits Path {
     accessible-role: none;
 }
 
+// The chevron at the end of a button that opens a menu, as a toolbar has it.
+export component MenuChevron inherits Path {
+    in property <color> ink;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    commands: "M 2.75 4.4 L 6 7.6 L 9.25 4.4";
+    stroke: root.ink;
+    stroke-width: 1.6px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    accessible-role: none;
+}
+
 // The two chevrons at the end of a pop-up button, which say that it opens a
 // list.
 export component PopUpChevrons inherits Path {
     in property <color> ink;
     viewbox-width: 12;
     viewbox-height: 12;
-    commands: "M 3.5 4.75 L 6 2.25 L 8.5 4.75 M 3.5 7.25 L 6 9.75 L 8.5 7.25";
+    commands: "M 3 4.4 L 6 1.5 L 9 4.4 M 3 7.6 L 6 10.5 L 9 7.6";
     stroke: root.ink;
-    stroke-width: 1.25px;
+    stroke-width: 1.5px;
     stroke-line-cap: round;
     stroke-line-join: round;
     accessible-role: none;

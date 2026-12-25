@@ -1,0 +1,38 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Win } from "win.slint";
+
+// A control's help in the Windows look (docs/design-system.md, Looks):
+// WinUI's ToolTip (ToolTip_themeresources.xaml), a flyout's surface with the
+// corners of a control. Its text wraps at 320 px, and no caret points at the
+// control. Whoever shows it places it.
+export component TooltipFace inherits Rectangle {
+    in property <string> text;
+    in property <string> caret-side: "top";
+    in property <length> caret-at: 0px;
+
+    // The line around it is outside its padding.
+    width: min(320px, label.preferred-width + 20px);
+    height: label.preferred-height + 16px;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: Win.popover-stroke;
+    background: AppTheme.popover-bg;
+    drop-shadow-blur: 8px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: AppTheme.popover-shadow;
+    accessible-role: none;
+
+    label := Text {
+        x: 10px;
+        y: 7px;
+        width: parent.width - 20px;
+        height: self.preferred-height;
+        text: root.text;
+        color: AppTheme.title;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        // The control already has this name for a screen reader.
+        accessible-role: none;
+    }
+}

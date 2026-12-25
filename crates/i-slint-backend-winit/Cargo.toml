@@ -445,7 +445,6 @@ features = [
     "NSColor",
     "NSEvent",
     "NSMenu",
-    "NSMenuItem",
     "NSView",
     "NSWindow",
     "NSResponder",

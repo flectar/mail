@@ -1,14 +1,17 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, ToolbarMetrics } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
+import { Glass } from "glass.slint";
 
 // What a Button looks like in the Apple-style look (docs/design-system.md,
 // Looks): AppKit's push button. A flat gray face without an outline, the
 // accent with white text for the main action and systemRed for one that
 // destroys. A toggle that's on keeps the darker face of a pressed button. A
-// disabled button fades, whatever fills it.
+// disabled button is a plain one whatever it is for, on half a face and with a
+// label in disabledControlTextColor. In a toolbar it is a label on a capsule
+// of glass.
 export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -22,27 +25,59 @@ export component ButtonFace inherits Rectangle {
     // The variant.
     in property <bool> primary;
     in property <bool> destructive;
+    // It stands in a toolbar, on a capsule of glass as the buttons beside it.
+    in property <bool> toolbar;
+    // It answers a question, and only the focus ring marks a chosen one.
+    in property <bool> dialog-answer;
     // The state.
     in property <bool> selected;
     in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // The width that shows the whole label, and the height the label needs at
     // the face's width.
     public pure function content-width() -> length { label-row.preferred-width }
     public pure function label-height() -> length { label-row.preferred-height }
 
-    private property <bool> filled: root.primary || root.destructive;
-    private property <color> fill-color: root.destructive
-        ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
-        : root.primary ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
-        : root.pressed || root.selected || root.chosen ? Apple.control-pressed
+    // An iPhone's alert has gray buttons, with a red label where one destroys.
+    private property <bool> phone: Platform.os == OperatingSystemType.ios;
+    private property <bool> phone-answer: root.phone && root.dialog-answer;
+    // The default button is one only in the window in front.
+    private property <bool> default-one: root.primary && root.enabled && Apple.in-front;
+    private property <bool> destroys: root.destructive && root.enabled;
+    private property <color> face: root.toolbar ? (root.pressed || root.selected ? Apple.fill : root.hovered ? Apple.tertiary-fill : transparent)
+        : root.phone-answer ? (root.pressed ? Apple.answer-pressed : Apple.answer)
+        : root.phone && root.pressed ? Apple.phone-control-pressed
+        : root.pressed || root.selected || (root.chosen && !root.dialog-answer) ? Apple.control-pressed
         : root.hovered ? Apple.control-hover : Apple.control;
-    private property <color> foreground: root.filled ? Apple.on-accent : AppTheme.heading;
+    private property <color> fill-color: root.destroys && !root.phone-answer
+        ? Apple.red.with-alpha(root.pressed ? (root.phone ? 0.19 : 0.4) : root.hovered ? 0.32 : 0.25)
+        : root.default-one ? (root.pressed ? (root.phone-answer ? AppTheme.primary.with-alpha(0.4) : AppTheme.primary-pressed)
+            : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
+        : root.enabled ? root.face : root.face.transparentize(1 - Apple.off-strength);
+    private property <color> ink: !root.enabled ? Apple.disabled-label
+        : root.destroys ? Apple.red-text
+        : root.default-one ? Apple.on-accent
+        : root.toolbar ? Apple.on-glass : AppTheme.heading;
+    // A pressed button's label fades with its face on an iPhone.
+    private property <color> foreground: root.phone && root.pressed && !root.phone-answer
+        ? root.ink.transparentize(0.25) : root.ink;
 
-    opacity: root.enabled ? 1 : 0.4;
+    // A toolbar's capsule reaches around the button as it does around the
+    // icon buttons, and its shadow is as short as theirs.
+    if root.toolbar : Glass {
+        x: -ToolbarMetrics.reach;
+        y: -ToolbarMetrics.reach;
+        width: parent.width + 2 * ToolbarMetrics.reach;
+        height: parent.height + 2 * ToolbarMetrics.reach;
+        shadow-blur: 12px;
+        shadow-y: 2px;
+    }
 
     // The face. Its corners grow with the button, so the root, which has the
     // corners every control is given, draws nothing.
@@ -74,6 +109,7 @@ export component ButtonFace inherits Rectangle {
             height: root.icon-size;
             source: root.icon;
             colorize: root.colorize-icon ? root.foreground : transparent;
+            opacity: root.enabled || root.colorize-icon ? 1 : 0.4;
             image-fit: contain;
             accessible-role: none;
         }
@@ -82,7 +118,8 @@ export component ButtonFace inherits Rectangle {
             text: root.text;
             color: root.foreground;
             font-size: TypeScale.body;
-            font-weight: root.filled ? 500 : 400;
+            // A toolbar's labels are medium, and the same in every state.
+            font-weight: root.phone-answer && root.primary ? 600 : root.toolbar || root.phone-answer ? 500 : 400;
             horizontal-alignment: root.trailing-space > 0px ? left : center;
             vertical-alignment: center;
             overflow: root.label-overflow;

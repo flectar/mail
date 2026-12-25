@@ -1,67 +1,94 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a destination looks like in the navigation at the bottom of a phone in
-// the Material look (docs/design-system.md, Looks): its icon on a mark that
-// shows while it is the open one or under the pointer, and its name below.
-// The open one's icon and name are the color of the text, on the active
-// indicator (NavigationBarTokens).
+// the Material look (docs/design-system.md, Looks): Material 3's item with its
+// icon on top (NavigationBarVerticalItemTokens). The icon stands on the active
+// indicator, a pill that alone shows the pointer and the press, with the name
+// under it.
 export component CompactNavItemFace inherits Rectangle {
     // The content.
     in property <string> label;
     in property <image> outline-icon;
     in property <image> filled-icon;
-    // The colors the window gives the bar.
+    // The colors the window gives the bar. This look has its own roles.
     in property <color> accent-color;
     in property <color> active-background;
     in property <color> muted-color;
     // The state.
     in property <bool> active: false;
     in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+
+    // ItemActiveIconColor and ItemInactiveIconColor.
+    private property <color> content: root.active ? M3.on-secondary-container : M3.on-surface-variant;
 
     min-width: 64px;
-    height: 64px;
-    background: transparent;
 
-    // The selected destination uses a compact indicator behind the icon.
-    // Keeping the label outside it prevents the active item from looking like
-    // an oversized card at narrow window widths.
-    Rectangle {
-        x: (parent.width - 56px) / 2;
+    // ActiveIndicatorWidth and ActiveIndicatorHeight. 6 px stand over it and
+    // under the name, and 4 px between the two (ContainerBetweenSpace,
+    // ActiveIndicatorIconLabelSpace).
+    pill := Rectangle {
+        x: (parent.width - self.width) / 2;
         y: 6px;
         width: 56px;
         height: 32px;
-        border-radius: LayoutMetrics.corner-base * 1.6;
-        background: root.active || root.hovered ? root.active-background : transparent;
-        animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        border-radius: self.height / 2;
+        background: M3.layer(root.content, root.hovered, false);
+
+        // The indicator widens from its middle as it fades in, on the default
+        // spatial spring (StandardMotionTokens: stiffness 700, damping 0.9).
+        Rectangle {
+            width: root.active ? parent.width : 0px;
+            height: parent.height;
+            border-radius: self.height / 2;
+            background: M3.secondary-container;
+            opacity: root.active ? 1 : 0;
+            animate width { duration: 237ms; easing: spring(0.1); enabled: MotionSettings.movement; }
+            animate opacity { duration: 237ms; easing: spring(0); enabled: MotionSettings.enabled; }
+        }
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.content;
+            pressed: root.pressed;
+            press-x: root.press-x - pill.x;
+            press-y: root.press-y - pill.y;
+        }
 
         Image {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: root.active ? 24px : 22px;
-            height: root.active ? 24px : 22px;
+            // ItemIconSize.
+            width: 24px;
+            height: 24px;
             source: root.active ? root.filled-icon : root.outline-icon;
-            colorize: root.active ? AppTheme.title : root.muted-color;
-            animate colorize { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
-            animate width, height { duration: 180ms; easing: spring(0.12); enabled: MotionSettings.movement; }
+            colorize: root.content;
             image-fit: contain;
             accessible-role: none;
         }
     }
-    // The label may use the item's full width and bottom inset as the
-    // platform font grows.
+
+    // The name may use the item's full width and the bar's bottom inset as the
+    // platform's font grows.
     Text {
         x: 0px;
-        y: 40px;
+        y: 42px;
         width: parent.width;
-        height: min(parent.height - self.y, max(18px, self.preferred-height));
+        height: min(parent.height - self.y, max(16px, self.preferred-height));
         text: root.label;
-        color: root.active ? AppTheme.title : root.muted-color;
+        // ItemActiveLabelTextColor and ItemInactiveLabelTextColor.
+        color: root.active ? M3.secondary : M3.on-surface-variant;
+        // LabelTextFont: label medium.
         font-size: TypeScale.caption;
-        font-weight: root.active ? 700 : 600;
-        animate color { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        font-weight: 500;
+        letter-spacing: 0.5px;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+        accessible-role: none;
     }
 }

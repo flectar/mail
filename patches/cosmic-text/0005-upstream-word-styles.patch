@@ -1,0 +1,29 @@
+--- a/crates/cosmic-text/src/shape.rs
++++ b/crates/cosmic-text/src/shape.rs
+@@ -823,11 +823,16 @@ impl ShapeWord {
+ 
+         if is_simple_ascii && !word.is_empty() && {
+             let attrs_start = attrs_list.get_span(word_range.start);
++            // The fast path shapes the whole word with `attrs_start`. Besides
++            // the explicit spans, an uncovered gap falls back to the defaults,
++            // so reject the fast path when those differ (e.g. a styled prefix
++            // with a default tail, otherwise shaped with the prefix's font).
+             attrs_list.spans_iter().all(|(other_range, other_attrs)| {
+                 word_range.end <= other_range.start
+                     || other_range.end <= word_range.start
+                     || attrs_start.compatible(&other_attrs.as_attrs())
+-            })
++            }) && (attrs_list.spans.gaps(&word_range).next().is_none()
++                || attrs_start.compatible(&attrs_list.defaults()))
+         } {
+             shaping.run(
+                 &mut glyphs,
+@@ -3098,7 +3103,7 @@ impl ShapeLine {
+                             let glyph_idx = glyphs.len() - 1;
+                             let extends = matches!(
+                                 (decorations.last(), &glyph_deco),
+-                                (Some(span), Some((_, d))) if span.data == *d
++                                (Some(span), Some((_, d))) if span.data == *d && span.glyph_range.end == glyph_idx
+                             );
+                             if extends {
+                                 if let Some(last) = decorations.last_mut() {

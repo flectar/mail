@@ -10,12 +10,12 @@ use std::env;
 /// generate-screenshots.sh renders at SLINT_SCALE_FACTOR=2.
 const SCALE: f32 = 2.0;
 
-/// `WindowChrome`'s macOS 26 defaults, centred on the 44px desktop top bar.
+/// Where macOS 26 has them, as in `WindowChrome`: centred in the 52px top bar.
 const METRICS: Metrics = Metrics {
-    x: 20.0,
+    x: 19.0,
     spacing: 23.0,
     size: 14.0,
-    center_y: 22.0,
+    center_y: 26.0,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

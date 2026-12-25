@@ -1,0 +1,65 @@
+diff --git a/crates/winit/src/platform_impl/windows/ime.rs b/crates/winit/src/platform_impl/windows/ime.rs
+index eb65abf..da12c8b 100644
+--- a/crates/winit/src/platform_impl/windows/ime.rs
++++ b/crates/winit/src/platform_impl/windows/ime.rs
+@@ -5,10 +5,11 @@ use std::ptr::null_mut;
+ use windows_sys::Win32::Foundation::{POINT, RECT};
+ use windows_sys::Win32::Globalization::HIMC;
+ use windows_sys::Win32::UI::Input::Ime::{
+-    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+-    ImmSetCandidateWindow, ImmSetCompositionWindow, ATTR_TARGET_CONVERTED,
+-    ATTR_TARGET_NOTCONVERTED, CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, GCS_COMPATTR,
+-    GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, IACE_CHILDREN, IACE_DEFAULT,
++    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
++    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, ATTR_TARGET_CONVERTED,
++    ATTR_TARGET_NOTCONVERTED, CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL,
++    GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, IACE_CHILDREN, IACE_DEFAULT,
++    NI_COMPOSITIONSTR,
+ };
+ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_IMMENABLED};
+ 
+@@ -138,6 +139,11 @@ impl ImeContext {
+         }
+     }
+ 
++    /// Ends the composition without a result.
++    pub unsafe fn cancel_composition(&self) {
++        unsafe { ImmNotifyIME(self.himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0) };
++    }
++
+     pub unsafe fn set_ime_allowed(hwnd: HWND, allowed: bool) {
+         if !unsafe { ImeContext::system_has_ime() } {
+             return;
+diff --git a/crates/winit/src/platform_impl/windows/window.rs b/crates/winit/src/platform_impl/windows/window.rs
+index 228c6f0..7d1f527 100644
+--- a/crates/winit/src/platform_impl/windows/window.rs
++++ b/crates/winit/src/platform_impl/windows/window.rs
+@@ -65,7 +65,7 @@ use crate::platform_impl::platform::ime::ImeContext;
+ use crate::platform_impl::platform::keyboard::KeyEventBuilder;
+ use crate::platform_impl::platform::monitor::{self, MonitorHandle};
+ use crate::platform_impl::platform::window_state::{
+-    CursorFlags, SavedWindow, WindowFlags, WindowState,
++    CursorFlags, ImeState, SavedWindow, WindowFlags, WindowState,
+ };
+ use crate::platform_impl::platform::{util, Fullscreen, SelectedCursor, WindowId};
+ use crate::window::{
+@@ -923,7 +923,18 @@ impl Window {
+         let window = self.window;
+         let state = self.window_state.clone();
+         self.thread_executor.execute_in_thread(move || unsafe {
+-            state.lock().unwrap().ime_allowed = allowed;
++            // Messages about a composition that ends here are ignored, also those that come once
++            // the input method is allowed again. The lock is free again for the ones that the
++            // calls below send.
++            let composing = {
++                let mut state = state.lock().unwrap();
++                state.ime_allowed = allowed;
++                !allowed
++                    && mem::replace(&mut state.ime_state, ImeState::Disabled) != ImeState::Disabled
++            };
++            if composing {
++                ImeContext::current(window).cancel_composition();
++            }
+             ImeContext::set_ime_allowed(window, allowed);
+         })
+     }

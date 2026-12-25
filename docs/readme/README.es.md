@@ -148,7 +148,7 @@ tiene un solo estilo, que fija una
 | Ventaja | Detalles |
 | --- | --- |
 | **Rápido desde el primer clic** | Una interfaz nativa y un acceso a los datos que prioriza el almacenamiento local te llevan a tu bandeja de entrada sin esperar a que se cargue un entorno de navegador. |
-| **Unos 20 MB de memoria privada en reposo** | Unos 110 MB contando su código y bibliotecas, y la doceava parte de la memoria privada que usa Thunderbird con el mismo buzón. Consulta [Rendimiento](#-rendimiento). |
+| **Unos 20 MB de memoria privada en reposo** | Unos 60 MB contando su código y bibliotecas, y menos de la doceava parte de la memoria privada que usa Thunderbird con el mismo buzón. Consulta [Rendimiento](#-rendimiento). |
 | **Todo en un mismo lugar** | Pasa del correo a los calendarios y contactos sin tener que combinar varias aplicaciones independientes. |
 | **Sin conexión por diseño** | Tu buzón y tu calendario se guardan localmente, así que los datos sincronizados siguen siendo útiles sin conexión. |
 | **Compatible con tus cuentas** | Conecta Gmail, Outlook y Microsoft 365, o servicios basados en los estándares IMAP, POP3, SMTP, JMAP, CalDAV y CardDAV. |
@@ -160,26 +160,22 @@ tiene un solo estilo, que fija una
 
 ## ⚡ Rendimiento
 
-| En reposo, mismo buzón | Memoria privada | Con código y bibliotecas (PSS) | Renderiza el correo con |
-| --- | ---: | ---: | --- |
-| **Flectar Mail** | **18,2 – 18,3 MiB** | **102,9 – 102,9 MiB** | Blitz |
-| Geary 46 | 126,1 – 126,2 MiB (+592 %) | 309,6 – 311,4 MiB (+202 %) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 MiB (+952 %) | 395,0 – 395,9 MiB (+284 %) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 MiB (+1251 %) | 424,4 – 427,1 MiB (+314 %) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 MiB (+1249 %) | 411,9 – 419,7 MiB (+304 %) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 MiB (+1619 %) | 551,1 – 551,7 MiB (+436 %) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2258 %) | 660,4 – 678,0 MiB (+550 %) | WebKitGTK |
+<picture>
+  <source media="(prefers-color-scheme: dark) and (min-width: 768px)" srcset="../../resources/charts/performance-dark.svg">
+  <source media="(prefers-color-scheme: light) and (min-width: 768px)" srcset="../../resources/charts/performance-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../../resources/charts/performance-narrow-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="../../resources/charts/performance-narrow-light.svg">
+  <img src="../../resources/charts/performance-light.svg" alt="Gráficos de barras de la memoria privada, el inicio, la apertura de un mensaje y el tiempo de procesador en reposo de nueve clientes de correo, con Flectar Mail como el más bajo en todos">
+</picture>
 
-Mediciones realizadas en Linux con una cuenta IMAP (860 mensajes), la bandeja de
-entrada abierta y un boletín HTML en pantalla, 60 segundos después de abrir la
-aplicación y con el renderizador por CPU, que es el predeterminado. Cada rango
-abarca dos mediciones, y cada porcentaje indica cuánta más memoria usa una
-aplicación que Flectar Mail, comparando la media de esas mediciones. Se cuentan
-todos los procesos que inicia cada aplicación. La memoria privada es lo que el
-Administrador de tareas de Windows muestra como **Memoria**. En Windows, con 7
-cuentas reales y unos 69.000 mensajes sin leer, el Administrador de tareas
-mostró 37,8 MiB con la ventana abierta y 4,2 MiB al cerrarla a la bandeja del
-sistema. Consulta [cómo lo medimos y cómo comprobarlo por tu cuenta](../performance.md).
+Los gráficos comparan nueve clientes de correo en el mismo equipo Linux y con el
+mismo buzón: memoria privada, inicio hasta que aparece la lista de mensajes,
+clic hasta que se ve el mensaje completo y tiempo de procesador en reposo. Las
+barras más cortas son mejores, y cada porcentaje indica cuánta más memoria o
+cuánto más tiempo necesita una aplicación que Flectar Mail. Los tiempos de
+inicio y de clic son la mediana de varios intentos. La
+[página de rendimiento](../performance.md) contiene todas las cifras en tablas
+para copiar y explica cómo medimos.
 
 ### Comparación con otros clientes
 
@@ -444,7 +440,7 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 | --- | --- | --- |
 | Linux x64 y arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 o un paquete Flatpak | Necesita un llavero compatible con Secret Service. El Flatpak es una versión de prueba para instalar manualmente y todavía no está en Flathub. |
 | Windows x64 y arm64 | Instalador `.exe` o ZIP | Versiones de prueba sin firmar |
-| macOS 14+ (Apple silicon o Intel) | DMG o ZIP de la aplicación | Firma ad hoc, sin notarizar |
+| macOS 14+ (Apple silicon o Intel) | DMG o ZIP de la aplicación | Firmado con Developer ID y notarizado por Apple |
 | Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) o APK firmado | Las versiones de prueba, las estables y Google Play comparten una misma identidad de aplicación. |
 | iOS 17+ (iPhone y iPad) | `.ipa` sin firmar | Se instala con AltStore, SideStore o Sideloadly usando tu ID de Apple. |
 | HarmonyOS y OpenHarmony | [Adaptación comunitaria](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | No forma parte de las publicaciones de GitHub; compílala desde el código fuente. |

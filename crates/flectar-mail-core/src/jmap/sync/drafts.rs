@@ -1,0 +1,377 @@
+//! Saving a draft on a JMAP server: the new version first, and then the one
+//! before it goes (#1493). See [`draft_versions`] for what an interrupted save
+//! leaves behind.
+
+use super::*;
+use crate::db::repo::draft_versions;
+
+/// How often an import is tried that the server refuses because its mail
+/// changed meanwhile.
+const GUARDED_IMPORTS: usize = 3;
+
+/// The Email that an import made.
+pub(super) struct NewVersion {
+    pub(super) id: String,
+    pub(super) blob: Option<String>,
+    pub(super) thread: Option<String>,
+}
+
+impl NewVersion {
+    /// One found on the server, by its id alone.
+    pub(super) fn found(id: String) -> Self {
+        Self {
+            id,
+            blob: None,
+            thread: None,
+        }
+    }
+}
+
+/// A message uploaded to become a version of a draft.
+pub(super) struct Upload<'a> {
+    pub(super) blob_id: String,
+    pub(super) message_id: &'a str,
+    pub(super) drafts: &'a str,
+    pub(super) asks_receipt: bool,
+    /// The state of the server's mail in which it may take the message, after
+    /// an import that stopped and that the server may still work on.
+    pub(super) if_in_state: Option<String>,
+}
+
+/// What became of the version before the one just saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Before {
+    Removed,
+    /// The server had it no more.
+    Gone,
+    /// It went out, from another of the user's devices, and stays.
+    Sent,
+}
+
+/// Remove a version of a draft from the server, unless it was sent.
+pub(super) async fn remove_version(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    email_id: &str,
+    drafts: &str,
+) -> Result<Before> {
+    let there = match super::super::held::standing(ctx, account_id, c, email_id, drafts).await? {
+        // Sent from another of the user's devices meanwhile: what went out
+        // stays.
+        Standing::Sent => return Ok(Before::Sent),
+        Standing::Gone => false,
+        Standing::Scheduled => destroy_in_scheduled(c, email_id).await?,
+        Standing::Draft => destroy_email(c, email_id).await?,
+    };
+    Ok(if there { Before::Removed } else { Before::Gone })
+}
+
+/// Delete a draft from the server, with the version that an interrupted save
+/// of it may have left there.
+pub(super) async fn delete(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let known = action.payload["jmapEmailId"].as_str();
+    let message_id = action.payload["messageId"].as_str();
+    if known.is_none() && message_id.is_none() {
+        return Err(CoreError::Jmap(
+            "draft deletion has no JMAP Email id".into(),
+        ));
+    }
+    let drafts =
+        ensure_role_mailbox(ctx, account_id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
+    if let Some(known) = known {
+        remove_version(ctx, account_id, c, known, &drafts).await?;
+    }
+    if let Some(message_id) = message_id {
+        for version in listed_in_drafts(c, &drafts, message_id).await? {
+            remove_version(ctx, account_id, c, &version, &drafts).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The Emails in Drafts with this Message-ID, from what each says itself: a
+/// server's search may not know a new Email yet.
+async fn listed_in_drafts(
+    c: &ConnectedClient,
+    drafts: &str,
+    message_id: &str,
+) -> Result<Vec<String>> {
+    let limit = max_objects_in_get(c);
+    let mut found = Vec::new();
+    let mut position = 0;
+    loop {
+        let at = i32::try_from(position)
+            .map_err(|_| CoreError::Jmap("Drafts holds too many messages".into()))?;
+        let mut request = c.request();
+        request
+            .query_email()
+            .account_id(&c.account_id)
+            .filter(jmap_client::email::query::Filter::in_mailbox(drafts))
+            .sort([jmap_client::email::query::Comparator::received_at().descending()])
+            .position(at)
+            .limit(limit);
+        let mut page: QueryResponse = c.send_single(request).await.map_err(client::map_error)?;
+        // A server whose most is fewer gives that many and says so.
+        let most = page.limit().map_or(limit, |most| most.min(limit));
+        let ids = page.take_ids();
+        if ids.is_empty() {
+            break;
+        }
+        let ended = ids.len() < most;
+        position += ids.len();
+        let mut request = c.request();
+        request
+            .get_email()
+            .account_id(&c.account_id)
+            .ids(ids)
+            .properties([EmailProperty::Id, EmailProperty::MessageId]);
+        let mut emails: EmailGetResponse =
+            c.send_single(request).await.map_err(client::map_error)?;
+        for email in emails.take_list() {
+            let ids = email.message_id().unwrap_or_default();
+            let of_the_draft = ids.iter().any(|id| id == message_id);
+            // Mail that arrives between two pages shows an Email on both.
+            if let Some(id) = email.id().filter(|_| of_the_draft)
+                && !found.iter().any(|known| known == id)
+            {
+                found.push(id.to_owned());
+            }
+        }
+        if ended {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// The Emails in Drafts with this Message-ID, as the server's search knows
+/// them.
+async fn in_drafts_with(
+    c: &ConnectedClient,
+    drafts: &str,
+    message_id: &str,
+) -> Result<Vec<String>> {
+    let filter = jmap_client::core::query::Filter::and([
+        jmap_client::email::query::Filter::in_mailbox(drafts),
+        jmap_client::email::query::Filter::header("Message-ID", Some(format!("<{message_id}>"))),
+    ]);
+    let found = c.email_query(filter).await.map_err(client::map_error)?;
+    Ok(found.ids().to_vec())
+}
+
+/// The version of the draft on the server that this device doesn't know: one
+/// that another app saved, or an earlier upload whose answer was lost. `known`
+/// is the one the draft is linked to. While the server has that, another one
+/// is only of interest after an `interrupted` save.
+pub(super) async fn unknown_version(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    drafts: &str,
+    message_id: &str,
+    known: Option<&str>,
+    interrupted: bool,
+) -> Result<Option<String>> {
+    // An ordinary save doesn't go through all of Drafts.
+    let found = if interrupted {
+        listed_in_drafts(c, drafts, message_id).await?
+    } else {
+        in_drafts_with(c, drafts, message_id).await?
+    };
+    // The save replaces the version it knows, so it adds none.
+    if !interrupted && known.is_some_and(|known| found.iter().any(|id| id == known)) {
+        return Ok(None);
+    }
+    // Earlier versions that are still to go aren't news.
+    let mut unknown = ctx
+        .db
+        .read(move |conn| {
+            let mut unknown = Vec::new();
+            for id in found {
+                if !draft_versions::is_leaving(conn, account_id, &id, None)? {
+                    unknown.push(id);
+                }
+            }
+            Ok(unknown)
+        })
+        .await?;
+    unknown.retain(|id| Some(id.as_str()) != known);
+    match unknown.len() {
+        0 => Ok(None),
+        1 => Ok(unknown.pop()),
+        _ => Err(CoreError::Jmap(
+            "multiple remote drafts share this Message-ID; refusing to create another copy".into(),
+        )),
+    }
+}
+
+/// Add the uploaded message to Drafts, only in the state `if_in_state` of the
+/// server's mail if there is one.
+async fn import(
+    c: &ConnectedClient,
+    upload: &Upload<'_>,
+    if_in_state: Option<&str>,
+) -> jmap_client::Result<NewVersion> {
+    let mut request = c.request();
+    let imports = request.import_email().account_id(&c.account_id);
+    if let Some(state) = if_in_state {
+        imports.if_in_state(state);
+    }
+    let import = imports
+        .email(upload.blob_id.as_str())
+        .mailbox_ids([upload.drafts])
+        // A message that asks for a read receipt is marked as answered, so
+        // no client sends one for its draft or its sent copy (RFC 3503
+        // sections 3.3 and 3.4, RFC 9007).
+        .keywords(if upload.asks_receipt {
+            vec!["$draft", "$seen", MDN_SENT]
+        } else {
+            vec!["$draft", "$seen"]
+        })
+        .received_at(now_ms() / 1000);
+    let create_id = import.create_id();
+    let email = c
+        .send_single::<EmailImportResponse>(request)
+        .await?
+        .created(&create_id)?;
+    Ok(NewVersion {
+        id: email
+            .id()
+            .ok_or_else(|| jmap_client::Error::Internal("Email/import returned no id".to_owned()))?
+            .to_owned(),
+        blob: email.blob_id().map(str::to_owned),
+        thread: email.thread_id().map(str::to_owned),
+    })
+}
+
+/// Make the uploaded message a version of the draft on the server. `replaces`
+/// is the version there to remove, if it's one. `None` when the save `action`
+/// was cancelled.
+pub(super) async fn add_version(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    (action_id, draft_id): (i64, i64),
+    upload: &Upload<'_>,
+    replaces: Option<&str>,
+) -> Result<Option<NewVersion>> {
+    let noted = ctx
+        .db
+        .write_durable(move |tx| draft_versions::note_import(tx, action_id));
+    if !noted.await? {
+        return Ok(None);
+    }
+    let mut state = upload.if_in_state.clone();
+    let mut tries = 0;
+    let refused = loop {
+        match import(c, upload, state.as_deref()).await {
+            Ok(new) => return Ok(Some(new)),
+            Err(jmap_client::Error::Set(refused)) => break refused,
+            // Mail changed since the look at Drafts, maybe by the import that
+            // stopped: what that added is older than the draft is now.
+            Err(jmap_client::Error::Method(error))
+                if state.is_some() && error.p_type == MethodErrorType::StateMismatch =>
+            {
+                tries += 1;
+                state = if tries < GUARDED_IMPORTS {
+                    current_email_state(c).await.ok()
+                } else {
+                    None
+                };
+                for late in listed_in_drafts(c, upload.drafts, upload.message_id).await? {
+                    if Some(late.as_str()) != replaces {
+                        remove_version(ctx, account_id, c, &late, upload.drafts).await?;
+                    }
+                }
+            }
+            // The server may have it.
+            Err(error) => return Err(client::map_error(error)),
+        }
+    };
+    // Another Email may be the one in the way, such as a copy filed
+    // elsewhere. The version before then stays, as its removal helps nothing.
+    let in_the_way = |before: &&str| {
+        refused.type_ == SetErrorType::AlreadyExists
+            && refused.existing_id().is_none_or(|id| id == *before)
+    };
+    let Some(before) = replaces.filter(in_the_way) else {
+        ctx.db
+            .write(move |conn| draft_versions::forget_import(conn, draft_id))
+            .await?;
+        return Err(client::map_error(jmap_client::Error::Set(refused)));
+    };
+    // A server may allow only one Email with a Message-ID (RFC 8621 section
+    // 4.8). For this draft the version before has to go first, then. The
+    // draft is only here until the server takes the new one, and stays: a
+    // sync that finds the old Email gone has nothing to delete.
+    if remove_version(ctx, account_id, c, before, upload.drafts).await? == Before::Sent {
+        return Err(client::map_error(jmap_client::Error::Set(refused)));
+    }
+    ctx.db
+        .write(move |conn| repo::messages::forget_jmap_remote(conn, draft_id))
+        .await?;
+    // Refused again, the note stays with the draft for the next try.
+    let new = import(c, upload, None).await;
+    new.map(Some).map_err(client::map_error)
+}
+
+/// Link the draft to the version just added, and remove the one before it.
+/// Says what became of that, if there was one, or why it is still there: its
+/// removal stays queued then.
+pub(super) async fn replace_version(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    draft_id: i64,
+    new: NewVersion,
+    drafts: &str,
+) -> Result<Result<Option<Before>>> {
+    let id = new.id.clone();
+    let before = match persist_remote_draft(ctx, draft_id, new, true).await {
+        Ok(before) => before,
+        Err(error) => {
+            // The local draft may have been deleted in the narrow interval
+            // after the cancellation check. Do not strand the Email we just
+            // created. A draft that is still here finds it on the next try.
+            let kept = ctx
+                .db
+                .read(move |conn| repo::messages::get_row(conn, draft_id));
+            if matches!(kept.await, Ok(None)) {
+                destroy_email_if_present(c, &id).await?;
+            }
+            return Err(error);
+        }
+    };
+    let Some((before, removal)) = before else {
+        return Ok(Ok(None));
+    };
+    let removed = match remove_version(ctx, account_id, c, &before, drafts).await {
+        Ok(removed) => removed,
+        Err(error) => return Ok(Err(error)),
+    };
+    ctx.db
+        .write(move |conn| repo::actions::set_state(conn, removal, "done", None))
+        .await?;
+    Ok(Ok(Some(removed)))
+}
+
+/// Take back the version just added, as the one before it, `before`, is what
+/// counts: it went out, or the user took it away in another app.
+pub(super) async fn take_back(
+    ctx: &SyncCtx,
+    c: &ConnectedClient,
+    draft_id: i64,
+    new: &str,
+    before: String,
+) -> Result<()> {
+    ctx.db
+        .write(move |conn| repo::messages::set_jmap_remote(conn, draft_id, &before, None))
+        .await?;
+    destroy_email_if_present(c, new).await
+}

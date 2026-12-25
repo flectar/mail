@@ -40,6 +40,7 @@
 /crates/i-slint-core/Cargo.lock
 /crates/i-slint-compiler/Cargo.lock
 /crates/slint/Cargo.lock
+/crates/cosmic-text/Cargo.lock
 /crates/fontique/Cargo.lock
 /crates/vello/Cargo.lock
 /crates/winit/Cargo.lock

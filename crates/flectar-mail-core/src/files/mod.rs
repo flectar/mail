@@ -4,10 +4,15 @@ pub mod cache;
 pub mod dav;
 pub mod jmap;
 pub mod mail_search;
+pub mod onedrive;
+#[cfg(test)]
+mod onedrive_tests;
 pub mod progress;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod protocol_tests;
+#[cfg(test)]
+mod resume_tests;
 pub mod service;
 #[cfg(test)]
 mod storage_tests;
@@ -19,12 +24,13 @@ pub(crate) mod transport;
 use crate::{
     Core,
     error::{CoreError, Result},
-    models::AuthKind,
+    models::{AccountConfig, AuthKind, Provider},
     net::proxy::Owner,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use unicode_normalization::char::is_combining_mark;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,6 +146,23 @@ pub struct FileNode {
     pub etag: Option<String>,
     #[serde(default)]
     pub locked: bool,
+    /// The folder or file that a OneDrive shortcut leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// What tells whether something in a OneDrive folder has changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_contents: Option<DriveContents>,
+}
+
+/// What Graph says of all that is in a folder, along with the folder's
+/// `modified`, which moves on with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveContents {
+    /// The cTag, which only a personal OneDrive gives a folder.
+    pub tag: Option<String>,
+    pub size: Option<u64>,
+    /// How many files and folders are right in it.
+    pub children: Option<u64>,
 }
 fn nullable_bool<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -152,6 +175,16 @@ impl FileNode {
         self.node_type
             .as_deref()
             .map_or(self.blob_id.is_none(), |kind| kind == "directory")
+    }
+
+    /// It is in someone else's OneDrive.
+    pub fn is_foreign(&self) -> bool {
+        self.id.starts_with("drive:")
+    }
+
+    /// Where what is in this file or folder is.
+    pub fn place(&self) -> &str {
+        self.target.as_deref().unwrap_or(&self.id)
     }
 }
 
@@ -169,25 +202,36 @@ pub struct AttachmentFile {
     pub date: i64,
     pub cached: bool,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionSettings {
+    #[serde(default)]
     pub endpoint: String,
+    #[serde(default)]
     pub webdav: bool,
+    /// Set only when the user connects OneDrive. Left out otherwise, so that
+    /// the other storages' settings read as they did before there was one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub onedrive: bool,
+}
+
+/// Whether Files can open the account's OneDrive, if the user connects it.
+pub(crate) fn offers_onedrive(config: &AccountConfig) -> bool {
+    config.provider == Provider::Microsoft
+        && config.auth_kind == AuthKind::Oauth2
+        && !config.is_shared_mailbox()
 }
 
 fn attachment_match_query(query: &str) -> String {
     let mut output = String::new();
     for word in query
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c))
         .filter(|s| !s.is_empty())
         .take(32)
     {
         if !output.is_empty() {
             output.push_str(" AND ");
         }
-        output.push('"');
-        output.push_str(word);
-        output.push_str("\"*");
+        output.push_str(&crate::search::starting(word));
     }
     output
 }
@@ -273,7 +317,7 @@ impl Core {
         self.files_db.write(move |conn| {
             let tx=conn.transaction()?;
             let old:Option<String>=tx.query_row("SELECT settings_json FROM connections WHERE account_id=?1",[account],|r|r.get(0)).optional()?;
-            if old.as_ref().is_some_and(|old|old!=&value) {
+            if old.is_some_and(|old|serde_json::from_str::<ConnectionSettings>(&old).ok().as_ref()!=Some(&settings)) {
                 tx.execute("UPDATE operations SET state='cancelled',error='Storage connection changed. Select the source and destination again.' WHERE account_id=?1 AND state IN ('preparing','queued')",[account])?;
                 tx.execute("DELETE FROM spaces WHERE account_id=?1",[account])?;
                 tx.execute("UPDATE connections SET selected_space=NULL WHERE account_id=?1",[account])?;
@@ -282,6 +326,50 @@ impl Core {
             tx.commit()?; Ok(())
         }).await
     }
+    /// Grants Microsoft Graph `Files.ReadWrite` consent if not already granted,
+    /// and checks that the account has an accessible OneDrive.
+    pub async fn authorize_onedrive_files(
+        &self,
+        account: i64,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<()> {
+        let token = self
+            .graph_token_with_consent(account, crate::oauth::providers::MS_FILES_SCOPE, open_url)
+            .await?;
+        self.tokens.forget_graph_files(account).await;
+        onedrive::OneDriveClient::connect_as(
+            Owner::Account(account),
+            &onedrive::api(&self.paths),
+            onedrive::Access::Token(token),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Forgets an account's storage and what is kept of it on this device.
+    /// Nothing changes in the storage itself.
+    pub(crate) async fn disconnect_files(&self, account: i64) -> Result<()> {
+        self.files_db
+            .write(move |conn| {
+                conn.execute("DELETE FROM connections WHERE account_id=?1", [account])?;
+                Ok(())
+            })
+            .await?;
+        self.tokens.forget_graph_files(account).await;
+        for directory in [
+            self.paths.files_cache_dir(account),
+            self.paths.files_staging_dir(account),
+        ] {
+            match tokio::fs::remove_dir_all(directory).await {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub async fn connect_files(
         &self,
         account: i64,
@@ -293,6 +381,19 @@ impl Core {
             .into_iter()
             .find(|a| a.id == account)
             .ok_or_else(|| err("Account was removed."))?;
+        if settings.onedrive {
+            if !offers_onedrive(&config) {
+                return Err(err("Connect OneDrive using a Microsoft OAuth account."));
+            }
+            return Ok(FileClient::OneDrive(
+                onedrive::OneDriveClient::connect_as(
+                    Owner::Account(account),
+                    &onedrive::api(&self.paths),
+                    onedrive::Access::Account(self.tokens.clone(), account),
+                )
+                .await?,
+            ));
+        }
         if config.auth_kind != AuthKind::Password {
             return Err(err(
                 "Connect storage using a Stalwart password or application-password account.",
@@ -340,6 +441,7 @@ impl Core {
 pub enum FileClient {
     Jmap(jmap::FileClient),
     Dav(dav::DavClient),
+    OneDrive(onedrive::OneDriveClient),
 }
 
 /// Stream a selected file with a fixed byte length. The opened handle pins the

@@ -341,6 +341,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ConnectionSettings {
             endpoint: base.clone(),
             webdav: false,
+            onedrive: false,
         },
     )
     .await
@@ -377,17 +378,17 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ..Default::default()
     };
     service
-        .execute(&core, "load", "", "", -1, None, None)
+        .execute(&core, "load", "", "", None, None, None)
         .await
         .unwrap();
     service
-        .execute(&core, "account", "1", "", -1, None, None)
+        .execute(&core, "account", "1", "", None, None, None)
         .await
         .unwrap();
     // The primary Connect storage action is available from attachment scope.
     assert!(service.attachments);
     service
-        .execute(&core, "connect", &base, "jmap", -1, None, None)
+        .execute(&core, "connect", &base, "jmap", None, None, None)
         .await
         .unwrap();
     assert!(!service.attachments);
@@ -395,9 +396,10 @@ async fn stalwart_durable_sync_and_offline_queue() {
         .entries
         .iter()
         .position(|n| matches!(n,Entry::Remote(n) if n.id==folder))
-        .unwrap() as i32;
+        .unwrap();
+    let folder_row = service.selection(index);
     service
-        .execute(&core, "enter", "", "", index, None, None)
+        .execute(&core, "enter", "", "", folder_row.as_ref(), None, None)
         .await
         .unwrap();
     // Simulate discovery being unavailable without changing the saved endpoint.
@@ -406,7 +408,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
     drop(closed);
     service.client = None;
     service
-        .execute(&core, "refresh", "", "", -1, None, None)
+        .execute(&core, "refresh", "", "", None, None, None)
         .await
         .unwrap();
     assert!(service.offline);
@@ -418,7 +420,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
     );
     service.settings.endpoint = base.clone();
     service
-        .execute(&core, "upload", "", "", -1, Some(source), None)
+        .execute(&core, "upload", "", "", None, Some(source), None)
         .await
         .unwrap();
     let jobs = files::store::operations(&core.files_db, 1).await.unwrap();
@@ -430,7 +432,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
             "retry-operation",
             &job.id.to_string(),
             "",
-            -1,
+            None,
             None,
             None,
         )
@@ -481,6 +483,7 @@ async fn stalwart_durable_sync_and_offline_queue() {
         ConnectionSettings {
             endpoint: dav,
             webdav: true,
+            onedrive: false,
         },
     )
     .await

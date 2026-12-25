@@ -1,0 +1,62 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// A control's help in the default look (docs/design-system.md, Looks): a box
+// with a caret pointing at what it describes, dark on a light theme and light
+// on a dark one. Whoever shows it places it; the caret's tip is its edge on
+// `caret-side`.
+export component TooltipFace inherits Rectangle {
+    in property <string> text;
+    // "top" for help below its control, "bottom" for help above it, "left"
+    // for help to its right.
+    in property <string> caret-side: "top";
+    // Where the caret points along the top or the bottom, in the help's own
+    // coordinates. It stays clear of the rounded corners.
+    in property <length> caret-at: self.width / 2;
+
+    private property <bool> sideways: self.caret-side == "left";
+    private property <length> caret: 6px;
+    private property <length> box-width: min(label.preferred-width, 480px) + 20px;
+    private property <length> box-height: 28px;
+    private property <color> box-color: AppTheme.dark ? #e8e8e8 : #292929;
+
+    width: self.box-width + (self.sideways ? self.caret : 0px);
+    height: self.box-height + (self.sideways ? 0px : self.caret);
+    accessible-role: none;
+
+    Path {
+        x: root.sideways ? 0px : max(8px, min(root.width - 20px, root.caret-at - 6px));
+        y: root.sideways ? (root.box-height - 12px) / 2
+            : root.caret-side == "bottom" ? root.box-height : 0px;
+        width: root.sideways ? root.caret : 12px;
+        height: root.sideways ? 12px : root.caret;
+        viewbox-width: root.sideways ? 6 : 12;
+        viewbox-height: root.sideways ? 12 : 6;
+        commands: root.sideways ? "M 6 0 L 0 6 L 6 12 Z"
+            : root.caret-side == "bottom" ? "M 0 0 L 6 6 L 12 0 Z" : "M 0 6 L 6 0 L 12 6 Z";
+        fill: root.box-color;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        x: root.sideways ? root.caret : 0px;
+        y: root.caret-side == "top" ? root.caret : 0px;
+        width: root.box-width;
+        height: root.box-height;
+        border-radius: LayoutMetrics.small-radius;
+        background: root.box-color;
+
+        label := Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.text;
+            color: AppTheme.dark ? #1f1f1f : white;
+            font-size: TypeScale.secondary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            // The control already has this name for a screen reader.
+            accessible-role: none;
+        }
+    }
+}

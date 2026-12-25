@@ -1,12 +1,13 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
 
 // One preset time in the time picker.
 export struct WhenChoice {
@@ -268,22 +269,16 @@ export component WhenDialog inherits Rectangle {
     changed back-presses => { WhenUi.open = false; }
 
     // A click outside the card closes the picker.
-    TouchArea {
+    InputShield {
         clicked => { WhenUi.open = false; }
     }
 
-    card := Rectangle {
+    card := DialogSurface {
         width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
         height: min(root.height - (root.compact ? 48px : 64px), layout.preferred-height);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface-raised;
-        drop-shadow-blur: 18px;
-        drop-shadow-offset-y: 5px;
-        drop-shadow-color: #0000002e;
+        picker: true;
         clip: true;
 
         // Swallows clicks so only the backdrop closes the picker.
@@ -317,11 +312,9 @@ export component WhenDialog inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    Text {
+                    FormTitle {
                         text: root.title;
                         color: AppTheme.title;
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
@@ -387,7 +380,7 @@ export component WhenDialog inherits Rectangle {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }

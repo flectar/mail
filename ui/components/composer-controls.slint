@@ -1,14 +1,14 @@
 import { RecipientChip, RecipientChips } from "../models.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // One address in a recipient row. Clicking it asks the row for its menu, and
 // its × removes it.
 component RecipientChipView inherits Rectangle {
     in property <string> label;
-    in property <string> raw;
+    in property <string> shown;
     in property <bool> invalid: false;
     // Chosen from the keyboard, for Backspace, Delete or Return.
     in property <bool> selected: false;
@@ -28,7 +28,7 @@ component RecipientChipView inherits Rectangle {
     // destructive color when it isn't an address, under text that keeps 4.5:1.
     private property <bool> lit: root.selected || root.menu-open;
     private property <color> lit-fill: root.invalid ? AppTheme.destructive : root.focus-color;
-    private property <color> lit-ink: ThemeUtilities.contrasting-foreground(root.lit-fill);
+    private property <color> lit-ink: root.invalid ? ThemeUtilities.contrasting-foreground(AppTheme.destructive) : AppTheme.on-accent;
 
     // As wide as its name, up to 20 times the text size.
     preferred-width: min(20rem, chip-text.preferred-width + 10px + root.remove-width);
@@ -44,8 +44,8 @@ component RecipientChipView inherits Rectangle {
 
     TouchArea {
         accessible-role: button;
-        accessible-label: root.raw;
-        accessible-description: root.invalid ? @tr("“{}” is not an email address.", root.raw) : "";
+        accessible-label: root.shown;
+        accessible-description: root.invalid ? @tr("“{}” is not an email address.", root.shown) : "";
         accessible-item-selected: root.selected;
         accessible-action-default => {
             root.menu();
@@ -53,7 +53,7 @@ component RecipientChipView inherits Rectangle {
         clicked => {
             root.menu();
         }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 
     chip-text := Text {
@@ -110,7 +110,7 @@ component RecipientChipView inherits Rectangle {
             clicked => {
                 root.remove();
             }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -144,9 +144,10 @@ export component RecipientRow inherits Rectangle {
     private property <string> last-synced: "";
     // The chip chosen from the keyboard, or -1.
     private property <int> selected-chip: -1;
-    // The chip the menu is open for, and its entry.
+    // The chip the menu is open for, its entry, and the entry as it shows.
     private property <int> menu-chip: -1;
     private property <string> menu-raw;
+    private property <string> menu-shown;
     private property <[RecipientChip]> chips: RecipientChips.parse(root.committed-text);
     // Chips and the input share a line, which grows with the text size, and
     // the row shows five lines before it scrolls.
@@ -209,9 +210,10 @@ export component RecipientRow inherits Rectangle {
     // The menu belongs to the row, as a chip is built again whenever the
     // chips change, such as when losing the focus to the menu makes a chip
     // of what was typed.
-    function open-chip-menu(index: int, raw: string, x: length, y: length, width: length, height: length) {
+    function open-chip-menu(index: int, raw: string, shown: string, x: length, y: length, width: length, height: length) {
         root.menu-chip = index;
         root.menu-raw = raw;
+        root.menu-shown = shown;
         root.selected-chip = -1;
         chip-menu.open-below(x, y, width, height, false);
     }
@@ -254,8 +256,8 @@ export component RecipientRow inherits Rectangle {
     }
 
     chip-menu := PopupMenu {
-        label: root.menu-raw;
-        header: root.menu-raw;
+        label: root.menu-shown;
+        header: root.menu-shown;
         entries: [
             { id: "edit", title: @tr("Edit address") },
             { id: "remove", title: @tr("Remove"), destructive: true },
@@ -307,7 +309,7 @@ export component RecipientRow inherits Rectangle {
             for chip[index] in root.chips : RecipientChipView {
                 height: root.line-height;
                 label: chip.label;
-                raw: chip.raw;
+                shown: chip.shown;
                 invalid: chip.invalid;
                 selected: root.selected-chip == index;
                 menu-open: chip-menu.is-open && root.menu-chip == index;
@@ -322,7 +324,7 @@ export component RecipientRow inherits Rectangle {
                     }
                 }
                 menu => {
-                    root.open-chip-menu(index, chip.raw, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                    root.open-chip-menu(index, chip.raw, chip.shown, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
                 }
                 remove => {
                     root.remove-chip(index);
@@ -340,7 +342,7 @@ export component RecipientRow inherits Rectangle {
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    visible: root.chips.length == 0 && root.draft == "";
+                    visible: root.chips.length == 0 && root.draft == "" && field.preedit-text == "";
                     text: root.placeholder-text;
                     color: root.placeholder-color;
                     font-size: TypeScale.body;
@@ -358,8 +360,8 @@ export component RecipientRow inherits Rectangle {
                     text <=> root.draft;
                     accessible-label: root.label;
                     color: root.text-color;
-                    selection-background-color: root.focus-color;
-                    selection-foreground-color: white;
+                    selection-background-color: AppTheme.text-selection;
+                    selection-foreground-color: AppTheme.on-text-selection;
                     font-size: TypeScale.body;
                     // A list pasted one address per line keeps its line breaks,
                     // which make chips, while Return never starts a line.
@@ -488,6 +490,6 @@ export component ModeButton inherits Rectangle {
         accessible-checked: root.selected;
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }

@@ -8,6 +8,14 @@ import { ScrollViewInterface } from "../common/std-widget-interfaces.slint";
 component ScrollViewButton inherits TouchArea {
     in property <image> icon;
     in property <bool> horizontal;
+    in-out property <bool> touched;
+
+    enabled: !root.touched;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.touch-finger-id != 0) {
+            root.touched = true;
+        }
+    }
 
     width: root.horizontal ? 6px : 8px;
     height: root.horizontal ? 8px : 6px;
@@ -50,6 +58,15 @@ component ScrollBar inherits Rectangle {
     property <length> size: 2px;
     property <length> track-size: root.horizontal ? root.width - 2 * root.offset : root.height - 2 * offset;
     property <length> step-size: 10px;
+    // A finger has come down on the bar. It scrolls the content under the bar,
+    // as beside it: a disabled TouchArea leaves the press to what is under it.
+    property <bool> touched;
+
+    Timer {
+        interval: 500ms;
+        running: root.touched;
+        triggered => { root.touched = false; }
+    }
 
     border-width: 1px;
     border-radius: 7px;
@@ -77,6 +94,7 @@ component ScrollBar inherits Rectangle {
     }
 
     touch-area := TouchArea {
+        enabled: !root.touched;
         property <{pressed-value: length, maximum: length, x:length, y: length}> saved-values;
 
         function update-saved-values() {
@@ -84,7 +102,9 @@ component ScrollBar inherits Rectangle {
         }
 
         pointer-event(event) => {
-            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+            if (event.kind == PointerEventKind.down && event.touch-finger-id != 0) {
+                root.touched = true;
+            } else if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                 self.update-saved-values();
             }
         }
@@ -120,6 +140,7 @@ component ScrollBar inherits Rectangle {
     }
 
     up-scroll-button := ScrollViewButton {
+        touched <=> root.touched;
         opacity: 0;
         x: !root.horizontal ? (parent.width - self.width) / 2 : 4px;
         y: root.horizontal ? (parent.height - self.height) / 2 : 4px;
@@ -132,6 +153,7 @@ component ScrollBar inherits Rectangle {
     }
 
     down-scroll-button := ScrollViewButton {
+        touched <=> root.touched;
         opacity: 0;
         x: !root.horizontal ? (parent.width - self.width) / 2 : root.width - self.width - 4px;
         y: root.horizontal ? (parent.height - self.height) / 2 : root.height - self.height - 4px;

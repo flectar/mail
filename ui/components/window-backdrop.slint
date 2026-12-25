@@ -1,10 +1,18 @@
 import { AppTheme } from "../design-system.slint";
+import { InputShield } from "input-shield.slint";
 import { WindowDragArea } from "../window-chrome.slint";
 
 // The part of the window that an open dialog's own scrim dims, in window
 // coordinates.
 export struct DialogArea {
     open: bool,
+    // A form or a picker is open in it, not only a question, which a system
+    // may ask itself.
+    form: bool,
+    // It is a phone's whole page and nothing is open over it, so nothing
+    // around it is dimmed. `ground` is the color at the head of such a page.
+    page: bool,
+    ground: color,
     x: length,
     y: length,
     width: length,
@@ -13,12 +21,10 @@ export struct DialogArea {
 
 // A piece of the backdrop. It takes the pointer, the wheel included, so
 // nothing under it reacts while the dialog is open.
-component BackdropPiece inherits Rectangle {
+export component BackdropPiece inherits Rectangle {
     background: AppTheme.scrim;
 
-    TouchArea {
-        scroll-event(event) => { return accept; }
-    }
+    InputShield { }
 }
 
 // Dims the rest of the window around an open dialog's scrim, so the whole

@@ -13,6 +13,9 @@ export component RadioButtonFace {
     in property <bool> checked;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     // Filling the control by percentage is what makes Slint build the face
     // into its control.
@@ -30,7 +33,7 @@ export component RadioButtonFace {
         width: 16px;
         height: 16px;
         border-radius: self.width / 2;
-        background: root.checked ? (root.pressed ? AppTheme.accent-pressed : AppTheme.accent)
+        background: root.checked ? (root.pressed ? Apple.control-accent-pressed : Apple.control-accent)
             : root.pressed ? Apple.gray3 : Apple.track;
 
         Rectangle {
@@ -39,7 +42,7 @@ export component RadioButtonFace {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: self.width / 2;
-            background: root.checked ? Apple.on-accent : transparent;
+            background: root.checked ? Apple.on-control-accent : transparent;
         }
     }
 

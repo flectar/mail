@@ -1,11 +1,14 @@
-import { HorizontalBox, VerticalBox, ScrollView } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
 import { Button } from "../components/button.slint";
 import { IconButton, LineEdit } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
 
 // A value to paste into a provider's console, under the label the console
 // gives it.
@@ -101,14 +104,15 @@ export component OAuthSetupDialog inherits Rectangle {
             root.draft-google-secret = "";
         }
     }
-    TouchArea { }
-    panel := Rectangle {
+    InputShield { }
+    panel := DialogSurface {
         width: min(480px, parent.width - 32px);
-        height: min(560px, parent.height - 32px);
-        border-radius: LayoutMetrics.corner-base * 1.4;
-        border-width: 1px;
-        border-color: AppTheme.control-border;
-        background: AppTheme.surface;
+        // As tall as its text, up to a height from which that scrolls.
+        height: min(560px, column.preferred-height, parent.height - 32px);
+        foot: setup-answers.foot;
+        edge: AppTheme.control-border;
+        corner: LayoutMetrics.corner-base * 1.4;
+        flat: true;
         clip: true;
         dialog-focus := FocusScope {
             capture-key-pressed(event) => {
@@ -118,10 +122,10 @@ export component OAuthSetupDialog inherits Rectangle {
                 }
                 reject
             }
-            VerticalBox {
+            column := VerticalBox {
                 padding: 24px;
                 spacing: 16px;
-                Text { text: @tr("Sign-in settings"); color: AppTheme.heading; font-size: TypeScale.title-large; font-weight: 600; }
+                FormTitle { text: @tr("Sign-in settings"); color: AppTheme.heading; size: TypeScale.title-large; weight: 600; }
                 Text {
                     text: root.reason != "" ? root.reason
                         : root.flectar-key ? @tr("Use your own OAuth app registration for Outlook or Microsoft 365.")
@@ -129,13 +133,15 @@ export component OAuthSetupDialog inherits Rectangle {
                     color: AppTheme.secondary; font-size: TypeScale.body; wrap: word-wrap;
                 }
                 HorizontalBox {
+                    padding: 0px;
                     spacing: 8px;
                     Button { text: @tr("Google"); primary: root.google; enabled: !root.saving; clicked => { root.google = true; root.save-error = ""; } }
                     Button { text: @tr("Microsoft"); primary: !root.google; enabled: !root.saving; clicked => { root.google = false; root.save-error = ""; } }
                 }
                 ScrollView {
                     vertical-stretch: 1;
-                    VerticalBox {
+                    preferred-height: details.preferred-height;
+                    details := VerticalBox {
                         padding: 0px;
                         padding-right: 12px;
                         spacing: 12px;
@@ -220,22 +226,21 @@ export component OAuthSetupDialog inherits Rectangle {
                         }
                         if root.save-error != "" : Text {
                             text: root.save-error;
-                            color: AppTheme.destructive; font-size: TypeScale.caption; wrap: word-wrap;
+                            color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap;
                         }
-                        Rectangle { vertical-stretch: 1; }
                     }
                 }
-                HorizontalBox {
-                    spacing: 8px;
-                    Button { text: @tr("Cancel"); enabled: !root.saving; clicked => { root.open = false; } }
-                    save-button := Button {
-                        text: root.saving ? @tr("Saving…") : @tr("Save settings");
-                        primary: true;
-                        enabled: !root.saving;
-                        clicked => {
-                            root.save(root.draft-google-id, root.draft-google-secret, root.draft-ms-id);
-                        }
-                    }
+                setup-answers := FormAnswers {
+                    above: 16px;
+                    below: 24px;
+                    fills: true;
+                    even: true;
+                    cancel-label: @tr("Cancel");
+                    can-cancel: !root.saving;
+                    confirm-label: root.saving ? @tr("Saving…") : @tr("Save settings");
+                    can-confirm: !root.saving;
+                    cancelled => { root.open = false; }
+                    confirmed => { root.save(root.draft-google-id, root.draft-google-secret, root.draft-ms-id); }
                 }
             }
         }

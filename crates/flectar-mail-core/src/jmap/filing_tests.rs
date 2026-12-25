@@ -41,7 +41,7 @@ pub(super) async fn filed(
         emails,
         places: Arc::new(std::sync::Mutex::new(places)),
         mail_log: Some(Arc::default()),
-        max_objects_in_get: 10,
+        max_objects_in_get: server.max_objects_in_get.max(10),
         ..server
     }
     .start()
@@ -82,7 +82,7 @@ pub(super) async fn here(ctx: &SyncCtx, id: &str) -> Vec<String> {
 }
 
 /// The mailboxes the server has Email `id` in. None once it's destroyed.
-fn there(mock: &Mock, id: &str) -> Vec<String> {
+pub(super) fn there(mock: &Mock, id: &str) -> Vec<String> {
     let mut mailboxes: Vec<_> = mock.places.lock().unwrap()[id]["mailboxIds"]
         .as_object()
         .into_iter()
@@ -156,7 +156,7 @@ async fn try_undo(ctx: &SyncCtx, id: i64) -> Option<i64> {
 }
 
 /// Do all that is due, in as many passes as it takes.
-async fn run_due(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
+pub(super) async fn run_due(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
     while execute_actions(ctx, config, &mock.connected).await.unwrap() {}
 }
 
@@ -722,10 +722,10 @@ async fn a_deletion_leaves_mail_that_is_moved_as_it_runs() {
     };
     let (ran, moved) = tokio::join!(execute_actions(&ctx, &config, &mock.connected), rescue);
     ran.unwrap();
-    assert_eq!(action(&ctx, emptied).await.0, "done");
-    assert_eq!(action(&ctx, moved).await.0, "pending");
-    assert_eq!(there(&mock, "rescued"), [TRASH]);
     run_due(&ctx, &config, &mock).await;
+    for id in [emptied, moved] {
+        assert_eq!(action(&ctx, id).await.0, "done");
+    }
     let after: [(&str, &[&str]); 3] = [("gone", &[]), ("rescued", &[INBOX]), ("leaving", &[TRASH])];
     for (id, after) in after {
         assert_eq!(there(&mock, id), after, "{id}, on the server");

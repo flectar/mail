@@ -1,0 +1,30 @@
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../../design-system.slint";
+
+// What a dialog stands on in the default look (docs/design-system.md, Looks):
+// the card in the middle of a dimmed window that a question or a form opens
+// in. Whoever opens it puts the contents in.
+export component DialogSurface inherits Rectangle {
+    // It asks something and has answers alone, no form.
+    in property <bool> question: false;
+    // It fills a phone's window, and then has no edges.
+    in property <bool> fills-window: false;
+    // How much of its end belongs to its buttons, with the room around them.
+    in property <length> foot: 0px;
+    // The system shows the dialog itself, so this one shows nothing.
+    in property <bool> elsewhere: false;
+    // What is this look's own: the line around the card and its corners, a list
+    // to pick from on the raised surface, and a card without a shadow.
+    in property <color> edge: AppTheme.border;
+    in property <length> corner: LayoutMetrics.corner-base * 1.2;
+    in property <bool> picker: false;
+    in property <bool> flat: false;
+
+    border-radius: root.fills-window ? 0px : root.corner;
+    border-width: root.fills-window ? 0px : ControlMetrics.dialog-line-width;
+    border-color: root.edge;
+    background: root.picker ? AppTheme.surface-raised : AppTheme.dialog-bg;
+    drop-shadow-blur: root.picker ? 18px : 24px;
+    drop-shadow-offset-y: root.picker ? 5px : 8px;
+    drop-shadow-color: root.flat || root.fills-window ? transparent : root.picker ? #0000002e : #00000055;
+    @children
+}

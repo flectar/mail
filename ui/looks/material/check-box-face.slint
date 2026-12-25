@@ -3,6 +3,7 @@ import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a CheckBox looks like in the Material look (docs/design-system.md,
 // Looks): Material 3's checkbox (CheckboxTokens). An 18 px box with a 2 px
@@ -16,6 +17,9 @@ export component CheckBoxFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
 
     // The width that shows the box and its whole label, and the height the
@@ -33,7 +37,17 @@ export component CheckBoxFace inherits Rectangle {
         height: 40px;
         border-radius: self.height / 2;
         background: !root.enabled ? transparent
-            : M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.held);
+            : M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.focus-visible);
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.checked ? M3.primary : M3.on-surface;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y;
+            from-middle: true;
+            reach: 20px;
+        }
     }
 
     box := Rectangle {

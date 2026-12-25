@@ -210,6 +210,7 @@ class PackagingTests(unittest.TestCase):
                 "binary = pathlib.Path(sys.argv[1])\n"
                 "assert binary.is_file()\n"
                 "assert (binary.parent / '../Frameworks/libpdfium.dylib').is_file()\n"
+                "print('ran the app')\n"
             )
 
             tools = root / "tools"
@@ -243,10 +244,27 @@ class PackagingTests(unittest.TestCase):
                 'if [[ "$1" == "create" ]]; then : > "${@: -1}"; else test -f "$2"; fi\n',
             )
 
-            for architecture, pdfium_target in (("arm64", "mac-arm64"), ("x64", "mac-x64")):
-                with self.subTest(architecture=architecture):
+            executable(
+                "lipo",
+                'test "$1" = -archs\n'
+                'if [[ "$2" == *.dylib ]]; then echo "$LOOK_ARCHITECTURE"; else echo "$PROGRAM_ARCHITECTURE"; fi\n',
+            )
+
+            # Only an Apple silicon Mac answers 1. Under Rosetta uname says x86_64
+            # on one too.
+            executable("sysctl", 'test "$*" = "-n hw.optional.arm64"\ntest "$MAC" != intel\necho 1\n')
+            executable("uname", 'test "$1" = -m\nif test "$MAC" = silicon; then echo arm64; else echo x86_64; fi\n')
+
+            # An Intel Mac packages the Apple silicon app but can't run it.
+            for architecture, pdfium_target, built, mac, runs in (
+                ("arm64", "mac-arm64", "arm64", "silicon", True),
+                ("arm64", "mac-arm64", "arm64", "rosetta", True),
+                ("arm64", "mac-arm64", "arm64", "intel", False),
+                ("x64", "mac-x64", "x86_64", "intel", True),
+            ):
+                with self.subTest(architecture=architecture, mac=mac):
                     output_dir = root / f"target/macos-{architecture}"
-                    codesign_log = root / f"codesign-{architecture}.log"
+                    codesign_log = root / f"codesign-{architecture}-{mac}.log"
                     result = subprocess.run(
                         [
                             "bash",
@@ -261,11 +279,15 @@ class PackagingTests(unittest.TestCase):
                             "PATH": f"{tools}:{os.environ['PATH']}",
                             "CODESIGN_LOG": str(codesign_log),
                             "EXPECTED_PDFIUM_TARGET": pdfium_target,
+                            "PROGRAM_ARCHITECTURE": built,
+                            "MAC": mac,
                         },
                         capture_output=True,
                         text=True,
                     )
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual("ran the app" in result.stdout, runs)
+                    self.assertEqual("NOT TESTED" in result.stdout.splitlines()[-1], not runs)
                     app = output_dir / "Flectar Mail.app/Contents"
                     self.assertTrue((app / "Frameworks/libpdfium.dylib").is_file())
                     self.assertTrue((app / "Resources/FlectarMail.icns").is_file())
@@ -300,12 +322,48 @@ class PackagingTests(unittest.TestCase):
                     "CODESIGN_LOG": str(root / "codesign-unhardened.log"),
                     "CODESIGN_FLAGS": "0x2(adhoc)",
                     "EXPECTED_PDFIUM_TARGET": "mac-arm64",
+                    "PROGRAM_ARCHITECTURE": "arm64",
                 },
                 capture_output=True,
                 text=True,
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not signed with the hardened runtime", result.stderr)
+
+            # So does a program or a look that isn't built for exactly the
+            # architecture the package is for.
+            look = root / "target/release/libflectar_mail.dylib"
+            look.write_bytes(b"look")
+            for architecture, program, library, wrong in (
+                ("arm64", "x86_64", "arm64", "flectar-mail is built for x86_64, not arm64."),
+                ("x64", "arm64", "x86_64", "flectar-mail is built for arm64, not x86_64."),
+                ("arm64", "x86_64 arm64", "arm64", "flectar-mail is built for x86_64 arm64, not arm64."),
+                ("arm64", "arm64", "x86_64", "libflectar_mail.dylib is built for x86_64, not arm64."),
+            ):
+                with self.subTest(architecture=architecture, program=program, library=library):
+                    output_dir = root / "target/macos-wrong"
+                    result = subprocess.run(
+                        [
+                            "bash",
+                            str(root / "scripts/package-macos.sh"),
+                            str(root / "target/release/flectar-mail"),
+                            str(output_dir),
+                            architecture,
+                            str(look),
+                        ],
+                        cwd=root,
+                        env={
+                            **os.environ,
+                            "PATH": f"{tools}:{os.environ['PATH']}",
+                            "PROGRAM_ARCHITECTURE": program,
+                            "LOOK_ARCHITECTURE": library,
+                        },
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(wrong, result.stderr)
+                    self.assertFalse(output_dir.exists())
 
     def test_apk_requires_pdfium_notices_and_aligned_native_libraries(self):
         with tempfile.TemporaryDirectory() as directory:

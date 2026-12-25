@@ -32,6 +32,8 @@ mod date_fields;
 #[path = "../src/date_fields_ui.rs"]
 #[allow(dead_code)]
 mod date_fields_ui;
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 
 use calendar_editor::EditorTiming;
 use date_fields::FieldText;
@@ -45,6 +47,7 @@ slint::slint! {
     export { CalendarDescription } from "../ui/components/calendar-description.slint";
     export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "../ui/dialogs/calendar-event-dialog.slint";
     export { DateGridDay, DateStep, DateTimeFields } from "../ui/components/date-time-fields.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
@@ -77,7 +80,6 @@ slint::slint! {
             border-subtle: AppTheme.border-subtle;
             control-bg: AppTheme.control-bg;
             muted-text: AppTheme.muted;
-            surface: AppTheme.surface;
             title-color: AppTheme.heading;
             calendar_editor_open <=> root.open;
             calendar_event_editing: root.editing;
@@ -398,6 +400,7 @@ fn the_editor_takes_typed_and_picked_times() {
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = CalendarEditorHarness::new().unwrap();
     ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     let timing = Rc::new(RefCell::new(EditorTiming::default()));
     calendar_editor_times::install(&ui, Rc::clone(&timing));
     date_fields_ui::install(&ui, || Rc::new(English));
@@ -413,6 +416,7 @@ fn the_editor_takes_typed_and_picked_times() {
                 local: false,
                 provider: "generic".into(),
                 paused: false,
+                plain_events_only: false,
             },
             CalendarEditorTarget {
                 calendar_id: "9".into(),
@@ -421,11 +425,20 @@ fn the_editor_takes_typed_and_picked_times() {
                 local: false,
                 paused: true,
                 provider: "generic".into(),
+                plain_events_only: false,
             },
             CalendarEditorTarget {
                 account_id: "0".into(),
                 label: "Local calendar".into(),
                 local: true,
+                ..Default::default()
+            },
+            CalendarEditorTarget {
+                calendar_id: "10".into(),
+                account_id: "4".into(),
+                label: "Family · them@calendar.example".into(),
+                provider: "jmap".into(),
+                plain_events_only: true,
                 ..Default::default()
             },
         ],
@@ -516,8 +529,18 @@ fn the_editor_takes_typed_and_picked_times() {
     ui.global::<CalendarEditorCalendars>().set_current_index(2);
     settle();
     assert!(labelled(&ui, device).is_some() && labelled(&ui, caption).is_none());
+    assert!(labelled(&ui, "Attendees").is_none());
+    // Someone else's calendar where the user adds only plain events says who
+    // invites there, in the place of the attendees.
+    let owner = "You don't have permission to invite people in this calendar.";
+    assert!(labelled(&ui, owner).is_none());
+    ui.global::<CalendarEditorCalendars>().set_current_index(3);
+    settle();
+    assert!(labelled(&ui, owner).is_some() && labelled(&ui, "Attendees").is_none());
+    render(&window, "plain-events-only");
     ui.global::<CalendarEditorCalendars>().set_current_index(0);
     settle();
+    assert!(labelled(&ui, owner).is_none() && labelled(&ui, "Attendees").is_some());
     click(&ui, "Calendar");
     key(&ui, Key::DownArrow.into());
     key(&ui, Key::Return.into());
@@ -549,10 +572,22 @@ fn the_editor_takes_typed_and_picked_times() {
         Some("11:30 AM")
     );
 
+    // The app asks before it ends while a date's or a time's text says
+    // something that the form doesn't hold.
+    let unread = || ui.global::<CalendarEditorForm>().get_unread_times();
+    assert!(!unread());
+    type_over(&ui, "Start time", "11:3");
+    assert!(unread());
+    type_over(&ui, "Start time", "11:30 am");
+    assert!(!unread(), "it says the same as before");
+    key(&ui, Key::Tab.into());
+    assert!(!unread());
+
     // A date that isn't one stays for correction and says what to type,
     // and the editor doesn't save it.
     let date_hint = "Enter a date such as Tue, Dec 8, 2026";
     enter(&ui, "Start date", "Dec 41");
+    assert!(unread());
     assert_eq!(description(&ui, "Start date"), date_hint);
     assert!(labelled(&ui, date_hint).is_some());
     render(&window, "typed-date-mistake");
@@ -563,7 +598,9 @@ fn the_editor_takes_typed_and_picked_times() {
     // The mistake goes away as soon as the text is right, before it's read.
     type_over(&ui, "Start date", "Dec 12");
     assert!(labelled(&ui, date_hint).is_none());
+    assert!(unread());
     key(&ui, Key::Tab.into());
+    assert!(!unread());
     assert_eq!(
         times(&ui),
         (("2026-12-12".into(), 690), ("2026-12-12".into(), 750))

@@ -14,7 +14,7 @@ use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{Address, CalendarEvent, CreateEventArgs, now_ms};
 use crate::waiting::large_step;
-use crate::{Answering, Core};
+use crate::{Answering, Core, calendar_in};
 use rusqlite::Connection;
 
 /// The kind of an owed mail in the calendar store's queue, apart from the
@@ -160,7 +160,7 @@ impl Core {
                     Err(error) => Err(error.into()),
                 };
                 let failure = sent.err().map(|error| {
-                    tracing::warn!(%error, "calendar mail owed {id} could not be sent");
+                    tracing::warn!(id, %error, "calendar mail owed could not be sent");
                     error.to_string()
                 });
                 let attempts = action.attempts;
@@ -234,7 +234,17 @@ impl Core {
                     })
                     .await?;
                 let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
-                let answering = Answering::of(&account, &identities, &row.event.attendees);
+                let calendar_id = row.event.calendar_id;
+                let (_, scheduling) = self
+                    .calendar_db
+                    .read(move |conn| calendar_in(conn, calendar_id))
+                    .await?;
+                let answering = Answering::of(
+                    &account,
+                    &identities,
+                    &row.event.attendees,
+                    scheduling.as_ref(),
+                );
                 self.mail_answer(
                     &row,
                     &answering,

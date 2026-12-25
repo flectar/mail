@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::caldav::push::{push_failure, sync_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
@@ -67,9 +68,15 @@ pub async fn sync_connection(
             }
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(e) => {
-                tracing::warn!("graph calendar {} sync failed: {e}", cal.id);
-                let name = cal.display_name.unwrap_or(cal.url);
-                synced.calendar_error.get_or_insert(format!("{name}: {e}"));
+                tracing::warn!(
+                    calendar_id = cal.id,
+                    error = %e,
+                    "graph calendar sync failed"
+                );
+                let name = cal.display_name.as_deref();
+                synced
+                    .calendar_error
+                    .get_or_insert_with(|| sync_failure(name, &e));
             }
         }
     }
@@ -94,13 +101,12 @@ async fn push_routed(
             Ok(()) => any = true,
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(e) => {
-                tracing::warn!("graph push of event {} failed: {e}", push.row.event.id);
-                error.get_or_insert_with(|| {
-                    format!(
-                        "{}: {e}",
-                        push.row.event.summary.as_deref().unwrap_or("Outlook event"),
-                    )
-                });
+                tracing::warn!(
+                    event_id = push.row.event.id,
+                    error = %e,
+                    "graph push of an event failed"
+                );
+                error.get_or_insert_with(|| push_failure(push, &e.to_string()));
             }
         }
     }
@@ -1003,7 +1009,7 @@ fn third_party_uid(ical_uid: &str) -> Option<String> {
 /// invitation carried, or, for a meeting made in Exchange, Exchange's id for
 /// the series, which is the occurrence's with its date left out
 /// (PidLidCleanGlobalObjectId, MS-OXOCAL 2.2.1.28).
-fn series_uid(ical_uid: &str) -> String {
+pub(crate) fn series_uid(ical_uid: &str) -> String {
     if let Some(uid) = third_party_uid(ical_uid) {
         return uid;
     }
@@ -1017,7 +1023,7 @@ fn series_uid(ical_uid: &str) -> String {
     format!("{}00000000{}", &ical_uid[..32], &ical_uid[40..]).to_ascii_uppercase()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02X}")).collect()
 }
 
@@ -1086,6 +1092,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
         rrule: None,
         tzid: None,
         recurrence_id_ms: ev.original_start_ms,
+        recurrence_id: None,
         starts_at_ms: ev.start_ms,
         ends_at_ms: ev.end_ms,
         all_day: ev.all_day,
@@ -1222,7 +1229,7 @@ pub async fn follow_reminders(
                         return Err(error);
                     }
                     Err(error) => {
-                        tracing::info!("the reminder of an Outlook event is unknown: {error}");
+                        tracing::info!(%error, "the reminder of an Outlook event is unknown");
                         ReminderSignal::Unknown
                     }
                 };
@@ -1268,7 +1275,7 @@ async fn owns(
         Ok(mine) => mine,
         Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => return Err(error),
         Err(error) => {
-            tracing::info!("whose an Outlook calendar is remains unknown: {error}");
+            tracing::info!(%error, "whose an Outlook calendar is remains unknown");
             false
         }
     };
@@ -1692,6 +1699,9 @@ mod tests {
             status: None,
             method: None,
             invited: false,
+            answerable: false,
+            removable: false,
+            private: false,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);

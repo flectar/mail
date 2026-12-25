@@ -3,10 +3,12 @@ import { AccountRow, ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
+import { MenuPlace } from "menu-entry.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { MotionSettings, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
-import { Icons } from "../look.slint";
+import { Icons, PopoverSurface, PressSurface, SystemMenu } from "../look.slint";
 
 // What a composer is for: its heading, and its window's title.
 export global ComposerText {
@@ -145,13 +147,14 @@ export component ComposerFromRow inherits Rectangle {
     // Account rows hold a name and an address that grow with the platform font.
     private property <length> account-pitch: 14px + max(18px, account-name-probe.preferred-height)
         + max(16px, account-email-probe.preferred-height);
-    private property <length> option-pitch: 8px + max(24px, option-probe.preferred-height);
+    private property <length> option-pitch: PopupMenuSpace.touch || root.compact ? LayoutMetrics.touch-target + 2px
+        : 8px + max(24px, option-probe.preferred-height);
     // The addresses the menu lists: none for an account with one, and a
     // single search row past ten.
     private property <int> sender-rows: root.sender-names.length > 10 ? 1
         : root.sender-names.length > 1 ? root.sender-names.length : 0;
     private property <length> accounts-height: min(5, root.accounts.length) * root.account-pitch;
-    private property <length> senders-top: 4px + root.accounts-height + (root.sender-rows > 0 ? 9px : 0px);
+    private property <length> senders-top: MenuMetrics.ends + root.accounts-height + (root.sender-rows > 0 ? 9px : 0px);
     private property <string> sender-label: root.sender-index >= 0 && root.sender-index < root.sender-names.length
         ? root.sender-names[root.sender-index] : root.from-label;
     private property <string> signature-label: root.signature-index <= 0 || root.signature-index >= root.signature-names.length
@@ -191,6 +194,56 @@ export component ComposerFromRow inherits Rectangle {
         signature-popup.close();
     }
 
+    // Opens the accounts and addresses, in the system's own list where the
+    // look has one.
+    function open-from() {
+        if (root.accounts.length == 0) {
+            return;
+        }
+        if (from-system.system-menus) {
+            from-system.show-system-menu({
+                accounts: root.accounts,
+                account: root.selected-account-id,
+                model-titles: root.sender-rows > 1 ? root.sender-names : [],
+                current: root.sender-index,
+                trailing: [{ id: "more", title: @tr("Choose another address…"), hidden: root.sender-rows != 1 }],
+                label: @tr("From"),
+                place: MenuPlace.over,
+                x: trigger.absolute-position.x - 2px,
+                y: trigger.absolute-position.y,
+                width: trigger.width + 2px,
+                height: trigger.height,
+            });
+            return;
+        }
+        root.highlighted-index = 0;
+        from-popup.show();
+    }
+
+    function open-signatures() {
+        if (root.signature-names.length == 0) {
+            return;
+        }
+        if (signature-system.system-menus) {
+            // The words come after the pencil.
+            let pencil = root.compact ? 0px : 19px;
+            signature-system.show-system-menu({
+                model-titles: root.signature-names,
+                first-title: @tr("No signature"),
+                current: max(0, root.signature-index),
+                label: @tr("Signature"),
+                place: MenuPlace.over,
+                x: signature-trigger.absolute-position.x + pencil,
+                y: signature-trigger.absolute-position.y,
+                width: signature-trigger.width - pencil,
+                height: signature-trigger.height,
+            });
+            return;
+        }
+        root.highlighted-signature = max(0, root.signature-index);
+        signature-popup.show();
+    }
+
     height: root.compact ? 52px : 42px;
     background: root.background-color;
 
@@ -207,146 +260,158 @@ export component ComposerFromRow inherits Rectangle {
         accessible-role: none;
     }
 
-    trigger := Rectangle {
-        x: from-label-text.x + from-label-text.width + 4px;
-        y: (parent.height - self.height) / 2;
-        width: max(0px, min(460px, parent.width - self.x - 20px - root.signature-width - root.security-width));
-        height: root.compact ? 44px : 32px;
-        border-radius: LayoutMetrics.corner-base * 0.7;
-        border-width: 1px;
-        border-color: from-popup.is-open || from-focus.has-focus ? root.secondary-color : root.frame-border-color;
-        background: from-hit.has-hover ? root.hover-color : root.background-color;
+    from-system := SystemMenu {
+        width: parent.width;
+        height: parent.height;
+        system-menu-chosen(id, index) => { root.choose(id == "more" ? root.accounts.length : index); }
 
-        Text {
-            x: 10px;
-            width: parent.width - 36px;
-            height: parent.height;
-            text: root.sender-label;
-            color: root.accounts.length > 0 ? root.title-color : root.muted-color;
-            font-size: TypeScale.caption;
-            font-weight: root.accounts.length > 0 ? 600 : 500;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-
-        Image {
-            x: parent.width - 25px;
+        trigger := Rectangle {
+            x: from-label-text.x + from-label-text.width + 4px;
             y: (parent.height - self.height) / 2;
-            width: 14px;
-            height: 14px;
-            source: Icons.chevron-down;
-            colorize: root.muted-color;
-            image-fit: contain;
-            transform-rotation: from-popup.is-open ? 180deg : 0deg;
-            accessible-role: none;
-            animate transform-rotation { duration: 120ms; enabled: MotionSettings.movement; }
-        }
+            width: max(0px, min(460px, parent.width - self.x - 20px - root.signature-width - root.security-width));
+            height: root.compact ? 44px : 32px;
+            border-radius: LayoutMetrics.corner-base * 0.7;
+            border-width: 1px;
+            border-color: from-popup.is-open || from-system.system-menu-open || from-focus.has-focus ? root.secondary-color
+                : root.frame-border-color;
+            background: from-hit.has-hover ? root.hover-color : root.background-color;
 
-        from-focus := FocusScope {
-            accessible-role: combobox;
-            accessible-label: @tr("From");
-            accessible-value: root.sender-label;
-            accessible-action-default => {
-                if (root.accounts.length > 0) {
-                    root.highlighted-index = 0;
-                    from-popup.show();
-                }
+            Text {
+                x: 10px;
+                width: parent.width - 36px;
+                height: parent.height;
+                text: root.sender-label;
+                color: root.accounts.length > 0 ? root.title-color : root.muted-color;
+                font-size: TypeScale.caption;
+                font-weight: root.accounts.length > 0 ? 600 : 500;
+                vertical-alignment: center;
+                overflow: elide;
             }
-            key-pressed(event) => {
-                if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
-                    if (root.accounts.length > 0) {
-                        root.highlighted-index = 0;
-                        from-popup.show();
+
+            Image {
+                x: parent.width - 25px;
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                source: Icons.chevron-down;
+                colorize: root.muted-color;
+                image-fit: contain;
+                transform-rotation: from-popup.is-open ? 180deg : 0deg;
+                accessible-role: none;
+                animate transform-rotation { duration: 120ms; enabled: MotionSettings.movement; }
+            }
+
+            from-focus := FocusScope {
+                accessible-role: combobox;
+                accessible-label: @tr("From");
+                accessible-value: root.sender-label;
+                accessible-action-default => { root.open-from(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
+                        root.open-from();
+                        return accept;
                     }
-                    return accept;
+                    reject
                 }
-                reject
-            }
 
-            from-hit := TouchArea {
-                enabled: root.accounts.length > 0;
-                clicked => {
-                    from-focus.focus();
-                    root.highlighted-index = 0;
-                    from-popup.show();
+                from-hit := TouchArea {
+                    enabled: root.accounts.length > 0;
+                    pointer-event(event) => {
+                        // The system's own list opens on the press, as a select's,
+                        // and leaves the cursor where it is.
+                        if (from-system.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            root.open-from();
+                        }
+                    }
+                    clicked => {
+                        if (!from-system.system-menus) {
+                            from-focus.focus();
+                            root.open-from();
+                        }
+                    }
+                    mouse-cursor: root.accounts.length > 0 ? ControlMetrics.press-cursor : default;
                 }
-                mouse-cursor: root.accounts.length > 0 ? pointer : default;
             }
         }
     }
 
-    signature-trigger := Rectangle {
-        x: parent.width - 12px - root.security-width - self.width;
-        y: (parent.height - self.height) / 2;
-        width: root.signature-width;
-        height: root.compact ? 44px : 32px;
-        border-radius: LayoutMetrics.corner-base * 0.7;
-        border-width: signature-focus.has-focus ? 1px : 0px;
-        border-color: root.secondary-color;
-        background: signature-hit.has-hover || signature-popup.is-open ? root.hover-color : transparent;
+    signature-system := SystemMenu {
+        width: parent.width;
+        height: parent.height;
+        system-menu-chosen(id, index) => { root.choose-signature(index); }
 
-        Image {
-            x: root.compact ? (parent.width - self.width) / 2 : 10px;
+        signature-trigger := Rectangle {
+            x: parent.width - 12px - root.security-width - self.width;
             y: (parent.height - self.height) / 2;
-            width: 15px;
-            height: 15px;
-            source: Icons.pencil;
-            colorize: root.signature-index > 0 ? root.title-color : root.muted-color;
-            image-fit: contain;
-            accessible-role: none;
-        }
+            width: root.signature-width;
+            height: root.compact ? 44px : 32px;
+            border-radius: LayoutMetrics.corner-base * 0.7;
+            border-width: signature-focus.has-focus ? 1px : 0px;
+            border-color: root.secondary-color;
+            background: signature-hit.has-hover || signature-popup.is-open || signature-system.system-menu-open ? root.hover-color
+                : transparent;
 
-        if !root.compact : Text {
-            x: 31px;
-            width: parent.width - 54px;
-            height: parent.height;
-            text: root.signature-label;
-            color: root.signature-index > 0 ? root.title-color : root.muted-color;
-            font-size: TypeScale.caption;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-
-        if !root.compact : Image {
-            x: parent.width - 21px;
-            y: (parent.height - self.height) / 2;
-            width: 12px;
-            height: 12px;
-            source: Icons.chevron-down;
-            colorize: root.muted-color;
-            image-fit: contain;
-            accessible-role: none;
-        }
-
-        signature-focus := FocusScope {
-            accessible-role: combobox;
-            accessible-label: @tr("Signature");
-            accessible-value: root.signature-label;
-            accessible-action-default => {
-                if (root.signature-names.length > 0) {
-                    root.highlighted-signature = max(0, root.signature-index);
-                    signature-popup.show();
-                }
+            Image {
+                x: root.compact ? (parent.width - self.width) / 2 : 10px;
+                y: (parent.height - self.height) / 2;
+                width: 15px;
+                height: 15px;
+                source: Icons.pencil;
+                colorize: root.signature-index > 0 ? root.title-color : root.muted-color;
+                image-fit: contain;
+                accessible-role: none;
             }
-            key-pressed(event) => {
-                if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
-                    if (root.signature-names.length > 0) {
-                        root.highlighted-signature = max(0, root.signature-index);
-                        signature-popup.show();
+
+            if !root.compact : Text {
+                x: 31px;
+                width: parent.width - 54px;
+                height: parent.height;
+                text: root.signature-label;
+                color: root.signature-index > 0 ? root.title-color : root.muted-color;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if !root.compact : Image {
+                x: parent.width - 21px;
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                source: Icons.chevron-down;
+                colorize: root.muted-color;
+                image-fit: contain;
+                accessible-role: none;
+            }
+
+            signature-focus := FocusScope {
+                accessible-role: combobox;
+                accessible-label: @tr("Signature");
+                accessible-value: root.signature-label;
+                accessible-action-default => { root.open-signatures(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow) {
+                        root.open-signatures();
+                        return accept;
                     }
-                    return accept;
+                    reject
                 }
-                reject
-            }
 
-            signature-hit := TouchArea {
-                enabled: root.signature-names.length > 0;
-                clicked => {
-                    signature-focus.focus();
-                    root.highlighted-signature = max(0, root.signature-index);
-                    signature-popup.show();
+                signature-hit := TouchArea {
+                    enabled: root.signature-names.length > 0;
+                    pointer-event(event) => {
+                        if (signature-system.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            root.open-signatures();
+                        }
+                    }
+                    clicked => {
+                        if (!signature-system.system-menus) {
+                            signature-focus.focus();
+                            root.open-signatures();
+                        }
+                    }
+                    mouse-cursor: root.signature-names.length > 0 ? ControlMetrics.press-cursor : default;
                 }
-                mouse-cursor: root.signature-names.length > 0 ? pointer : default;
             }
         }
     }
@@ -376,18 +441,17 @@ export component ComposerFromRow inherits Rectangle {
         x: trigger.x;
         y: trigger.y + trigger.height + 4px;
         width: max(trigger.width, min(410px, root.width - self.x - 12px));
-        height: max(52px, root.senders-top + root.sender-rows * root.option-pitch + 4px);
+        height: max(52px, root.senders-top + root.sender-rows * root.option-pitch + MenuMetrics.ends);
         close-policy: close-on-click-outside;
         forward-focus: from-list;
 
-        Rectangle {
-            border-radius: LayoutMetrics.corner-radius;
-            border-width: 1px;
-            border-color: root.frame-border-color;
-            background: root.background-color;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 5px;
-            drop-shadow-color: #0000002e;
+        from-card := PopoverSurface {
+            ground: root.background-color;
+            edge: root.frame-border-color;
+            shadow-blur: 18px;
+            shadow-y: 5px;
+            shadow: #0000002e;
+            lit-row: root.selected-background;
             clip: true;
 
             from-list := FocusScope {
@@ -414,7 +478,7 @@ export component ComposerFromRow inherits Rectangle {
 
                 Flickable {
                     x: 0px;
-                    y: 4px;
+                    y: MenuMetrics.ends;
                     width: parent.width;
                     height: root.accounts-height;
                     content-height: root.accounts.length * root.account-pitch;
@@ -422,14 +486,18 @@ export component ComposerFromRow inherits Rectangle {
                     content-y: min(0px, max(root.accounts-height - root.accounts.length * root.account-pitch,
                         root.accounts-height - (min(root.highlighted-index, root.accounts.length - 1) + 1) * root.account-pitch));
 
-                    for account[index] in root.accounts : Rectangle {
-                        x: 4px;
+                    for account[index] in root.accounts : account-row := PressSurface {
+                        property <bool> lit: index == root.highlighted-index || account-row-hit.has-hover;
+
+                        pressed: account-row-hit.pressed;
+                        press-x: account-row-hit.pressed-x;
+                        press-y: account-row-hit.pressed-y;
+                        x: MenuMetrics.side;
                         y: index * root.account-pitch;
-                        width: parent.width - 8px;
+                        width: parent.width - 2 * MenuMetrics.side;
                         height: root.account-pitch - 4px;
-                        border-radius: LayoutMetrics.small-radius;
-                        background: index == root.highlighted-index || account-row-hit.has-hover
-                            ? root.selected-background : transparent;
+                        border-radius: from-card.row-corner;
+                        background: self.lit ? from-card.row-fill : transparent;
                         accessible-role: list-item;
                         accessible-label: account.name == account.email ? account.email : account.name + ", " + account.email;
                         accessible-item-selected: account.id == root.selected-account-id;
@@ -455,7 +523,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: parent.width - 76px;
                             height: max(18px, self.preferred-height);
                             text: account.name;
-                            color: root.title-color;
+                            color: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.title-color;
                             font-size: TypeScale.secondary;
                             font-weight: 600;
                             overflow: elide;
@@ -467,7 +535,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: parent.width - 76px;
                             height: max(16px, self.preferred-height);
                             text: account.email;
-                            color: root.muted-color;
+                            color: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
                         }
@@ -479,13 +547,13 @@ export component ComposerFromRow inherits Rectangle {
                             height: 16px;
                             visible: account.id == root.selected-account-id;
                             source: Icons.check;
-                            colorize: root.secondary-color;
+                            colorize: ControlMetrics.contrast && account-row.lit ? ControlMetrics.contrast-ink : root.secondary-color;
                             accessible-role: none;
                         }
 
                         account-row-hit := TouchArea {
                             clicked => { root.choose(index); }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }
@@ -499,14 +567,18 @@ export component ComposerFromRow inherits Rectangle {
                     background: root.frame-border-color;
                 }
 
-                if root.sender-names.length > 10 : Rectangle {
-                    x: 4px;
+                if root.sender-names.length > 10 : more-row := PressSurface {
+                    property <bool> lit: root.highlighted-index == root.accounts.length || more-hit.has-hover;
+
+                    pressed: more-hit.pressed;
+                    press-x: more-hit.pressed-x;
+                    press-y: more-hit.pressed-y;
+                    x: MenuMetrics.side;
                     y: root.senders-top;
-                    width: parent.width - 8px;
+                    width: parent.width - 2 * MenuMetrics.side;
                     height: root.option-pitch - 2px;
-                    border-radius: LayoutMetrics.small-radius;
-                    background: root.highlighted-index == root.accounts.length || more-hit.has-hover
-                        ? root.selected-background : transparent;
+                    border-radius: from-card.row-corner;
+                    background: self.lit ? from-card.row-fill : transparent;
                     accessible-role: button;
                     accessible-label: @tr("Choose another address…");
                     accessible-action-default => { root.choose(root.accounts.length); }
@@ -516,7 +588,7 @@ export component ComposerFromRow inherits Rectangle {
                         width: parent.width - 24px;
                         height: parent.height;
                         text: @tr("Choose another address…");
-                        color: root.title-color;
+                        color: ControlMetrics.contrast && more-row.lit ? ControlMetrics.contrast-ink : root.title-color;
                         font-size: TypeScale.caption;
                         vertical-alignment: center;
                         overflow: elide;
@@ -524,22 +596,26 @@ export component ComposerFromRow inherits Rectangle {
 
                     more-hit := TouchArea {
                         clicked => { root.choose(root.accounts.length); }
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                     }
                 }
 
                 if root.sender-names.length > 1 && root.sender-names.length <= 10 : Rectangle {
-                    x: 4px;
+                    x: MenuMetrics.side;
                     y: root.senders-top;
-                    width: parent.width - 8px;
+                    width: parent.width - 2 * MenuMetrics.side;
                     height: root.sender-rows * root.option-pitch;
 
-                    for name[index] in root.sender-names : Rectangle {
+                    for name[index] in root.sender-names : sender-row := PressSurface {
+                        property <bool> lit: root.highlighted-index == root.accounts.length + index || sender-row-hit.has-hover;
+
+                        pressed: sender-row-hit.pressed;
+                        press-x: sender-row-hit.pressed-x;
+                        press-y: sender-row-hit.pressed-y;
                         y: index * root.option-pitch;
                         height: root.option-pitch - 2px;
-                        border-radius: LayoutMetrics.small-radius;
-                        background: root.highlighted-index == root.accounts.length + index || sender-row-hit.has-hover
-                            ? root.selected-background : transparent;
+                        border-radius: from-card.row-corner;
+                        background: self.lit ? from-card.row-fill : transparent;
                         accessible-role: list-item;
                         accessible-label: name;
                         accessible-item-selected: index == root.sender-index;
@@ -550,7 +626,7 @@ export component ComposerFromRow inherits Rectangle {
                             width: parent.width - 48px;
                             height: parent.height;
                             text: name;
-                            color: root.title-color;
+                            color: ControlMetrics.contrast && sender-row.lit ? ControlMetrics.contrast-ink : root.title-color;
                             font-size: TypeScale.caption;
                             vertical-alignment: center;
                             overflow: elide;
@@ -563,13 +639,13 @@ export component ComposerFromRow inherits Rectangle {
                             height: 16px;
                             visible: index == root.sender-index;
                             source: Icons.check;
-                            colorize: root.secondary-color;
+                            colorize: ControlMetrics.contrast && sender-row.lit ? ControlMetrics.contrast-ink : root.secondary-color;
                             accessible-role: none;
                         }
 
                         sender-row-hit := TouchArea {
                             clicked => { root.choose(root.accounts.length + index); }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }
@@ -581,18 +657,17 @@ export component ComposerFromRow inherits Rectangle {
         width: 230px;
         x: min(root.width - self.width - 12px, signature-trigger.x);
         y: signature-trigger.y + signature-trigger.height + 4px;
-        height: min(8, root.signature-names.length) * root.option-pitch + 8px;
+        height: min(8, root.signature-names.length) * root.option-pitch + 2 * MenuMetrics.ends;
         close-policy: close-on-click-outside;
         forward-focus: signature-list;
 
-        Rectangle {
-            border-radius: LayoutMetrics.corner-radius;
-            border-width: 1px;
-            border-color: root.frame-border-color;
-            background: root.background-color;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 5px;
-            drop-shadow-color: #0000002e;
+        signature-card := PopoverSurface {
+            ground: root.background-color;
+            edge: root.frame-border-color;
+            shadow-blur: 18px;
+            shadow-y: 5px;
+            shadow: #0000002e;
+            lit-row: root.selected-background;
             clip: true;
 
             signature-list := FocusScope {
@@ -618,20 +693,24 @@ export component ComposerFromRow inherits Rectangle {
                 }
 
                 Flickable {
-                    x: 4px;
-                    y: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height - 8px;
+                    x: MenuMetrics.side;
+                    y: MenuMetrics.ends;
+                    width: parent.width - 2 * MenuMetrics.side;
+                    height: parent.height - 2 * MenuMetrics.ends;
                     content-height: root.signature-names.length * root.option-pitch;
                     content-y: min(0px, max(self.height - root.signature-names.length * root.option-pitch,
                         self.height - (root.highlighted-signature + 1) * root.option-pitch));
 
-                    for name[index] in root.signature-names : Rectangle {
+                    for name[index] in root.signature-names : signature-row := PressSurface {
+                        property <bool> lit: index == root.highlighted-signature || signature-row-hit.has-hover;
+
+                        pressed: signature-row-hit.pressed;
+                        press-x: signature-row-hit.pressed-x;
+                        press-y: signature-row-hit.pressed-y;
                         y: index * root.option-pitch;
                         height: root.option-pitch - 2px;
-                        border-radius: LayoutMetrics.small-radius;
-                        background: index == root.highlighted-signature || signature-row-hit.has-hover
-                            ? root.selected-background : transparent;
+                        border-radius: signature-card.row-corner;
+                        background: self.lit ? signature-card.row-fill : transparent;
                         accessible-role: list-item;
                         accessible-label: index == 0 ? @tr("No signature") : name;
                         accessible-item-selected: index == root.signature-index;
@@ -642,7 +721,8 @@ export component ComposerFromRow inherits Rectangle {
                             width: parent.width - 48px;
                             height: parent.height;
                             text: index == 0 ? @tr("No signature") : name;
-                            color: index == 0 ? root.muted-color : root.title-color;
+                            color: ControlMetrics.contrast && signature-row.lit ? ControlMetrics.contrast-ink
+                                : index == 0 ? root.muted-color : root.title-color;
                             font-size: TypeScale.caption;
                             vertical-alignment: center;
                             overflow: elide;
@@ -655,13 +735,13 @@ export component ComposerFromRow inherits Rectangle {
                             height: 16px;
                             visible: index == root.signature-index;
                             source: Icons.check;
-                            colorize: root.secondary-color;
+                            colorize: ControlMetrics.contrast && signature-row.lit ? ControlMetrics.contrast-ink : root.secondary-color;
                             accessible-role: none;
                         }
 
                         signature-row-hit := TouchArea {
                             clicked => { root.choose-signature(index); }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }
@@ -688,14 +768,25 @@ export component ComposerRecipients inherits Rectangle {
     in property <color> title-color;
     // Which field owns the current query, for keyboard and pointer selection.
     in-out property <int> active-recipient: 0;
-    private property <bool> field-focused: root.active-recipient == 1 ? cc-row.has-focus && root.show-cc
-        : root.active-recipient == 2 ? bcc-row.has-focus && root.show-bcc : to-row.has-focus;
-    out property <bool> contact-menu-open: root.open && root.field-focused && !root.suggestions-dismissed && root.contacts.length > 0;
+    // The field with the cursor, or -1. A tap into a field doesn't make it the
+    // active one, typing does.
+    private property <int> cursor-recipient: to-row.has-focus ? 0
+        : cc-row.has-focus && root.show-cc ? 1
+        : bcc-row.has-focus && root.show-bcc ? 2 : -1;
+    out property <bool> contact-menu-open: root.open && root.cursor-recipient == root.active-recipient && !root.suggestions-dismissed && root.contacts.length > 0;
     in-out property <int> highlighted-contact: 0;
     in-out property <bool> suggestions-dismissed: false;
     in property <int> accept-revision: 0;
-    out property <length> menu-y: self.y + (root.active-recipient == 1 ? cc-row.y + cc-row.height
-        : root.active-recipient == 2 ? bcc-row.y + bcc-row.height : to-row.height) - 3px;
+    out property <length> menu-y: root.row-y(root.active-recipient) + root.row-height(root.active-recipient) - 3px;
+    // Where the row of the field with the cursor is, 0px high without one.
+    out property <length> cursor-row-y: root.row-y(root.cursor-recipient);
+    out property <length> cursor-row-height: root.row-height(root.cursor-recipient);
+    pure function row-y(field: int) -> length {
+        return root.y + (field == 1 ? cc-row.y : field == 2 ? bcc-row.y : to-row.y);
+    }
+    pure function row-height(field: int) -> length {
+        return field == 0 ? to-row.height : field == 1 ? cc-row.height : field == 2 ? bcc-row.height : 0px;
+    }
     // Suggestion rows hold a name and an address that grow with the platform font.
     out property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
         + max(15px, suggestion-email-probe.preferred-height);
@@ -718,6 +809,40 @@ export component ComposerRecipients inherits Rectangle {
         } else {
             to-row.focus();
             to-row.move-caret-to-end();
+        }
+    }
+
+    // Cc and Bcc open with the cursor in them, as what is typed next is meant
+    // for them, and without suggestions until something is typed. A field that
+    // closes gives the cursor it has back to To, which always shows.
+    function toggle-cc() {
+        root.suggestions-dismissed = true;
+        if !root.show-cc {
+            root.show-cc = true;
+            root.active-recipient = 1;
+            cc-row.focus();
+        } else {
+            root.leave-row(cc-row.has-focus);
+            root.show-cc = false;
+        }
+    }
+
+    function toggle-bcc() {
+        root.suggestions-dismissed = true;
+        if !root.show-bcc {
+            root.show-bcc = true;
+            root.active-recipient = 2;
+            bcc-row.focus();
+        } else {
+            root.leave-row(bcc-row.has-focus);
+            root.show-bcc = false;
+        }
+    }
+
+    function leave-row(has-cursor: bool) {
+        if has-cursor {
+            root.active-recipient = 0;
+            to-row.focus();
         }
     }
 
@@ -845,6 +970,7 @@ export component ComposerRecipients inherits Rectangle {
                 y: 7px;
                 width: cc-mode.width + bcc-mode.width + 2px;
                 height: 26px;
+                padding: 0px;
                 spacing: 2px;
 
                 cc-mode := ModeButton {
@@ -852,20 +978,20 @@ export component ComposerRecipients inherits Rectangle {
                     text: @tr("Cc");
                     selected: root.show-cc;
                     text-color: root.muted-color;
-                    selected-text-color: root.accent-color;
+                    selected-text-color: AppTheme.accent-text;
                     hover-color: root.control-hover-color;
                     selected-background: root.accent-background;
-                    clicked => { root.show-cc = !root.show-cc; }
+                    clicked => { root.toggle-cc(); }
                 }
                 bcc-mode := ModeButton {
                     width: max(38px, self.label-width + 12px);
                     text: @tr("Bcc");
                     selected: root.show-bcc;
                     text-color: root.muted-color;
-                    selected-text-color: root.accent-color;
+                    selected-text-color: AppTheme.accent-text;
                     hover-color: root.control-hover-color;
                     selected-background: root.accent-background;
-                    clicked => { root.show-bcc = !root.show-bcc; }
+                    clicked => { root.toggle-bcc(); }
                 }
             }
 
@@ -882,6 +1008,7 @@ export component ComposerSubject inherits Rectangle {
     in property <color> background-color;
     in property <color> muted-color;
     in property <color> title-color;
+    out property <bool> has-cursor: subject-input.has-focus;
 
     public function focus-subject() {
         subject-input.focus();
@@ -895,7 +1022,7 @@ export component ComposerSubject inherits Rectangle {
                 width: max(46px, self.preferred-width);
                 height: parent.height;
                 text: root.naming-signature ? @tr("signature" => "Name") : @tr("Subject");
-                color: subject-input.has-focus ? root.accent-color : root.muted-color;
+                color: subject-input.has-focus ? AppTheme.accent-text : root.muted-color;
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -905,7 +1032,7 @@ export component ComposerSubject inherits Rectangle {
                 x: subject-label.x + subject-label.width + 12px;
                 width: parent.width - self.x - 12px;
                 height: parent.height;
-                visible: root.subject == "";
+                visible: root.subject == "" && subject-input.preedit-text == "";
                 text: root.naming-signature ? @tr("Signature name, for example Work") : @tr("What is this email about?");
                 color: root.muted-color;
                 font-size: TypeScale.body;
@@ -920,8 +1047,8 @@ export component ComposerSubject inherits Rectangle {
                 text <=> root.subject;
                 accessible-label: subject-label.text;
                 color: root.title-color;
-                selection-background-color: root.accent-color;
-                selection-foreground-color: white;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
                 font-size: TypeScale.body-large;
                 font-weight: 600;
                 single-line: true;

@@ -244,6 +244,12 @@ impl WinitCompatibleRenderer for WGPUFemtoVGRenderer {
         Ok(())
     }
 
+    // Metal can always composite a layer with its alpha.
+    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+    fn presentation_may_use_transparency(&self) -> bool {
+        true
+    }
+
     fn render(&self, window: &i_slint_core::api::Window) -> Result<DrawOutcome, PlatformError> {
         // Use the Ext entry point so we get the `DrawOutcome` back without changing
         // `FemtoVGRenderer::render`'s public `Result<(), _>` signature.

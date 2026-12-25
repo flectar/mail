@@ -1,0 +1,612 @@
+//! A phone's pages go on behind the system's own bars in their own colors, a
+//! question dims those parts with the rest, and what a page or a form ends
+//! with stays above the on-screen keyboard. A message can be written above it
+//! on a phone held sideways too.
+
+use flectar_mail::{
+    AccountImport, AccountRow, AppWindow, CalendarEventRow, ComposerUi, ContactRow, EmailRow,
+    FileRow, FilesUi, ImportAccountRow, MailListEntry, MailboxRow, MotionSettings, SavedSearchUi,
+    SidebarRow, SidebarRowKind, WindowChrome,
+};
+use i_slint_core::InternalToken;
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::Flickable;
+use i_slint_core::lengths::{LogicalEdges, LogicalPoint};
+use i_slint_core::platform::InternalEvent;
+use i_slint_core::window::WindowInner;
+use slint::platform::{
+    Platform, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, ModelRc, Rgb8Pixel, SharedString, VecModel,
+};
+use std::{
+    cell::Cell,
+    ops::{ControlFlow, Range},
+    rc::Rc,
+};
+
+const WIDTH: u32 = 390;
+const HEIGHT: u32 = 844;
+/// What an iPhone's status bar takes, and the bar at the end of its screen.
+const TOP: u32 = 59;
+const END: u32 = 34;
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The app on a phone's screen, with one account.
+struct Phone {
+    app: AppWindow,
+    window: Rc<MinimalSoftwareWindow>,
+    width: u32,
+    height: u32,
+}
+
+impl Phone {
+    /// An iPhone held upright.
+    fn new() -> Self {
+        let system = LogicalEdges::new(TOP as f32, END as f32, 0.0, 0.0);
+        Self::of_size(WIDTH, HEIGHT, system)
+    }
+
+    /// `system` is what the system's own bars and the screen's corners take.
+    fn of_size(width: u32, height: u32, system: LogicalEdges) -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.global::<MotionSettings>().set_enabled(false);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            ..Default::default()
+        }])));
+        app.set_active_view("mail".into());
+        app.show().unwrap();
+        WindowInner::from_pub(app.window()).set_window_item_safe_area(system);
+        Self {
+            app,
+            window,
+            width,
+            height,
+        }
+    }
+
+    /// What is on the screen. A view tells the window what it shows a frame
+    /// after it shows it.
+    fn picture(&self) -> Picture {
+        let mut pixels = vec![Rgb8Pixel::default(); (self.width * self.height) as usize];
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            self.window.request_redraw();
+            self.window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, self.width as usize);
+            });
+        }
+        Picture(pixels)
+    }
+
+    /// Opens a keyboard of that height, or closes it with 0.
+    fn keyboard(&self, height: u32) {
+        self.app.window().set_virtual_keyboard(
+            LogicalPosition::new(0.0, (self.height - height) as f32),
+            LogicalSize::new(self.width as f32, height as f32),
+            InternalToken,
+        );
+        self.picture();
+    }
+
+    /// Opens a reply, which starts with the cursor in its text.
+    fn reply(&self) -> ComposerUi<'_> {
+        let composer = self.app.global::<ComposerUi>();
+        composer.set_mode("reply".into());
+        composer.set_to("Ann <ann@example.com>".into());
+        composer.set_openings(composer.get_openings().wrapping_add(1));
+        composer.set_open(true);
+        self.picture();
+        composer
+    }
+
+    /// Types a key where the cursor is.
+    fn type_key(&self, key: &str) {
+        let text = SharedString::from(key);
+        let window = self.app.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        self.picture();
+    }
+
+    /// Shows that many messages, from "Sender 0" on.
+    fn show_messages(&self, count: i32) {
+        let emails: Vec<_> = (0..count)
+            .map(|id| EmailRow {
+                id,
+                sender: format!("Sender {id}").into(),
+                subject: "Subject".into(),
+                ..Default::default()
+            })
+            .collect();
+        let entries: Vec<_> = emails
+            .iter()
+            .map(|email| MailListEntry {
+                email_index: email.id,
+                email: email.clone(),
+                ..Default::default()
+            })
+            .collect();
+        // Mail of one account, whose name no row tells.
+        self.app.set_mail_spans_accounts(false);
+        self.app.set_emails(ModelRc::new(VecModel::from(emails)));
+        self.app
+            .set_mail_list_entries(ModelRc::new(VecModel::from(entries)));
+        self.picture();
+    }
+
+    /// The first element that shows and whose accessible label is `wanted`.
+    fn item_with(&self, mut wanted: impl FnMut(&str) -> bool) -> Option<ItemRc> {
+        let inner = WindowInner::from_pub(self.app.window());
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            if item.is_visible() && label.is_some_and(|label| wanted(&label)) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+
+    /// The element with this accessible label. Fails with what shows instead.
+    fn item(&self, label: &str) -> ItemRc {
+        self.item_with(|shown| shown == label).unwrap_or_else(|| {
+            let mut labels = Vec::new();
+            self.item_with(|shown| {
+                labels.push(shown.to_owned());
+                false
+            });
+            panic!("nothing shown is called {label:?}, but there are {labels:?}")
+        })
+    }
+
+    /// From which side to which the scroll view reaches that has the element
+    /// with this accessible label in it.
+    fn scrolls_across(&self, label: &str) -> Range<f32> {
+        let mut item = Some(self.item(label));
+        let mut across = None;
+        while let Some(around) = item {
+            if around.downcast::<Flickable>().is_some() {
+                let geometry = around.geometry();
+                let start = around.map_to_window(geometry.origin).x;
+                across = Some(start..start + geometry.width());
+            }
+            item = around.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        across.unwrap_or_else(|| panic!("{label:?} doesn't scroll"))
+    }
+
+    /// What is called `label` goes along with a finger that comes down at
+    /// `from` and moves up by `by`. The finger takes it back too.
+    fn assert_scrolls(&self, from: (f32, f32), by: f32, label: &str) {
+        let before = self.place_of(label).start;
+        let touch = |moved: f32, phase| {
+            self.app
+                .window()
+                .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                    id: 0,
+                    position: LogicalPoint::new(from.0, from.1 - moved),
+                    phase,
+                    event_time: None,
+                    history: Default::default(),
+                }));
+        };
+        touch(0.0, TouchPhase::Started);
+        for step in 1..=10 {
+            touch(by * step as f32 / 10.0, TouchPhase::Moved);
+        }
+        let after = self.place_of(label).start;
+        touch(0.0, TouchPhase::Moved);
+        touch(0.0, TouchPhase::Cancelled);
+        assert!(
+            after < before - by / 2.0,
+            "with a finger at {from:?} {label:?} went from {before} to {after}"
+        );
+    }
+
+    /// From where to where the element with this accessible label goes.
+    fn place_of(&self, label: &str) -> Range<f32> {
+        let item = self.item(label);
+        let geometry = item.geometry();
+        let start = item.map_to_window(geometry.origin).y;
+        start..start + geometry.height()
+    }
+
+    fn end_of(&self, label: &str) -> f32 {
+        self.place_of(label).end
+    }
+}
+
+struct Picture(Vec<Rgb8Pixel>);
+
+impl Picture {
+    /// The page's own ground at the screen's edge.
+    fn at(&self, y: u32) -> Rgb8Pixel {
+        self.0[(y * WIDTH + 2) as usize]
+    }
+
+    /// The page has one ground on both sides of where the system's bars end.
+    fn assert_goes_on(&self, page: &str) {
+        assert_eq!(
+            self.at(TOP - 2),
+            self.at(TOP + 2),
+            "{page}, behind the status bar"
+        );
+        assert_eq!(
+            self.at(HEIGHT - 2),
+            self.at(HEIGHT - END - 4),
+            "{page}, behind the bar at the screen's end"
+        );
+    }
+
+    /// How much of the page shows behind the bar at the screen's end.
+    fn behind_the_bar(&self) -> u8 {
+        let ground = self.at(HEIGHT - 2);
+        let bar = &self.0[((HEIGHT - END) * WIDTH) as usize..];
+        bar.iter().map(|shown| apart(*shown, ground)).max().unwrap()
+    }
+}
+
+fn apart(one: Rgb8Pixel, other: Rgb8Pixel) -> u8 {
+    let [red, green, blue] = [
+        one.r.abs_diff(other.r),
+        one.g.abs_diff(other.g),
+        one.b.abs_diff(other.b),
+    ];
+    red.max(green).max(blue)
+}
+
+#[test]
+fn a_page_goes_on_behind_the_systems_bars() {
+    let phone = Phone::new();
+    for view in ["mail", "calendar", "files", "contacts", "settings"] {
+        phone.app.set_active_view(view.into());
+        phone.picture().assert_goes_on(view);
+    }
+
+    phone.app.set_active_view("mail".into());
+    let composer = phone.app.global::<ComposerUi>();
+    composer.set_open(true);
+    let page = phone.picture();
+    page.assert_goes_on("the composer");
+
+    composer.set_send_check("subject".into());
+    composer.set_send_check_open(true);
+    let asked = phone.picture();
+    asked.assert_goes_on("a question in the composer");
+    assert_ne!(
+        asked.at(TOP - 2),
+        page.at(TOP - 2),
+        "a question dims the strip behind the status bar"
+    );
+    assert_ne!(
+        asked.at(HEIGHT - 2),
+        page.at(HEIGHT - 2),
+        "and the one at the screen's end"
+    );
+    phone.app.hide().unwrap();
+}
+
+/// The bar at the screen's end has buttons on many Android phones. The page
+/// fades behind them, and all of it shows behind a line for gestures.
+#[test]
+fn a_page_fades_behind_androids_buttons() {
+    let phone = Phone::new();
+    let app = &phone.app;
+    app.set_active_view("settings".into());
+    let everywhere_else = phone.picture().behind_the_bar();
+    assert!(everywhere_else > 100, "the page shows by {everywhere_else}");
+
+    let has_buttons = Rc::new(Cell::new(false));
+    let shown = has_buttons.clone();
+    app.global::<WindowChrome>()
+        .on_end_has_buttons(move || shown.get());
+    // Android's bar has another height with buttons than with gestures, and
+    // the window asks as it changes.
+    let bar_of = |height: u32| {
+        let system = LogicalEdges::new(TOP as f32, height as f32, 0.0, 0.0);
+        WindowInner::from_pub(app.window()).set_window_item_safe_area(system);
+        phone.picture()
+    };
+    bar_of(END - 10);
+    assert_eq!(bar_of(END).behind_the_bar(), everywhere_else);
+    has_buttons.set(true);
+    bar_of(END - 10);
+    let page = bar_of(END);
+    let buttons = page.behind_the_bar();
+    assert!(
+        (everywhere_else / 10..=everywhere_else / 4).contains(&buttons),
+        "the page shows by {buttons} behind buttons, and by {everywhere_else} without them"
+    );
+
+    app.invoke_swiped_from_edge();
+    let dimmed = phone.picture();
+    let beside = |picture: &Picture, y: u32| picture.0[(y * WIDTH + WIDTH - 2) as usize];
+    let above = HEIGHT - END - 4;
+    assert_ne!(
+        beside(&page, above),
+        beside(&dimmed, above),
+        "an open drawer dims the page beside it"
+    );
+    for picture in [page, dimmed] {
+        let (page, ground) = (beside(&picture, above), beside(&picture, HEIGHT - 2));
+        assert!(
+            apart(page, ground) <= 2,
+            "the page is {page:?}, and its buttons stand on {ground:?}"
+        );
+    }
+    app.hide().unwrap();
+}
+
+/// A tablet held upright has a phone's drawer, and none when it is turned.
+#[test]
+fn a_turned_tablets_buttons_stand_on_a_page_that_isnt_dimmed() {
+    const SHORT: u32 = 800;
+    const LONG: u32 = 1280;
+    let tablet = Phone::of_size(SHORT, LONG, LogicalEdges::new(24.0, 48.0, 0.0, 0.0));
+    let app = &tablet.app;
+    app.global::<WindowChrome>().on_end_has_buttons(|| true);
+    // The bar, and the page above it, at the screen's other side.
+    let end_of_page = |tablet: &Phone| {
+        let Picture(shown) = tablet.picture();
+        let row = |up: u32| shown[((tablet.height - up) * tablet.width - 2) as usize];
+        (row(1), row(60))
+    };
+    let (_, page) = end_of_page(&tablet);
+    app.invoke_swiped_from_edge();
+    let (bar, dimmed) = end_of_page(&tablet);
+    assert!(
+        apart(page, dimmed) > 40 && apart(bar, dimmed) <= 16,
+        "beside its drawer the page goes from {page:?} to {dimmed:?}, over {bar:?}"
+    );
+
+    app.window().set_size(slint::PhysicalSize::new(LONG, SHORT));
+    let turned = Phone {
+        width: LONG,
+        height: SHORT,
+        ..tablet
+    };
+    let (bar, page) = end_of_page(&turned);
+    assert!(
+        apart(bar, page) <= 16,
+        "the page is {page:?}, and its buttons stand on {bar:?}"
+    );
+    turned.app.hide().unwrap();
+}
+
+#[test]
+fn send_and_a_forms_buttons_stay_above_the_keyboard() {
+    const KEYBOARD: u32 = 301;
+    let above = (HEIGHT - KEYBOARD) as f32;
+    let phone = Phone::new();
+
+    let composer = phone.app.global::<ComposerUi>();
+    composer.set_open(true);
+    phone.picture();
+    let at_rest = phone.end_of("Send");
+    assert!(
+        at_rest > above && at_rest <= (HEIGHT - END) as f32,
+        "Send stands at the page's end, at {at_rest}"
+    );
+    phone.keyboard(KEYBOARD);
+    let typing = phone.end_of("Send");
+    assert!(
+        typing <= above,
+        "Send ends at {typing}, under a keyboard from {above}"
+    );
+    phone.keyboard(0);
+    assert_eq!(phone.end_of("Send"), at_rest);
+    composer.set_open(false);
+
+    let search = phone.app.global::<SavedSearchUi>();
+    search.set_stage("save".into());
+    phone.keyboard(KEYBOARD);
+    let save = phone.end_of("Save");
+    assert!(
+        save <= above,
+        "Save ends at {save}, under a keyboard from {above}"
+    );
+    phone.app.hide().unwrap();
+}
+
+/// A phone held sideways has room for little more than its keyboard, and a
+/// field without any room loses the cursor.
+#[test]
+fn a_message_can_be_written_on_a_phone_held_sideways() {
+    const TEXT: &str = "Write your message…";
+    let phone = Phone::of_size(HEIGHT, WIDTH, LogicalEdges::new(0.0, 21.0, 59.0, 59.0));
+    let composer = phone.reply();
+    let at_rest = phone.end_of("Send");
+    phone.place_of("Close");
+
+    phone.keyboard(200);
+    phone.type_key("a");
+    assert_eq!(composer.get_body(), "a");
+    let (subject, text, send) = (
+        phone.place_of("Subject"),
+        phone.place_of(TEXT),
+        phone.place_of("Send"),
+    );
+    assert!(
+        subject.start >= 0.0 && subject.end <= text.start,
+        "the last row shows above the text, at {subject:?} over {text:?}"
+    );
+    assert!(
+        text.start + 40.0 <= send.start && send.end <= (phone.height - 200) as f32,
+        "two lines of text at {text:?} and Send at {send:?} show above the keyboard"
+    );
+    let above = phone.item_with(|label| label == "Close");
+    assert!(above.is_none(), "the rows above are out of view");
+
+    phone.keyboard(0);
+    assert_eq!(phone.end_of("Send"), at_rest);
+    phone.place_of("Close");
+    phone.app.hide().unwrap();
+}
+
+/// The rows and the fields stand in from the screen's sides. A finger that
+/// comes down beside them scrolls them too.
+#[test]
+fn a_page_scrolls_from_the_screens_very_side() {
+    const ACROSS: Range<f32> = 0.0..WIDTH as f32;
+    const SIDES: [f32; 2] = [2.0, WIDTH as f32 - 2.0];
+    let phone = Phone::new();
+    let app = &phone.app;
+    let from_the_side = |label: &str| {
+        phone.picture();
+        let across = phone.scrolls_across(label);
+        assert_eq!(across.start, 0.0, "{label}");
+        across.end
+    };
+
+    phone.show_messages(40);
+    assert_eq!(phone.scrolls_across("Sender 1, Subject"), ACROSS);
+    for side in SIDES {
+        phone.assert_scrolls((side, 600.0), 200.0, "Sender 6, Subject");
+    }
+
+    // The drawers, which leave some of the page beside them.
+    let drawer = |label: &str| {
+        app.invoke_swiped_from_edge();
+        let end = from_the_side(label);
+        assert!(
+            end > 200.0 && end < ACROSS.end,
+            "{label} scrolls up to {end}"
+        );
+    };
+    app.set_sidebar_rows(ModelRc::new(VecModel::from(vec![SidebarRow {
+        kind: SidebarRowKind::Folder,
+        mailbox: MailboxRow {
+            label: "Trips".into(),
+            is_selectable: true,
+            ..Default::default()
+        },
+        show_row: true,
+        ..Default::default()
+    }])));
+    drawer("Trips");
+
+    let files = app.global::<FilesUi>();
+    app.set_active_view("files".into());
+    files.set_rows(ModelRc::new(VecModel::from(vec![FileRow {
+        name: "Plan.pdf".into(),
+        detail: "Ann".into(),
+        attachment: true,
+        ..Default::default()
+    }])));
+    assert_eq!(from_the_side("Plan.pdf, Ann"), ACROSS.end);
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        name: "Work".into(),
+        email: "person@example.com".into(),
+        ..Default::default()
+    }])));
+    drawer("Work");
+    files.set_navigation_open(false);
+
+    app.set_active_view("contacts".into());
+    app.set_contacts(ModelRc::new(VecModel::from(vec![ContactRow {
+        id: 1,
+        name: "Ann".into(),
+        ..Default::default()
+    }])));
+    assert_eq!(from_the_side("Open Ann"), ACROSS.end);
+
+    let lunch = CalendarEventRow {
+        id: 1,
+        title: "Lunch".into(),
+        account: "person@example.com".into(),
+        description: "Bring a map.\n".repeat(80).into(),
+        ..Default::default()
+    };
+    app.set_active_view("calendar".into());
+    app.set_calendar_view_mode("month".into());
+    app.set_calendar_selected_day_events(ModelRc::new(VecModel::from(vec![lunch.clone()])));
+    assert_eq!(from_the_side("View details for Lunch"), ACROSS.end);
+    app.set_calendar_editor_open(true);
+    phone.keyboard(301);
+    assert_eq!(from_the_side("LOCATION"), ACROSS.end);
+    for side in SIDES {
+        phone.assert_scrolls((side, 350.0), 60.0, "LOCATION");
+    }
+    phone.keyboard(0);
+    app.set_calendar_editor_open(false);
+    app.set_calendar_reveal_event(lunch);
+    app.set_calendar_reveal_request(1);
+    assert_eq!(from_the_side("ACCOUNT"), ACROSS.end);
+    for side in SIDES {
+        phone.assert_scrolls((side, 600.0), 60.0, "ACCOUNT");
+    }
+
+    let import = app.global::<AccountImport>();
+    import.set_accounts(ModelRc::new(VecModel::from(vec![ImportAccountRow {
+        email: "ann@example.com".into(),
+        ..Default::default()
+    }])));
+    import.set_stage("review".into());
+    import.set_open(true);
+    assert_eq!(from_the_side("Import ann@example.com"), ACROSS.end);
+    phone.app.hide().unwrap();
+}
+
+/// Beside the open message, as on a tablet, the list has no navigation below
+/// it, only the bar at the screen's end.
+#[test]
+fn a_tablets_last_message_stays_above_the_screens_end() {
+    let tablet = Phone::of_size(1032, 1376, LogicalEdges::new(32.0, 20.0, 0.0, 0.0));
+    tablet.show_messages(40);
+
+    let first = tablet.place_of("Sender 0, Subject");
+    // Slint moves the list to where the wheel takes it in a moment.
+    for _ in 0..4 {
+        tablet
+            .app
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(420.0, first.start + 10.0),
+                delta_x: 0.0,
+                delta_y: -5000.0,
+            });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tablet.picture();
+    }
+    let last = tablet.end_of("Sender 39, Subject");
+    assert!(
+        last > 1200.0 && last <= 1356.0,
+        "the last message ends at {last}, under the bar at the screen's end from 1356"
+    );
+    tablet.app.hide().unwrap();
+}
+
+/// With a hardware keyboard attached, Android's own on-screen keyboard can
+/// report the whole screen as its place while it shows nothing.
+#[test]
+fn a_keyboard_as_high_as_the_screen_takes_nothing_from_a_page() {
+    let phone = Phone::new();
+    let composer = phone.reply();
+    let at_rest = phone.end_of("Send");
+    phone.keyboard(HEIGHT);
+    assert_eq!(phone.end_of("Send"), at_rest);
+    phone.type_key("a");
+    assert_eq!(composer.get_body(), "a");
+    phone.app.hide().unwrap();
+}

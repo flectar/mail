@@ -173,6 +173,10 @@ CREATE INDEX idx_calendar_actions_due
         "migrations/calendar_019_jmap_calendar_switch.sql"
     )),
     Migration::Rows(super::repo::calendar::reread_plain_descriptions),
+    Migration::TableRebuild(include_str!(
+        "migrations/calendar_020_exchange_calendars.sql"
+    )),
+    Migration::Rows(super::repo::calendar::reread_escaped_line_ends),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -214,7 +218,7 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
                 tx.commit()?;
             }
         }
-        tracing::info!("applied calendar db migration {target}");
+        tracing::info!(version = target, "applied calendar db migration");
     }
     Ok(())
 }
@@ -615,6 +619,459 @@ mod tests {
         );
     }
 
+    /// The copy of an event a server has, with line ends it escaped wrongly,
+    /// one of them folded in the middle.
+    const ESCAPED_LINE_ENDS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+        UID:teams@test\r\nDTSTAMP:20261101T080000Z\r\nDTSTART:20261102T100000Z\r\n\
+        DTEND:20261102T110000Z\r\nSUMMARY:Planning\\r\\n\r\n\
+        LOCATION:Room 2\\r\\nSecond floor\r\n\
+        DESCRIPTION:Join: https://teams.microsoft.com/meet/123456789?p=AbCdEf\\r\r\n \\n\\r\\nPasscode: Xy12Zw\\r\\n\r\n\
+        X-ALT-DESC;FMTTYPE=text/html:<p>Join the <b>meeting</b></p>\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn stored_events_lose_the_stray_r_and_keep_edits() {
+        use super::super::repo::calendar;
+        type Texts = [Option<String>; 4];
+        let own = |texts: [&str; 4]| texts.map(|text| Some(text.to_owned()));
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let was = own([
+            "Planningr\n",
+            &format!("Join: {link}r\nr\nPasscode: Xy12Zwr\n"),
+            "Room 2r\nSecond floor",
+            &format!("{link}r"),
+        ]);
+        let now = own([
+            "Planning\n",
+            &format!("Join: {link}\n\nPasscode: Xy12Zw\n"),
+            "Room 2\nSecond floor",
+            link,
+        ]);
+        // Edited here and not sent yet: the title, then the description.
+        let mut renamed = was.clone();
+        renamed[0] = Some("Renamed here".into());
+        let mut renamed_after = now.clone();
+        renamed_after[0] = renamed[0].clone();
+        let mut described = was.clone();
+        described[1] = Some("My own wordsr\nhere".into());
+        let mut described_after = now.clone();
+        described_after[1] = described[1].clone();
+
+        let mut conn = staged(23);
+        let insert = |conn: &Connection, uid: &str, texts: &Texts, dirty: bool, raw: &str| {
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, ends_at, summary, description, location,
+                    join_url, dirty, ical_raw)
+                 VALUES (1, ?1, 1793613600000, 1793617200000, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![uid, texts[0], texts[1], texts[2], texts[3], dirty, raw],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let copy = ESCAPED_LINE_ENDS;
+        let of = |uid: &str| copy.replace("teams@test", uid);
+        let read: Vec<i64> = (0..250)
+            .map(|n| format!("{n}@test"))
+            .map(|uid| insert(&conn, &uid, &was, false, &of(&uid)))
+            .collect();
+        let renamed = insert(&conn, "teams@test", &renamed, true, copy);
+        let described = insert(
+            &conn,
+            "described@test",
+            &described,
+            true,
+            &of("described@test"),
+        );
+        // Text that ends its lines in "r" itself.
+        let plain = own(["Tea", "For\nfour", "Bar\n", link]);
+        let plain_copy = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:tea@test\r\n\
+            DTSTART:20261102T100000Z\r\nSUMMARY:Tea\r\nDESCRIPTION:For\\nfour\r\n\
+            LOCATION:Bar\\n\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let plain_id = insert(&conn, "tea@test", &plain, false, plain_copy);
+
+        // Without the step, moving the event writes the stray letters into
+        // the server's description and drops its formatted copy.
+        let moved = |conn: &Connection, id: i64| {
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = starts_at + 3600000,
+                   ends_at = ends_at + 3600000, ical_uid = 'teams@test', dirty = 1
+                 WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+            let row = calendar::sync_row_for(conn, id).unwrap().unwrap();
+            crate::caldav::push::build_put_body(&row, None)
+        };
+        assert!(!moved(&conn, renamed).contains("X-ALT-DESC"));
+
+        run(&mut conn).unwrap();
+
+        let stored = |id: i64| -> Texts {
+            conn.query_row(
+                "SELECT summary, description, location, join_url FROM calendar_events WHERE id = ?1",
+                [id],
+                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+            )
+            .unwrap()
+        };
+        for id in &read {
+            assert_eq!(stored(*id), now);
+        }
+        assert_eq!(stored(renamed), renamed_after);
+        assert_eq!(stored(described), described_after);
+        assert_eq!(stored(plain_id), plain);
+
+        let body = moved(&conn, renamed).replace("\r\n ", "");
+        let sent = copy.replace("\r\n ", "");
+        for name in ["DESCRIPTION:", "LOCATION:", "X-ALT-DESC;"] {
+            let line = sent.lines().find(|line| line.starts_with(name)).unwrap();
+            assert!(
+                body.lines().any(|written| written == line),
+                "{name} in {body}"
+            );
+        }
+        assert!(body.contains("SUMMARY:Renamed here"), "{body}");
+        assert!(body.contains("DTSTART:20261102T120000Z"), "{body}");
+    }
+
+    #[test]
+    fn events_stored_by_beta_1_lose_the_stray_r() {
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let google = "-//Google Inc//Google Calendar 70.9054//EN";
+        let other = "-//Example Corp//Calendar//EN";
+        // (who wrote the copy, its description, as beta 1 read it, as it is)
+        let events = [
+            (
+                other,
+                format!("Join <{link}>\\r\\n\\r\\nPasscode: Xy12Zw\\r\\n"),
+                format!("Join <{link}>r\nr\nPasscode: Xy12Zwr\n"),
+                format!("Join <{link}>\n\nPasscode: Xy12Zw\n"),
+            ),
+            // Text that looks like HTML, and HTML.
+            (
+                other,
+                format!("The <b>literal</b> tag\\r\\n{link}\\r\\nBye"),
+                format!("The <b>literal</b> tagr\n{link}r\nBye"),
+                format!("The <b>literal</b> tag\n{link}\nBye"),
+            ),
+            (
+                google,
+                format!("The <b>bold</b> word\\r\\n{link}\\r\\nBye"),
+                format!("The <b>bold</b> wordr\n{link}r\nBye"),
+                format!("The bold word\n{link}\nBye"),
+            ),
+            // Lines that end in "r" themselves, with and without the fault.
+            (
+                other,
+                format!("Four\\r\\nor her\\nfor beer\\r\\n{link}"),
+                format!("Fourr\nor her\nfor beerr\n{link}"),
+                format!("Four\nor her\nfor beer\n{link}"),
+            ),
+            (
+                other,
+                format!("Four\\nor her\\nfor beer\\n{link}"),
+                format!("Four\nor her\nfor beer\n{link}"),
+                format!("Four\nor her\nfor beer\n{link}"),
+            ),
+        ];
+        let mut conn = staged(6);
+        for (writer, written, was, _) in &events {
+            let link_was = if was.contains(&format!("{link}r")) {
+                format!("{link}r")
+            } else {
+                link.to_owned()
+            };
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, description, join_url, ical_raw)
+                 VALUES (1, 'a@test', 1793613600000, ?1, ?2, ?3)",
+                rusqlite::params![
+                    was,
+                    link_was,
+                    format!(
+                        "BEGIN:VCALENDAR\r\nPRODID:{writer}\r\nBEGIN:VEVENT\r\nUID:a@test\r\n\
+                         DTSTART:20261102T100000Z\r\nDESCRIPTION:{written}\r\n\
+                         END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    )
+                ],
+            )
+            .unwrap();
+        }
+
+        run(&mut conn).unwrap();
+
+        let stored: Vec<(String, String)> = conn
+            .prepare("SELECT description, join_url FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected: Vec<(String, String)> = events
+            .into_iter()
+            .map(|(_, _, _, now)| (now, link.to_owned()))
+            .collect();
+        assert_eq!(stored, expected);
+    }
+
+    /// The description, location and meeting link of the event `uid`.
+    fn texts_of(conn: &Connection, uid: &str) -> [Option<String>; 3] {
+        conn.query_row(
+            "SELECT description, location, join_url FROM calendar_events WHERE ical_uid = ?1",
+            [uid],
+            |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn stored_events_are_read_again_once() {
+        let mut conn = staged(23);
+        conn.execute(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, location, ical_raw)
+             VALUES (1, 'teams@test', 1793613600000, ?1, ?2)",
+            ["Room 2r\nSecond floor", ESCAPED_LINE_ENDS],
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let location = |conn: &Connection| texts_of(conn, "teams@test")[1].clone().unwrap();
+        assert_eq!(location(&conn), "Room 2\nSecond floor");
+        // The next start leaves the stored text alone.
+        conn.execute(
+            "UPDATE calendar_events SET location = ?1",
+            ["Room 2r\nSecond floor"],
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        assert_eq!(location(&conn), "Room 2r\nSecond floor");
+    }
+
+    #[test]
+    fn every_event_of_a_file_loses_the_stray_r() {
+        let mut conn = staged(23);
+        let event = |uid: &str, day: u32, more: &str| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:202611{day:02}T100000Z\r\n{more}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let file = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{}{}{}{}END:VCALENDAR\r\n",
+            event("a", 2, "DESCRIPTION:First\\r\\none"),
+            event("b", 3, "DESCRIPTION:Second\\r\\ntwo"),
+            // A whole event after a changed occurrence of it.
+            event(
+                "c",
+                5,
+                "RECURRENCE-ID:20261104T100000Z\r\nDESCRIPTION:Moved\\r\\nday"
+            ),
+            event("c", 4, "RRULE:FREQ=WEEKLY\r\nDESCRIPTION:Every\\r\\nweek"),
+            // An occurrence without its series, the second one kept.
+            event(
+                "d",
+                7,
+                "RECURRENCE-ID:20261107T100000Z\r\nDESCRIPTION:Other\\r\\nday"
+            ),
+        )
+        .replace(
+            "END:VCALENDAR",
+            &format!(
+                "{}END:VCALENDAR",
+                event(
+                    "d",
+                    6,
+                    "RECURRENCE-ID:20261106T100000Z\r\nDESCRIPTION:This\\r\\nday"
+                )
+            ),
+        );
+        let day = 86_400_000;
+        let second = 1_793_613_600_000_i64;
+        for (uid, starts_at, was) in [
+            ("a", second, "Firstr\none"),
+            ("b", second + day, "Secondr\ntwo"),
+            ("c", second + 2 * day, "Everyr\nweek"),
+            // Moved here since.
+            ("d", second + 9 * day, "Thisr\nday"),
+        ] {
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, description, ical_raw)
+                 VALUES (1, ?1, ?2, ?3, ?4)",
+                rusqlite::params![uid, starts_at, was, file],
+            )
+            .unwrap();
+        }
+        run(&mut conn).unwrap();
+        for (uid, now) in [
+            ("a", "First\none"),
+            ("b", "Second\ntwo"),
+            ("c", "Every\nweek"),
+            ("d", "This\nday"),
+        ] {
+            assert_eq!(texts_of(&conn, uid)[0].as_deref(), Some(now), "{uid}");
+        }
+    }
+
+    #[test]
+    fn a_place_with_a_folded_line_end_loses_the_stray_r() {
+        let mut conn = staged(23);
+        for (uid, name) in [("place", "LOCATION"), ("title", "SUMMARY")] {
+            conn.execute(
+                &format!(
+                    "INSERT INTO calendar_events (account_id, ical_uid, starts_at, {name}, ical_raw)
+                     VALUES (1, ?1, 1793613600000, ?2, ?3)"
+                ),
+                [
+                    uid,
+                    "Room 2r\nSecond floor",
+                    &format!(
+                        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+                         DTSTART:20261102T100000Z\r\n{name}:Room 2\\r\r\n \\nSecond floor\r\n\
+                         END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    ),
+                ],
+            )
+            .unwrap();
+        }
+        run(&mut conn).unwrap();
+        let texts: Vec<String> = conn
+            .prepare("SELECT COALESCE(location, summary) FROM calendar_events")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(texts, ["Room 2\nSecond floor", "Room 2\nSecond floor"]);
+    }
+
+    /// A calendar of the event `uid` with the property lines `lines`.
+    fn calendar_of(uid: &str, lines: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261102T100000Z\r\n\
+             {lines}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    #[test]
+    fn an_invitations_text_over_a_servers_copy_loses_the_stray_r() {
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let was = format!("Bring fourr\nor her\nJoin: {link}r\nBye");
+        let now = format!("Bring four\nor her\nJoin: {link}\nBye");
+        let mail = format!("DESCRIPTION:Bring four\\r\\nor her\\nJoin: {link}\\r\\nBye");
+        let clean = "DESCRIPTION:The server says\\nsomething else";
+        let mut conn = staged(23);
+        // (its copy, whether its message is still here, its text after)
+        let rows = [
+            ("a", Some(clean), true, &now),
+            ("no-copy", None, true, &now),
+            ("no-message", Some(clean), false, &was),
+        ];
+        for (n, (uid, copy, mailed, _)) in (1_i64..).zip(&rows) {
+            conn.execute(
+                "INSERT INTO calendar_events
+                   (account_id, message_id, ical_uid, starts_at, description, join_url, ical_raw)
+                 VALUES (1, ?1, ?2, 1793613600000, ?3, ?4, ?5)",
+                rusqlite::params![
+                    n,
+                    uid,
+                    was,
+                    format!("{link}r"),
+                    copy.map(|copy| calendar_of(uid, copy))
+                ],
+            )
+            .unwrap();
+            if *mailed {
+                conn.execute(
+                    "INSERT INTO message_calendars (message_id, account_id, calendar)
+                     VALUES (?1, 1, ?2)",
+                    rusqlite::params![n, calendar_of(uid, &mail)],
+                )
+                .unwrap();
+            }
+        }
+        run(&mut conn).unwrap();
+        for (uid, _, mailed, text) in rows {
+            let link = if mailed {
+                link.to_owned()
+            } else {
+                format!("{link}r")
+            };
+            assert_eq!(
+                texts_of(&conn, uid),
+                [Some(text.clone()), None, Some(link)],
+                "{uid}"
+            );
+        }
+    }
+
+    #[test]
+    fn right_text_that_ends_its_lines_in_r_stays() {
+        let link = "https://teams.microsoft.com/meet/123456789?p=AbCdEf";
+        let mut conn = staged(23);
+        let insert =
+            |conn: &Connection, uid: &str, description: &str, join_url: &str, raw: &str| {
+                conn.execute(
+                    "INSERT INTO calendar_events
+                   (account_id, message_id, ical_uid, starts_at, description, join_url, dirty,
+                    edited_fields, ical_raw)
+                 VALUES (1, 7, ?1, 1793613600000, ?2, ?3, 1, ?4, ?5)",
+                    rusqlite::params![
+                        uid,
+                        description,
+                        join_url,
+                        (super::super::repo::calendar::EditedFields::DESCRIPTION
+                            | super::super::repo::calendar::EditedFields::JOIN_URL)
+                            .bits(),
+                        raw
+                    ],
+                )
+                .unwrap();
+            };
+        // Both corrected here and not sent yet, over a copy and a message
+        // with right line ends.
+        let clean = calendar_of(
+            "edited",
+            &format!("DESCRIPTION:Bring you\\nlaptop\r\nCONFERENCE;VALUE=URI:{link}"),
+        );
+        insert(
+            &conn,
+            "edited",
+            "Bring your\nlaptop",
+            &format!("{link}r"),
+            &clean,
+        );
+        conn.execute(
+            "INSERT INTO message_calendars (message_id, account_id, calendar) VALUES (7, 1, ?1)",
+            [&clean],
+        )
+        .unwrap();
+        // An occurrence on its own, beside another that lacks the letter
+        // and, in the second file, has the wrong line end.
+        for (uid, line_end) in [("clean", "\\n"), ("wrong", "\\r\\n")] {
+            let file = format!(
+                "BEGIN:VCALENDAR\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nRECURRENCE-ID:20261101T100000Z\r\n\
+                 DTSTART:20261101T100000Z\r\nDESCRIPTION:Bring you{line_end}laptop\r\nEND:VEVENT\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nRECURRENCE-ID:20261102T100000Z\r\n\
+                 DTSTART:20261102T100000Z\r\nDESCRIPTION:Bring your\\nlaptop\r\nEND:VEVENT\r\n\
+                 END:VCALENDAR\r\n"
+            );
+            insert(&conn, uid, "Bring your\nlaptop", link, &file);
+        }
+        run(&mut conn).unwrap();
+        for (uid, join_url) in [
+            ("edited", format!("{link}r")),
+            ("clean", link.to_owned()),
+            ("wrong", link.to_owned()),
+        ] {
+            assert_eq!(
+                texts_of(&conn, uid),
+                [Some("Bring your\nlaptop".to_owned()), None, Some(join_url)],
+                "{uid}"
+            );
+        }
+    }
+
     #[test]
     fn outlook_calendars_sync_again_to_learn_their_reminders() {
         let mut conn = staged(8);
@@ -979,6 +1436,113 @@ mod tests {
 
         expected_schema.insert(("index".into(), "idx_jmap_calendar_events_uid".into()));
         assert_eq!(schema(&conn), expected_schema);
+        assert!(!foreign_key_violations(&conn));
+        assert!(
+            conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn connections_take_exchange_mailboxes_and_keep_what_they_had() {
+        let mut conn = staged(22);
+        // A CalDAV server whose password has yet to move, and a JMAP server
+        // with its objects and an event that the switch to it left.
+        conn.execute_batch(
+            "INSERT INTO calendar_connections
+               (id, account_id, kind, base_url, username, principal_url, home_set_url,
+                enabled, last_error, auto_schedule, schedule_addresses, schedule_checked_at,
+                remote_account_id, calendar_state, event_state)
+             VALUES (1, 7, 'generic', 'https://dav.test/', 'me', 'https://dav.test/p/',
+                     'https://dav.test/h/', 0, 'offline', 1, '[\"me@test\"]', 500,
+                     NULL, NULL, NULL),
+                    (2, 7, 'jmap', 'https://jmap.test/', '', NULL, NULL, 1, NULL,
+                     NULL, NULL, NULL, 'u1', 'calendars-1', 'events-1');
+             INSERT INTO calendar_secret_moves (connection_id) VALUES (1);
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (10, 7, 1, 'https://dav.test/h/a/', 't1'), (20, 7, 2, 'c1', NULL);
+             INSERT INTO calendar_events
+               (id, account_id, calendar_id, caldav_href, ical_uid, starts_at, switched_to)
+             VALUES (100, 7, 10, '/h/a/e.ics', 'e@test', 1000, NULL),
+                    (101, 7, NULL, NULL, 'left@test', 1000, 2);
+             INSERT INTO jmap_calendars (connection_id, remote_id, object)
+             VALUES (2, 'c1', '{}');
+             INSERT INTO jmap_calendar_events (connection_id, remote_id, uid, calendar_ids, object)
+             VALUES (2, 'e1', 'f@test', '[\"c1\"]', '{}');",
+        )
+        .unwrap();
+        let contents = |conn: &Connection| -> Vec<String> {
+            [
+                "SELECT name || ' ' || sql FROM sqlite_master
+                 WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY name",
+                "SELECT json_array(name, type, \"notnull\", dflt_value, pk)
+                 FROM pragma_table_info('calendar_connections') ORDER BY cid",
+                "SELECT json_array(id, account_id, kind, base_url, username, principal_url,
+                                   home_set_url, enabled, last_error, auto_schedule,
+                                   schedule_addresses, schedule_checked_at,
+                                   remote_account_id, calendar_state, event_state)
+                 FROM calendar_connections ORDER BY id",
+                "SELECT json_array(id, connection_id, url, sync_token) FROM calendars ORDER BY id",
+                "SELECT json_array(id, calendar_id, ical_uid, switched_to)
+                 FROM calendar_events ORDER BY id",
+                "SELECT json_array(connection_id, remote_id) FROM jmap_calendars",
+                "SELECT json_array(connection_id, remote_id) FROM jmap_calendar_events",
+                "SELECT json_array(connection_id) FROM calendar_secret_moves",
+            ]
+            .into_iter()
+            .flat_map(|sql| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap()
+            })
+            .collect()
+        };
+        let before = contents(&conn);
+
+        upgrade_to(&mut conn, 23).unwrap();
+
+        assert_eq!(contents(&conn), before);
+
+        // An Exchange mailbox has no remote account, and comes once per
+        // account like the other providers. The rules for the others stay.
+        conn.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (3, 7, 'exchange', 'https://mail.test/EWS/Exchange.asmx')",
+            [],
+        )
+        .unwrap();
+        for refused in [
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (7, 'exchange', 'https://other.test/EWS/Exchange.asmx')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url, remote_account_id)
+             VALUES (8, 'exchange', 'https://mail.test/EWS/Exchange.asmx', 'u1')",
+            "INSERT INTO calendar_connections (account_id, kind, base_url)
+             VALUES (8, 'jmap', 'https://jmap.test/')",
+            "INSERT INTO calendars (account_id, connection_id, url) VALUES (8, 3, 'folder')",
+            "UPDATE calendar_connections SET account_id = 9 WHERE id = 1",
+        ] {
+            assert!(conn.execute(refused, []).is_err(), "{refused}");
+        }
+
+        // The JMAP server still takes what is its own along when it goes.
+        conn.execute_batch(
+            "DELETE FROM calendars WHERE connection_id = 2;
+             DELETE FROM calendar_connections WHERE id = 2;",
+        )
+        .unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM jmap_calendars)
+                      + (SELECT COUNT(*) FROM jmap_calendar_events)
+                      + (SELECT COUNT(*) FROM calendar_events WHERE switched_to IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
         assert!(!foreign_key_violations(&conn));
         assert!(
             conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))

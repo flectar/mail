@@ -1,0 +1,62 @@
+import { AppTheme } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+
+// What a dialog stands on in the Apple-style look (docs/design-system.md,
+// Looks): the card in the middle of a dimmed window that a question or a form
+// opens in. A form is on a sheet, in the content's color, and a question on an
+// alert, which macOS 27 makes of glass with rounder corners. The app can't
+// blur what is under it, so its fill is the one that glass comes to over a
+// plain window. Whoever opens it puts the contents in.
+export component DialogSurface inherits Rectangle {
+    // It asks something and has answers alone, no form.
+    in property <bool> question: false;
+    // It fills a phone's window, and then has no edges.
+    in property <bool> fills-window: false;
+    // How much of its end belongs to its buttons. They stand on the same
+    // ground as the rest here.
+    in property <length> foot: 0px;
+    // The system shows the dialog itself, so this one shows nothing.
+    in property <bool> elsewhere: false;
+    // The default look's own.
+    in property <color> edge;
+    in property <length> corner;
+    in property <bool> picker: false;
+    in property <bool> flat: false;
+
+    private property <length> radius: root.fills-window ? 0px : root.question ? Apple.alert-corner : Apple.sheet-corner;
+    private property <color> ground: root.question ? Apple.alert : AppTheme.dialog-bg;
+
+    // The hairline is outside the card.
+    border-radius: root.fills-window ? 0px : root.radius + 1px;
+    border-width: root.fills-window || root.elsewhere ? 0px : 1px;
+    border-color: Apple.window-edge;
+    background: root.elsewhere ? transparent : root.ground;
+    drop-shadow-blur: 40px;
+    drop-shadow-offset-y: 14px;
+    drop-shadow-color: root.elsewhere || root.fills-window ? transparent : Apple.window-shadow;
+
+    // The rim where light catches it is a line of its own gradient, which a
+    // border can't be: the gradient's shape under the fill's.
+    if !root.elsewhere && !root.fills-window && (root.question || Apple.dark) : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: root.radius;
+        background: root.question ? Apple.alert-rim : Apple.sheet-rim;
+
+        Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-radius: root.radius - 1px;
+            background: root.ground;
+        }
+    }
+
+    Rectangle {
+        visible: !root.elsewhere;
+        @children
+    }
+}

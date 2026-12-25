@@ -6,8 +6,11 @@ pub mod folder_map;
 pub mod gmail;
 pub(crate) mod ingest;
 pub(crate) mod local;
+#[cfg(test)]
+pub(crate) mod outage;
 pub mod pacing;
 pub(crate) mod pop3;
+pub(crate) mod stored_body;
 pub mod threading;
 
 use crate::{

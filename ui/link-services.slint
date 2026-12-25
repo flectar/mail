@@ -4,7 +4,7 @@ import { LineEdit } from "components/controls.slint";
 import { OAuthBrowserHelp } from "components/oauth-browser-help.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "design-system.slint";
 
 // A storage service files go by link from, or a Gmail or Microsoft account's storage that
 // can be turned on: its name, and who's signed in where.
@@ -244,7 +244,7 @@ export component LargeFilesCard inherits Rectangle {
 
         if LinkServices.error != "" : Text {
             text: LinkServices.error;
-            color: #d04a43;
+            color: AppTheme.destructive-text;
             font-size: TypeScale.caption;
             wrap: word-wrap;
         }

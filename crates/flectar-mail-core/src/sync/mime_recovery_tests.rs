@@ -76,14 +76,18 @@ fn receipt_raw() -> String {
     "Message-ID: <receipt-2@example.test>\r\nFrom: Ana <ana@example.test>\r\nTo: reader@example.test\r\nSubject: Read: Plan\r\nDate: Tue, 01 Sep 2026 12:30:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=disposition-notification; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\nYour message was displayed.\r\n--b\r\nContent-Type: message/disposition-notification\r\n\r\nFinal-Recipient: rfc822; ana@example.test\r\nOriginal-Message-ID: <plan@example.test>\r\nDisposition: manual-action/MDN-sent-manually; displayed\r\n\r\n--b--\r\n".into()
 }
 
+/// What the server does with each command before it answers.
+type Meanwhile = Arc<Mutex<Option<Box<dyn Fn(&str) + Send>>>>;
+
 struct Fixture {
     ctx: SyncCtx,
     config: AccountConfig,
     folder: Folder,
     ids: Vec<i64>,
     commands: Arc<Mutex<Vec<(usize, String)>>>,
+    meanwhile: Meanwhile,
     server: tokio::task::JoinHandle<()>,
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -105,6 +109,19 @@ fn uids(set: &str) -> Vec<u32> {
         .collect()
 }
 async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Arc::new(Paths::for_tests(dir.path()));
+    let db = Db::open(&dir.path().join("mail.db")).unwrap();
+    let calendar_db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+    let credentials: CredentialStoreHandle = Arc::new(
+        credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
+    );
+    let ctx = SyncCtx::for_tests(db, calendar_db, paths, credentials);
+    let (mut fixture, session) = fixture_in(ctx, behavior).await;
+    fixture._dir = Some(dir);
+    (fixture, session)
+}
+async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Session>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -121,6 +138,8 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
     let commands = Arc::new(Mutex::new(Vec::new()));
     let log = commands.clone();
+    let meanwhile = Meanwhile::default();
+    let before_answer = meanwhile.clone();
     let server = tokio::spawn(async move {
         for connection in 0.. {
             let (tcp, _) = listener.accept().await.unwrap();
@@ -132,6 +151,9 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                     break;
                 }
                 log.lock().unwrap().push((connection, line.clone()));
+                if let Some(meanwhile) = &*before_answer.lock().unwrap() {
+                    meanwhile(&line);
+                }
                 let parts: Vec<_> = line.split_whitespace().collect();
                 let tag = parts[0];
                 let mut response = String::new();
@@ -277,14 +299,6 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
             }
         }
     });
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Arc::new(Paths::for_tests(dir.path()));
-    let db = Db::open(&dir.path().join("mail.db")).unwrap();
-    let calendar_db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
-    let credentials: CredentialStoreHandle = Arc::new(
-        credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
-    );
-    let ctx = SyncCtx::for_tests(db, calendar_db, paths, credentials);
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {
@@ -368,8 +382,9 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
             folder,
             ids,
             commands,
+            meanwhile,
             server,
-            _dir: dir,
+            _dir: None,
         },
         Some(session),
     )
@@ -725,6 +740,86 @@ async fn changed_uidvalidity_says_the_body_failed() {
         told |= matches!(event, CoreEvent::MailUpdated { .. });
     }
     assert!(told, "the reader is told");
+}
+
+/// A message moves while its body downloads, so what comes is not stored.
+/// It is read again from its new place once that is known, and is given up
+/// otherwise. Neither holds up the next message (#1181).
+#[tokio::test]
+async fn messages_that_move_while_they_download_hold_up_no_other() {
+    for (moved, ends) in [("NULL", "none"), ("uid + 10", "cached")] {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(dir.path());
+        let mail = paths.db_file();
+        let core = crate::Core::start_mail_ui_with_credentials(
+            paths,
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        let (f, mut session) = fixture_in(core.sync_ctx(), Behavior::Broken).await;
+        let more = imap::fetch_headers(session.as_mut().unwrap(), "4:5");
+        let more = more.await.unwrap();
+        store_headers(&f.ctx, &f.config, &f.folder, more, None, NewHeaders::Insert)
+            .await
+            .unwrap();
+        // The server takes one connection at a time.
+        drop(session);
+        let messages = f.ctx.db.read(|conn| {
+            let mut messages =
+                conn.prepare("SELECT id, thread_id FROM messages WHERE uid <= 5 ORDER BY uid")?;
+            let messages = messages.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(messages.collect::<rusqlite::Result<Vec<(i64, i64)>>>()?)
+        });
+        let messages = messages.await.unwrap();
+        assert_eq!(messages.len(), 5);
+        *f.meanwhile.lock().unwrap() = Some(Box::new(move |line| {
+            let uid = line.split_whitespace().nth(3).map(str::parse::<i64>);
+            if let Some(Ok(uid @ ..5)) = uid
+                && line.contains("BODY.PEEK")
+            {
+                let conn = rusqlite::Connection::open(&mail).unwrap();
+                conn.busy_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                let sql = format!("UPDATE messages SET uid = {moved} WHERE uid = ?1");
+                assert_eq!(conn.execute(&sql, [uid]).unwrap(), 1);
+            }
+        }));
+        let (body_tx, bodies) = mpsc::channel(128);
+        let worker = tokio::spawn(run_body_fetcher(f.ctx.clone(), f.config.clone(), bodies));
+        let handle = AccountHandle::for_test_bodies(f.config.id, body_tx, worker);
+        core.handles.write().await.insert(f.config.id, handle);
+
+        let becomes = async |message_id: i64, wanted: &str| {
+            let mut state = String::new();
+            for _ in 0..500 {
+                let now = f.ctx.db.read(move |conn| {
+                    Ok(repo::messages::get_row(conn, message_id)?
+                        .unwrap()
+                        .body_state)
+                });
+                state = now.await.unwrap();
+                if state == wanted {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("message {message_id} is {state} and not {wanted}, moved to {moved}");
+        };
+        for (_, thread_id) in &messages[..4] {
+            core.get_thread(*thread_id).await.unwrap();
+        }
+        for (message_id, _) in &messages[..4] {
+            becomes(*message_id, ends).await;
+            let failed = (ends == "none").then_some(BodyFailure::Failed);
+            assert_eq!(f.ctx.body_failures.recorded(*message_id), failed);
+        }
+        let (fifth, thread_id) = messages[4];
+        core.get_thread(thread_id).await.unwrap();
+        becomes(fifth, "cached").await;
+    }
 }
 
 /// A message the server says is larger than this app keeps isn't fetched

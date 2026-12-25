@@ -499,3 +499,28 @@ async fn changes_of_labels_stop_at_an_action_of_another_kind() {
     assert_eq!(first.len(), 1);
     assert_eq!(kinds, ["empty_trash", "trash"]);
 }
+
+/// Gmail makes a change, and its answer is lost. Undo takes it back there too,
+/// though the change still waits here to go out again.
+#[tokio::test]
+async fn undo_reaches_gmail_after_a_lost_answer() {
+    for (kind, changed) in [
+        (ActionKind::Archive, &["UNREAD"][..]),
+        (ActionKind::Trash, &["TRASH", "UNREAD"]),
+        (ActionKind::MarkRead, &["INBOX"]),
+        (ActionKind::Star, &["INBOX", "STARRED", "UNREAD"]),
+    ] {
+        let (account, ids) = account_with(1).await;
+        let waiting = account.act(kind, &ids, None).await;
+        account.gmail.lock().unwrap().loses_answer = true;
+        let _ = account.go_out_once().await;
+        assert_eq!(account.labels("m0001"), changed);
+        assert_eq!(account.states(waiting.clone()).await, ["pending"]);
+        account.undo(waiting).await;
+        try_again_at(&account, 0).await;
+        account.go_out().await;
+        assert_eq!(account.labels("m0001"), ["INBOX", "UNREAD"], "{kind:?}");
+        account.check().await;
+        account.assert_filed_as_on_gmail().await;
+    }
+}

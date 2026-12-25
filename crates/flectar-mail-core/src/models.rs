@@ -649,6 +649,12 @@ pub struct AccountSettings {
     /// authenticated account address remains the account/login identity.
     #[serde(default)]
     pub default_sender_email: Option<String>,
+    /// The name people see next to the sign-in address in mail from it, as
+    /// the user chose it (#1219). `None` sends with the name the provider
+    /// gives, if any. Always written, null too, as Flectar Mail Sync carries
+    /// a field a record leaves out over from the copy it replaces.
+    #[serde(default)]
+    pub sender_name: Option<String>,
     #[serde(default)]
     pub sent_copy_policy: SentCopyPolicy,
     /// POP3 accounts only.
@@ -790,6 +796,7 @@ impl AccountSettings {
             security: Default::default(),
             connection,
             default_sender_email: None,
+            sender_name: None,
             sent_copy_policy: SentCopyPolicy::Auto,
             keep_on_server: KeepOnServer::Always,
             message_format: MessageFormat::Formatted,
@@ -1432,6 +1439,14 @@ impl AccountConfig {
         }
     }
 
+    /// Whether an invitation in the account's mail can be answered without
+    /// its calendar server: by mail, or in the user's own calendar alone when
+    /// the account only receives mail (#252). An answer in the name of
+    /// someone whose mailbox the user can't send from would reach no one.
+    pub fn answers_alone(&self) -> bool {
+        self.sends_mail() || !self.jmap_shared_mailbox()
+    }
+
     /// Whose proxy settings the account's connections follow: its own once
     /// it's saved, the app's while it's being set up.
     pub fn proxy_owner(&self) -> crate::net::proxy::Owner {
@@ -1732,6 +1747,69 @@ pub enum ContactSync {
     Failed(String),
 }
 
+/// The parts of a contact's name, each as one text. Address books keep them
+/// apart from the full name, `ContactRecord::name`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContactName {
+    pub prefix: String,
+    pub given: String,
+    pub middle: String,
+    pub surname: String,
+    /// Only of a card that keeps it apart from the surname (RFC 9554
+    /// section 2.2).
+    pub second_surname: String,
+    pub suffix: String,
+}
+
+impl ContactName {
+    /// `changes` between names that differ in every part.
+    pub const ALL_CHANGES: u8 = 0b1_1111;
+
+    pub fn is_empty(&self) -> bool {
+        self.parts().iter().all(|part| part.trim().is_empty())
+    }
+
+    /// The parts that differ, one bit for each that Outlook keeps: prefix,
+    /// given, middle, surnames and suffix.
+    pub fn changes(&self, other: &Self) -> u8 {
+        [
+            self.prefix != other.prefix,
+            self.given != other.given,
+            self.middle != other.middle,
+            self.surname != other.surname || self.second_surname != other.second_surname,
+            self.suffix != other.suffix,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(bit, changed)| u8::from(changed) << bit)
+        .sum()
+    }
+
+    pub fn trimmed(&self) -> Self {
+        let [prefix, given, middle, surname, second_surname, suffix] =
+            self.parts().map(|part| part.trim().to_owned());
+        Self {
+            prefix,
+            given,
+            middle,
+            surname,
+            second_surname,
+            suffix,
+        }
+    }
+
+    fn parts(&self) -> [&String; 6] {
+        [
+            &self.prefix,
+            &self.given,
+            &self.middle,
+            &self.surname,
+            &self.second_surname,
+            &self.suffix,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContactDetails {
     /// Changes whenever the stored contact changes. Saving or resolving a
@@ -1739,6 +1817,10 @@ pub struct ContactDetails {
     pub revision: i64,
     pub emails: Vec<ContactValue>,
     pub phones: Vec<ContactValue>,
+    /// None when they weren't read, as in lists. Saving then keeps the ones
+    /// the contact has.
+    #[serde(default)]
+    pub name_parts: Option<ContactName>,
     /// Address book name and account, or None for a contact stored only on
     /// this device.
     pub source: Option<String>,
@@ -1794,6 +1876,29 @@ impl ContactRecord {
         };
         self.email = primary(&self.details.emails).to_lowercase();
         self.phone = primary(&self.details.phones);
+    }
+
+    /// Whether an address or a number stands in for the name.
+    pub fn has_stand_in_name(&self) -> bool {
+        let details = &self.details;
+        details
+            .name_parts
+            .as_ref()
+            .is_none_or(ContactName::is_empty)
+            && details
+                .emails
+                .iter()
+                .chain(&details.phones)
+                .map(|value| &value.value)
+                .chain([&self.email, &self.phone])
+                .any(|value| *value == self.name)
+    }
+
+    /// Leave the name empty when an address or a number stands in for one.
+    pub fn clear_stand_in_name(&mut self) {
+        if self.has_stand_in_name() {
+            self.name.clear();
+        }
     }
 }
 
@@ -1917,7 +2022,8 @@ pub struct JmapAddressBook {
     pub may_write: bool,
     /// The user may delete it.
     pub may_delete: bool,
-    /// Others have access to it (RFC 9670).
+    /// Others have access to it (RFC 9670), such as whoever a shared mailbox
+    /// belongs to.
     pub shared: bool,
 }
 
@@ -1980,7 +2086,8 @@ pub struct JmapCalendar {
     pub may_write: bool,
     /// The user may delete it.
     pub may_delete: bool,
-    /// Others have access to it.
+    /// Others have access to it, such as whoever a shared mailbox belongs
+    /// to.
     pub shared: bool,
 }
 
@@ -2124,6 +2231,7 @@ pub struct ThreadSummary {
     /// How many files the thread holds.
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
 }
 
 /// What the user may do with the mail of a list row, as the folders it is in
@@ -2164,6 +2272,19 @@ impl Default for RowRights {
     }
 }
 
+/// How much of a list row's mail is in Trash. A conversation can have some of
+/// its messages there and the others elsewhere, and so can a JMAP message,
+/// which can be in several folders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InTrash {
+    #[default]
+    None,
+    Part,
+    /// Moving it to Trash would change nothing.
+    All,
+}
+
 /// Whether mail lists show conversations or each message on its own, like
 /// JMAP's `Email/query` with and without `collapseThreads`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2184,12 +2305,14 @@ pub struct MessageSummary {
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
-    /// Verified addresses owned by this account, including send-as aliases.
-    pub account_addresses: Vec<String>,
     pub subject: String,
     pub snippet: String,
     pub from: Address,
     pub to: Vec<Address>,
+    /// Whom a message the account sent went to, or a draft is for: its To,
+    /// else its Cc, else its Bcc, without the account's own addresses. Empty
+    /// for mail from someone else and for mail to oneself.
+    pub sent_to: Vec<Address>,
     pub date: i64,
     pub is_read: bool,
     pub is_starred: bool,
@@ -2212,6 +2335,7 @@ pub struct MessageSummary {
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
     pub rights: RowRights,
+    pub in_trash: InTrash,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3153,6 +3277,9 @@ pub struct ActionParams {
     /// several leaves. Without one, it leaves the folder it is at home in.
     pub source_folder_id: Option<i64>,
     pub label_id: Option<i64>,
+    /// The app does it by itself, as it marks a message read that was opened.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// A message to forward as an attachment, as the composer names it before its original is
@@ -3203,8 +3330,10 @@ pub struct DraftAttachmentIn {
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What an open message keeps is read by later versions too, so a field added
+/// here has its default where it was written without one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SaveDraftArgs {
     pub draft_id: Option<i64>,
     pub account_id: i64,
@@ -3236,6 +3365,42 @@ pub struct SaveDraftArgs {
     /// How important the message says it is.
     #[serde(default)]
     pub importance: Importance,
+}
+
+/// What was typed as a recipient of a draft and is no address yet, such as a
+/// name, in the order it was typed. A message goes out once there is none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UnfinishedRecipients {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+}
+
+impl UnfinishedRecipients {
+    pub fn is_empty(&self) -> bool {
+        self.to.is_empty() && self.cc.is_empty() && self.bcc.is_empty()
+    }
+}
+
+/// A file of the message a draft forwards that isn't here yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFile {
+    /// The forwarded message, and its Message-ID as saves record it.
+    pub message_id: i64,
+    pub header_id: Option<String>,
+    /// The message's file, or with `None` the message itself, forwarded as
+    /// an attachment.
+    pub attachment_id: Option<i64>,
+    pub filename: Option<String>,
+    pub size: Option<i64>,
+}
+
+impl MissingFile {
+    pub fn name(&self) -> String {
+        self.filename.clone().unwrap_or_else(|| "attachment".into())
+    }
 }
 
 /// How important a message's sender marked it, from its Importance or
@@ -5246,6 +5411,20 @@ pub struct CalendarEvent {
     /// to answer. Set by [`crate::Core::list_events`].
     #[serde(default)]
     pub invited: bool,
+    /// An invitation the user may answer: in a shared mailbox, for its owner,
+    /// one that its server lets them answer and tells the organizer of, or
+    /// that they can answer by mail. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub answerable: bool,
+    /// An event that someone else cancelled, which the user may take out of
+    /// its calendar. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub removable: bool,
+    /// Someone else's private event, of which their server shows its time
+    /// alone (draft-ietf-calext-jscalendarbis, `privacy`). Set by
+    /// [`crate::Core::list_events`].
+    #[serde(default)]
+    pub private: bool,
     /// For one occurrence of a repeating event, as the calendar lists it: the
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5268,6 +5447,9 @@ pub enum CalendarConnectionKind {
     /// A JMAP account's server, which offers its calendars
     /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
     Jmap,
+    /// An Exchange account's mailbox, whose calendars sync over Exchange Web
+    /// Services as its mail does (#809). It comes and goes with the account.
+    Exchange,
 }
 
 impl CalendarConnectionKind {
@@ -5277,6 +5459,7 @@ impl CalendarConnectionKind {
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
             Self::Jmap => "jmap",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -5286,6 +5469,7 @@ impl CalendarConnectionKind {
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
             "jmap" => Some(Self::Jmap),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }
@@ -5305,9 +5489,16 @@ pub struct Calendar {
     pub color: Option<String>,
     pub read_only: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]). The user's meetings there
-    /// are their guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]), or one of a shared
+    /// mailbox on a JMAP server. The user's own meetings there are their
+    /// guests' copies.
     pub shared_in: bool,
+    /// The user may write only events without guests there: in a shared
+    /// mailbox's calendar on a JMAP server that lets them write their own
+    /// events alone (`mayWriteOwn` without `mayWriteAll`,
+    /// draft-ietf-jmap-calendars section 4), as every meeting in it is its
+    /// owner's.
+    pub plain_events_only: bool,
     pub enabled: bool,
     pub is_default: bool,
     pub last_synced_at: Option<i64>,
@@ -5466,6 +5657,15 @@ pub struct InvitationCard {
     pub invited_as: Option<String>,
     /// The user organizes the event.
     pub organized: bool,
+    /// Whose invitation it is, in a shared mailbox: its owner's, by the name
+    /// the guest list has for them, or else by the mailbox's address. They
+    /// are then who is invited, organizes the event or answered it here.
+    pub owner: Option<Address>,
+    /// The user may answer it (see [`CalendarEvent::answerable`]).
+    pub answerable: bool,
+    /// The user may take the event out of the calendar that has it, once it
+    /// is cancelled.
+    pub removable: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
     /// The message would change or cancel an event the calendar has, From
@@ -5480,7 +5680,9 @@ pub struct InvitationCard {
     /// The message is in Spam or Trash, or from a blocked sender. Its card
     /// shows, but nothing is answered from it until it is moved out.
     pub kept_out: bool,
-    /// The titles of the user's other events at the same time.
+    /// The titles of the other events at the same time of whoever is
+    /// invited: the user, or the owner of a shared mailbox on a JMAP server.
+    /// Empty for one that its owner keeps private.
     pub conflicts: Vec<String>,
     /// How many other events the message's calendar holds, such as the other
     /// tickets of an order. Adding the event adds them too.

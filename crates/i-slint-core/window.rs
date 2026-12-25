@@ -684,6 +684,16 @@ impl ImageOverlay {
     }
 }
 
+/// How often [`WindowInner::content_scrolled`] looks whether the content has come to rest.
+const SCROLL_REST_INTERVAL: core::time::Duration = core::time::Duration::from_millis(50);
+
+/// Where the content of a `Flickable` is.
+fn content_place(item: &ItemRc) -> Option<LogicalPoint> {
+    let flickable = item.downcast::<crate::items::Flickable>()?;
+    let flickable = flickable.as_pin_ref();
+    Some(LogicalPoint::from_lengths(flickable.content_x(), flickable.content_y()))
+}
+
 /// Inner datastructure for the [`crate::api::Window`]
 pub struct WindowInner {
     window_adapter_weak: Weak<dyn WindowAdapter>,
@@ -692,6 +702,13 @@ pub struct WindowInner {
     strong_component_ref: RefCell<Option<(ItemTreeRc, crate::context::KeepAlive)>>,
     mouse_input_state: Cell<MouseInputState>,
     touch_state: RefCell<TouchState>,
+    /// The `Flickable` a wheel or touchpad scrolled last and where its content was when it was
+    /// last looked at, until it comes to rest.
+    scrolling: RefCell<Option<(ItemWeak, LogicalPoint)>>,
+    /// Looks after `scrolling`.
+    scrolling_timer: crate::timers::Timer,
+    /// Where the mouse has been since it scrolled, `None` once it is pressed or leaves.
+    scrolling_pointer: Cell<Option<LogicalPoint>>,
     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
     /// The pointer position for the mouse cursor the renderer draws, `None` before the pointer
@@ -715,6 +732,8 @@ pub struct WindowInner {
     /// init code for the component might have code that sets the focus, but we don't want that
     /// for the ComponentContainer
     pub(crate) prevent_focus_change: Cell<bool>,
+    /// True while the focus moves between items.
+    focus_changing: Cell<bool>,
     cursor_blinker: RefCell<pin_weak::rc::PinWeak<crate::input::TextCursorBlinker>>,
 
     pinned_fields: Pin<Box<WindowPinnedFields>>,
@@ -775,6 +794,9 @@ impl WindowInner {
             strong_component_ref: Default::default(),
             mouse_input_state: Default::default(),
             touch_state: Default::default(),
+            scrolling: Default::default(),
+            scrolling_timer: Default::default(),
+            scrolling_pointer: Default::default(),
             mouse_cursor_handling: Default::default(),
             software_cursor_position: Default::default(),
             cursor_image_overlay: Default::default(),
@@ -811,6 +833,7 @@ impl WindowInner {
             close_requested: Default::default(),
             click_state: ClickState::default(),
             prevent_focus_change: Default::default(),
+            focus_changing: Default::default(),
             ctx: Default::default(),
             menubar: Default::default(),
             native_drag: Default::default(),
@@ -829,6 +852,8 @@ impl WindowInner {
         self.mouse_input_state.replace(Default::default());
         self.buttons_blocked_by_menu.set(0);
         self.touch_state.replace(Default::default());
+        self.scrolling_timer.stop();
+        self.scrolling.take();
         self.component.replace(ItemTreeRc::downgrade(component));
         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
         let window_adapter = self.window_adapter();
@@ -946,6 +971,8 @@ impl WindowInner {
         {
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
         }
+
+        self.track_scrolling_pointer(&event);
 
         // handle multiple press release
         event = self.click_state.check_repeat(event, self.context());
@@ -1155,6 +1182,10 @@ impl WindowInner {
                 MouseEvent::Pressed { button, .. } if blocked_by_menu => {
                     self.buttons_blocked_by_menu.set(blocked_buttons | bit(button));
                 }
+                // An `Exit` may have ended the press before this one, without a release
+                MouseEvent::Pressed { button, .. } => {
+                    self.buttons_blocked_by_menu.set(blocked_buttons & !bit(button));
+                }
                 MouseEvent::Released { button, .. } if blocked_buttons & bit(button) != 0 => {
                     self.buttons_blocked_by_menu.set(blocked_buttons & !bit(button));
                     item_tree = None;
@@ -1276,6 +1307,59 @@ impl WindowInner {
         Some(MouseDispatchResult { drag_action, accepted })
     }
 
+    /// Follows the mouse for [`Self::content_scrolled`].
+    fn track_scrolling_pointer(&self, event: &MouseEvent) {
+        match event {
+            MouseEvent::Wheel { position, .. } => self.scrolling_pointer.set(Some(*position)),
+            MouseEvent::Moved { position, .. } | MouseEvent::Released { position, .. }
+                if !event.is_from_touch() =>
+            {
+                if self.scrolling_pointer.get().is_some() {
+                    self.scrolling_pointer.set(Some(*position));
+                }
+            }
+            _ => self.scrolling_pointer.set(None),
+        }
+    }
+
+    /// Called when a wheel or touchpad scrolled `flickable`. Once its content is at rest, what is
+    /// under the pointer then learns of it, and what was before no longer has the hover. The
+    /// content may move for a while after the event, and rows of a list are only made afterwards.
+    pub(crate) fn content_scrolled(&self, flickable: &ItemRc) {
+        let Some(place) = content_place(flickable) else { return };
+        *self.scrolling.borrow_mut() = Some((flickable.downgrade(), place));
+        let window_adapter = self.window_adapter_weak.clone();
+        self.scrolling_timer.start_on(
+            self.context(),
+            crate::timers::TimerMode::Repeated,
+            SCROLL_REST_INTERVAL,
+            move || {
+                if let Some(window_adapter) = window_adapter.upgrade() {
+                    WindowInner::from_pub(window_adapter.window()).hover_after_scrolling();
+                }
+            },
+        );
+    }
+
+    fn hover_after_scrolling(&self) {
+        if let Some((flickable, last_place)) = self.scrolling.take()
+            && let Some(place) = flickable.upgrade().as_ref().and_then(content_place)
+            && place != last_place
+        {
+            *self.scrolling.borrow_mut() = Some((flickable, place));
+            return;
+        }
+        self.scrolling_timer.stop();
+        if let Some(position) = self.scrolling_pointer.take() {
+            self.process_mouse_input(MouseEvent::Moved {
+                position,
+                touch_finger_id: 0,
+                event_time: None,
+                history: Default::default(),
+            });
+        }
+    }
+
     /// Dispatch a drag and drop event.
     /// Returns the action negotiated with the accepting `DropArea`, or `None` when none accepted.
     ///
@@ -1368,6 +1452,11 @@ impl WindowInner {
         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
     }
 
+    /// Returns true while a finger is down.
+    pub(crate) fn has_active_touches(&self) -> bool {
+        self.touch_state.borrow().has_active_touches()
+    }
+
     /// The mouse pointer left the window. A finger on it goes on with what it does.
     pub(crate) fn process_mouse_left(&self) {
         if !self.touch_state.borrow().has_active_touches() {
@@ -1395,18 +1484,82 @@ impl WindowInner {
         event_time: Option<crate::animations::Instant>,
         history: TouchHistory,
     ) -> Option<MouseDispatchResult> {
-        let events =
-            self.touch_state.borrow_mut().process(id, position, phase, event_time, history);
+        let press = match phase {
+            TouchPhase::Moved => self.touch_state.borrow().press_of_remaining_finger(id),
+            _ => None,
+        };
+        let dragging = match &press {
+            Some(press) => self.takes_drag(press, position),
+            None => self.is_dragging(),
+        };
+        let events = {
+            let mut touch_state = self.touch_state.borrow_mut();
+            touch_state.dragging = dragging;
+            touch_state.process(id, position, phase, event_time, history)
+        };
         let mut aggregate: Option<MouseDispatchResult> = None;
-        for event in events.into_iter() {
+        let mut dispatch = |event| {
             if let Some(r) = self.process_mouse_input(event) {
                 let agg = aggregate
                     .get_or_insert(MouseDispatchResult { drag_action: None, accepted: false });
                 agg.accepted |= r.accepted;
                 agg.drag_action = r.drag_action;
             }
+        };
+        for event in events.into_iter() {
+            dispatch(event);
+        }
+        // Something else can have come under the finger, in a list that is still moving.
+        if press.is_some() && dragging && !self.is_dragging() {
+            let exit = self.touch_state.borrow_mut().take_back_press(event_time);
+            dispatch(exit);
         }
         aggregate
+    }
+
+    /// See [`crate::input::MouseInputState::is_dragging`].
+    fn is_dragging(&self) -> bool {
+        let mouse_input_state = self.mouse_input_state.take();
+        let dragging = mouse_input_state.is_dragging();
+        self.mouse_input_state.set(mouse_input_state);
+        dragging
+    }
+
+    /// Whether something would take a drag to the point `to` that begins with `press`.
+    fn takes_drag(&self, press: &MouseEvent, to: LogicalPoint) -> bool {
+        self.ensure_tree_instantiated();
+        let mut item_tree = self.try_component();
+        let mut offset = LogicalPoint::default();
+        for popup in self.active_popups.borrow().iter().rev() {
+            if matches!(popup.window_kind, WindowKind::ToolTip) {
+                continue;
+            }
+            item_tree = None;
+            if let PopupWindowLocation::ChildWindow(coordinates) = &popup.location {
+                let geometry = ItemTreeRc::borrow_pin(&popup.component).as_ref().item_geometry(0);
+                if press
+                    .position()
+                    .is_some_and(|from| geometry.contains(from - coordinates.to_vector()))
+                {
+                    item_tree = Some(popup.component.clone());
+                    offset = *coordinates;
+                    break;
+                }
+            }
+            if !matches!(popup.window_kind, WindowKind::Menu) {
+                break;
+            }
+        }
+        item_tree.is_some_and(|item_tree| {
+            let mut press = press.clone();
+            press.translate(-offset.to_vector());
+            crate::input::takes_drag(
+                ItemRc::new_root(item_tree),
+                &press,
+                to - offset.to_vector(),
+                &self.window_adapter(),
+            )
+        })
     }
 
     /// Called by the input code's internal timer to send an event that was delayed
@@ -1650,15 +1803,56 @@ impl WindowInner {
             }
         }
 
+        self.change_focus(reason, |old| {
+            let new = if set_focus {
+                self.move_focus(new_focus_item.clone(), next_focus_item, reason)
+            } else {
+                None
+            };
+            (old, new)
+        });
+    }
+
+    /// Takes the focus from the focus item, then calls `move_focus` with it.
+    /// `move_focus` gives the focus to another item and returns the start and new focus items.
+    /// It isn't called if a FocusOut handler has already set the focus, so the latest request wins.
+    ///
+    /// The input method is only disabled afterwards if the new focus item doesn't take text input.
+    /// Disabling and then enabling it would hide the virtual keyboard and show it again (#14968).
+    fn change_focus(
+        &self,
+        reason: FocusReason,
+        move_focus: impl FnOnce(Option<ItemRc>) -> (Option<ItemRc>, Option<ItemRc>),
+    ) {
+        let was_text_input_focused =
+            self.pinned_fields.as_ref().project_ref().text_input_focused.get_untracked();
+        let outermost = !self.focus_changing.replace(true);
         let old = self.take_focus_item(&FocusEvent::FocusOut(reason));
-        let new = if set_focus {
-            self.move_focus(new_focus_item.clone(), next_focus_item, reason)
-        } else {
-            None
-        };
-        let window_adapter = self.window_adapter();
-        if let Some(window_adapter) = window_adapter.internal(crate::InternalToken) {
+        let focus_set_during_focus_out = self.focus_item.borrow().upgrade().is_some();
+        let change = (!focus_set_during_focus_out).then(|| move_focus(old));
+        if outermost {
+            self.focus_changing.set(false);
+            let takes_text_input = || {
+                self.focus_item.borrow().upgrade().is_some_and(|item| {
+                    item.downcast::<crate::items::TextInput>().is_some_and(|text_input| {
+                        text_input.as_pin_ref().takes_user_edits()
+                    })
+                })
+            };
+            if was_text_input_focused && !takes_text_input() {
+                self.disable_input_method();
+            }
+        }
+        if let Some((old, new)) = change
+            && let Some(window_adapter) = self.window_adapter().internal(crate::InternalToken)
+        {
             window_adapter.handle_focus_change(old, new);
+        }
+    }
+
+    fn disable_input_method(&self) {
+        if let Some(window_adapter) = self.window_adapter().internal(crate::InternalToken) {
+            window_adapter.input_method_request(InputMethodRequest::Disable);
         }
     }
 
@@ -1811,49 +2005,38 @@ impl WindowInner {
         }
     }
 
+    /// The item where Tab navigation starts when nothing has the focus.
+    fn focus_chain_root(&self) -> ItemRc {
+        ItemRc::new(
+            self.active_popups
+                .borrow()
+                .last()
+                .map_or_else(|| self.component(), |p| p.component.clone()),
+            0,
+        )
+    }
+
     /// Move keyboard focus to the next item
     pub fn focus_next_item(&self) {
-        let start_item = self
-            .take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation))
-            .map(next_focus_item)
-            .unwrap_or_else(|| {
-                ItemRc::new(
-                    self.active_popups
-                        .borrow()
-                        .last()
-                        .map_or_else(|| self.component(), |p| p.component.clone()),
-                    0,
-                )
-            });
-        let end_item =
-            self.move_focus(start_item.clone(), next_focus_item, FocusReason::TabNavigation);
-        let window_adapter = self.window_adapter();
-        if let Some(window_adapter) = window_adapter.internal(crate::InternalToken) {
-            window_adapter.handle_focus_change(Some(start_item), end_item);
-        }
+        self.change_focus(FocusReason::TabNavigation, |old| {
+            let start_item = old.map(next_focus_item).unwrap_or_else(|| self.focus_chain_root());
+            let end_item =
+                self.move_focus(start_item.clone(), next_focus_item, FocusReason::TabNavigation);
+            (Some(start_item), end_item)
+        });
     }
 
     /// Move keyboard focus to the previous item.
     pub fn focus_previous_item(&self) {
-        let start_item = previous_focus_item(
-            self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation)).unwrap_or_else(
-                || {
-                    ItemRc::new(
-                        self.active_popups
-                            .borrow()
-                            .last()
-                            .map_or_else(|| self.component(), |p| p.component.clone()),
-                        0,
-                    )
-                },
-            ),
-        );
-        let end_item =
-            self.move_focus(start_item.clone(), previous_focus_item, FocusReason::TabNavigation);
-        let window_adapter = self.window_adapter();
-        if let Some(window_adapter) = window_adapter.internal(crate::InternalToken) {
-            window_adapter.handle_focus_change(Some(start_item), end_item);
-        }
+        self.change_focus(FocusReason::TabNavigation, |old| {
+            let start_item = previous_focus_item(old.unwrap_or_else(|| self.focus_chain_root()));
+            let end_item = self.move_focus(
+                start_item.clone(),
+                previous_focus_item,
+                FocusReason::TabNavigation,
+            );
+            (Some(start_item), end_item)
+        });
     }
 
     /// Marks the window to be the active window. This typically coincides with the keyboard
@@ -2205,6 +2388,10 @@ impl WindowInner {
 
     /// De-registers the window with the windowing system.
     pub fn hide(&self) -> Result<(), PlatformError> {
+        // No event ends the touches that are down
+        if self.touch_state.take().has_active_touches() {
+            self.process_mouse_input(MouseEvent::Exit);
+        }
         let result = self.window_adapter().set_visible(false);
         self.strong_component_ref.take();
         result
@@ -2655,9 +2842,8 @@ impl WindowInner {
 
     /// Sets the global property `TextInputInterface.text-input-focused`
     pub fn set_text_input_focused(&self, value: bool) {
-        if !value && let Some(window_adapter) = self.window_adapter().internal(crate::InternalToken)
-        {
-            window_adapter.input_method_request(InputMethodRequest::Disable);
+        if !value && !self.focus_changing.get() {
+            self.disable_input_method();
         }
         self.pinned_fields.text_input_focused.set(value)
     }

@@ -89,7 +89,7 @@ pub(crate) fn image(names: &'static [&'static str], size: u32) -> Image {
 /// The first of `names` that this system has. The last one is taken without
 /// asking, as a call the oldest system has needs no check of the system's
 /// version: `scripts/check-looks.py` holds the table of symbols to that.
-fn newest(names: &'static [&'static str]) -> Option<&'static str> {
+pub(crate) fn newest(names: &'static [&'static str]) -> Option<&'static str> {
     let (oldest, newer) = names.split_last()?;
     let found = autoreleasepool(|_| newer.iter().copied().find(|name| system::exists(name)));
     Some(found.unwrap_or(oldest))

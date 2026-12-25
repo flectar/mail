@@ -20,6 +20,21 @@ export struct ShortcutCheck {
     reason: string,
 }
 
+// What the Mac's menu bar asks a window for that only its views can do, such
+// as putting the cursor in the search field (src/menu_bar.rs). Rust names the
+// command, then counts `asked` up.
+export global MenuCommands {
+    in property <string> command;
+    // The format for a "format", and what to do to mail for a "message".
+    in property <string> argument;
+    in property <int> asked;
+    // The conversation the list's cursor is on while the list has the focus,
+    // or -1. A "message" command acts on it, as the list's keys do.
+    in-out property <int> cursor-row: -1;
+    // Something asks about the message being written, over it.
+    in-out property <bool> composer-asks: false;
+}
+
 // The keyboard shortcuts Settings lists, as a list of keys for each action.
 // Handlers bind these same values, so the page can only show keys that work.
 // `Control` is Command on Apple platforms and `Meta` is Control there. The

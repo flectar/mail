@@ -4,7 +4,7 @@ import { CalendarEditorForm } from "components/calendar-editor-extras.slint";
 export { CalendarDescription } from "components/calendar-description.slint";
 export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
 export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
-import { OpenPgpReader } from "components/account-mail-preferences.slint";
+import { AccountMailPreferences, OpenPgpReader } from "components/account-mail-preferences.slint";
 import { MailAttachments } from "models.slint";
 import { ReaderUi } from "reader-ui.slint";
 import { AttachmentPreviewDialog } from "dialogs/attachment-preview-dialog.slint";
@@ -34,7 +34,8 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
-export { Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
+export { Diagnostics } from "diagnostics.slint";
+export { MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
@@ -43,6 +44,13 @@ export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
 export { SenderContact } from "sender-contact.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
+import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
+export { ContactEditor, ContactNameForm }
+import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+export { UnsavedChanges }
+import { ProfileEditor } from "profile-editor.slint";
+export { ProfileEditor }
+export { TemplateForm } from "template-form.slint";
 export { ContactImport } from "contact-import.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
@@ -62,7 +70,7 @@ import { DialogBack } from "dialog-back.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
-import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
+import { EndButtonsGround, WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
 import { DialogArea, WindowBackdrop } from "components/window-backdrop.slint";
 // Bundled once at compile time and used throughout the application chrome.
 // Rust registers the separate Noto Emoji face before constructing this window.
@@ -70,7 +78,7 @@ import { Typeface } from "typeface.slint";
 
 import { Palette } from "std-widgets.slint";
 import { InterfaceText, TypeScale } from "typography.slint";
-import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/tooltip-bubble.slint";
+import { ActionTooltip, ActionTooltipLayer } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
 export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities } from "design-system.slint";
@@ -78,7 +86,7 @@ export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
 // What the build's look hands the Rust code, if anything (docs/design-system.md, Looks).
 export * from "look-host.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
 import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
@@ -95,7 +103,7 @@ export { TabsUi, TabRow } from "components/workspace-navigation.slint";
 export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
-import { WorkspaceFrame } from "components/workspace-layout.slint";
+import { DrawerBehindBars, DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
@@ -106,6 +114,7 @@ import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { StartOverQuestion, StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
+import { DiscardQuestion } from "dialogs/discard-question.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
 import { BlockSender } from "block-sender.slint";
@@ -113,6 +122,7 @@ import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
 export { ComposerUi } from "components/composer-ui.slint";
+import { DeleteQuestion } from "dialogs/delete-question.slint";
 import { FolderDialog } from "dialogs/folder-dialog.slint";
 import { SavedSearchDialog } from "dialogs/saved-search-dialog.slint";
 import { SavedSearchUi } from "saved-searches.slint";
@@ -125,6 +135,7 @@ import { MoveDialog, MovePickerUi } from "dialogs/move-dialog.slint";
 export { ReminderUi, SendLaterUi, SnoozeUi, WhenChoice, WhenUi } from "dialogs/when-dialog.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { ConfirmationDialog } from "components/confirmation-dialog.slint";
+import { InputShield } from "components/input-shield.slint";
 import { SettingsDialog } from "dialogs/settings-dialog.slint";
 import { AccountImport, ImportDialog } from "dialogs/import-dialog.slint";
 export { LocalMailUi } from "local-mail.slint";
@@ -157,7 +168,7 @@ export { FileDay, FileWords } from "file-words.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
 import { OnboardingView } from "views/onboarding-view.slint";
-import { Icons } from "look.slint";
+import { CompactBarStrip, DialogSurface, FormTitle, Icons, SystemQuestion } from "look.slint";
 
 // Rust view-models call this global for the date vocabulary and status text
 // that must be materialized before it enters a Slint model. Keeping the
@@ -180,6 +191,7 @@ export global I18n {
     // ACCEPTED), in the user's language.
     pure callback guest-answer(string) -> string;
     pure callback untitled-event() -> string;
+    pure callback private-event() -> string;
     // The name of the folder for mail kept on this device whose own folder
     // is gone, after the mail database started over (#948).
     pure callback recovered-mail-folder() -> string;
@@ -331,6 +343,8 @@ export global I18n {
             : answer == "NEEDS-ACTION" ? @tr("Not answered yet") : answer;
     }
     untitled-event() => { return @tr("(untitled event)"); }
+    // Someone else's, of which only the time shows.
+    private-event() => { return @tr("Private event"); }
     recovered-mail-folder() => { return @tr("Recovered mail"); }
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
@@ -786,7 +800,6 @@ export global I18n {
         if (key == "Could not save contact: {}") { return @tr("Could not save contact: {}", argument); }
         if (key == "Contact saved.") { return @tr("Contact saved."); }
         if (key == "Saved to contacts.") { return @tr("Saved to contacts."); }
-        if (key == "Save or close the contact you're editing first.") { return @tr("Save or close the contact you're editing first."); }
         if (key == "This contact no longer exists.") { return @tr("This contact no longer exists."); }
         if (key == "Could not open contact: {}") { return @tr("Could not open contact: {}", argument); }
         if (key == "Could not delete: contact storage is unavailable.") { return @tr("Could not delete: contact storage is unavailable."); }
@@ -794,6 +807,7 @@ export global I18n {
         if (key == "Contact deleted.") { return @tr("Contact deleted."); }
         if (key == "Could not load contacts: {}") { return @tr("Could not load contacts: {}", argument); }
         if (key == "Local contact storage is still starting…") { return @tr("Local contact storage is still starting…"); }
+        if (key == "This contact was deleted meanwhile. Save it to add it as a new contact.") { return @tr("This contact was deleted meanwhile. Save it to add it as a new contact."); }
         if (key == "Loading contacts…") { return @tr("Loading contacts…"); }
         return "";
     }
@@ -815,6 +829,7 @@ export global I18n {
         if (key == "Event deleted, but refresh failed: {}") { return @tr("Event deleted, but refresh failed: {}", argument); }
         if (key == "Event deleted.") { return @tr("Event deleted."); }
         if (key == "Removed from your calendar.") { return @tr("Removed from your calendar."); }
+        if (key == "Removed from the shared calendar.") { return @tr("Removed from the shared calendar."); }
         if (key == "Could not answer: {}") { return @tr("Could not answer: {}", argument); }
         if (key == "Could not load the event's reminders: {}") { return @tr("Could not load the event's reminders: {}", argument); }
         if (key == "Could not change the event's reminders: {}") { return @tr("Could not change the event's reminders: {}", argument); }
@@ -1034,6 +1049,7 @@ export global I18n {
         if (key == "Choose a message first.") { return @tr("Choose a message first."); }
         if (key == "Only drafts can be reopened for editing.") { return @tr("Only drafts can be reopened for editing."); }
         if (key == "Could not open draft: {}") { return @tr("Could not open draft: {}", argument); }
+        if (key == "Could not discard the draft: {}") { return @tr("Could not discard the draft: {}", argument); }
         if (key == "Could not open draft: invalid account identifier") { return @tr("Could not open draft: invalid account identifier"); }
         if (key == "Connected account") { return @tr("Connected account"); }
         if (key == "Could not open composer: {}") { return @tr("Could not open composer: {}", argument); }
@@ -1217,6 +1233,7 @@ export global I18n {
         if (key == "Export cancelled; the cached file is still available.") { return @tr("Export cancelled; the cached file is still available."); }
         if (key == "File uploaded.") { return @tr("File uploaded."); }
         if (key == "File selection cancelled.") { return @tr("File selection cancelled."); }
+        if (key == "The change was made, but the list couldn't be read again. Refresh to see it.") { return @tr("The change was made, but the list couldn't be read again. Refresh to see it."); }
         if (key == "File copied to the selected storage space.") { return @tr("File copied to the selected storage space."); }
         if (key == "File updated.") { return @tr("File updated."); }
         if (key == "Cancelled. Refresh storage before retrying; a server change may have completed.") { return @tr("Cancelled. Refresh storage before retrying; a server change may have completed."); }
@@ -1567,7 +1584,7 @@ export component AppWindow inherits Window {
     callback add-contact-value(string);
     callback prefer-contact-value(string,int);
     callback remove-contact-value(string,int);
-    callback save-contact(int, string, string, string, string, string, string, string, string, bool);
+    callback save-contact();
     callback delete-contact(int);
     callback load-contacts();
     callback load-more-contacts();
@@ -1582,6 +1599,8 @@ export component AppWindow inherits Window {
     // something changed.
     callback navigate-back() -> bool;
     callback navigate-forward() -> bool;
+    // A swipe in from the left edge of an iPhone's screen.
+    callback swiped-from-edge();
     callback retry-startup();
 
     // Host-internal wakeups. Background work only schedules these when data is
@@ -1721,7 +1740,15 @@ export component AppWindow inherits Window {
     in-out property <bool> calendar_sidebar_collapsed: false;
     in-out property <string> calendar_view_mode: "week";
     in-out property <bool> calendar_editor_open: false;
-    changed calendar_editor_open => { if !root.calendar_editor_open { CalendarEditorForm.closed(); } }
+    changed calendar_editor_open => {
+        if !root.calendar_editor_open {
+            // The event can go under the editor's question, and while another
+            // view is shown, where the editor isn't there to close it.
+            CalendarEditorForm.confirm-discard = false;
+            UnsavedChanges.answered(UnsavedForm.event, false);
+            CalendarEditorForm.closed();
+        }
+    }
     // The event editor belongs to the calendar. Another screen, shown from a
     // tab, keeps the editor open for when the calendar shows again.
     out property <bool> calendar_editor_shown: root.calendar_editor_open && root.active_view == "calendar";
@@ -1739,10 +1766,11 @@ export component AppWindow inherits Window {
     // saved search.
     in property <MailboxTitle> selected_scope_mailbox: { role: MailboxRole.inbox, account: "", unified: true };
     in property <string> selected_scope_title;
-    private property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
+    out property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
     in property <bool> trash_view: false;
     in-out property <bool> mail_sidebar_collapsed: false;
     in-out property <bool> contacts_sidebar_collapsed: false;
+    in-out property <bool> files_sidebar_collapsed: false;
     in property <string> unified_count: "";
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -1841,16 +1869,59 @@ export component AppWindow inherits Window {
         if root.settings-open { root.close-settings(); } else { root.open-settings(); }
     }
     callback product-changed(string);
-    private property <string> mail-compact-page: "list";
+    out property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }
+    // Leaves the contact in the form for contact `id`, a new one, the list
+    // `scope`, or just the list on a phone. Unsaved changes ask first, with
+    // the form they are in on screen.
+    function leave-contact(exit: ContactExit, id: int, scope: string) {
+        if !ContactEditor.unsaved() {
+            root.go-from-contact(exit, id, scope);
+            return;
+        }
+        root.contacts-detail-visible = true;
+        if exit != ContactExit.contact || id != root.contact_id {
+            ContactEditor.ask();
+            ContactEditor.exit = exit;
+            ContactEditor.to-contact = id;
+            ContactEditor.to-scope = scope;
+        }
+    }
+    // The question's answer: the form's changes go, and what was asked for
+    // instead of them comes.
+    function discard-changes(form: UnsavedForm) {
+        if form == UnsavedForm.contact {
+            ContactEditor.discard();
+            root.go-from-contact(ContactEditor.exit, ContactEditor.to-contact, ContactEditor.to-scope);
+        } else if form == UnsavedForm.profile {
+            ProfileEditor.close();
+        } else if form == UnsavedForm.rule {
+            MailRules.close();
+        }
+        UnsavedChanges.answered(form, true);
+    }
+    // Someone in a message is to be shown while the form has unsaved changes.
+    public function ask-to-leave-contact(id: int) {
+        root.leave-contact(ContactExit.contact, id, "");
+    }
+    function go-from-contact(exit: ContactExit, id: int, scope: string) {
+        root.contacts-detail-visible = exit == ContactExit.contact || exit == ContactExit.new;
+        if exit == ContactExit.contact {
+            root.select-contact(id);
+        } else if exit == ContactExit.new {
+            root.new-contact();
+        } else if exit == ContactExit.scope {
+            root.select-contact-scope(scope);
+        }
+    }
     // A tab shown in a single-pane layout opens on its list or its reader.
     private property <int> tab-shown: TabsUi.shown;
     changed tab-shown => {
         root.mail-compact-page = TabsUi.shown-conversation ? "message" : "list";
         root.mail-folders-open = false;
-        root.contacts-detail-visible = false;
+        root.contacts-detail-visible = ContactEditor.unsaved();
     }
     changed active_view => {
         if CompanyDirectory.account-id > 0 { CompanyDirectory.close(); }
@@ -2087,10 +2158,13 @@ export component AppWindow inherits Window {
     private property <color> muted-text: AppTheme.muted;
     private property <color> faint-text: AppTheme.faint;
     // Mail to show: an account's, or mail imported to this device alone.
-    private property <bool> has-mail: root.connected_accounts.length > 0 || LocalMailUi.account-id >= 0;
+    out property <bool> has-mail: root.connected_accounts.length > 0 || LocalMailUi.account-id >= 0;
     // This content-driven breakpoint is the smallest width that can hold the
     // rail, folders, message list, and a useful reading pane simultaneously.
-    private property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
+    out property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
+    // A narrow window's composer covers it, so no notice shows then.
+    private property <bool> notice-covered: root.compact-layout && ComposerUi.open;
+    changed notice-covered => { Notice.covered = root.notice-covered; }
     // In the integrated frame the window controls sit over the top corners
     // and toolbars reserve room for them, so content keeps the full window.
     // Desktop windows with accounts show a top bar above the product rail,
@@ -2110,13 +2184,31 @@ export component AppWindow inherits Window {
     private property <length> content-x: root.safe-area-insets.left;
     private property <length> content-y: root.safe-area-insets.top + (root.top-bar ? WindowChrome.band-height : 0px);
     private property <length> content-width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
-    private property <length> content-height: root.height - root.content-y - root.safe-area-insets.bottom;
-    // The questions, pickers and forms placed over the content area.
-    private property <bool> question-open: Unsubscribe.stage != ""
-        || BlockSender.stage != ""
+    // The pages run on to the end of the screen, under the system's own bar
+    // there (WindowChrome.end-inset). The dialogs over them end above it, and
+    // above the on-screen keyboard while it's open.
+    private property <length> content-height: root.height - root.content-y - root.keyboard-inset;
+    private property <length> end-inset: root.safe-area-insets.bottom;
+    changed end-inset => { root.sync-window-chrome(); }
+    // A keyboard that floats over a tablet's page takes no room from it, as
+    // UIKit's layout guide for the keyboard has it. iOS moves the keyboard's
+    // place as it opens and closes, and Android changes its height.
+    private property <length> keyboard-height: root.virtual-keyboard-size.width < root.width - 1px ? 0px
+        : Platform.os == OperatingSystemType.ios ? root.height - root.virtual-keyboard-position.y
+        : root.virtual-keyboard-size.height;
+    // What it takes from a page. A field without any room to show loses the
+    // cursor, so a row, a line of text and a bar stay on a small phone held
+    // sideways. With a hardware keyboard attached, Android's own on-screen
+    // keyboard can report the whole window as its place while it shows
+    // nothing. Then the page stays as it is.
+    private property <length> keyboard-inset: max(root.end-inset,
+        root.keyboard-height > root.height - root.content-y - 44px ? 0px
+        : min(root.keyboard-height, root.height - root.content-y - 144px));
+    changed keyboard-inset => { root.sync-window-chrome(); }
+    // The questions placed over the content area, and the pickers and forms.
+    private property <bool> asking: BlockSender.stage == "confirm"
+        || LinkWarning.open
         || RemoteImages.choosing
-        || CompanyDirectory.account-id > 0
-        || ContactImport.stage != ""
         || root.trash-delete-open
         || root.send-trash-open
         || root.mark-all-read-open
@@ -2124,18 +2216,25 @@ export component AppWindow inherits Window {
         || WholeListUi.asking
         || AutoReplies.question-open
         || ExchangeSetup.question-open
+        || SavedSearchUi.stage == "delete"
+        || UnsavedChanges.asking
+        || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
+    private property <bool> form-open: Unsubscribe.stage != ""
+        || CompanyDirectory.account-id > 0
+        || ContactImport.stage != ""
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
-        || SavedSearchUi.stage != ""
-        || root.folder-dialog-open
+        || (SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete")
+        || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
         || root.welcome-join-shown;
+    private property <bool> question-open: root.asking || root.form-open;
     // The app opens the damaged database dialog by itself, so it waits for
     // the launch and for a dialog the user is in, a view's own included, and
     // shows as that one closes. A message or an event being written does not
     // hold it back: it may be the one that can't be saved.
     private property <bool> store-damage-shown: StoreDamage.open && root.startup_ready
-        && !root.question-open && !LinkWarning.open && !root.view-dialog.open;
+        && !root.question-open && !root.view-dialog.open;
     // The launch failure screen asks before the mail database starts over.
     private property <bool> startup-asks: false;
     private property <bool> startup-asks-to-start-over: root.startup-asks
@@ -2143,34 +2242,80 @@ export component AppWindow inherits Window {
     // Dialogs dim the whole window. A dialog's own scrim covers the part of
     // the window it opens over, and the backdrop dims the rest, the top bar,
     // the tabs and the rail included. The dialogs placed here cover the
-    // content area; on phones the composer, the event editor and the
-    // attachment preview are full pages instead.
-    private property <bool> window-dialog-open: root.question-open
-        || root.store-damage-shown
-        || root.startup-asks-to-start-over
+    // content area; on phones the composer, the event editor, the attachment
+    // preview and the import are full pages instead.
+    private property <bool> window-form-open: (root.form-open && !(root.compact-layout && AccountImport.open))
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
-    // The views report where their own dialogs open. Only the view on screen
-    // counts, since a view that goes away can't take its report back.
+    private property <bool> window-dialog-open: root.window-form-open
+        || root.asking
+        || root.store-damage-shown
+        || root.startup-asks-to-start-over;
+    // The views report where their own dialogs open, and so do a phone's full
+    // pages. Only what is on screen counts, since a view that goes away can't
+    // take its report back.
+    private property <DialogArea> composer-dialog;
+    private property <DialogArea> event-dialog;
     private property <DialogArea> settings-dialog;
     private property <DialogArea> files-dialog;
     private property <DialogArea> calendar-dialog;
     private property <DialogArea> mail-dialog;
     private property <DialogArea> no-dialog;
-    private property <DialogArea> view-dialog: !root.has-mail ? root.no-dialog
+    private property <DialogArea> view-dialog: root.compact-layout && ComposerUi.open ? root.composer-dialog
+        : root.compact-layout && root.calendar-editor-shown ? root.event-dialog
+        : !root.has-mail ? root.no-dialog
         : root.active_view == "settings" ? root.settings-dialog
         : root.active_view == "files" ? root.files-dialog
         : root.active_view == "calendar" ? root.calendar-dialog
         : root.active_view == "mail" ? root.mail-dialog
         : root.no-dialog;
-    private property <DialogArea> dialog-area: root.window-dialog-open ? {
+    // A system that asks a question itself also dims the window itself. The app
+    // then dims it only around a form that is open under the question.
+    private property <bool> view-dims: root.view-dialog.open && !root.view-dialog.page
+        && (!SystemQuestion.open || root.view-dialog.form);
+    private property <DialogArea> dialog-area: (!SystemQuestion.open && root.window-dialog-open) || root.window-form-open ? {
         open: true,
         x: root.content-x,
         y: root.content-y,
         width: root.content-width,
         height: root.content-height,
-    } : root.view-dialog;
+    } : root.view-dims ? root.view-dialog : root.no-dialog;
     // Tab shortcuts wait while a dialog is open.
-    out property <bool> dialog-open: root.dialog-area.open;
+    out property <bool> dialog-open: root.window-dialog-open || root.question-open || root.view-dialog.open;
+    // A phone's page goes on behind the system's own bars: this is the color at
+    // its head, and in the wide layout the tab strip's. What the views show
+    // inside themselves they report as they do their dialogs.
+    private property <color> page-head: !root.compact-layout ? (root.top-bar ? root.tab-strip-bg : root.page-bg)
+        : AccountMailPreferences.reader-open ? root.surface
+        : AccountImport.open || MailAttachments.open ? DialogMetrics.page-ground
+        : root.view-dialog.ground.alpha > 0 ? root.view-dialog.ground
+        : ComposerUi.open ? root.surface-raised
+        : root.calendar-editor-shown ? DialogMetrics.page-ground
+        : !root.has-mail ? root.page-bg
+        : TabsUi.overview-open ? root.surface
+        : root.active_view == "settings" ? root.settings-ground
+        : (root.active_view == "mail" && root.mail-compact-page == "message")
+            || (root.active_view == "contacts" && root.contacts-detail-visible) ? root.surface-raised
+        : root.surface;
+    // The pages that lie over a view end above the system's bar at the end of
+    // the screen, and this is the ground they go on with there: a text's, a
+    // form's or that of the composer's foot.
+    private property <bool> form-page: AccountImport.open || MailAttachments.open || root.view-dialog.ground.alpha > 0
+        || (root.calendar-editor-shown && !ComposerUi.open);
+    private property <bool> page-over: AccountMailPreferences.reader-open || (root.compact-layout && (root.form-page || ComposerUi.open));
+    private property <color> page-foot: AccountMailPreferences.reader-open ? root.surface
+        : root.form-page ? DialogMetrics.page-ground : root.surface-raised;
+    // What the settings pages' own bar stands on.
+    private property <color> settings-ground: TabStripMetrics.layered ? transparent
+        : SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
+    // A phone's drawer goes on behind those bars too, with what it dims.
+    private property <bool> settings-nav-open: false;
+    private property <bool> drawer-open: root.active_view == "mail" ? root.mail-folders-open
+        : root.active_view == "files" ? FilesUi.navigation-open
+        : root.active_view == "settings" ? root.settings-nav-open : false;
+    private property <length> drawer-width: root.active_view == "files" ? DrawerMetrics.files(root.content-width)
+        : root.active_view == "settings" ? DrawerMetrics.settings(root.content-width) : DrawerMetrics.mail(root.content-width);
+    private property <color> drawer-dim: root.active_view == "files" ? #00000060 : #00000055;
+    private property <color> drawer-ground: root.active_view == "settings" ? root.settings-ground : root.sidebar-bg;
     // Linux draws the whole frame, so it also provides the resize border and
     // window outline that the window manager would otherwise draw.
     private property <bool> client-frame: root.no-frame && !root.maximized && !root.full-screen;
@@ -2181,8 +2326,12 @@ export component AppWindow inherits Window {
         && !(root.active_view == "mail" && root.mail-compact-page == "message")
         && !(root.active_view == "mail" && root.mail-folders-open)
         && !(root.active_view == "contacts" && root.contacts-detail-visible)
+        && !(root.active_view == "calendar" && root.calendar-dialog.ground.alpha > 0)
         && !(root.active_view == "files" && (FilesUi.preview-open || FilesUi.navigation-open));
-    private property <length> compact-primary-nav-height: LayoutMetrics.compact-navigation-height;
+    // Its ground goes on under the system's bar, and one that floats goes a
+    // part of the way itself.
+    private property <length> compact-primary-nav-height: LayoutMetrics.compact-navigation-height
+        + max(0px, root.end-inset - RailMetrics.compact-bar-sinks);
     // The navigation slides away with the shown view's bars while the user
     // scrolls its list down, and comes back with them. This is the view
     // whose bars are away, if any.
@@ -2197,11 +2346,11 @@ export component AppWindow inherits Window {
         || (root.compact-primary-nav-visible && !MotionSettings.movement && root.compact-nav-opacity > 0)
         ? 0px : root.compact-primary-nav-height;
     animate compact-nav-drop { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-    // How much of the window's bottom the navigation covers now.
+    // How much of the window's bottom the navigation covers now, as it slides.
     private property <length> compact-nav-cover: root.compact-layout
         ? root.compact-primary-nav-height - root.compact-nav-drop : 0px;
-    // How far a view's list keeps clear of the navigation below its last row.
-    private property <length> compact-nav-room: root.compact-layout ? root.compact-primary-nav-height : 0px;
+    // How far a view's list keeps clear of either below its last row.
+    private property <length> compact-nav-room: root.compact-layout ? root.compact-primary-nav-height : root.end-inset;
     function view-bars-hidden(view: string, hidden: bool) {
         if hidden {
             root.bars-hidden-view = view;
@@ -2218,7 +2367,13 @@ export component AppWindow inherits Window {
     private property <string> mark-all-read-name: "";
     private property <int> trash-delete-id: -1;
 
-    function confirm-trash-deletion(kind: string, id: int) {
+    public function ask-to-mark-all-read(scope: string, name: string) {
+        root.mark-all-read-scope = scope;
+        root.mark-all-read-name = name;
+        root.mark-all-read-open = true;
+    }
+
+    public function confirm-trash-deletion(kind: string, id: int) {
         root.trash-delete-kind = kind;
         root.trash-delete-id = id;
         root.trash-delete-open = true;
@@ -2332,6 +2487,12 @@ export component AppWindow inherits Window {
     private property <bool> settings-overlay: root.has-mail && root.settings-pages-shown
         && root.settings-overlay-report;
     private property <int> settings-back-presses;
+    // Whether Mail or the calendar has a dialog of its own open, the details of
+    // an event included, which it closes itself. On a phone the page of a message
+    // or an event being written lies over them.
+    private property <bool> view-overlay: root.view-dialog.open
+        && (root.active_view == "mail" || root.active_view == "calendar")
+        && !(root.compact-layout && (ComposerUi.open || root.calendar-editor-shown));
 
     // One step back through the app's screens: what Android's back and a
     // mouse's back button do. "" when there's nothing to go back to, and then
@@ -2360,9 +2521,10 @@ export component AppWindow inherits Window {
         if root.welcome-join-shown { return "welcome-join"; }
         // A question or a picker over the content closes as Escape closes
         // it, and keeps back from what lies beneath it.
-        if root.question-open || LinkWarning.open { return "question"; }
+        if root.question-open { return "question"; }
         // So does one over Settings, which the page closes itself.
         if root.settings-overlay { return "settings-overlay"; }
+        if root.view-overlay { return "view-dialog"; }
         // Sign-in settings over the welcome screen. Settings shows a copy of
         // its own.
         if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
@@ -2372,9 +2534,13 @@ export component AppWindow inherits Window {
         if !root.has-mail && root.account_form_open { return "account-form"; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
-        if root.compact-layout && root.calendar-editor-shown { return "calendar-editor"; }
+        if root.calendar-editor-shown { return "calendar-editor"; }
         if root.settings-open { return "settings"; }
         if root.active_view == "mail" && root.compact-layout && root.mail-folders-open { return "mail-folders"; }
+        // On a phone or a tablet a selection ends before its list is left
+        // (https://developer.android.com/develop/ui/views/components/menus).
+        if root.active_view == "mail" && root.mail_selection_count > 0
+            && (root.compact-layout ? root.mail-compact-page != "message" : PopupMenuSpace.touch) { return "mail-selection"; }
         // A phone goes back from the message to the list; a desktop closes
         // the open message, which leaves the list as it was.
         if root.active_view == "mail" && (root.compact-layout ? root.mail-compact-page == "message" : root.has_selected) { return "mail-message"; }
@@ -2417,6 +2583,8 @@ export component AppWindow inherits Window {
             DialogBack.presses += 1;
         } else if step == "settings-overlay" {
             root.settings-back-presses += 1;
+        } else if step == "view-dialog" {
+            DialogBack.view-presses += 1;
         } else if step == "oauth-setup" {
             // As Escape in the dialog, which waits while the keys save.
             if !root.oauth_settings_saving { root.oauth_setup_open = false; }
@@ -2434,11 +2602,13 @@ export component AppWindow inherits Window {
             root.close-settings();
         } else if step == "mail-folders" {
             root.mail-folders-open = false;
+        } else if step == "mail-selection" {
+            root.set_all_emails_checked(false);
         } else if step == "mail-message" {
             root.mail-compact-page = "list";
             root.close_preview_for_back();
         } else if step == "contact" {
-            root.contacts-detail-visible = false;
+            root.leave-contact(ContactExit.close, 0, "");
         } else {
             return false;
         }
@@ -2450,6 +2620,24 @@ export component AppWindow inherits Window {
     }
     navigate-back => {
         return root.take-back-step(root.back-step(true));
+    }
+    // It goes back from a page, and where there is none to go back from it
+    // brings in what the button at the top left does. What lies over a page
+    // stays, as a sheet of the system's does.
+    swiped-from-edge => {
+        if root.compact-layout && root.has-mail {
+            let step = root.back-step(true);
+            if step == "mail-message" || step == "contact" || step == "files-preview" || step == "files-up"
+                || (step == "view-dialog" && root.view-dialog.page) {
+                root.take-back-step(step);
+            } else if step == "settings" {
+                root.settings-nav-open = true;
+            } else if step == "" && root.active_view == "mail" {
+                root.mail-folders-open = true;
+            } else if step == "" && root.active_view == "files" {
+                FilesUi.navigation-open = true;
+            }
+        }
     }
     // Forward opens again the message back just closed, as a browser does.
     navigate-forward => {
@@ -2513,6 +2701,8 @@ export component AppWindow inherits Window {
         WindowChrome.full-screen = root.full-screen;
         WindowChrome.compact = root.compact-layout;
         WindowChrome.top-bar = root.top-bar;
+        WindowChrome.end-inset = root.end-inset;
+        WindowChrome.keyboard-inset = root.keyboard-inset;
         AppTheme.top-bar = root.top-bar;
         TabsUi.enabled = root.tabs-on;
         TabsUi.compact = root.compact-layout;
@@ -2521,12 +2711,27 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Seeds WindowChrome once; the handlers above keep it current. A child
-    // element runs this so AppWindow's own init stays free for tooling.
-    Rectangle {
-        width: 0px;
-        height: 0px;
+    // Behind everything else, so that a dialog dims it too. It also seeds
+    // WindowChrome once; the handlers above keep it current. A child element
+    // runs this so AppWindow's own init stays free for tooling.
+    CompactBarStrip {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        // Beside the page as well, on a phone on its side.
+        height: root.compact-layout && root.content-width < root.width ? parent.height : root.safe-area-insets.top;
+        fill: root.page-head;
+        above-bars: root.compact-primary-nav-visible;
         init => { root.sync-window-chrome(); }
+    }
+
+    // The page covers the rest of the drawer.
+    if root.compact-layout && root.has-mail && (root.safe-area-insets.top > 0px || root.content-width < root.width) : DrawerBehindBars {
+        open: root.drawer-open;
+        dim: root.drawer-dim;
+        ground: root.drawer-ground;
+        page-x: root.content-x;
+        drawer-width: root.drawer-width;
     }
 
     // Toolbar rows sit above this band; wherever they have no interactive
@@ -2584,12 +2789,12 @@ export component AppWindow inherits Window {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
-        height: root.content-height;
+        height: root.height - root.content-y;
         // The window's own ground shows beside the content of a look whose
         // rail stands on the window.
         background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
 
-        product-rail := ProductRail {
+        ProductRail {
             // A look that shows the destinations itself has no rail here.
             visible: RailMetrics.in-switcher ? false : !root.compact-layout;
             x: 0px;
@@ -2622,6 +2827,7 @@ export component AppWindow inherits Window {
                 : root.startup_ready && (root.active_view == "calendar" ? !root.calendar_sidebar_collapsed
                     : root.active_view == "contacts" ? !root.contacts_sidebar_collapsed
                     : root.active_view == "settings");
+            dimmed: root.view-dims && root.view-dialog.x <= root.content-x + LayoutMetrics.product-rail-width;
             mail-name: @tr("Mail");
             calendar-name: @tr("Calendar");
             files-name: @tr("Files");
@@ -2781,11 +2987,7 @@ export component AppWindow inherits Window {
             }
             toggle_mail_group(key) => { root.toggle_mail_group(key); }
             request_empty_trash(account-id) => { root.confirm-trash-deletion("empty", account-id); }
-            request_mark_all_read(scope, name) => {
-                root.mark-all-read-scope = scope;
-                root.mark-all-read-name = name;
-                root.mark-all-read-open = true;
-            }
+            request_mark_all_read(scope, name) => { root.ask-to-mark-all-read(scope, name); }
             set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
             set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
             check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
@@ -2970,22 +3172,19 @@ export component AppWindow inherits Window {
             surface: root.surface;
             surface-raised: root.surface-raised;
             title-color: root.title-color;
-            select-contact(id) => { root.select-contact(id); }
+            select-contact(id) => { root.leave-contact(ContactExit.contact, id, ""); }
+            close-contact => { root.leave-contact(ContactExit.close, 0, ""); }
             search(query) => { root.search-contacts(query); }
             refreshing: root.contacts-refreshing;
             refresh => { root.refresh-contacts(); }
             load-more => { root.load-more-contacts(); }
             select-filter(filter) => {
-                root.select-contact-scope(filter == "favorites" ? "Favorites"
+                root.leave-contact(ContactExit.scope, 0, filter == "favorites" ? "Favorites"
                     : filter == "suggestions" ? "Suggestions"
                     : filter == "all" ? "All contacts" : filter);
             }
-            new-contact => { root.new-contact(); }
-            save-contact(id, name, company, job-title, website, birthday, address, notes, tags, favorite) => {
-                root.save-contact(
-                    id, name, company, job-title, website, birthday, address, notes, tags, favorite
-                );
-            }
+            new-contact => { root.leave-contact(ContactExit.new, 0, ""); }
+            save-contact => { root.save-contact(); }
             delete-contact(id) => { root.delete-contact(id); }
             usable-email(email) => { root.usable-contact-email(email) }
             compose-to-contact(email) => {
@@ -3010,6 +3209,7 @@ export component AppWindow inherits Window {
                 navigation-height: root.compact-nav-room;
                 navigation-cover: root.compact-nav-cover;
                 active: root.active_view == "files";
+                sidebar-collapsed <=> root.files_sidebar_collapsed;
                 width: parent.width;
                 height: parent.height;
                 available-width: parent.width;
@@ -3017,6 +3217,11 @@ export component AppWindow inherits Window {
                 layout-mode: root.workspace_layout;
                 list-pane-width <=> root.workspace_list_pane_width;
                 account-model: root.connected_accounts;
+                oauth-authorization-url: root.oauth_authorization_url;
+                oauth-browser-error: root.oauth_browser_error;
+                retry-oauth-browser => { root.retry_oauth_browser(); }
+                copy-oauth-link => { root.copy_oauth_link(); }
+                submit-oauth-redirect(address) => { root.submit_oauth_redirect(address); }
                 list-pane-width-committed(width) => { root.save_workspace_list_pane_width(width); }
                 show-settings => { root.open-settings(); }
                 add-account => {
@@ -3063,15 +3268,19 @@ export component AppWindow inherits Window {
             init => {
                 root.settings-dialog = self.dialog-area;
                 root.settings-overlay-report = self.overlay-shown;
+                root.settings-nav-open = false;
             }
             changed dialog-area => { root.settings-dialog = self.dialog-area; }
             changed overlay-shown => { root.settings-overlay-report = self.overlay-shown; }
             back-presses: root.settings-back-presses;
             compact: root.compact-layout;
+            compact-nav-open <=> root.settings-nav-open;
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
+            // Its dialogs end above the system's bar, and its page goes on
+            // under it.
+            height: root.content-height;
             connected_accounts: root.connected_accounts;
             privacy-consent-withdrawable: root.privacy_consent_withdrawable;
             has_device_mail: root.has_device_mail;
@@ -3114,8 +3323,7 @@ export component AppWindow inherits Window {
             // The same sidebar as every workspace's, or the page's own
             // ground in a look whose list of pages stands on the page. Under
             // the strip a look's own layer may show there instead.
-            sidebar-bg: TabStripMetrics.layered ? transparent
-                : SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
+            sidebar-bg: root.settings-ground;
             // Where a look's cards are boxes on the page, the two grounds change
             // places: the page is the plain surface and a card the raised one.
             surface: SettingsMetrics.boxed-cards ? root.surface-raised : root.surface;
@@ -3171,7 +3379,6 @@ export component AppWindow inherits Window {
             suggest_learned_contacts <=> root.suggest_learned_contacts;
             keep_running_on_close <=> root.keep_running_on_close;
             show_tray_icon <=> root.show_tray_icon;
-            can_quit: !root.calendar_editor_open;
             start_in_background <=> root.start_in_background;
             background_busy: root.background_busy;
             integrations_available: root.integrations_available;
@@ -3360,6 +3567,24 @@ export component AppWindow inherits Window {
         }
         }
 
+        // Below the navigation, which has a ground of its own there. An open
+        // drawer dims this one with the page.
+        EndButtonsGround {
+            private property <color> ground: root.active_view == "settings" ? root.surface-raised
+                : root.compact-layout ? root.page-head : root.page-bg;
+            private property <float> dimmed: root.compact-layout && root.drawer-open ? 1 : 0;
+            animate dimmed { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+            y: parent.height - self.height;
+            page: self.ground.mix(#000000, 1 - self.dimmed * root.drawer-dim.alpha / 255);
+
+            if root.compact-layout : DrawerBehindBars {
+                open: root.drawer-open;
+                ground: root.drawer-ground;
+                drawer-width: root.drawer-width;
+            }
+        }
+
         CompactProductNav {
             // Keep compact navigation mounted so entering/leaving a detail
             // screen can slide it instead of popping it in and out.
@@ -3399,17 +3624,18 @@ export component AppWindow inherits Window {
         }
 
         if root.calendar-editor-shown : CalendarEventDialog {
+            init => { root.event-dialog = self.dialog-area; }
+            changed dialog-area => { root.event-dialog = self.dialog-area; }
             compact: root.compact-layout;
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
+            height: root.content-height;
             accent: root.accent;
             border: root.border;
             border-subtle: root.border-subtle;
             control-bg: root.control-bg;
             muted-text: root.muted-text;
-            surface: root.surface;
             title-color: root.title-color;
             calendar_editor_open <=> root.calendar_editor_open;
             calendar_event_editing: root.calendar_event_editing;
@@ -3423,7 +3649,7 @@ export component AppWindow inherits Window {
 
         // A message on its way out, with a way to take it back. A phone's
         // composer covers the window, so it waits for that to close.
-        if Notice.shown && !(root.compact-layout && ComposerUi.open) : NoticeToast {
+        if Notice.shown && !root.notice-covered : NoticeToast {
             // While a view's dialog is open, the notice centers on the
             // dialog's area, so the window backdrop never cuts across it.
             private property <bool> over-view-dialog: root.view-dialog.open && !root.window-dialog-open;
@@ -3436,7 +3662,7 @@ export component AppWindow inherits Window {
             // Above the phone's navigation, and above the compose button
             // where it shows.
             y: parent.height - self.height - 20px
-                - root.compact-nav-cover
+                - max(root.compact-nav-cover, root.keyboard-inset)
                 - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
                     ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;
@@ -3453,7 +3679,7 @@ export component AppWindow inherits Window {
             // Where a notice goes: above the phone's navigation, and above
             // the compose button where it shows.
             y: parent.height - self.height - 20px
-                - root.compact-nav-cover
+                - max(root.compact-nav-cover, root.keyboard-inset)
                 - (root.compact-layout || root.mail_sidebar_collapsed ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;
         }
@@ -3502,7 +3728,8 @@ export component AppWindow inherits Window {
         }
 
         if ComposerUi.open : ComposeDialog {
-
+            init => { root.composer-dialog = self.dialog-area; }
+            changed dialog-area => { root.composer-dialog = self.dialog-area; }
             in property <int> back-request: root.compose-back-request;
             changed back-request => { if (self.back-request > 0) { self.back-requested(); } }
             compact: root.compact-layout;
@@ -3511,20 +3738,16 @@ export component AppWindow inherits Window {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
+            height: root.content-height;
         }
+    }
 
-        // The rail width comes from the shared workspace geometry. Its hover label is
-        // rendered here, above the adjacent workspace, so it can extend right
-        // of the icon without being clipped by the rail component.
-        TooltipBubble {
-            visible: !root.compact-layout && product-rail.tooltip-text != "" && !ActionTooltip.keyboard;
-            x: LayoutMetrics.product-rail-width + 2px;
-            y: product-rail.tooltip-y;
-            text: product-rail.tooltip-text;
-            caret-side: "left";
-            z: 10000;
-        }
+    if root.page-over && root.keyboard-inset > 0px : Rectangle {
+        y: parent.height - self.height;
+        height: root.keyboard-inset;
+        background: root.page-foot;
+        // Nothing under it reacts.
+        InputShield { }
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
@@ -3551,7 +3774,7 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
-    if BlockSender.stage != "" : BlockSenderDialog {
+    if BlockSender.stage == "confirm" : BlockSenderDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3608,7 +3831,6 @@ export component AppWindow inherits Window {
         detail: @tr("This action cannot be undone.");
         confirm-label: root.trash-delete-kind == "empty" ? @tr("Empty Trash") : @tr("Delete permanently");
         icon: Icons.trash;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3638,7 +3860,6 @@ export component AppWindow inherits Window {
         detail: @tr("Undo brings the mail back, but the send stays cancelled." | "Undo brings the mail back, but the sends stay cancelled." % root.send-trash-count);
         confirm-label: @tr("Move to Trash");
         icon: Icons.trash;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3660,8 +3881,8 @@ export component AppWindow inherits Window {
         detail: @tr("This action cannot be undone.");
         confirm-label: @tr("Mark all as read");
         destructive: false;
+        safe-default: true;
         icon: Icons.mail-open;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3685,7 +3906,6 @@ export component AppWindow inherits Window {
         confirm-label: @tr("Run rule");
         destructive: false;
         icon: Icons.list-filter;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3734,6 +3954,7 @@ export component AppWindow inherits Window {
             : WholeListUi.action == "label" ? @tr("Add label")
             : @tr("Move");
         destructive: WholeListUi.action == "delete_permanently";
+        safe-default: !WholeListUi.undoable;
         icon: WholeListUi.action == "archive" ? Icons.archive
             : WholeListUi.action == "trash" || WholeListUi.action == "delete_permanently" ? Icons.trash
             : WholeListUi.action == "spam" ? Icons.alert
@@ -3743,7 +3964,6 @@ export component AppWindow inherits Window {
             : WholeListUi.action == "copy" ? Icons.copy
             : WholeListUi.action == "label" ? Icons.tag-filled
             : Icons.folder-move;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3774,7 +3994,6 @@ export component AppWindow inherits Window {
         icon: AutoReplies.question == "replace"
             ? Icons.pencil
             : Icons.list-filter;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
@@ -3799,14 +4018,27 @@ export component AppWindow inherits Window {
         confirm-label: @tr("Send password");
         cancel-label: @tr("Don't send");
         destructive: false;
+        // It comes up by itself, while a Return may be meant for the form.
+        safe-default: true;
         icon: Icons.key;
-        surface: root.surface;
         dialog-border-color: root.border;
         title-color: root.title-color;
         body-color: root.body-text;
         muted-color: root.muted-text;
         confirmed => { ExchangeSetup.answer(true); }
         cancelled => { ExchangeSetup.answer(false); }
+    }
+
+    // Last, over the other questions, as the app may ask while one is open.
+    if UnsavedChanges.asking : DiscardQuestion {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> UnsavedChanges.asking;
+        form: UnsavedChanges.form;
+        confirmed => { root.discard-changes(self.form); }
     }
 
     if AccountImport.open : ImportDialog {
@@ -3841,7 +4073,7 @@ export component AppWindow inherits Window {
         compact: root.compact-layout;
     }
 
-    if SavedSearchUi.stage != "" : SavedSearchDialog {
+    if SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete" : SavedSearchDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3849,7 +4081,44 @@ export component AppWindow inherits Window {
         z: 15000;
     }
 
-    if root.folder-dialog-open : FolderDialog {
+    if SavedSearchUi.stage == "delete" : DeleteQuestion {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
+        open: true;
+        item-kind: "saved-search";
+        name: SavedSearchUi.name;
+        error: SavedSearchUi.error;
+        cancelled => { SavedSearchUi.close(); }
+        confirmed => { SavedSearchUi.confirm-delete(); }
+    }
+
+    if root.folder-dialog-open && root.folder-dialog-mode == "delete" : DeleteQuestion {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 15000;
+        open: true;
+        item-kind: root.folder-dialog-item-kind;
+        name: root.folder-dialog-name;
+        parent-name: root.folder-dialog-parent-name;
+        has-descendants: root.folder-dialog-has-descendants;
+        device-only: root.folder-dialog-device-only;
+        cancelled => { root.folder-dialog-open = false; }
+        confirmed => {
+            root.folder-dialog-open = false;
+            if (root.folder-dialog-item-kind == "label") {
+                root.delete_mail_label(root.folder-dialog-folder-id);
+            } else {
+                root.delete-folder(root.folder-dialog-folder-id);
+            }
+        }
+    }
+
+    if root.folder-dialog-open && root.folder-dialog-mode != "delete" : FolderDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3859,12 +4128,9 @@ export component AppWindow inherits Window {
         item-kind: root.folder-dialog-item-kind;
         name <=> root.folder-dialog-name;
         parent-name: root.folder-dialog-parent-name;
-        has-descendants: root.folder-dialog-has-descendants;
         account-name: root.folder-dialog-account-name;
         offers-device: root.folder-dialog-offers-device;
         on-device <=> root.folder-dialog-on-device;
-        device-only: root.folder-dialog-device-only;
-        surface-color: root.surface;
         ui-border-color: root.border;
         title-color: root.title-color;
         muted-color: root.muted-text;
@@ -3892,14 +4158,6 @@ export component AppWindow inherits Window {
                 root.create-folder(root.folder-dialog-account-id, root.folder-dialog-parent-id, name);
             } else {
                 root.rename-folder(root.folder-dialog-folder-id, name);
-            }
-        }
-        confirm-delete => {
-            root.folder-dialog-open = false;
-            if (root.folder-dialog-item-kind == "label") {
-                root.delete_mail_label(root.folder-dialog-folder-id);
-            } else {
-                root.delete-folder(root.folder-dialog-folder-id);
             }
         }
     }
@@ -3988,7 +4246,6 @@ export component AppWindow inherits Window {
         width: root.content-width;
         height: root.content-height;
         compact: root.compact-layout;
-        surface: root.surface;
         panel-border-color: root.border-subtle;
         title-color: root.title-color;
         body-text: root.body-text;
@@ -4004,7 +4261,8 @@ export component AppWindow inherits Window {
     }
 
     // Keep the progressively painted shell inert until its callbacks have a
-    // core behind them. This disappears as soon as the first page lands.
+    // core behind them. This disappears as soon as the first page lands. The
+    // wheel goes through and scrolls the mail kept from the last run.
     // In a slow launch the pointer says that the window is busy, as a click
     // does nothing yet. After a quick one it would go on saying so until the
     // mouse moves. A launch that failed waits for nothing.
@@ -4025,7 +4283,7 @@ export component AppWindow inherits Window {
         background: root.page-bg;
         z: 30000;
 
-        startup-card := Rectangle {
+        startup-card := DialogSurface {
             width: 460px.min(parent.width - 32px);
             height: 330px.max(startup-content.preferred-height).min(parent.height - 32px);
             private property <bool> cramped: parent.height < 420px;
@@ -4049,23 +4307,19 @@ export component AppWindow inherits Window {
                 || (root.startup_damaged && root.startup_start_over == "" && root.startup_repair == "unreadable"));
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: LayoutMetrics.corner-base * 1.2;
-            border-width: 1px;
-            border-color: root.border;
-            background: root.surface;
+            edge: root.border;
+            flat: true;
             accessible-role: groupbox;
             accessible-label: @tr("Mailbox startup failed");
 
             startup-content := VerticalLayout {
                 padding: parent.cramped ? 12px : 24px;
                 spacing: parent.cramped ? 8px : 12px;
-                Text {
+                FormTitle {
                     text: startup-card.starting-over ? @tr("Starting over")
                         : startup-card.repairing ? @tr("Repairing the mail database")
                         : @tr("Flectar Mail could not open local storage");
                     color: root.title-color;
-                    font-size: TypeScale.heading;
-                    font-weight: 700;
                     wrap: word-wrap;
                 }
                 Text {
@@ -4223,7 +4477,7 @@ export component AppWindow inherits Window {
         hover-background: TabStripMetrics.in-track ? TabStripMetrics.track-hover
             : TabStripMetrics.on-page ? AppTheme.fill-hover : AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
         divider-color: TabStripMetrics.in-track ? TabStripMetrics.track-rule : root.border;
-        title-color: root.title-color;
+        title-color: TabStripMetrics.title-ink;
         text-color: root.secondary-text;
         accent-color: root.accent;
         active-profile: root.active_mail_profile;
@@ -4240,9 +4494,9 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Above the top bar and every dialog layer, below the action help and the
-    // window controls, which stay usable.
-    if root.dialog-open : WindowBackdrop {
+    // Above the top bar and every dialog layer, below the window controls,
+    // which stay usable, and the action help.
+    if root.dialog-area.open : WindowBackdrop {
         x: 0px;
         y: 0px;
         width: root.width;
@@ -4251,13 +4505,6 @@ export component AppWindow inherits Window {
         area: root.dialog-area;
         band-y: root.safe-area-insets.top;
         band-height: WindowChrome.controls-visible ? WindowChrome.band-height : 0px;
-    }
-
-    // Action help, above the panes and dialogs.
-    ActionTooltipLayer {
-        width: parent.width;
-        height: parent.height;
-        z: 49000;
     }
 
     if WindowChrome.controls-visible : WindowControls {
@@ -4275,5 +4522,13 @@ export component AppWindow inherits Window {
         z: 50001;
         border-width: 1px;
         border-color: AppTheme.control-border;
+    }
+
+    // Action help, above everything: a look may have it over a control, which
+    // from the toolbar reaches the window controls. It takes no presses.
+    ActionTooltipLayer {
+        width: parent.width;
+        height: parent.height;
+        z: 51000;
     }
 }

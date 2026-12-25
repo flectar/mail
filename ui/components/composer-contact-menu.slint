@@ -1,9 +1,10 @@
 import { ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { ControlMetrics, MenuMetrics } from "../design-system.slint";
+import { PopoverSurface, PressSurface } from "../look.slint";
 
-export component ComposerContactMenu inherits Rectangle {
+export component ComposerContactMenu inherits PopoverSurface {
     in property <[ComposeContact]> contacts: [];
     in property <int> highlighted-contact: 0;
     in property <color> accent-background;
@@ -16,14 +17,13 @@ export component ComposerContactMenu inherits Rectangle {
     in property <length> row-pitch: 46px;
     callback selected(int);
 
-    height: root.contacts.length * root.row-pitch + 8px;
-    border-radius: LayoutMetrics.corner-radius;
-    border-width: 1px;
-    border-color: root.frame-border-color;
-    background: root.background-color;
-    drop-shadow-blur: 18px;
-    drop-shadow-offset-y: 5px;
-    drop-shadow-color: #0000002e;
+    height: root.contacts.length * root.row-pitch + 2 * MenuMetrics.ends;
+    ground: root.background-color;
+    edge: root.frame-border-color;
+    shadow-blur: 18px;
+    shadow-y: 5px;
+    shadow: #0000002e;
+    lit-row: root.hover-color;
     clip: true;
 
     // Catch taps on the menu's border or gaps between rows so they don't pass
@@ -38,23 +38,27 @@ export component ComposerContactMenu inherits Rectangle {
         let y = root.highlighted-contact * root.row-pitch;
         if y + scroller.content-y < 0px {
             scroller.content-y = -y;
-        } else if y + root.row-pitch + 8px + scroller.content-y > scroller.height {
-            scroller.content-y = min(0px, scroller.height - y - root.row-pitch - 8px);
+        } else if y + root.row-pitch + 2 * MenuMetrics.ends + scroller.content-y > scroller.height {
+            scroller.content-y = min(0px, scroller.height - y - root.row-pitch - 2 * MenuMetrics.ends);
         }
     }
 
     scroller := Flickable {
         content-width: self.width;
-        content-height: root.contacts.length * root.row-pitch + 8px;
+        content-height: root.contacts.length * root.row-pitch + 2 * MenuMetrics.ends;
         interactive: self.content-height > self.height;
-        for contact[index] in root.contacts : Rectangle {
-            x: 4px;
-            y: 4px + index * root.row-pitch;
-            width: root.width - 8px;
+        for contact[index] in root.contacts : row := PressSurface {
+            property <bool> lit: index == root.highlighted-contact || contact-hit.has-hover;
+
+            pressed: contact-hit.pressed;
+            press-x: contact-hit.pressed-x;
+            press-y: contact-hit.pressed-y;
+            x: MenuMetrics.side;
+            y: MenuMetrics.ends + index * root.row-pitch;
+            width: root.width - 2 * MenuMetrics.side;
             height: root.row-pitch - 4px;
-            border-radius: LayoutMetrics.small-radius;
-            background: index == root.highlighted-contact || contact-hit.has-hover
-                ? root.hover-color : transparent;
+            border-radius: root.row-corner;
+            background: row.lit ? root.row-fill : transparent;
 
             Avatar {
                 x: 8px;
@@ -72,7 +76,7 @@ export component ComposerContactMenu inherits Rectangle {
                 width: parent.width - 54px - (contact.directory ? directory-label.width + 8px : 0px);
                 height: max(18px, self.preferred-height);
                 text: contact.name == "" ? contact.email : contact.name;
-                color: root.title-color;
+                color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.title-color;
                 font-size: TypeScale.secondary;
                 font-weight: 600;
                 overflow: elide;
@@ -85,7 +89,7 @@ export component ComposerContactMenu inherits Rectangle {
                 height: max(15px, self.preferred-height);
                 visible: contact.name != "";
                 text: contact.email;
-                color: root.muted-color;
+                color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.muted-color;
                 font-size: TypeScale.caption;
                 overflow: elide;
             }
@@ -98,7 +102,7 @@ export component ComposerContactMenu inherits Rectangle {
                 height: suggestion-name.height;
                 vertical-alignment: center;
                 text: @tr("Directory");
-                color: root.muted-color;
+                color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.muted-color;
                 font-size: TypeScale.caption;
                 overflow: elide;
             }
@@ -110,7 +114,7 @@ export component ComposerContactMenu inherits Rectangle {
                     : @tr("Select {}", contact.name == "" ? contact.email : contact.name);
                 accessible-action-default => { root.selected(index); }
                 clicked => { root.selected(index); }
-                mouse-cursor: pointer;
+                mouse-cursor: ControlMetrics.press-cursor;
             }
         }
     }

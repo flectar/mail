@@ -68,12 +68,30 @@ gesture, like one where the finger lifts
 ([Slint #14876](https://github.com/slint-ui/slint/issues/14876)). What was under
 the finger was clicked, and a message swiped far enough was archived.
 
+Slint 1.19 disables the input method when a text field loses the focus and
+enables it again for the next one
+([Slint #14968](https://github.com/slint-ui/slint/issues/14968)). On an iPhone
+the keyboard slides down and up again each time, and everything above it moves
+along. In a test on Android 13 it stayed away.
+
+A keyboard the user put away comes back at a tap into its field, as a
+`TextInput` asks for it when a finger lifts from it. Flectar Mail draws a
+message's text and an event's description itself, over a `TextInput` that never
+gets the touches, and Slint 1.19 has no way for an application to ask.
+
+Slint 1.19 forwards one finger as a mouse. When a second one lands, it releases
+the button where the first one is. When either of them lifts, it presses the
+button where the other one is, and a finger that lifts there as well has
+clicked. Brushing the screen with another finger during a scroll opened the
+message under the first one, and moving two fingers apart in a message opened
+the link under one of them.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seventeen patches. The
-ninth, the eleventh, the twelfth and the sixteenth are Slint's own changes, the
-others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-two patches. The
+ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
+twenty-second bring Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -181,10 +199,10 @@ would, and not only after the 100 ms a press is held back, which a quick drag
 doesn't last. That press keeps its time, from which an inner `Flickable` tells
 how fast a flick is. Everything else gets the press when it did before. A
 `Flickable` that loses its drag, to one further out or to the system, stays
-where it is instead of flinging. A second finger that lands ends a swipe as a
-cancelled touch does, and so does a click of the mouse. A mouse has no other
-part in the swipe of a finger, as Android and HarmonyOS report its button as a
-finger as well. Slint's own cases pass as with 1.19, apart from
+where it is instead of flinging. Another press ends a swipe as a cancelled touch
+does, be it a click of the mouse or a second finger on HarmonyOS. A mouse has no
+other part in the swipe of a finger, as Android and HarmonyOS report its button
+as a finger as well. Slint's own cases pass as with 1.19, apart from
 `input/swipegesturehandler`, which expects an inner handler to miss the moves of
 those 100 ms.
 
@@ -198,6 +216,66 @@ after 1.19 was branched off, without its test case.
 pointer leaves the window. GNOME hides the pointer once a finger lands, and
 winit reports that as leaving. Slint takes it for the end of the touch, so with
 the patch before this one that tap would be lost.
+
+`0018-keep-the-keyboard-between-text-inputs.patch` is
+[Slint #15048](https://github.com/slint-ui/slint/pull/15048), which Slint 1.20
+has. The input method is disabled after a focus change, and only if the new
+focus item takes no text, so a phone's keyboard stays up from one text field to
+the next. A text input that loses the focus or is pressed puts the word an
+input method is still composing into its text. Slint 1.19 did that on Android
+alone and dropped the word elsewhere, which cost Korean its last syllable and
+Japanese a whole clause. Unlike upstream, the word also replaces the selection
+it was typed over when the focus goes to another item. The winit backend's
+`0021-end-the-last-text-input-s-composition.patch` goes together with it.
+
+`0019-ask-for-the-keyboard-again.patch` makes `ensure_focus_and_ime()` public,
+with which a `TextInput` asks. `src/input_method.rs` calls it once a finger
+lifts from a text that the app draws.
+
+`0020-touches-with-two-fingers.patch` lets two fingers click nothing. When a
+second finger lands, whatever the first one pressed ends as a cancelled touch
+does. The finger that is left after that presses nothing, but it can still start
+a drag that a `Flickable` or a swipe handler takes. If neither does after all,
+as a list was still moving, its press is cancelled. While such a drag is on,
+other fingers have no part in it, so it neither ends nor flings when one lands,
+and a swipe goes on as well. A pinch can't begin during a drag then. Flectar
+Mail has none. Slint waits for the release of a press that an open menu blocked.
+A cancelled one has none, so the next press ends the wait, and its tap isn't
+lost. Fingers that pinch over a `TouchArea` left it hovered, as it ignores a
+pinch and never heard of its end. They don't hover over it now, while the mouse
+still does during a pinch on a trackpad. The touches on a window that hides end
+as cancelled ones do, since no event ends them. The OHOS shell doesn't use
+Slint's touch input. It sends each finger as a press of its own, and those still
+click.
+
+`0021-quick-drags-over-a-scroll-bar.patch` lets a quick drag that starts on a
+`TouchArea` without a `clicked` handler reach what is behind it. With the
+fifteenth patch alone any area ends the search for what takes the drag, so while
+a list could be pulled down, a flick or a swipe that began on its scroll bar did
+nothing. The area gets the press first and usually keeps it. One that is no
+longer enabled by the end of its `pointer-event` leaves it to what is behind, as
+our scroll bars do with a finger. A finger that is left over from two starts no
+drag there, as the area may keep its press.
+
+`0022-measure-text-again-after-a-new-surface.patch` is the part of
+[Slint #15414](https://github.com/slint-ui/slint/pull/15414), merged upstream
+after 1.19 was branched off, for a cache that is emptied as a whole. Skia does
+that with the text it has measured each time Android gives the app a new
+surface, and FemtoVG when Wayland takes a hidden window away. Layouts measured
+before then missed every later change of that text, so an app that came back
+from the background cut a new label to the size of the old one.
+
+`0023-hover-after-scrolling.patch` looks again what is under the mouse once a
+wheel's or a touchpad's scrolling has come to rest. Slint looks right after the
+event, but the content then moves for a while, and a list makes its new rows
+after that. So a row stayed lit up that the mouse was no longer over. Slint's
+main branch still does this.
+
+`0024-keep-a-step-of-the-wheel-in-view.patch` scrolls no further with one step
+of a mouse wheel than what is in view, so that nothing is skipped in a small
+field or with a high number of lines. Where Windows is set to scroll one screen
+at a time, this makes it a page of the list. Slint's main branch has no such
+limit.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
@@ -213,16 +291,19 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-Slint 1.20 has the changes of the eleventh, the twelfth and the sixteenth patch.
-The thirteenth and the fourteenth only save memory and time, and don't have to
-outlive the others. When a Slint release keeps flings with reduced motion,
+Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
+eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
+save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
 scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
 application draws at the size it takes, lets the application choose its own
 motion preference, stops blinking the text cursor after a while, doesn't repaint
 an input of which nothing shows, gives a list's rows the swipes across them and
-keeps a touch when the mouse pointer leaves, remove the vendored crate, this
-directory, the three manifest patches, the root workspace exclusion, the
-`.gitattributes` entry, the verifier, its CI step, and its paragraph in
+a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
+leaves, lets the application ask for the keyboard, clicks nothing with two
+fingers, gives the hover to what is under the mouse after scrolling and keeps a
+step of the wheel in view, remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

@@ -1,0 +1,50 @@
+// The composer's From row for composer_from_row.rs.
+import { ComposerFromRow } from "../ui/components/composer-fields.slint";
+import { AppTheme } from "../ui/design-system.slint";
+
+export component FromRowHarness inherits Window {
+    preferred-width: 720px;
+    preferred-height: 360px;
+    background: AppTheme.surface;
+    in-out property <int> account-id: 1;
+    in-out property <int> chosen-sender: -1;
+    in-out property <int> chosen-signature: -1;
+    in-out property <bool> asked-for-more: false;
+    in property <[string]> senders: ["Alex Rivera <alex@flectar.com>", "Alex Rivera <billing@flectar.com>"];
+    in property <string> security: "";
+    out property <bool> writing: text.has-focus;
+
+    // The message, with the cursor in it.
+    text := TextInput {
+        y: 200px;
+        width: parent.width;
+        height: 100px;
+    }
+    forward-focus: text;
+
+    ComposerFromRow {
+        y: 0px;
+        width: parent.width;
+        accounts: [
+            { id: 1, name: "Alex Rivera", email: "alex@flectar.com", initials: "AR" },
+            { id: 2, name: "Flectar Support", email: "support@flectar.com", initials: "FS" },
+        ];
+        selected-account-id <=> root.account-id;
+        from-label: "Alex Rivera  <alex@flectar.com>";
+        sender-names: root.senders;
+        sender-index: 0;
+        signature-names: ["No signature", "Work", "Short"];
+        signature-index: 1;
+        security: root.security;
+        background-color: AppTheme.surface;
+        frame-border-color: AppTheme.border;
+        hover-color: AppTheme.muted-control-bg;
+        muted-color: AppTheme.muted;
+        secondary-color: AppTheme.secondary;
+        selected-background: AppTheme.accent-soft;
+        title-color: AppTheme.heading;
+        sender-chosen(index) => { root.chosen-sender = index; }
+        more-senders => { root.asked-for-more = true; }
+        signature-chosen(index) => { root.chosen-signature = index; }
+    }
+}

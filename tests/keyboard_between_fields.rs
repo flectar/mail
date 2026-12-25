@@ -1,0 +1,266 @@
+//! A phone's keyboard stays up while the cursor goes from one text field to the next, and comes
+//! back at a tap into the field it was put away over. The app tells the system's input method
+//! what to do, so these tests watch what it says.
+//!
+//! A word that an input method hasn't finished, as every Korean text has at its end, stays in the
+//! field the cursor leaves.
+
+use i_slint_core::InternalToken;
+use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+use i_slint_core::window::{InputMethodRequest, WindowAdapterInternal};
+use slint::platform::software_renderer::SoftwareRenderer;
+use slint::platform::{Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent};
+use slint::{LogicalPosition, PhysicalSize, PlatformError, Window};
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+#[path = "../src/input_method.rs"]
+mod input_method;
+
+slint::slint! {
+    #[edition = "1.19"]
+    export component Fields inherits Window {
+        width: 200px;
+        height: 200px;
+        out property <bool> second-focused: second.has-focus;
+        out property <string> texts: first.text + "|" + second.text;
+        out property <string> unfinished: first.preedit-text + "|" + second.preedit-text;
+        public function select-second() { second.select-all(); }
+        public function leave() { second.clear-focus(); }
+        in property <bool> sending;
+        // What is typed into the first field takes the cursor to the last.
+        in property <bool> moves-on;
+        out property <bool> drawn-focused: drawn.has-focus;
+        callback lifted();
+
+        first := TextInput {
+            y: 0px;
+            height: 40px;
+            edited => { if root.moves-on { drawn.focus(); } }
+        }
+        second := TextInput { y: 40px; height: 40px; }
+        TextInput { y: 80px; height: 40px; read-only: true; text: "To read"; }
+        FocusScope { y: 120px; height: 40px; focus-on-click: true; }
+
+        // As the message's text, whose touches go to what the app draws over it.
+        drawn := TextInput { y: 160px; height: 40px; enabled: !root.sending; }
+        TouchArea {
+            y: 160px;
+            height: 40px;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { drawn.focus(); }
+                if event.kind == PointerEventKind.up { root.lifted(); }
+            }
+        }
+    }
+}
+
+/// A window that notes when the input method is switched on and off.
+struct Noting {
+    window: Window,
+    renderer: SoftwareRenderer,
+    asked: RefCell<Vec<&'static str>>,
+}
+
+impl WindowAdapter for Noting {
+    fn window(&self) -> &Window {
+        &self.window
+    }
+    fn size(&self) -> PhysicalSize {
+        PhysicalSize::new(200, 200)
+    }
+    fn renderer(&self) -> &dyn Renderer {
+        &self.renderer
+    }
+    fn internal(&self, _: InternalToken) -> Option<&dyn WindowAdapterInternal> {
+        Some(self)
+    }
+}
+
+impl WindowAdapterInternal for Noting {
+    fn input_method_request(&self, request: InputMethodRequest) {
+        match request {
+            InputMethodRequest::Enable(_) => self.asked.borrow_mut().push("on"),
+            InputMethodRequest::Disable => self.asked.borrow_mut().push("off"),
+            _ => {}
+        }
+    }
+}
+
+struct Headless(Rc<Noting>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The fields in the window in front, which notes what it asks the input method for.
+fn fields() -> (Rc<Noting>, Fields) {
+    let noting = Rc::new_cyclic(|me: &Weak<Noting>| Noting {
+        window: Window::new(me.clone() as Weak<dyn WindowAdapter>),
+        renderer: SoftwareRenderer::new(),
+        asked: RefCell::default(),
+    });
+    slint::platform::set_platform(Box::new(Headless(noting.clone()))).unwrap();
+    let ui = Fields::new().unwrap();
+    ui.show().unwrap();
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    (noting, ui)
+}
+
+fn tap(ui: &Fields, y: f32) {
+    let position = LogicalPosition::new(100., y);
+    let button = PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+/// Show a word that an input method is still at, as it does.
+fn compose(ui: &Fields, word: &str) {
+    let event = InternalKeyEvent {
+        event_type: KeyEventType::UpdateComposition,
+        preedit_text: word.into(),
+        ..InternalKeyEvent::default()
+    };
+    ui.window().dispatch_event(WindowEvent::internal(event));
+    assert_eq!(ui.get_unfinished().replace('|', ""), word);
+}
+
+#[test]
+fn the_keyboard_only_goes_when_no_field_takes_the_cursor() {
+    let (noting, ui) = fields();
+    let asked = || std::mem::take(&mut *noting.asked.borrow_mut());
+    let tap = |y| tap(&ui, y);
+    let key = |key: Key| {
+        let text = slint::SharedString::from(key);
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    };
+
+    tap(20.);
+    assert_eq!(asked(), ["on"], "the first field");
+    tap(60.);
+    assert!(ui.get_second_focused());
+    assert_eq!(asked(), ["on"], "a tap into the second field");
+    key(Key::Backtab);
+    assert_eq!(asked(), ["on"], "back to the first by key");
+    key(Key::Tab);
+    assert!(ui.get_second_focused());
+    assert_eq!(asked(), ["on"], "and to the second again");
+
+    tap(100.);
+    assert_eq!(asked(), ["off"], "a text that can only be read");
+    tap(60.);
+    assert_eq!(asked(), ["on"], "a field after the text");
+    tap(140.);
+    assert_eq!(asked(), ["off"], "something that takes no text");
+    tap(60.);
+    asked();
+    ui.invoke_leave();
+    assert_eq!(asked(), ["off"], "the focus goes nowhere");
+
+    // Whoever puts the keyboard away with the system's own key doesn't tell the app, and the
+    // field keeps the focus.
+    tap(180.);
+    assert_eq!(asked(), ["on"], "a text the app draws itself");
+    tap(180.);
+    assert_eq!(
+        asked(),
+        [""; 0],
+        "nothing asks again for such a text by itself"
+    );
+    let window = ui.as_weak();
+    ui.on_lifted(move || input_method::show_keyboard_again(window.unwrap().window()));
+    tap(180.);
+    assert_eq!(asked(), ["on"], "until the app does as the finger lifts");
+    ui.set_sending(true);
+    tap(180.);
+    assert_eq!(asked(), [""; 0], "a message on its way takes no text");
+
+    tap(100.);
+    asked();
+    input_method::show_keyboard_again(ui.window());
+    assert_eq!(asked(), [""; 0], "a text that can only be read");
+    tap(140.);
+    asked();
+    input_method::show_keyboard_again(ui.window());
+    assert_eq!(asked(), [""; 0], "something that takes no text");
+}
+
+#[test]
+fn an_unfinished_word_stays_in_the_field_the_cursor_leaves() {
+    let (noting, ui) = fields();
+    let asked = || std::mem::take(&mut *noting.asked.borrow_mut());
+    let tap = |y| tap(&ui, y);
+    let compose = |word: &str| {
+        compose(&ui, word);
+        asked();
+    };
+    let left_with = |texts: &str, what: &str| {
+        assert_eq!(ui.get_texts(), texts, "{what}");
+        assert_eq!(ui.get_unfinished(), "|", "{what}");
+    };
+
+    tap(20.);
+    compose("하");
+    tap(60.);
+    left_with("하|", "a tap into the second field");
+    assert_eq!(asked(), ["on"], "where the keyboard stays");
+
+    compose("가");
+    tap(60.);
+    left_with("하|가", "a tap into the same field");
+    // The input method is told to let go of the word, and the keyboard stays.
+    assert!(asked().iter().all(|request| *request == "on"));
+
+    ui.invoke_select_second();
+    compose("나");
+    tap(20.);
+    left_with("하|나", "a word written over a selection");
+
+    compose("다");
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    left_with("하다|나", "another window comes to the front");
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    left_with("하다|나", "and goes again");
+
+    // What a field does with the word it is left with can take the cursor elsewhere.
+    ui.set_moves_on(true);
+    compose("라");
+    tap(60.);
+    left_with("하다라|나", "a field that moves on by itself");
+    assert!(ui.get_drawn_focused() && !ui.get_second_focused());
+}
+
+#[test]
+fn a_command_finishes_the_word_the_cursor_is_at() {
+    let (noting, ui) = fields();
+    let compose = |word: &str| compose(&ui, word);
+    let finish = || input_method::finish_word(ui.window());
+
+    tap(&ui, 60.);
+    noting.asked.take();
+    assert!(!finish(), "no word is being written");
+    assert_eq!(noting.asked.take(), [""; 0]);
+    compose("하");
+    assert!(finish());
+    assert_eq!(ui.get_texts(), "|하");
+    assert_eq!(ui.get_unfinished(), "|");
+    assert!(ui.get_second_focused());
+    // The input method lets go of the word, and typing goes on behind it.
+    assert_eq!(noting.asked.take(), ["off", "on"]);
+    compose("나");
+    assert!(finish());
+    assert_eq!(ui.get_texts(), "|하나");
+
+    tap(&ui, 140.);
+    assert!(!finish(), "no field has the cursor");
+}

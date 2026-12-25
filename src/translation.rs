@@ -301,7 +301,11 @@ fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
     });
 }
 
-fn shown(key: ReaderKey, message_id: i64, result: Result<MessageTranslation, CoreError>) {
+pub(super) fn shown(
+    key: ReaderKey,
+    message_id: i64,
+    result: Result<MessageTranslation, CoreError>,
+) {
     let open = open_message(key) == Some(message_id);
     let reader = reader_of(key);
     match result {

@@ -1,0 +1,69 @@
+import { AnswerButton } from "../../components/answer-button.slint";
+import { LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// A question's answers in the Windows look (docs/design-system.md, Looks): a
+// ContentDialog's buttons. They share the card's width, the one that confirms
+// first and the safe one last. The default button is the accent's and the one
+// Return presses
+// (https://learn.microsoft.com/windows/apps/develop/ui/controls/dialogs-and-flyouts/dialogs).
+// WinUI has no color for a button that destroys. A stack, which a
+// ContentDialog doesn't have, is for labels too long for a row. The question
+// (components/confirmation-dialog.slint) has the keys.
+export component QuestionAnswers inherits VerticalLayout {
+    in property <string> confirm-label;
+    in property <string> alternative-label;
+    in property <string> cancel-label;
+    // The one that confirms destroys something.
+    in property <bool> destructive;
+    // Return doesn't confirm it, although it destroys nothing.
+    in property <bool> safe-default;
+    // They can be pressed, and the one that confirms too.
+    in property <bool> enabled: true;
+    in property <bool> can-confirm: true;
+    // One under another, for a narrow card or long labels.
+    in property <bool> stacked;
+    // In a stack, the alternative goes on top and the one that confirms just
+    // above Cancel.
+    in property <bool> alternative-first;
+    // The answer Return presses: 0 cancels, 1 is the alternative, 2 confirms
+    // and -1 is none. `tabbed` shows it, since Tab moved there.
+    in property <int> chosen;
+    in property <bool> tabbed;
+    callback answered(answer: int);
+    // Tab chose an answer that may be out of view.
+    callback reveal(top: length, height: length);
+    // How wide they are in a row, where each is as wide as the longest.
+    out property <length> row-width: root.count * (max(confirm.width, alternative.width, cancel.width) + 2 * LayoutMetrics.button-padding) + (root.count - 1) * 8px;
+    private property <int> count: root.alternative-label != "" ? 3 : 2;
+    // What Return presses until Tab moves: the one that confirms, but Cancel
+    // where that one destroys something or asks for care, and the alternative
+    // where that is the safe way on.
+    out property <int> default-answer: !root.destructive && !root.safe-default ? 2 : root.alternative-first && root.alternative-label != "" ? 1 : 0;
+    // The one that confirms comes before Cancel, as they are seen.
+    out property <bool> confirm-first: true;
+
+    // A label may be as long as a site's name, so they ask for no width.
+    Rectangle {
+        visible: false;
+        min-width: 0px;
+        height: 0px;
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; }
+        alternative := Text { text: root.alternative-label; font-size: TypeScale.body; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; }
+    }
+
+    if !root.stacked : GridLayout {
+        spacing: 8px;
+        AnswerButton { row: 0; col: 0; preferred-width: 0px; height: LayoutMetrics.medium-control-height; text: root.confirm-label; primary: root.default-answer == 2; chosen: root.chosen == 2; tabbed: root.tabbed; enabled: root.enabled && root.can-confirm; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(2); } }
+        if root.alternative-label != "" : AnswerButton { row: 0; col: 1; preferred-width: 0px; height: LayoutMetrics.medium-control-height; text: root.alternative-label; primary: root.default-answer == 1; chosen: root.chosen == 1; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(1); } }
+        AnswerButton { row: 0; col: root.alternative-label != "" ? 2 : 1; preferred-width: 0px; height: LayoutMetrics.medium-control-height; text: root.cancel-label; primary: root.default-answer == 0; chosen: root.chosen == 0; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(0); } }
+    }
+    if root.stacked : VerticalLayout {
+        spacing: 8px;
+        if root.alternative-label != "" && root.alternative-first : AnswerButton { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: root.alternative-label; primary: root.default-answer == 1; chosen: root.chosen == 1; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(1); } }
+        AnswerButton { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: root.confirm-label; primary: root.default-answer == 2; chosen: root.chosen == 2; tabbed: root.tabbed; enabled: root.enabled && root.can-confirm; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(2); } }
+        if root.alternative-label != "" && !root.alternative-first : AnswerButton { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: root.alternative-label; primary: root.default-answer == 1; chosen: root.chosen == 1; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(1); } }
+        AnswerButton { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: root.cancel-label; primary: root.default-answer == 0; chosen: root.chosen == 0; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(0); } }
+    }
+}

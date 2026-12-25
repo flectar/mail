@@ -71,10 +71,13 @@ on:
       - "scripts/test-pdf-preview.py"
       - "scripts/test-rpm.sh"
   # Packages main every night with the jobs a pull request runs, and runs the
-  # Android emulator tests. Off the hour, when GitHub is least likely to delay
-  # or drop a scheduled run.
+  # Android emulator tests. Sunday's run also builds the Mac and iPhone apps,
+  # which hold every Mac we get for hours, so a build that no longer works
+  # shows before a release does. Their jobs know that run by its cron line. Off
+  # the hour, when GitHub is least likely to delay or drop a scheduled run.
   schedule:
-    - cron: "43 2 * * *"
+    - cron: "43 2 * * 1-6"
+    - cron: "43 2 * * 0"
   push:
     tags:
       - "v*.*.*"
@@ -83,7 +86,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.ref }}
+  # The nightly runs have a group of their own, so a run started by hand on main
+  # doesn't wait for them, least of all for Sunday's Mac builds.
+  group: native-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -95,11 +100,78 @@ jobs:
     if: github.event_name == 'push' || inputs.run_quality
     name: Release quality gate
     uses: ./.github/workflows/quality.yml
+    with:
+      # A release runs them in the apple-lints job below.
+      apple_lints_apart: ${{ github.event_name == 'push' }}
     # Its tests pull the Flectar Mail Sync server image. A called workflow's
     # token gets no more than the caller grants here.
     permissions:
       contents: read
       packages: read
+
+  # A release starts six long Mac jobs besides the lints, GitHub gives us five
+  # Macs at once (docs.github.com, Actions limits), and it doesn't say which
+  # waiting job gets the next one. So this holds ios-look and the lints back
+  # until the four Mac builds and the iPhone app each have a Mac or are over. Two
+  # of the five over is enough: the three that are left and the two held back
+  # then have a Mac each. The Mac apps, whose signing someone has to approve, are
+  # ready as early as they can be that way. Only the order depends on this job,
+  # so the others also start when it fails, and it gives up by itself when it
+  # can't tell or has waited for three hours.
+  first-macs:
+    needs: metadata
+    if: github.event_name == 'push'
+    name: Leave the first Macs to the apps
+    runs-on: ubuntu-24.04
+    # More than the script's own limit.
+    timeout-minutes: 200
+    permissions:
+      contents: read
+      # To list this run's jobs.
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Wait until they have them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/wait-for-first-macs.py
+
+  # The lints run again only when they haven't passed on this commit on main.
+  apple-lints-passed:
+    needs: [metadata, first-macs]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.metadata.result == 'success' }}
+    name: Look for main's Apple lints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To list this repository's workflow runs and their jobs.
+      actions: read
+    outputs:
+      passed: ${{ steps.main.outputs.passed }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Ask whether they passed on this commit
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/apple-lints-passed.py
+
+  apple-lints:
+    needs: [metadata, apple-lints-passed]
+    # Anything but a clear yes lints, also when the job that asks broke.
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.metadata.result == 'success' &&
+      needs.apple-lints-passed.outputs.passed != 'true'
+    name: Apple lints
+    uses: ./.github/workflows/apple-lints.yml
+    permissions:
+      contents: read
 
   # A pull request runs these by itself, and only when it changes what they
   # test (android-tests.yml). Main runs them every night, so a break that gets
@@ -378,6 +450,9 @@ jobs:
           FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
           # Release files tell of newer releases; stores update the app themselves.
           FLECTAR_UPDATE_CHECKS: github
+          # For Settings → About (build.rs). In this container git refuses the
+          # checkout, which belongs to another user.
+          FLECTAR_MAIL_COMMIT: ${{ github.sha }}
         # Packed relative relocations shrink the table the dynamic loader
         # reads at every start from about 7 MB to 0.1 MB. They need glibc
         # 2.36, older than the 2.39 the executable already needs. Only the
@@ -604,7 +679,14 @@ jobs:
               exit 1
             fi
           done
-          flatpak run --command=sh --env=EXPECTED_VERSION="$EXPECTED_VERSION" com.flectar.mail -c '
+          flatpak run --command=sh --env=EXPECTED_VERSION="$EXPECTED_VERSION" com.flectar.mail -s <<'CHECK'
+            # Google Sans Flex relies on fallback for Arabic. fc-match can
+            # return a face even when none covers the requested characters.
+            # Check the greeting, vowel marks and digits from arabic_fonts.rs.
+            if ! fc-list --quiet ':lang=ar:charset=627 633 639 643-645 64a 64e-652 660-669'; then
+              echo "::error::No Arabic font covers the mail sample inside the Flatpak"
+              exit 1
+            fi
             test -x /app/bin/flectar-mail
             test -f /app/lib/flectar-mail/libpdfium.so
             test -x /usr/bin/gpg
@@ -612,7 +694,7 @@ jobs:
             test -f /app/share/metainfo/com.flectar.mail.metainfo.xml
             ! grep -q X-AppImage /app/share/applications/com.flectar.mail.desktop
             grep -q "version=\"$EXPECTED_VERSION\"" /app/share/metainfo/com.flectar.mail.metainfo.xml
-          '
+          CHECK
           flatpak info --user --show-permissions com.flectar.mail
           set +e
           timeout 15s dbus-run-session -- xvfb-run -a flatpak run com.flectar.mail \
@@ -942,67 +1024,75 @@ jobs:
           path: target/flectar-mail-${{ needs.metadata.outputs.version }}.msixbundle
           if-no-files-found: error
 
-  # The app is built twice on a Mac, once for each of its two looks. On Intel
-  # the two take most of the six hours a job gets when one job makes both, so
-  # each has a job of its own and they build at once. Apple silicon builds
-  # both in one job with hours to spare, the second from the crates the first
-  # compiled, and stays one job: the organization runs five macOS jobs at
-  # once, and a release needs the others for the iOS builds. The macos job
-  # packages what these made.
+  # The app is built twice on a Mac, once for each of its two looks. One job
+  # for both would come close to the six hours a job gets on an Intel Mac, so
+  # each has a job of its own and they build at once. Intel Macs build the
+  # Apple silicon app as well: they have twice the memory of GitHub's Apple
+  # silicon ones, and GitHub has them free sooner. The macos job packages what
+  # these made, and macos-release-check runs it on the kind of Mac it is for.
   macos-build:
     needs: metadata
-    if: github.event_name == 'push' || inputs.include_macos
+    if: github.event_name == 'push' || github.event.schedule == '43 2 * * 0' || inputs.include_macos
     name: macOS build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Apple silicon
-            runner: macos-15
+          - name: Apple silicon, app
             architecture: arm64
-            builds: both
+            target: aarch64-apple-darwin
+            builds: app
+          - name: Apple silicon, Apple-style look
+            architecture: arm64
+            target: aarch64-apple-darwin
+            builds: look
           - name: Intel, app
-            runner: macos-15-intel
             architecture: x64
+            target: x86_64-apple-darwin
             builds: app
           - name: Intel, Apple-style look
-            runner: macos-15-intel
             architecture: x64
+            target: x86_64-apple-darwin
             builds: look
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
+      # macOS gives an app the window buttons, menus and controls of the SDK
+      # it was built with, and the runner's own Xcode still has macOS 15's.
+      # scripts/test-macos-look.py checks the packaged app for it.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        # Sunday's run builds from scratch, as a release does.
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
-          key: native-macos-${{ matrix.architecture }}-${{ matrix.builds }}
-          # A job that builds the look alone keeps only the registry: its
-          # build folder would add gigabytes to a store that is full.
-          cache-targets: ${{ matrix.builds != 'look' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: native-macos-${{ matrix.architecture }}
+          # The look's job starts from what the app's saved, and saves nothing
+          # of its own in a store that is full.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.builds == 'app' }}
 
       - name: Build release application
-        if: matrix.builds != 'look'
+        if: matrix.builds == 'app'
         env:
           FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
           FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
           FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
           # Release files tell of newer releases; stores update the app themselves.
           FLECTAR_UPDATE_CHECKS: github
-        run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+        run: cargo build --locked --release --target ${{ matrix.target }} --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
 
       # The Apple-style look is the app built again in that look. It ships in
       # the app as a library, which the program loads when Settings chose it
       # (src/system_look.rs). No crate of its own builds it: the workspace's
       # checks and tests would then build the app in that look on a Mac.
       - name: Build the Apple-style look
-        if: matrix.builds != 'app'
+        if: matrix.builds == 'look'
         env:
           FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
           FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
@@ -1011,44 +1101,46 @@ jobs:
         # The library is named by its place in the app, which
         # scripts/package-macos.sh checks, not by where this job built it.
         run: >-
-          cargo rustc --locked --release --lib --crate-type cdylib
+          cargo rustc --locked --release --target ${{ matrix.target }} --lib --crate-type cdylib
           --no-default-features --features remote-content,gpu-renderer,look-apple
           -- -C link-arg=-Wl,-install_name,@executable_path/../Frameworks/libflectar-mail-look.dylib
 
       # An artifact keeps no file modes, and the program must stay one
       # (actions/upload-artifact, Permission Loss).
       - name: Pack the program
-        if: matrix.builds != 'look'
-        run: tar -C target/release -cf target/release/flectar-mail.tar flectar-mail
+        if: matrix.builds == 'app'
+        run: tar -C target/${{ matrix.target }}/release -cf target/flectar-mail.tar flectar-mail
       - name: Pack the look
-        if: matrix.builds != 'app'
-        run: tar -C target/release -cf target/release/libflectar_mail.tar libflectar_mail.dylib
+        if: matrix.builds == 'look'
+        run: tar -C target/${{ matrix.target }}/release -cf target/libflectar_mail.tar libflectar_mail.dylib
       # Its name keeps it out of the release's flectar-mail-* downloads.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-build-${{ matrix.architecture }}-${{ matrix.builds }}
           path: |
-            target/release/flectar-mail.tar
-            target/release/libflectar_mail.tar
+            target/flectar-mail.tar
+            target/libflectar_mail.tar
           if-no-files-found: error
           # Long enough to run a failed packaging again.
           retention-days: 7
 
+  # Both on an Intel Mac, so that nothing on the way to the signing waits for
+  # an Apple silicon one, which GitHub often has none of. An Intel Mac can't
+  # run the Apple silicon app, so that app's tests are macos-release-check's
+  # alone.
   macos:
     needs: [metadata, macos-build]
-    if: github.event_name == 'push' || inputs.include_macos
+    if: github.event_name == 'push' || github.event.schedule == '43 2 * * 0' || inputs.include_macos
     name: macOS application (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Apple silicon
-            runner: macos-15
             architecture: arm64
           - name: Intel
-            runner: macos-15-intel
             architecture: x64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1079,10 +1171,10 @@ jobs:
           exit 1
 
       # The same steps as the Developer ID signing, on this app, with a
-      # self-signed identity that never leaves the job, then the PDF test on
-      # the app from the signed ZIP, as macos-release-check runs it. Only
-      # notarization and the Gatekeeper checks need Apple's certificate, so
-      # only they are left out.
+      # self-signed identity that never leaves the job, then for the Intel app
+      # the tests on the app from the signed ZIP, as macos-release-check runs
+      # them. Only notarization and the Gatekeeper checks need Apple's
+      # certificate, so only they are left out.
       - name: Exercise Developer ID signing with a throwaway identity
         run: |
           bash scripts/test-macos-signing.sh \
@@ -1112,21 +1204,23 @@ jobs:
       matrix:
         include:
           - name: Apple silicon
-            runner: macos-15
             architecture: arm64
           - name: Intel
-            runner: macos-15-intel
             architecture: x64
     # GitHub-hosted runners only: a self-hosted machine would keep what a
-    # signing job leaves behind.
-    runs-on: ${{ matrix.runner }}
+    # signing job leaves behind. An Intel Mac signs, notarizes and checks the
+    # Apple silicon app as well, since nothing here runs it, and GitHub has one
+    # free sooner. A job that gets no machine needs a new approval. GitHub
+    # removes this Intel image on November 29, 2027
+    # (actions/runner-images#15456).
+    runs-on: macos-15-intel
     # The certificate and notary key are secrets of this environment alone,
     # which admits only the default branch and release tags. No job that can
     # see them runs the app or anything else from the build: this one only
     # signs, notarizes, staples and checks signatures, and macos-release-check
     # runs the app afterwards without any secret.
     environment: macos-release
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1183,13 +1277,16 @@ jobs:
           overwrite: true
 
   macos-release-check:
-    needs: macos-release
+    needs: [macos, macos-release]
     # Runs the app as people download it, after macos-release, in a job that
     # can't see the signing secrets. Under the hardened runtime's library
     # validation, the PDF worker loads PDFium only because one team signed
-    # both, and this is the test that it does. When nothing was signed, it
-    # tests the ad-hoc build again.
-    if: needs.macos-release.result == 'success'
+    # both, and this is the test that it does. In a run that signs nothing it
+    # tests the ad-hoc build, and for the Apple silicon app no job before this
+    # one does. A release publishes only when both of these pass.
+    if: >-
+      !cancelled() && needs.macos.result == 'success' &&
+      (needs.macos-release.result == 'success' || needs.macos-release.result == 'skipped')
     name: macOS signed app check (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -1221,6 +1318,17 @@ jobs:
           app="target/macos-check/Flectar Mail.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --display --verbose=2 "$app"
+          # macos-release asks Gatekeeper on an Intel Mac. Ask here as well,
+          # on the kind of Mac each app is for.
+          if [[ "$(cat target/macos-release/macos-signing.txt)" == developer-id ]]; then
+            bash scripts/retry-apple-service.sh xcrun stapler validate "$app"
+            assessment="$(spctl --assess --type execute --verbose=4 "$app" 2>&1)" || true
+            printf '%s\n' "$assessment"
+            if [[ "$assessment" != *"accepted"* || "$assessment" != *"source=Notarized Developer ID"* ]]; then
+              echo "::error::Gatekeeper does not accept the app from the ZIP as notarized."
+              exit 1
+            fi
+          fi
           python3 scripts/test-pdf-preview.py "$app/Contents/MacOS/flectar-mail"
           python3 scripts/test-macos-look.py "$app"
           python3 scripts/test-look-start-guard.py "$app"
@@ -1342,14 +1450,18 @@ jobs:
             target/android/release/signing-identities.txt
           if-no-files-found: error
 
-  # The app takes hours to build on these Macs, once for each of its two
-  # looks, and a job gets six. So the two build at once, as ios-app and
-  # ios-look, and ios packages what they made.
+  # The app takes hours to build, once for each of its two looks, and a job
+  # gets six. So each has a job, ios-app and ios-look, and ios packages what
+  # they made. All three run on Intel Macs, as the Mac builds do
+  # and with the same Xcode as the Apple silicon image: nothing here runs the
+  # app.
   ios-app:
     needs: metadata
-    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    if: >-
+      github.event_name == 'push' || github.event.schedule == '43 2 * * 0' ||
+      (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS app build (arm64)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
       # App Store Connect takes only builds made with Xcode 26 or later. The
@@ -1362,7 +1474,7 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-ios-arm64-xcode26
@@ -1405,10 +1517,14 @@ jobs:
   # the app as a framework, which the program loads when Settings chose it
   # (src/system_look.rs).
   ios-look:
-    needs: metadata
-    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    # Only a release has first-macs, and this starts whatever became of it.
+    needs: [metadata, first-macs]
+    if: >-
+      !cancelled() && needs.metadata.result == 'success' &&
+      (github.event_name == 'push' || github.event.schedule == '43 2 * * 0' ||
+      (inputs.include_ios && inputs.app_store_archive_run_id == ''))
     name: iOS Apple-style look (arm64)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
       # The Xcode that builds the app.
@@ -1420,7 +1536,7 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && github.event_name != 'schedule'
         with:
           cache-on-failure: true
           key: native-ios-look-arm64-xcode26
@@ -1450,9 +1566,11 @@ jobs:
 
   ios:
     needs: [metadata, ios-app, ios-look]
-    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    # Without a status check GitHub adds success(), which also wants first-macs
+    # to have passed, and only a release runs that.
+    if: ${{ !cancelled() && needs.ios-app.result == 'success' && needs.ios-look.result == 'success' }}
     name: iOS app (arm64, unsigned)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
       # The Xcode that built the app, whose tools read it here.
@@ -1631,6 +1749,8 @@ jobs:
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
       needs.metadata.result == 'success' && needs.quality.result == 'success' &&
+      (needs.apple-lints.result == 'success' ||
+      (needs.apple-lints.result == 'skipped' && needs.apple-lints-passed.outputs.passed == 'true')) &&
       needs.linux.result == 'success' && needs.rpm.result == 'success' &&
       needs.rpm-release.result == 'success' && needs.rpm-test.result == 'success' &&
       needs.flatpak.result == 'success' && needs.flathub.result == 'success' &&
@@ -1639,7 +1759,7 @@ jobs:
       needs.macos.result == 'success' && needs.macos-release.result == 'success' &&
       needs.macos-release-check.result == 'success' &&
       needs.android.result == 'success' && needs.ios.result == 'success'
-    needs: [metadata, quality, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, macos-release-check, android, ios]
+    needs: [metadata, quality, apple-lints-passed, apple-lints, linux, rpm, rpm-release, rpm-test, flatpak, flathub, windows, microsoft-store, macos, macos-release, macos-release-check, android, ios]
     runs-on: ubuntu-24.04
     permissions:
       actions: read

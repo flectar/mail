@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { MotionSettings } from "../../design-system.slint";
 import { IconButton } from "../../components/controls.slint";
 import { Apple } from "apple.slint";
 
@@ -11,7 +11,7 @@ export component RailButton inherits IconButton {
 
     Rectangle {
         border-radius: min(self.width, self.height) / 2;
-        background: root.active ? AppTheme.accent : transparent;
+        background: root.active ? Apple.control-accent : transparent;
         animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
         Image {
@@ -21,7 +21,7 @@ export component RailButton inherits IconButton {
             width: root.icon-size;
             height: root.icon-size;
             source: root.icon;
-            colorize: Apple.on-accent;
+            colorize: Apple.on-control-accent;
             image-fit: contain;
             accessible-role: none;
         }

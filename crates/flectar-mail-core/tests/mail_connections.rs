@@ -1034,7 +1034,7 @@ async fn imap_move_server(fixture: ImapMoveFixture) -> (u16, tokio::task::JoinHa
                 );
                 let tag = copy.split_whitespace().next().unwrap();
                 stream
-                    .write_all(format!("{tag} OK copied\r\n").as_bytes())
+                    .write_all(format!("{tag} OK [COPYUID 1 42 7] copied\r\n").as_bytes())
                     .await
                     .unwrap();
 
@@ -1057,6 +1057,17 @@ async fn imap_move_server(fixture: ImapMoveFixture) -> (u16, tokio::task::JoinHa
                 let tag = expunge.split_whitespace().next().unwrap();
                 stream
                     .write_all(format!("* 1 EXPUNGE\r\n{tag} OK expunged\r\n").as_bytes())
+                    .await
+                    .unwrap();
+
+                let fetch = line(&mut stream).await;
+                assert!(
+                    fetch.contains(" UID FETCH 42 (UID FLAGS)"),
+                    "unexpected command: {fetch:?}"
+                );
+                let tag = fetch.split_whitespace().next().unwrap();
+                stream
+                    .write_all(format!("{tag} OK fetched\r\n").as_bytes())
                     .await
                     .unwrap();
             }
@@ -1094,6 +1105,20 @@ async fn imap_move_server(fixture: ImapMoveFixture) -> (u16, tokio::task::JoinHa
                     .write_all(format!("{tag} OK stored\r\n").as_bytes())
                     .await
                     .unwrap();
+
+                let fetch = line(&mut stream).await;
+                assert!(
+                    fetch.contains(" UID FETCH 42 (UID FLAGS)"),
+                    "unexpected command: {fetch:?}"
+                );
+                let tag = fetch.split_whitespace().next().unwrap();
+                stream
+                    .write_all(
+                        format!("* 1 FETCH (UID 42 FLAGS (\\Deleted))\r\n{tag} OK fetched\r\n")
+                            .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
             }
         }
 
@@ -1125,7 +1150,8 @@ async fn run_imap_move(fixture: ImapMoveFixture) -> flectar_mail_core::error::Re
     .await
     .unwrap();
     imap::select(&mut session, "INBOX").await.unwrap();
-    let result = imap::uid_move(&mut session, 42, "Archive").await;
+    let server = imap::capabilities(&mut session).await.unwrap();
+    let result = imap::uid_move(&mut session, server, 42, "Archive").await;
     imap::logout(session).await;
     task.await.unwrap();
     result

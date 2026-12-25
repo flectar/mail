@@ -7,17 +7,32 @@ use flectar_mail_core::{
         AccountConfig, AccountSettings, AutomaticCopies, MessageFormat, SenderIdentity,
         SenderIdentitySource, Settings, Signature, SignatureDefaults,
     },
-    sender_identities::{ManualIdentityPolicy, manual_identity_policy},
+    sender_identities::{ManualIdentityPolicy, manual_identity_policy, sender_name_choosable},
 };
 use slint::SharedString;
 use std::{cell::Cell, future::Future};
 
 thread_local! {
-    /// The account's sender addresses as Settings last listed them, with its
-    /// settings, which a search lists again from (#252).
-    static IDENTITIES: RefCell<Option<(AccountSettings, Vec<SenderIdentity>)>> =
-        const { RefCell::new(None) };
+    /// The account's sender addresses as Settings last listed them, which a
+    /// search lists again from (#252).
+    static IDENTITIES: RefCell<Option<Listed>> = const { RefCell::new(None) };
 }
+
+/// An account's sender addresses as Settings lists them.
+struct Listed {
+    settings: AccountSettings,
+    identities: Vec<SenderIdentity>,
+    /// Whether the user chooses the name mail from the sign-in address goes
+    /// out with, which Microsoft's servers choose themselves (#1219).
+    sign_in_named: bool,
+    /// The name the provider gives the sign-in address, which mail from it
+    /// goes out with while the user has chosen none.
+    provider_name: Option<String>,
+}
+
+/// An account's sender addresses, read again: its settings, the addresses,
+/// and the name the provider gives the sign-in address.
+type Senders = (AccountConfig, Vec<SenderIdentity>, Option<String>);
 
 /// Async work is owned by a profile/account generation. A removed account or
 /// replaced core must never receive a late settings or decrypted-content result.
@@ -99,10 +114,33 @@ pub(super) fn signature_saved(app: &AppWindow, saved: &Signature, settings: &Set
     project(app, settings, saved.account_id);
     let index = choices(settings, saved.account_id)
         .iter()
-        .position(|signature| signature.id == saved.id)
-        .unwrap_or(0);
-    ui.invoke_edit_signature(index as i32);
+        .position(|signature| signature.id == saved.id);
+    if let Some(index) = index {
+        choose_signature(&ui, index as i32);
+    }
     ui.set_status("Signature saved.".into());
+}
+
+/// Choose the signature new messages use to edit, else the account's first, if
+/// it has any (#1507).
+fn choose_first_signature(ui: &AccountMailPreferences<'_>) {
+    let first = if ui.get_signatures().row_count() == 0 {
+        -1
+    } else {
+        0
+    };
+    choose_signature(ui, first.max(ui.get_new_index() - 1));
+}
+
+/// Choose the signature at `index` of the account's to edit, or none for -1.
+fn choose_signature(ui: &AccountMailPreferences<'_>, index: i32) {
+    let signature = usize::try_from(index)
+        .ok()
+        .and_then(|index| ui.get_signatures().row_data(index))
+        .unwrap_or_default();
+    ui.set_editing_index(index);
+    ui.set_editing_id(signature.id);
+    ui.set_signature_text(signature.text);
 }
 
 pub(super) fn choices(settings: &Settings, account_id: i64) -> Vec<Signature> {
@@ -113,6 +151,9 @@ pub(super) fn choices(settings: &Settings, account_id: i64) -> Vec<Signature> {
         .cloned()
         .collect()
 }
+/// Show the account's signatures and which mail starts with them, with none
+/// chosen to edit: after one is deleted, a second click on Delete must not
+/// reach the next.
 fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
     let ui = app.global::<AccountMailPreferences>();
     let signatures = choices(settings, account_id);
@@ -148,6 +189,7 @@ fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
     };
     ui.set_new_index(index(defaults.new_id));
     ui.set_reply_index(index(defaults.reply_id));
+    choose_signature(&ui, -1);
 }
 
 pub(super) fn identity_label(identity: &SenderIdentity) -> String {
@@ -218,7 +260,12 @@ fn identity_rows(
 /// many at most (#252).
 fn list_identities(ui: &AccountMailPreferences<'_>) {
     IDENTITIES.with_borrow(|listed| {
-        let Some((settings, identities)) = listed else {
+        let Some(Listed {
+            settings,
+            identities,
+            ..
+        }) = listed
+        else {
             return;
         };
         let labels = identities
@@ -278,12 +325,15 @@ fn clear_sender_form(ui: &AccountMailPreferences<'_>) {
     ui.set_sender_form_bcc("".into());
     ui.set_sender_form_editing(false);
     ui.set_sender_form_provider(false);
+    ui.set_sender_form_sign_in(false);
+    ui.set_sender_form_default_name("".into());
 }
 
 fn project_identities(
     app: &AppWindow,
     config: &AccountConfig,
     identities: &[SenderIdentity],
+    provider_name: Option<&str>,
     refresh_warning: Option<&str>,
 ) {
     let ui = app.global::<AccountMailPreferences>();
@@ -302,7 +352,12 @@ fn project_identities(
             .collect::<Vec<_>>(),
     )));
     ui.set_sender_identities(ModelRc::new(VecModel::from(choices)));
-    IDENTITIES.set(Some((config.settings.clone(), identities.to_vec())));
+    IDENTITIES.set(Some(Listed {
+        settings: config.settings.clone(),
+        identities: identities.to_vec(),
+        sign_in_named: sender_name_choosable(config),
+        provider_name: provider_name.map(str::to_owned),
+    }));
     list_identities(&ui);
     ui.set_sender_identity_policy(policy_name(config).into());
     let configured = config.settings.default_sender_email.as_deref();
@@ -329,12 +384,13 @@ fn project_identities(
 }
 
 /// Re-read identities after a local edit without another provider refresh.
-async fn local_identities(
-    core: &Core,
-    account_id: i64,
-) -> Result<(AccountConfig, Vec<SenderIdentity>), String> {
+async fn local_identities(core: &Core, account_id: i64) -> Result<Senders, String> {
     let identities = core
         .list_sender_identities(account_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let provider_name = core
+        .provider_sender_name(account_id)
         .await
         .map_err(|error| error.to_string())?;
     let config = core
@@ -344,21 +400,22 @@ async fn local_identities(
         .into_iter()
         .find(|config| config.id == account_id)
         .ok_or_else(|| "the account is no longer connected".to_owned())?;
-    Ok((config, identities))
+    Ok((config, identities, provider_name))
 }
 
-async fn refreshed_preferences(
-    core: &Core,
-    account_id: i64,
-) -> Result<
-    (
-        Settings,
-        Vec<AccountConfig>,
-        Vec<SenderIdentity>,
-        Option<String>,
-    ),
-    String,
-> {
+/// What Settings shows of an account once its provider was asked again for
+/// its sender addresses.
+struct Refreshed {
+    settings: Settings,
+    configs: Vec<AccountConfig>,
+    identities: Vec<SenderIdentity>,
+    /// The name the provider gives the sign-in address (#1219).
+    provider_name: Option<String>,
+    /// Why the addresses are the saved ones: the provider couldn't be asked.
+    warning: Option<String>,
+}
+
+async fn refreshed_preferences(core: &Core, account_id: i64) -> Result<Refreshed, String> {
     let (identities, warning) = match core.refresh_sender_identities(account_id).await {
         Ok(identities) => (identities, None),
         Err(error) => (
@@ -368,8 +425,18 @@ async fn refreshed_preferences(
             Some(error.to_string()),
         ),
     };
+    let provider_name = core
+        .provider_sender_name(account_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let (settings, configs) = preferences(core).await?;
-    Ok((settings, configs, identities, warning))
+    Ok(Refreshed {
+        settings,
+        configs,
+        identities,
+        provider_name,
+        warning,
+    })
 }
 
 /// The composer reads saved identities so opening it never waits on the
@@ -446,7 +513,7 @@ pub(super) fn register(
         ui.set_sender_identity_rows(ModelRc::default());
         ui.set_sender_identity_policy("never".into());
         clear_sender_form(&ui);
-        ui.invoke_edit_signature(-1);
+        choose_signature(&ui, -1);
         ui.set_fingerprint("".into());
         ui.set_recipient_keys("".into());
         ui.set_key_inventory("".into());
@@ -474,18 +541,30 @@ pub(super) fn register(
             move |app, result| {
                 let ui = app.global::<AccountMailPreferences>();
                 match result {
-                    Ok((settings, configs, identities, warning)) => {
+                    Ok(Refreshed {
+                        settings,
+                        configs,
+                        identities,
+                        provider_name,
+                        warning,
+                    }) => {
                         if let Some(config) = configs.iter().find(|c| c.id == i64::from(id)) {
                             ui.set_account_id(id);
                             ui.set_account_label(config.email.clone().into());
                             ui.set_status("".into());
                             ui.set_key_inventory("".into());
                             project(&app, &settings, config.id);
+                            choose_first_signature(&ui);
                             clear_sender_form(&ui);
                             ui.set_sender_identity_query("".into());
-                            project_identities(&app, config, &identities, warning.as_deref());
+                            project_identities(
+                                &app,
+                                config,
+                                &identities,
+                                provider_name.as_deref(),
+                                warning.as_deref(),
+                            );
                             project_copies(&ui, &config.settings.copies);
-                            ui.invoke_edit_signature(-1);
                             ui.set_message_format_index(i32::from(
                                 config.settings.message_format == MessageFormat::PlainText,
                             ));
@@ -662,9 +741,21 @@ pub(super) fn register(
             true,
             async move { refreshed_preferences(&core, account_id).await },
             move |app, result| match result {
-                Ok((_settings, configs, identities, warning)) => {
+                Ok(Refreshed {
+                    configs,
+                    identities,
+                    provider_name,
+                    warning,
+                    ..
+                }) => {
                     if let Some(config) = configs.iter().find(|config| config.id == account_id) {
-                        project_identities(&app, config, &identities, warning.as_deref());
+                        project_identities(
+                            &app,
+                            config,
+                            &identities,
+                            provider_name.as_deref(),
+                            warning.as_deref(),
+                        );
                         app.global::<AccountMailPreferences>()
                             .set_status("Sender identities refreshed.".into());
                     }
@@ -729,6 +820,8 @@ pub(super) fn register(
         let editing = ui.get_sender_form_editing();
         // An address the provider gives keeps its name and reply-to address.
         let provider = ui.get_sender_form_provider();
+        // The sign-in address takes the name, or with none the provider's.
+        let sign_in = ui.get_sender_form_sign_in();
         let copies = match typed_copies(&ui.get_sender_form_cc(), &ui.get_sender_form_bcc()) {
             Ok(copies) => copies,
             Err(error) => {
@@ -745,6 +838,11 @@ pub(super) fn register(
             async move {
                 let email = if provider {
                     email
+                } else if sign_in {
+                    core.set_sender_name(account_id, name)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    email
                 } else {
                     core.save_sender_identity(account_id, email, name, reply_to)
                         .await
@@ -759,9 +857,15 @@ pub(super) fn register(
             move |app, result| {
                 let ui = app.global::<AccountMailPreferences>();
                 match result {
-                    Ok((config, identities)) => {
+                    Ok((config, identities, provider_name)) => {
                         clear_sender_form(&ui);
-                        project_identities(&app, &config, &identities, None);
+                        project_identities(
+                            &app,
+                            &config,
+                            &identities,
+                            provider_name.as_deref(),
+                            None,
+                        );
                         if provider {
                             ui.set_status(translated(&app, &UiMessage::plain("Copies saved.")));
                         } else {
@@ -791,9 +895,33 @@ pub(super) fn register(
         else {
             return;
         };
-        ui.set_sender_form_provider(!row.manual);
+        // The sign-in address's field holds the name the user chose, which
+        // a provider's later change doesn't replace (#1219). The provider's
+        // name shows as what an empty field uses. Microsoft's servers name
+        // the address themselves, so there it has only its copies.
+        let sign_in = IDENTITIES.with_borrow(|listed| {
+            listed
+                .as_ref()
+                .filter(|listed| row.primary && listed.sign_in_named)
+                .map(|listed| {
+                    let default = listed
+                        .provider_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.eq_ignore_ascii_case(&row.email));
+                    (
+                        listed.settings.sender_name.clone().unwrap_or_default(),
+                        default.unwrap_or_default().to_owned(),
+                    )
+                })
+        });
+        let named = sign_in.is_some();
+        let (name, default_name) = sign_in.unwrap_or_else(|| (row.name.to_string(), String::new()));
+        ui.set_sender_form_sign_in(named);
+        ui.set_sender_form_provider(!row.manual && !named);
         ui.set_sender_form_email(row.email);
-        ui.set_sender_form_name(row.name);
+        ui.set_sender_form_name(name.into());
+        ui.set_sender_form_default_name(default_name.into());
         ui.set_sender_form_reply_to(row.reply_to);
         ui.set_sender_form_cc(row.cc);
         ui.set_sender_form_bcc(row.bcc);
@@ -896,11 +1024,17 @@ pub(super) fn register(
             move |app, result| {
                 let ui = app.global::<AccountMailPreferences>();
                 match result {
-                    Ok((config, identities)) => {
+                    Ok((config, identities, provider_name)) => {
                         if ui.get_sender_form_editing() {
                             clear_sender_form(&ui);
                         }
-                        project_identities(&app, &config, &identities, None);
+                        project_identities(
+                            &app,
+                            &config,
+                            &identities,
+                            provider_name.as_deref(),
+                            None,
+                        );
                         ui.set_status("Sender address removed.".into());
                     }
                     Err(error) => ui.set_status(error.into()),
@@ -911,13 +1045,7 @@ pub(super) fn register(
     let weak = app.as_weak();
     ui.on_edit_signature(move |index| {
         let Some(app) = weak.upgrade() else { return };
-        let ui = app.global::<AccountMailPreferences>();
-        let signature = usize::try_from(index)
-            .ok()
-            .and_then(|i| ui.get_signatures().row_data(i));
-        ui.set_editing_index(index);
-        ui.set_editing_id(signature.as_ref().map(|s| s.id.clone()).unwrap_or_default());
-        ui.set_signature_text(signature.map(|s| s.text).unwrap_or_default());
+        choose_signature(&app.global::<AccountMailPreferences>(), index);
     });
     let weak = app.as_weak();
     let state_open = state.clone();
@@ -980,8 +1108,6 @@ pub(super) fn register(
             move |app, result| match result {
                 Ok(settings) => {
                     project(&app, &settings, id);
-                    app.global::<AccountMailPreferences>()
-                        .invoke_edit_signature(-1);
                     status(
                         &app,
                         Ok(()),
@@ -1604,6 +1730,215 @@ mod tests {
             receiver
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap()();
+        }
+    }
+
+    /// An account's page starts with the signature new messages use, else the
+    /// first, ready to edit (#1507). After a deletion none is chosen, so a
+    /// double click on Delete removes one.
+    #[test]
+    fn the_signature_picker_starts_with_a_saved_signature() {
+        use crate::mail_window_tests::{Headless, WithEvents};
+        use flectar_mail_core::db::repo;
+        use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+        use i_slint_core::item_tree::ItemRc;
+        use i_slint_core::items::AccessibleRole;
+        use slint::platform::{
+            Key, WindowEvent,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        use std::ops::ControlFlow;
+
+        fn within(part: &ItemRc, role: AccessibleRole, label: &str) -> ItemRc {
+            part.visit_descendants(|item| {
+                let named = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.accessible_role() == role && named.as_deref() == Some(label) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no {label}"))
+        }
+        fn window(app: &AppWindow) -> ItemRc {
+            let window = i_slint_core::window::WindowInner::from_pub(app.window());
+            ItemRc::new_root(window.component())
+        }
+        // On the Signatures tab, which may have to be scrolled to it.
+        fn shown(app: &AppWindow, role: AccessibleRole, label: &str) -> ItemRc {
+            let tab = within(&window(app), AccessibleRole::TabPanel, "Signatures");
+            within(&tab, role, label)
+        }
+        fn press(app: &AppWindow, button: &str) {
+            slint::platform::update_timers_and_animations();
+            shown(app, AccessibleRole::Button, button)
+                .accessible_action(&AccessibilityAction::Default);
+        }
+        // The signature the picker shows, and the one Edit signature opens.
+        fn picked(app: &AppWindow) -> (String, Option<String>) {
+            slint::platform::update_timers_and_animations();
+            let picker = shown(app, AccessibleRole::Combobox, "Signature")
+                .accessible_string_property(AccessibleStringProperty::Value)
+                .unwrap_or_default();
+            let opened = Rc::new(RefCell::new(None));
+            let ui = app.global::<AccountMailPreferences>();
+            let (weak, open) = (app.as_weak(), Rc::clone(&opened));
+            ui.on_open_signature(move |_| {
+                let app = weak.upgrade().unwrap();
+                let id = app.global::<AccountMailPreferences>().get_editing_id();
+                open.replace(Some(id.to_string()));
+            });
+            press(app, "Edit signature");
+            (picker.to_string(), opened.take())
+        }
+
+        let headless = Headless(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
+        let (events, waiting) = std::sync::mpsc::channel();
+        slint::platform::set_platform(Box::new(WithEvents(headless, events))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 2400));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            email: "person@example.com".into(),
+            ..Default::default()
+        }])));
+
+        // A POP3 account's page asks no server for anything.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let credentials =
+            flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            );
+        let source = runtime
+            .block_on(crate::mail::CoreMailSource::start(
+                flectar_mail_core::config::Paths::for_tests(dir.path()),
+                Arc::new(credentials),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let core = source.file_core();
+        runtime
+            .block_on(core.db.write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json)
+                     VALUES (1,'person@example.com','generic','password','person','pop.example.test',995,'smtp.example.test',465,0,'pop3','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+                )?;
+                Ok(())
+            }))
+            .unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let mut state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        );
+        state.core = Some(source.clone());
+        state.using_core = true;
+        register(&app, &Rc::new(RefCell::new(state)), runtime.handle());
+
+        app.set_settings_tab("Accounts".into());
+        app.invoke_open_settings();
+        app.set_settings_open_account(1);
+        app.show().unwrap();
+        slint::platform::update_timers_and_animations();
+        within(&window(&app), AccessibleRole::Tab, "Signatures")
+            .accessible_action(&AccessibilityAction::Default);
+
+        let ui = app.global::<AccountMailPreferences>();
+        // Runs what the core hands back, until the page is at rest.
+        let settle = || {
+            for _ in 0..1_000 {
+                slint::platform::update_timers_and_animations();
+                while let Ok(event) = waiting.try_recv() {
+                    event();
+                }
+                if !ui.get_busy() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the page never came to rest");
+        };
+        let signature = |id: &str, account_id| Signature {
+            id: id.into(),
+            account_id,
+            name: format!("My {id}"),
+            html: format!("<p>{id}</p>"),
+        };
+        // Opens the page of the account with these signatures, of which new
+        // messages use `for_new`.
+        let open = |ids: &[&str], for_new: Option<&str>| {
+            let mut settings = Settings {
+                signature_list: vec![signature("other", 2)],
+                ..Settings::default()
+            };
+            settings
+                .signature_list
+                .extend(ids.iter().map(|id| signature(id, 1)));
+            settings.signature_defaults.insert(
+                "1".into(),
+                SignatureDefaults {
+                    new_id: for_new.map(str::to_owned),
+                    reply_id: None,
+                },
+            );
+            runtime
+                .block_on(
+                    core.db
+                        .write(move |conn| repo::settings::set(conn, &settings)),
+                )
+                .unwrap();
+            settle();
+            ui.invoke_load(1);
+            settle();
+            assert_eq!(ui.get_account_id(), 1, "{}", ui.get_status());
+        };
+        let kept = || {
+            let settings = runtime.block_on(core.get_settings()).unwrap();
+            let kept = settings.signature_list.into_iter();
+            kept.map(|signature| signature.id).collect::<Vec<_>>()
+        };
+        let result = |name: &str, id: Option<&str>| (name.to_owned(), id.map(str::to_owned));
+
+        // The account has none, then one, which new messages don't use, then
+        // several, of which they use the second.
+        open(&[], None);
+        assert_eq!(picked(&app), result("", None));
+        open(&["short"], None);
+        assert_eq!(picked(&app), result("My short", Some("short")));
+        open(&["short", "long", "plain"], Some("long"));
+        assert_eq!(picked(&app), result("My long", Some("long")));
+
+        // The user picks another in the list, and clicks Delete twice. The
+        // second click comes once the first has deleted it.
+        shown(&app, AccessibleRole::Combobox, "Signature")
+            .accessible_action(&AccessibilityAction::Default);
+        slint::platform::update_timers_and_animations();
+        for key in [Key::DownArrow, Key::Return] {
+            let text = SharedString::from(key);
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        assert_eq!(picked(&app), result("My plain", Some("plain")));
+        for _ in 0..2 {
+            press(&app, "Delete");
+            settle();
+            assert_eq!(kept(), ["other", "short", "long"]);
+            assert_eq!(picked(&app), result("", None));
         }
     }
 

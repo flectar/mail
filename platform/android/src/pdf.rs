@@ -28,10 +28,12 @@ pub fn configure(app: &slint::android::AndroidApp) -> Result<(), String> {
     flectar_mail::platform::configure_pdfium(directory.into())
 }
 
+/// The activity was stopped.
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_flectar_mail_FlectarActivity_nativeSuspendPdfPreview(
     _env: jni::JNIEnv,
     _class: JClass,
 ) {
     flectar_mail::suspend_file_preview();
+    flectar_mail::platform::app_was_hidden();
 }

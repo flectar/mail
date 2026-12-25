@@ -510,6 +510,34 @@ fn a_chip_menu_edits_or_removes_the_chip_while_an_address_is_typed() {
 }
 
 #[test]
+fn a_chip_menu_shows_the_address_as_an_open_message_does() {
+    let (window, _) = platform();
+    let ui = RecipientHarness::new().unwrap();
+    show(&ui, &window);
+    let written = "Ann <ann@\u{430}\u{440}\u{440}\u{4cf}\u{435}.com>";
+    let shown = "Ann <ann@xn--80ak6aa92e.com>";
+    ui.set_recipients(written.into());
+    render(&window);
+
+    click_chip(&ui, &window, shown);
+    let popups = WindowInner::from_pub(ui.window());
+    let menu = ItemRc::new_root(popups.active_popups().last().unwrap().component.clone());
+    let header = menu.visit_descendants(|item| {
+        match item.accessible_string_property(AccessibleStringProperty::Label) {
+            Some(label) if label.contains('@') => ControlFlow::Break(label.to_string()),
+            _ => ControlFlow::Continue(()),
+        }
+    });
+    assert_eq!(header.as_deref(), Some(shown));
+
+    // The address itself is what is sent, and what is edited.
+    assert_eq!(ui.get_recipients(), written);
+    choose(&ui, &window, "Edit address");
+    assert!(input(&ui, written).is_some());
+    assert_eq!(ui.get_recipients(), written);
+}
+
+#[test]
 fn a_long_address_keeps_the_caret_in_view() {
     let (window, _) = platform();
     let ui = RecipientHarness::new().unwrap();

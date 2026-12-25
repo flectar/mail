@@ -340,6 +340,9 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
             let tx = conn.transaction()?;
             assert!(crate::turn_away(&tx, again)?);
             tx.commit()?;
+            // The user asked for the first move, and the app made this one.
+            let moves = testutil::queued(conn).into_iter().map(|(_, own)| own);
+            assert_eq!(moves.collect::<Vec<_>>(), [false, true]);
             Ok(again)
         })
         .await

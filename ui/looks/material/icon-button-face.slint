@@ -2,6 +2,7 @@ import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What an IconButton looks like in the Material look (docs/design-system.md,
 // Looks): Material 3's icon button, a full shape around the icon
@@ -31,6 +32,9 @@ export component IconButtonFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // A floating button lifts off the page with a shadow under its face.
     in property <length> shadow-blur;
@@ -53,7 +57,6 @@ export component IconButtonFace inherits Rectangle {
     private property <color> content: root.floating ? M3.on-primary-container
         : root.destination ? (root.active ? M3.on-secondary-container : M3.on-surface-variant)
         : root.primary ? M3.on-primary : root.icon-color;
-    private property <bool> held: root.pressed || root.focus-visible;
     // A destination's pill is 56 by 32 px, with its name 4 px under it, and
     // the two are centered in the item.
     private property <length> shape-width: root.destination ? 56px : root.width;
@@ -77,15 +80,23 @@ export component IconButtonFace inherits Rectangle {
         // Where the button asks for no fill, the state layer of its icon. The
         // current destination stands on ActiveIndicatorColor.
         background: !root.enabled ? (root.primary ? M3.disabled-container : root.fill)
-            : root.floating ? M3.with-layer(M3.primary-container, M3.on-primary-container, root.hovered, root.held)
-            : root.destination ? (root.active ? M3.with-layer(M3.secondary-container, M3.on-secondary-container, root.hovered, root.held)
-                : M3.layer(M3.on-surface, root.hovered, root.held))
-            : root.fill.alpha == 0 ? M3.layer(root.content, root.hovered, root.held)
+            : root.floating ? M3.with-layer(M3.primary-container, M3.on-primary-container, root.hovered, root.focus-visible)
+            : root.destination ? (root.active ? M3.with-layer(M3.secondary-container, M3.on-secondary-container, root.hovered, root.focus-visible)
+                : M3.layer(M3.on-surface, root.hovered, root.focus-visible))
+            : root.fill.alpha == 0 ? M3.layer(root.content, root.hovered, root.focus-visible)
             : root.fill;
         drop-shadow-blur: root.shadow-blur;
         drop-shadow-offset-y: root.shadow-offset-y;
         drop-shadow-color: root.shadow-color;
         animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.content;
+            pressed: root.pressed;
+            press-x: root.press-x - shape.x;
+            press-y: root.press-y - shape.y;
+        }
 
         // The focus indicator follows the shape: the circle, a floating
         // button's corners or a destination's pill.

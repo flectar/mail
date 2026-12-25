@@ -1,13 +1,16 @@
 //! Contact directory view-model and Slint model projection.
 
 use crate::{
-    AppWindow, ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, I18n,
+    AppWindow, ContactAccountRow, ContactEditor, ContactNameForm, ContactRow, ContactSidebarRow,
+    ContactSidebarRowKind, I18n,
     date_format::{self, DateStyle},
     paged_visible_count,
+    ui_message::{AppWindowMessages, UiMessage},
 };
 use chrono::{Local, TimeZone};
-use flectar_mail_core::models::{
-    ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSync,
+use flectar_mail_core::{
+    contact_name,
+    models::{ContactName, ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSync},
 };
 use slint::{ComponentHandle, Model, VecModel};
 use std::{
@@ -15,6 +18,14 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
+
+/// Reads a contact with the parts of its name, which lists leave out. `None`
+/// for one that no longer exists.
+pub(crate) type ContactReader = Rc<dyn Fn(i64) -> Result<Option<ContactRecord>, String>>;
+
+/// The address book a new contact of an account goes to, by name. `None` when
+/// it stays on this device.
+pub(crate) type ContactDestination = Rc<dyn Fn(i64) -> Option<String>>;
 
 pub(crate) struct ContactDirectoryState {
     pub(crate) contacts: Vec<ContactRecord>,
@@ -33,9 +44,18 @@ pub(crate) struct ContactDirectoryState {
     pub(crate) account_counts: HashMap<i64, usize>,
     pub(crate) editing_new: bool,
     pub(crate) using_core: bool,
-    /// A contact opened from elsewhere, as a message's menu opens it, which
-    /// the next first page lists and selects even when it isn't on it.
+    pub(crate) reader: Option<ContactReader>,
+    pub(crate) destination: Option<ContactDestination>,
+    /// The contact in the form as it was opened, a blank one with id 0 for a
+    /// new contact.
     pub(crate) opened: Option<ContactRecord>,
+    /// The full name in the form was typed, so it doesn't follow its parts.
+    pub(crate) full_name_typed: bool,
+    /// A name filled in from elsewhere, and the parts filled in with it.
+    pub(crate) filled_name: Option<(String, ContactName)>,
+    /// The contact in the form was deleted while it had unsaved changes, so
+    /// saving adds it as a new one.
+    pub(crate) deleted_meanwhile: bool,
 }
 
 impl ContactDirectoryState {
@@ -57,18 +77,50 @@ impl ContactDirectoryState {
             account_counts: HashMap::new(),
             editing_new: false,
             using_core,
+            reader: None,
+            destination: None,
             opened: None,
+            full_name_typed: false,
+            filled_name: None,
+            deleted_meanwhile: false,
         }
     }
 
+    /// Empty the list to load it again. The contact in the form stays.
     pub(crate) fn begin_core_query(&mut self) {
         self.contacts.clear();
-        self.selected_id = None;
         self.page = 1;
         self.next_cursor = None;
-        self.editing_new = false;
         self.using_core = true;
+    }
+
+    /// Leave the contact in the form, with whatever was changed in it.
+    pub(crate) fn close_form(&mut self) {
+        self.selected_id = None;
+        self.editing_new = false;
         self.opened = None;
+        self.full_name_typed = false;
+        self.filled_name = None;
+        self.deleted_meanwhile = false;
+    }
+
+    fn read(&self, id: i64) -> Option<ContactRecord> {
+        let listed = || {
+            self.contacts
+                .iter()
+                .find(|contact| contact.id == id)
+                .cloned()
+        };
+        match &self.reader {
+            Some(reader) if self.using_core => reader(id).unwrap_or_else(|_| {
+                // Without the parts of its name an edit could not be told
+                // from what the contact has.
+                let mut contact = listed()?;
+                contact.details.read_only = true;
+                Some(contact)
+            }),
+            _ => listed(),
+        }
     }
 
     pub(crate) fn apply_core_page(
@@ -81,13 +133,6 @@ impl ContactDirectoryState {
         }
         if cursor.is_none() {
             self.contacts = page.records;
-            // Its search can find more than a page before it.
-            if let Some(opened) = self.opened.take() {
-                self.selected_id = Some(opened.id);
-                if !self.contacts.iter().any(|contact| contact.id == opened.id) {
-                    self.contacts.insert(0, opened);
-                }
-            }
         } else {
             let mut known = self
                 .contacts
@@ -105,7 +150,7 @@ impl ContactDirectoryState {
         self.favorite_count = page.favorite_count;
         self.suggestion_count = page.suggestion_count;
         self.account_counts = page.account_counts.into_iter().collect();
-        if self.selected_id.is_none() {
+        if self.selected_id.is_none() && !self.editing_new {
             self.selected_id = self.contacts.first().map(|contact| contact.id);
         }
         true
@@ -317,7 +362,128 @@ pub(crate) fn apply_contact_rows(app: &AppWindow, state: &Rc<RefCell<ContactDire
     sidebar_model.reconcile_by(sidebar_rows, |row| row.key.clone(), same_sidebar_row);
 }
 
+fn show_name_parts(app: &AppWindow, full: &str, parts: &ContactName) {
+    let form = app.global::<ContactNameForm>();
+    form.set_prefix(parts.prefix.as_str().into());
+    form.set_given(parts.given.as_str().into());
+    form.set_middle(parts.middle.as_str().into());
+    form.set_surname(parts.surname.as_str().into());
+    form.set_second_surname(parts.second_surname.as_str().into());
+    form.set_suffix(parts.suffix.as_str().into());
+    form.set_has_prefix(!parts.prefix.is_empty());
+    form.set_has_middle(!parts.middle.is_empty());
+    form.set_has_second_surname(!parts.second_surname.is_empty());
+    form.set_has_suffix(!parts.suffix.is_empty());
+    form.set_has_full(contact_name::says_more(full, parts));
+    app.set_contact_name(full.into());
+}
+
+fn name_parts(app: &AppWindow) -> ContactName {
+    let form = app.global::<ContactNameForm>();
+    ContactName {
+        prefix: form.get_prefix().into(),
+        given: form.get_given().into(),
+        middle: form.get_middle().into(),
+        surname: form.get_surname().into(),
+        second_surname: form.get_second_surname().into(),
+        suffix: form.get_suffix().into(),
+    }
+    .trimmed()
+}
+
+/// Keep the full name in step with its parts, until it is typed itself.
+pub(crate) fn install_name_form(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
+    let form = app.global::<ContactNameForm>();
+    let weak = app.as_weak();
+    let directory = Rc::clone(state);
+    form.on_part_edited(move || {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let directory = directory.borrow();
+        if directory.full_name_typed {
+            return;
+        }
+        let (full, parts) = directory.filled_name.clone().unwrap_or_else(|| {
+            directory
+                .opened
+                .as_ref()
+                .map_or_else(Default::default, |opened| {
+                    (
+                        opened.name.clone(),
+                        opened.details.name_parts.clone().unwrap_or_default(),
+                    )
+                })
+        });
+        app.set_contact_name(contact_name::follow(&full, &parts, &name_parts(&app)).into());
+    });
+    let weak = app.as_weak();
+    let directory = Rc::clone(state);
+    form.on_full_edited(move || {
+        if let Some(app) = weak.upgrade() {
+            // Emptied, it follows its parts again.
+            directory.borrow_mut().full_name_typed = !app.get_contact_name().trim().is_empty();
+        }
+    });
+}
+
+/// Fill in the name of someone found elsewhere, with the parts it has there
+/// or else the ones it suggests.
+pub(crate) fn fill_in_name(
+    app: &AppWindow,
+    state: &Rc<RefCell<ContactDirectoryState>>,
+    name: &str,
+    parts: ContactName,
+) {
+    let parts = if parts.is_empty() {
+        contact_name::suggest(name).unwrap_or_default()
+    } else {
+        parts
+    };
+    let name = if name.is_empty() {
+        contact_name::full_name(&parts)
+    } else {
+        name.to_owned()
+    };
+    show_name_parts(app, &name, &parts);
+    state.borrow_mut().filled_name = Some((name, parts));
+}
+
+/// Open a blank form for a new contact of these accounts.
+pub(crate) fn open_new_contact(
+    app: &AppWindow,
+    directory: &mut ContactDirectoryState,
+    account_ids: Vec<i64>,
+) {
+    clear_contact_form(app);
+    directory.close_form();
+    directory.editing_new = true;
+    directory.opened = Some(ContactRecord {
+        details: flectar_mail_core::models::ContactDetails {
+            name_parts: Some(ContactName::default()),
+            ..Default::default()
+        },
+        id: 0,
+        name: String::new(),
+        email: String::new(),
+        phone: String::new(),
+        company: String::new(),
+        job_title: String::new(),
+        website: String::new(),
+        birthday: String::new(),
+        postal_address: String::new(),
+        notes: String::new(),
+        tags: String::new(),
+        is_favorite: false,
+        interactions: 0,
+        last_interacted: None,
+        account_ids,
+        is_managed: true,
+    });
+}
+
 pub(crate) fn clear_contact_form(app: &AppWindow) {
+    show_name_parts(app, "", &ContactName::default());
     app.set_contact_emails(slint::ModelRc::new(slint::VecModel::from(vec![
         crate::ContactValueRow::default(),
     ])));
@@ -331,7 +497,6 @@ pub(crate) fn clear_contact_form(app: &AppWindow) {
     app.set_contact_sync_detail("".into());
     app.set_contact_has_photo(false);
     app.set_contact_photo(Default::default());
-    app.set_contact_name("".into());
     app.set_contact_company("".into());
     app.set_contact_job_title("".into());
     app.set_contact_website("".into());
@@ -421,7 +586,15 @@ fn apply_contact_form(app: &AppWindow, contact: &ContactRecord) {
     let (sync, detail) = contact_sync_state(&contact.details.sync);
     app.set_contact_sync(sync);
     app.set_contact_sync_detail(detail.into());
-    app.set_contact_name(contact.name.clone().into());
+    show_name_parts(
+        app,
+        &contact.name,
+        contact
+            .details
+            .name_parts
+            .as_ref()
+            .unwrap_or(&ContactName::default()),
+    );
     app.set_contact_company(contact.company.clone().into());
     app.set_contact_job_title(contact.job_title.clone().into());
     app.set_contact_website(contact.website.clone().into());
@@ -441,30 +614,49 @@ fn apply_contact_form(app: &AppWindow, contact: &ContactRecord) {
     app.set_contact_has_selection(true);
 }
 
-/// Product teardown must not discard an editor with unsaved changes.
-pub(crate) fn has_unsaved_edits(app: &AppWindow, state: &ContactDirectoryState) -> bool {
-    if state.editing_new {
-        return true;
+/// A contact as the form shows it when it opens. Someone who isn't saved yet
+/// gets the first and last name that their name suggests.
+fn as_opened(mut contact: ContactRecord) -> ContactRecord {
+    contact.details.name_parts.get_or_insert_default();
+    contact.details.emails = editable_values(&contact.details.emails, &contact.email);
+    contact.details.phones = editable_values(&contact.details.phones, &contact.phone);
+    contact.clear_stand_in_name();
+    if !contact.is_managed
+        && let Some(parts) = &mut contact.details.name_parts
+        && parts.is_empty()
+        && let Some(suggested) = contact_name::suggest(&contact.name)
+    {
+        *parts = suggested;
     }
-    let Some(contact) = state
-        .selected_id
-        .and_then(|id| state.contacts.iter().find(|c| c.id == id))
-    else {
-        return false;
-    };
-    contact_values(app.get_contact_emails())
-        != editable_values(&contact.details.emails, &contact.email)
-        || contact_values(app.get_contact_phones())
-            != editable_values(&contact.details.phones, &contact.phone)
-        || app.get_contact_name().as_str() != contact.name
-        || app.get_contact_company().as_str() != contact.company
-        || app.get_contact_job_title().as_str() != contact.job_title
-        || app.get_contact_website().as_str() != contact.website
-        || app.get_contact_birthday().as_str() != contact.birthday
-        || app.get_contact_address().as_str() != contact.postal_address
-        || app.get_contact_notes().as_str() != contact.notes
-        || app.get_contact_tags().as_str() != contact.tags
-        || app.get_contact_favorite() != contact.is_favorite
+    contact
+}
+
+/// The opened contact with what the form holds now.
+pub(crate) fn form_record(app: &AppWindow, opened: &ContactRecord) -> ContactRecord {
+    let text = |value: slint::SharedString| value.trim().to_owned();
+    let mut record = opened.clone();
+    record.name = text(app.get_contact_name());
+    record.details.name_parts = Some(name_parts(app));
+    record.company = text(app.get_contact_company());
+    record.job_title = text(app.get_contact_job_title());
+    record.website = text(app.get_contact_website());
+    record.birthday = text(app.get_contact_birthday());
+    record.postal_address = text(app.get_contact_address());
+    record.notes = text(app.get_contact_notes());
+    record.tags = text(app.get_contact_tags());
+    record.is_favorite = app.get_contact_favorite();
+    record.details.emails = contact_values(app.get_contact_emails());
+    record.details.phones = contact_values(app.get_contact_phones());
+    record
+}
+
+/// Whether the form holds changes that haven't been saved. Nothing may
+/// discard them without asking.
+pub(crate) fn has_unsaved_edits(app: &AppWindow, state: &ContactDirectoryState) -> bool {
+    state
+        .opened
+        .as_ref()
+        .is_some_and(|opened| form_record(app, opened) != *opened)
 }
 
 /// Keep the editor's source record while it has unsaved input.
@@ -479,30 +671,120 @@ pub(crate) fn release_directory(app: &AppWindow, state: &mut ContactDirectorySta
     true
 }
 
-pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
-    {
-        let mut directory = state.borrow_mut();
-        if !directory.editing_new {
-            let visible = visible_contact_ids(&directory);
-            if !directory
-                .selected_id
-                .is_some_and(|selected| visible.contains(&selected))
-            {
-                directory.selected_id = visible.first().copied();
-            }
-        }
+/// What the form says once the list has loaded.
+pub(crate) fn standing_status(state: &ContactDirectoryState) -> UiMessage {
+    if state.deleted_meanwhile {
+        UiMessage::plain("This contact was deleted meanwhile. Save it to add it as a new contact.")
+    } else {
+        UiMessage::EMPTY
     }
+}
+
+/// Name the address book that saving puts the new contact in the form in.
+pub(crate) fn show_destination(app: &AppWindow, directory: &ContactDirectoryState) {
+    let accounts = directory.opened.as_ref().map(|new| &new.account_ids[..]);
+    let destination = match (accounts, &directory.destination) {
+        (Some([account]), Some(destination)) => destination(*account),
+        _ => None,
+    };
+    app.set_contact_source(destination.unwrap_or_default().into());
+}
+
+/// The contact in the form is gone, and what was typed into it is not:
+/// saving adds it as a new contact.
+pub(crate) fn keep_as_new_contact(app: &AppWindow, directory: &mut ContactDirectoryState) {
+    let Some(opened) = &mut directory.opened else {
+        return;
+    };
+    opened.id = 0;
+    opened.details.revision = 0;
+    opened.details.photo_hash = None;
+    opened.details.read_only = false;
+    opened.details.sync = ContactSync::Local;
+    // Its address book may have gone with its account.
+    let accounts = app.get_connected_accounts();
+    let account_left = accounts
+        .iter()
+        .any(|account| opened.account_ids.contains(&i64::from(account.id)));
+    if !account_left {
+        opened.account_ids.clear();
+    }
+    show_destination(app, directory);
+    app.set_contact_id(0);
+    app.set_contact_read_only(false);
+    app.set_contact_sync(crate::ContactSyncState::Local);
+    app.set_contact_sync_detail("".into());
+    app.set_contact_has_photo(false);
+    directory.selected_id = None;
+    directory.editing_new = true;
+    directory.deleted_meanwhile = true;
+    app.set_contact_save_status(standing_status(directory));
+}
+
+/// The list loads again under a form with unsaved changes, which stay. Only
+/// where the contact stands with its address book shows anew. A suggestion has
+/// no such place, and saving it makes a new contact whether it is still there
+/// or not.
+fn refresh_changed_form(app: &AppWindow, directory: &mut ContactDirectoryState) {
+    let Some(id) = directory
+        .opened
+        .as_ref()
+        .map(|opened| opened.id)
+        .filter(|id| *id > 0 && directory.using_core)
+    else {
+        return;
+    };
+    let current = directory.reader.as_ref().map(|reader| reader(id));
+    match current {
+        Some(Ok(Some(contact))) => {
+            app.set_contact_read_only(contact.details.read_only);
+            app.set_contact_source(contact.details.source.unwrap_or_default().into());
+            let (sync, detail) = contact_sync_state(&contact.details.sync);
+            app.set_contact_sync(sync);
+            app.set_contact_sync_detail(detail.into());
+        }
+        Some(Ok(None)) => keep_as_new_contact(app, directory),
+        // It couldn't be read now, which says nothing about it.
+        Some(Err(_)) | None => {}
+    }
+}
+
+/// Show the directory, and the chosen contact in the form. A form with
+/// unsaved changes keeps them.
+pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
+    let selected = {
+        let mut directory = state.borrow_mut();
+        let directory = &mut *directory;
+        if has_unsaved_edits(app, directory) {
+            refresh_changed_form(app, directory);
+            None
+        } else if directory.editing_new {
+            None
+        } else {
+            let visible = visible_contact_ids(directory);
+            // The open contact stays while the list loads again, and when
+            // it is further down than the list goes or no longer in it.
+            let mut selected = directory
+                .selected_id
+                .filter(|id| directory.using_core || visible.contains(id))
+                .and_then(|id| directory.read(id));
+            if selected.is_none() {
+                selected = visible.first().and_then(|id| directory.read(*id));
+            }
+            directory.close_form();
+            directory.selected_id = selected.as_ref().map(|contact| contact.id);
+            Some(selected)
+        }
+    };
     apply_contact_rows(app, state);
-    let directory = state.borrow();
-    if directory.editing_new {
+    let Some(selected) = selected else {
         app.set_contact_has_selection(true);
         return;
-    }
-    if let Some(contact) = directory
-        .selected_id
-        .and_then(|id| directory.contacts.iter().find(|contact| contact.id == id))
-    {
-        apply_contact_form(app, contact);
+    };
+    let mut directory = state.borrow_mut();
+    if let Some(contact) = selected.map(as_opened) {
+        apply_contact_form(app, &contact);
+        directory.opened = Some(form_record(app, &contact));
         let photo = contact
             .details
             .photo_hash
@@ -514,6 +796,37 @@ pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<Contac
         clear_contact_form(app);
         app.set_contact_has_selection(false);
     }
+}
+
+/// Answer the form's questions about unsaved changes.
+pub(crate) fn install_editor(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
+    let editor = app.global::<ContactEditor>();
+    let weak = app.as_weak();
+    let directory = Rc::clone(state);
+    editor.on_unsaved(move || {
+        weak.upgrade()
+            .is_some_and(|app| has_unsaved_edits(&app, &directory.borrow()))
+    });
+    let weak = app.as_weak();
+    let directory = Rc::clone(state);
+    editor.on_discard(move || {
+        if let Some(app) = weak.upgrade() {
+            discard_changes(&app, &directory);
+        }
+    });
+}
+
+/// Show the contact in the form as it is saved, or what was there before a
+/// new one.
+fn discard_changes(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
+    {
+        let mut directory = state.borrow_mut();
+        let selected = directory.selected_id;
+        directory.close_form();
+        directory.selected_id = selected;
+    }
+    app.set_contact_save_status(UiMessage::EMPTY);
+    apply_contact_directory(app, state);
 }
 
 fn contact_account_rows(
@@ -759,36 +1072,457 @@ mod tests {
         assert_eq!(directory.contacts.len(), 50);
     }
 
+    struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
+
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    type Stored = Rc<RefCell<Vec<ContactRecord>>>;
+
+    /// The contacts on screen without a display, with Ann's open, and the
+    /// contacts as the core has them.
+    fn shown_contacts() -> (
+        AppWindow,
+        Rc<RefCell<ContactDirectoryState>>,
+        Stored,
+        impl Fn(),
+    ) {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.global::<crate::MotionSettings>().set_enabled(false);
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(slint::ModelRc::new(VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                email: "person@example.com".into(),
+                ..Default::default()
+            },
+        ])));
+        let stored: Stored = Rc::new(RefCell::new(
+            [(1, "Ann"), (2, "Bob")]
+                .map(|(id, name)| ContactRecord {
+                    id,
+                    name: name.into(),
+                    is_managed: true,
+                    account_ids: vec![1],
+                    ..contact(&format!("{name}@example.com").to_lowercase())
+                })
+                .into(),
+        ));
+        let state = Rc::new(RefCell::new(ContactDirectoryState::new(Vec::new(), true)));
+        let read = Rc::clone(&stored);
+        state.borrow_mut().reader = Some(Rc::new(move |id| {
+            Ok(read
+                .borrow()
+                .iter()
+                .find(|contact| contact.id == id)
+                .cloned())
+        }));
+        app.set_contacts(Rc::clone(&state.borrow().rows).into());
+        install_name_form(&app, &state);
+        install_editor(&app, &state);
+        crate::window_controller::follow_answers(
+            &app.global::<crate::UnsavedChanges>(),
+            app.as_weak(),
+        );
+        let (weak, directory) = (app.as_weak(), Rc::clone(&state));
+        app.on_select_contact(move |id| {
+            directory.borrow_mut().close_form();
+            directory.borrow_mut().selected_id = Some(i64::from(id));
+            apply_contact_directory(&weak.unwrap(), &directory);
+        });
+        app.set_active_view("contacts".into());
+        load(&app, &state, &stored);
+        app.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(1280, 900));
+        let draw = move || {
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+                window.request_redraw();
+                window.draw_if_needed(|renderer| {
+                    let mut pixels = vec![slint::Rgb8Pixel::default(); 1280 * 900];
+                    renderer.render(&mut pixels, 1280);
+                });
+            }
+        };
+        draw();
+        assert_eq!(app.get_contact_name(), "Ann");
+        (app, state, stored, draw)
+    }
+
+    /// The list loads again, as it does once a sync changed something.
+    fn load(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>, stored: &Stored) {
+        state.borrow_mut().begin_core_query();
+        apply_contact_directory(app, state);
+        let records = stored.borrow().clone();
+        state.borrow_mut().apply_core_page(
+            None,
+            ContactRecordPage {
+                total_count: records.len(),
+                records,
+                next_cursor: None,
+                favorite_count: 0,
+                suggestion_count: 0,
+                account_counts: Vec::new(),
+            },
+        );
+        apply_contact_directory(app, state);
+    }
+
+    fn shown(app: &AppWindow, label: &str) -> Option<i_slint_core::item_tree::ItemRc> {
+        use i_slint_core::{
+            accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
+        };
+        use std::ops::ControlFlow;
+        ItemRc::new_root(WindowInner::from_pub(app.window()).component()).visit_descendants(
+            |item| {
+                let text = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.is_visible() && text.as_deref() == Some(label) {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        )
+    }
+
+    fn click(app: &AppWindow, label: &str) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let item = shown(app, label).unwrap_or_else(|| panic!("nothing says {label}"));
+        let rect = item.geometry();
+        let origin = item.map_to_native_window(rect.origin);
+        let position = slint::LogicalPosition::new(
+            origin.x + rect.size.width / 2.0,
+            origin.y + rect.size.height / 2.0,
+        );
+        let button = PointerEventButton::Left;
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
     #[test]
-    fn a_contact_opened_from_a_message_is_listed_and_selected() {
-        let mut opened = contact("ada@lovelace.example");
-        opened.id = 90;
-        // The first page of its search doesn't reach it.
-        let mut directory = ContactDirectoryState::new(Vec::new(), true);
-        directory.begin_core_query();
-        directory.opened = Some(opened.clone());
-        assert!(directory.apply_core_page(None, page(1, 25, Some(cursor(25)))));
-        assert_eq!(directory.selected_id, Some(90));
-        assert_eq!(directory.contacts.len(), 26);
-        assert_eq!(directory.contacts[0].id, 90);
-        // A later page that has it doesn't list it twice.
-        let next = directory.next_cursor.clone().unwrap();
-        assert!(directory.apply_core_page(Some(&next), page(80, 20, None)));
-        assert_eq!(directory.contacts.len(), 45);
-        assert_eq!(directory.selected_id, Some(90));
+    fn a_form_with_changes_outlasts_the_list_and_the_contact() {
+        let (app, state, stored, _draw) = shown_contacts();
+        // Without changes it shows the contact as it is now.
+        stored.borrow_mut()[0].company = "Old".into();
+        load(&app, &state, &stored);
+        assert_eq!(app.get_contact_company(), "Old");
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
 
-        // On the page, it stays where the page lists it.
-        directory.begin_core_query();
-        opened.id = 3;
-        directory.opened = Some(opened);
-        assert!(directory.apply_core_page(None, page(1, 25, None)));
-        assert_eq!(directory.selected_id, Some(3));
-        assert_eq!(directory.contacts.len(), 25);
-        assert_eq!(directory.contacts[2].id, 3);
+        app.set_contact_notes("Met in Turin".into());
+        stored.borrow_mut()[0].company = "New".into();
+        load(&app, &state, &stored);
+        assert_eq!(app.get_contact_id(), 1);
+        assert_eq!(app.get_contact_notes(), "Met in Turin");
 
-        // Another search forgets it.
-        directory.opened = Some(contact("grace@hopper.example"));
-        directory.begin_core_query();
-        assert!(directory.opened.is_none());
+        // One that can't be read isn't gone.
+        let reader = state
+            .borrow_mut()
+            .reader
+            .replace(Rc::new(|_| Err("busy".into())));
+        load(&app, &state, &stored);
+        assert_eq!(app.get_contact_id(), 1);
+        state.borrow_mut().reader = reader;
+
+        // It names the place that saving puts it in now.
+        app.set_contact_source("Team".into());
+        state.borrow_mut().destination = Some(Rc::new(|id| (id == 1).then(|| "Personal".into())));
+        stored.borrow_mut().remove(0);
+        load(&app, &state, &stored);
+        assert_eq!(app.get_contact_source(), "Personal");
+        assert_eq!(app.get_contact_id(), 0);
+        assert_eq!(app.get_contact_notes(), "Met in Turin");
+        assert!(state.borrow().deleted_meanwhile);
+        let opened = state.borrow().opened.clone().unwrap();
+        assert_eq!((opened.id, opened.account_ids), (0, vec![1]));
+
+        discard_changes(&app, &state);
+        assert_eq!(app.get_contact_name(), "Bob");
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+    }
+
+    #[test]
+    fn another_contact_opens_once_changes_may_go() {
+        let (app, state, _stored, draw) = shown_contacts();
+        app.set_contact_notes("Met in Turin".into());
+        click(&app, "Open Ann");
+        draw();
+        assert!(shown(&app, "Keep editing").is_none(), "it is open already");
+        click(&app, "Open Bob");
+        draw();
+        click(&app, "Keep editing");
+        draw();
+        assert_eq!(app.get_contact_notes(), "Met in Turin");
+        click(&app, "Open Bob");
+        draw();
+        click(&app, "Discard changes");
+        draw();
+        assert_eq!(
+            (app.get_contact_id(), app.get_contact_notes()),
+            (2, "".into())
+        );
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+        click(&app, "Open Ann");
+        draw();
+        assert_eq!(app.get_contact_id(), 1);
+    }
+
+    #[test]
+    fn a_new_contact_and_another_list_open_once_changes_may_go() {
+        let (app, state, _stored, draw) = shown_contacts();
+        app.set_contact_sidebar_rows(Rc::clone(&state.borrow().sidebar_rows).into());
+        let (weak, directory) = (app.as_weak(), Rc::clone(&state));
+        app.on_new_contact(move || {
+            let app = weak.unwrap();
+            open_new_contact(&app, &mut directory.borrow_mut(), vec![1]);
+            apply_contact_directory(&app, &directory);
+        });
+        let scopes = Rc::new(RefCell::new(Vec::new()));
+        let chosen = Rc::clone(&scopes);
+        app.on_select_contact_scope(move |scope| chosen.borrow_mut().push(scope.to_string()));
+        draw();
+
+        for answer in ["Keep editing", "Discard changes"] {
+            app.set_contact_notes("Met in Turin".into());
+            click(&app, "Favorites");
+            draw();
+            assert!(scopes.borrow().is_empty(), "it asks first");
+            click(&app, answer);
+            draw();
+        }
+        assert_eq!(*scopes.borrow(), ["Favorites"]);
+        assert_eq!(app.get_contact_notes(), "");
+
+        for answer in ["Keep editing", "Discard changes"] {
+            app.set_contact_notes("Met in Turin".into());
+            click(&app, "New contact");
+            draw();
+            assert_eq!(app.get_contact_id(), 1, "it asks first");
+            click(&app, answer);
+            draw();
+        }
+        assert_eq!(app.get_contact_id(), 0);
+        assert_eq!(app.get_contact_name(), "");
+        assert_eq!(app.get_contact_notes(), "");
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+    }
+
+    /// As a message's menus ask for it, from the mail screen. The contact
+    /// needn't be in the list.
+    #[test]
+    fn a_contact_from_a_message_opens_once_changes_may_go() {
+        let (app, state, stored, draw) = shown_contacts();
+        stored.borrow_mut().push(ContactRecord {
+            id: 9,
+            name: "Zoe".into(),
+            is_managed: true,
+            account_ids: vec![1],
+            ..contact("zoe@example.com")
+        });
+        for (answer, open, notes) in [
+            ("Keep editing", "Ann", "Met in Turin"),
+            ("Discard changes", "Zoe", ""),
+        ] {
+            app.set_contact_notes("Met in Turin".into());
+            app.set_active_view("mail".into());
+            draw();
+            app.set_active_view("contacts".into());
+            app.invoke_ask_to_leave_contact(9);
+            draw();
+            assert_eq!(app.get_contact_name(), "Ann", "it asks first");
+            click(&app, answer);
+            draw();
+            assert_eq!(app.get_contact_name(), open);
+            assert_eq!(app.get_contact_notes(), notes);
+        }
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+    }
+
+    #[test]
+    fn back_leaves_the_form_once_changes_may_go() {
+        let (app, state, _stored, draw) = shown_contacts();
+        app.window().set_size(slint::PhysicalSize::new(390, 800));
+        draw();
+        click(&app, "Open Ann");
+        draw();
+        assert!(shown(&app, "FIRST NAME").is_some());
+        for answer in ["Keep editing", "Discard changes"] {
+            app.set_contact_notes("Met in Turin".into());
+            assert!(app.invoke_system_back_requested());
+            draw();
+            assert!(shown(&app, "FIRST NAME").is_some(), "it asks first");
+            click(&app, answer);
+            draw();
+        }
+        assert!(shown(&app, "FIRST NAME").is_none());
+        assert!(shown(&app, "Open Ann").is_some(), "the list is back");
+        assert_eq!(app.get_contact_notes(), "");
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+    }
+
+    /// Someone who isn't saved yet gets the parts their name suggests, which
+    /// is no change of the user's. A saved contact gets none.
+    #[test]
+    fn a_name_suggests_its_parts_only_until_it_is_saved() {
+        let (app, state, stored, _draw) = shown_contacts();
+        let form = app.global::<ContactNameForm>();
+        let parts = || (form.get_given().to_string(), form.get_surname().to_string());
+        for (name, is_managed, expected) in [
+            ("Ann Lee", false, ("Ann", "Lee")),
+            ("Ann Lee", true, ("", "")),
+            ("Lee, Ann", false, ("", "")),
+            ("Ann Marie Lee", false, ("", "")),
+        ] {
+            stored.borrow_mut()[0].name = name.into();
+            stored.borrow_mut()[0].is_managed = is_managed;
+            load(&app, &state, &stored);
+            let expected = (expected.0.to_owned(), expected.1.to_owned());
+            assert_eq!(parts(), expected, "{name}, saved {is_managed}");
+            assert_eq!(app.get_contact_name(), name);
+            assert!(!has_unsaved_edits(&app, &state.borrow()));
+        }
+
+        // From elsewhere: its own parts, or else the suggested ones, and the
+        // full name follows them.
+        let given = ContactName {
+            given: "Ada".into(),
+            surname: "King".into(),
+            ..Default::default()
+        };
+        for (name, known, expected, followed) in [
+            (
+                "King, Ada (Turin)",
+                given,
+                ("Ada", "King"),
+                "Byron, Ada (Turin)",
+            ),
+            (
+                "Ada King",
+                ContactName::default(),
+                ("Ada", "King"),
+                "Ada Byron",
+            ),
+            (
+                "Front Desk 2",
+                ContactName::default(),
+                ("", ""),
+                "Front Desk 2",
+            ),
+        ] {
+            open_new_contact(&app, &mut state.borrow_mut(), vec![1]);
+            fill_in_name(&app, &state, name, known);
+            assert_eq!(parts(), (expected.0.to_owned(), expected.1.to_owned()));
+            assert_eq!(app.get_contact_name(), name);
+            assert!(has_unsaved_edits(&app, &state.borrow()));
+            form.set_surname("Byron".into());
+            form.invoke_part_edited();
+            assert_eq!(app.get_contact_name(), followed);
+        }
+    }
+
+    /// The full name follows an edited part until it is typed itself.
+    #[test]
+    fn the_full_name_follows_its_parts_until_it_is_typed() {
+        let (app, state, stored, _draw) = shown_contacts();
+        stored.borrow_mut()[0].name = "Dr. Ann Lee".into();
+        stored.borrow_mut()[0].details.name_parts = Some(ContactName {
+            given: "Ann".into(),
+            surname: "Lee".into(),
+            ..Default::default()
+        });
+        load(&app, &state, &stored);
+        let form = app.global::<ContactNameForm>();
+        assert!(form.get_has_full(), "it says more than its parts");
+        form.set_surname("King".into());
+        form.invoke_part_edited();
+        assert_eq!(app.get_contact_name(), "Dr. Ann King");
+        app.set_contact_name("Annie".into());
+        form.invoke_full_edited();
+        form.set_surname("Lee".into());
+        form.invoke_part_edited();
+        assert_eq!(app.get_contact_name(), "Annie");
+        let record = form_record(&app, state.borrow().opened.as_ref().unwrap());
+        assert_eq!(record.name, "Annie");
+        assert_eq!(record.details.name_parts.unwrap().surname, "Lee");
+    }
+
+    /// With another id, saving would upload it to a shared mailbox's address
+    /// book.
+    #[test]
+    fn a_suggestion_with_changes_stays_one_when_it_is_gone() {
+        let (app, state, stored, _draw) = shown_contacts();
+        stored.borrow_mut()[0] = ContactRecord {
+            id: -7,
+            account_ids: vec![1],
+            ..contact("ann@example.com")
+        };
+        app.invoke_select_contact(-7);
+        load(&app, &state, &stored);
+        assert_eq!(app.get_contact_id(), -7);
+        app.set_contact_notes("Met in Turin".into());
+
+        stored.borrow_mut().remove(0);
+        load(&app, &state, &stored);
+        assert_eq!(app.get_contact_id(), -7);
+        assert_eq!(app.get_contact_notes(), "Met in Turin");
+        assert!(!state.borrow().deleted_meanwhile);
+        let opened = state.borrow().opened.clone().unwrap();
+        assert_eq!((opened.id, opened.account_ids), (-7, vec![1]));
+    }
+
+    #[test]
+    fn the_app_asks_about_each_form_before_it_ends() {
+        use crate::{ProfileEditor, window_controller::ask_to_quit};
+        let (app, _state, _stored, draw) = shown_contacts();
+        app.set_contact_notes("Met in Turin".into());
+        let profile = app.global::<ProfileEditor>();
+        profile.invoke_start(
+            "".into(),
+            "".into(),
+            slint::Color::from_rgb_u8(1, 2, 3),
+            false,
+        );
+        assert!(!profile.invoke_unsaved());
+        profile.set_name("Work".into());
+
+        ask_to_quit(&app);
+        draw();
+        click(&app, "Discard changes");
+        draw();
+        assert!(app.window().is_visible());
+        assert_eq!(app.get_active_view(), "settings");
+        click(&app, "Keep editing");
+        draw();
+        assert!(app.window().is_visible() && profile.get_open());
+
+        // Its own question ends nothing.
+        profile.invoke_leave();
+        draw();
+        click(&app, "Discard changes");
+        draw();
+        assert!(app.window().is_visible() && !profile.get_open());
+
+        profile.invoke_start(
+            "".into(),
+            "".into(),
+            slint::Color::from_rgb_u8(1, 2, 3),
+            false,
+        );
+        profile.set_name("Work".into());
+        ask_to_quit(&app);
+        draw();
+        click(&app, "Discard changes");
+        draw();
+        assert!(!app.window().is_visible());
     }
 }
