@@ -12,6 +12,7 @@ use crate::{
     models::{CardDavKind, Provider},
     net::proxy::Owner,
     oauth::tokens::TokenProvider,
+    sync::pacing::SOONEST,
     sync::server_wait::{Check, ListFailures, ServerWait, next_check},
     waiting::large_step,
 };
@@ -35,6 +36,14 @@ impl Looks {
     fn due(&self) -> bool {
         let wait = self.failed.map_or(COLLECTION_REFRESH, ListFailures::wait);
         self.last.is_none_or(|last| last.elapsed() >= wait)
+    }
+
+    /// Someone asks for a check: a look that failed is repeated in it, unless
+    /// that was only just.
+    fn asked(&mut self) {
+        if self.failed.is_some() && self.last.is_some_and(|last| last.elapsed() >= SOONEST) {
+            self.last = None;
+        }
     }
 
     /// Keep how a look went, and whether it was whole. One that ended the
@@ -136,6 +145,9 @@ pub fn spawn(
             if wait.sits_out(check) {
                 cycles.send_modify(|cycles| cycles.finished += 1);
                 continue;
+            }
+            if check == Check::Asked {
+                looks.asked();
             }
             let result = large_step(run_cycle(
                 &db,
@@ -836,6 +848,23 @@ mod tests {
             assert!(hours[1..].iter().all(|asked| *asked <= 1), "{hours:?}");
             assert!(hours[1..].iter().sum::<i32>() >= 3, "{hours:?}");
         }
+        // Someone who asks gets one all the same, unless the last was only
+        // just.
+        let mut looks = Looks::default();
+        for _ in 0..5 {
+            looks.went(&refused());
+        }
+        looks.asked();
+        assert!(!looks.due());
+        tokio::time::advance(SOONEST).await;
+        assert!(!looks.due());
+        looks.asked();
+        assert!(looks.due());
+        looks.went(&Ok(true));
+        tokio::time::advance(SOONEST).await;
+        looks.asked();
+        assert!(!looks.due(), "it didn't fail");
+
         let mut looks = Looks::default();
         looks.went(&Err(CoreError::Offline));
         assert!(looks.due(), "the server wasn't reached");

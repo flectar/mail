@@ -1191,6 +1191,39 @@ async fn a_list_is_read_at_once_when_the_connection_is_back() {
     assert_eq!(device.names().await, ["work", "family", "plans", "new"]);
 }
 
+/// Whoever asks for a check gets what failed read again, unless that was
+/// only just.
+#[tokio::test]
+async fn a_failed_list_is_read_again_for_someone_who_asks() {
+    for path in [HOME, PRINCIPAL, "/kim/"] {
+        let server = Server::with(&["work"]);
+        server.names_homes(&[HOME, "/kim/"]);
+        let mut device = Device::synced(&server).await;
+        server.answer_instead(path, 503, "");
+        device.further = path != HOME;
+        for _ in 0..30 {
+            device.check_later(&server, 1).await;
+            device.further = false;
+        }
+        server.answer_again();
+        server.seen();
+        let request = format!("PROPFIND {path}");
+        // Fails once more, so that the last try is a moment ago.
+        server.answer_instead(path, 503, "");
+        device.check_later(&server, 60).await;
+        assert!(server.seen().contains(&request), "{path}");
+        server.answer_again();
+        for (ms, asks, read) in [(0, true, false), (6_000, false, false), (0, true, true)] {
+            later(&mut device.known, ms);
+            if asks {
+                device.known.asked();
+            }
+            device.check(&server).await;
+            assert_eq!(server.seen().contains(&request), read, "{path} {ms} {asks}");
+        }
+    }
+}
+
 /// A failed list is asked for again where each costs. Once it came, the
 /// next is an hour away.
 #[tokio::test]

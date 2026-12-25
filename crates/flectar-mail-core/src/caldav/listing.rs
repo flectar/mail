@@ -22,7 +22,7 @@
 //! time on, whatever the list says.
 //! A list that failed is asked for again at the next check, then less and
 //! less often, down to once an hour for a server that can't list its
-//! calendars. One that asks to wait ends the check (see
+//! calendars, unless someone asks for a check. One that asks to wait ends the check (see
 //! [`crate::sync::server_wait`]).
 
 use std::collections::{HashMap, HashSet};
@@ -35,6 +35,7 @@ use crate::db::repo::caldav::ConnectionConfig;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
 use crate::models::Calendar;
+use crate::sync::pacing::SOONEST;
 use crate::sync::server_wait::ListFailures;
 
 use super::discovery::{self, DiscoveredCalendar, Listing, Patience};
@@ -86,6 +87,30 @@ impl Known {
     /// The calendars not found at their own address when last asked.
     pub(super) fn away(&self) -> impl Iterator<Item = i64> {
         self.away.iter().copied()
+    }
+
+    /// Someone asks for a check: what failed is read again in it, unless that
+    /// was only just.
+    pub(super) fn asked(&mut self) {
+        let now = clock();
+        let again = |at: &mut i64| {
+            if now - *at >= SOONEST.as_millis() as i64 {
+                *at = (*at).min(now - COSTLY_LIST_EVERY_MS);
+            }
+        };
+        if let Some(last) = self.last.as_mut().filter(|last| last.failed.is_some()) {
+            again(&mut last.at);
+        }
+        if let Some(last) = self
+            .last_of_all
+            .as_mut()
+            .filter(|last| last.failed.is_some())
+        {
+            again(&mut last.at);
+        }
+        if let Some((at, _)) = &mut self.unnamed {
+            again(at);
+        }
     }
 
     fn is_there(&mut self, calendar: &Calendar) {

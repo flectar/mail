@@ -985,6 +985,9 @@ impl Cycle<'_> {
         let refreshing = listing::clock();
         let outcomes = futures::future::join_all(work.iter().zip(&mut listed).map(
             |((cfg, session, pushes), list)| {
+                if check == Check::Asked {
+                    list.known.asked();
+                }
                 let refresh = list
                     .refreshed_at
                     .is_none_or(|at| refreshing - at >= COLLECTION_REFRESH_SECS * 1_000);
