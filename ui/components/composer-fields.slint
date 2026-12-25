@@ -898,6 +898,9 @@ export component ComposerRecipients inherits Rectangle {
     // Each message that opens, also one opened in place of a minimized one
     // with `open` true all along.
     changed openings => {
+        // The rows of the one it replaced close.
+        root.show-cc = root.cc != "";
+        root.show-bcc = root.bcc != "";
         if root.open {
             root.take-opening-focus();
         }
