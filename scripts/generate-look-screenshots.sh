@@ -63,8 +63,8 @@ favicon_dir="favicons"
 prepare_data looks 1320 800 light
 
 echo "Rendering looks/${look:-omarchy}-*.png"
-FLECTAR_SCREENSHOT_DATA="$(native_path "$temporary_dir/looks.json")" \
-FLECTAR_LOOK_SCREENSHOTS="$(native_path "$temporary_dir/pictures")" \
+FLECTAR_SCREENSHOT_DATA="$temporary_dir/looks.json" \
+FLECTAR_LOOK_SCREENSHOTS="$temporary_dir/pictures" \
   cargo test --quiet --locked -p flectar-mail --lib ${features[@]+"${features[@]}"} \
   screenshot_looks::look_screenshots -- --ignored --exact
 

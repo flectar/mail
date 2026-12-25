@@ -1201,7 +1201,9 @@ Eight pictures are photographs of the released app, which the system takes from
 its own screen with its own wallpaper behind the window. Windows 11 takes the
 Windows-style look's and `frameless/windows-*`, and macOS takes
 `frameless/macos-*`, `desktop-light` and `desktop-dark`. Only the desktop around
-the window is cut away. No color is changed and nothing is scaled.
+the window is cut away, and on Windows the thin border the system draws around
+it. No color is changed and nothing is scaled. Remote images are switched on for
+the pictures, which the app leaves off at first.
 
 `scripts/photographs/photograph.py` takes Windows' four. It starts a small mail
 server with the demo mailbox on the same machine, and the app fetches its mail

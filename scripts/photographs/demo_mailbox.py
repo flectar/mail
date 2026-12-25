@@ -21,6 +21,7 @@ LABELS = {"Reports": "#4a86e8", "Marketing": "#e0708a"}
 # One of all accounts, for the list of labels.
 SHARED_LABEL = ("Follow up", "#8b5cf6")
 # The sender's icons come with remote images, which the app leaves off at first.
+# The app reads no settings without undoSendSeconds.
 SETTINGS = {"theme": "system", "undoSendSeconds": 10, "loadRemoteImages": True}
 FOLDERS = {"Sent": r"\Sent", "Archive": r"\Archive", "Junk": r"\Junk", "Trash": r"\Trash", "Drafts": r"\Drafts"}
 
