@@ -8,7 +8,7 @@ use flectar_mail_core::models::MissingFile;
 use std::sync::Arc;
 
 /// [`setup`] with a core of its own, whose account 1 is the one composers send from.
-fn setup_with_core() -> (Setup, CoreMailSource) {
+pub(super) fn setup_with_core() -> (Setup, CoreMailSource) {
     with_core(setup())
 }
 

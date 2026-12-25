@@ -4735,6 +4735,9 @@ pub struct Settings {
     /// window of their own instead of over the mail (#254).
     #[serde(default)]
     pub compose_in_window: bool,
+    /// On the desktop, a field under the open message takes a reply to it.
+    #[serde(default)]
+    pub reply_under_message: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5262,6 +5265,7 @@ impl Default for Settings {
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
+            reply_under_message: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
@@ -5987,6 +5991,7 @@ mod tests {
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.
         assert!(!s.compose_in_window);
+        assert!(!s.reply_under_message);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.

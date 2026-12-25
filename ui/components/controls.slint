@@ -22,6 +22,7 @@ export component TextEdit inherits Rectangle {
     // The selection's ends, as byte offsets into the text.
     out property <int> anchor-offset: editor.anchor-position-byte-offset;
     out property <int> cursor-offset: editor.cursor-position-byte-offset;
+    out property <bool> has-focus: editor.has-focus;
     callback edited(string);
     callback select-all;
     callback copy;
