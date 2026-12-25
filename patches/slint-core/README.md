@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-four patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-five patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -436,6 +436,13 @@ it borrows the component. An item without children is told apart before its
 component is looked up, which goes together with
 `0040-visit-items-without-children.patch` of `patches/slint-compiler`.
 
+`0046-join-the-nearest-changed-areas.patch` keeps the areas to draw again small.
+A frame holds up to three of them. A fourth was joined with whichever of the
+three grew least, however far away. When another message opened, the tab's new
+title was joined with a row of the list, and the sidebar between them was drawn
+again. Now the two areas are joined, whether old or new, that add the least
+between them. Slint's main branch still joins the new one only.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -500,10 +507,11 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch, and that of
 `0045-visit-items-without-cloning.patch`. The thirteenth, the fourteenth, 0040,
-0041, 0043, 0050, 0051 and 0052 only save memory and time, and don't have to
-outlive the others. When a Slint release counts clicks by when they were made,
-keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
-edge, reports a reliable layer texture limit, places the Android text menu of
+0041, 0043, 0046, 0050, 0051 and 0052 only save memory and time, and don't have
+to outlive the others. When a Slint release counts clicks by when they were
+made, keeps flings with reduced motion, scrolls a `Flickable` for a drag near
+its edge, reports a reliable layer texture limit, places the Android text menu
+of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's
