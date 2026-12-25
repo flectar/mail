@@ -957,7 +957,10 @@ pub(super) fn render_current(
                     &email_renderer,
                     use_wgpu,
                     using_core,
-                )
+                )?;
+                // The highlight was drawn a moment ago.
+                crate::window_chrome::draw_at_once(app.window());
+                Ok(())
             }
         };
         if let Some(opening) = opening
