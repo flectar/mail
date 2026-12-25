@@ -6045,8 +6045,21 @@ async fn polish_message(
     folder: &Folder,
     charset: Option<&str>,
 ) -> crate::models::MessageDetail {
-    let header = polish_header(charset);
+    let text = encoding_rs::WINDOWS_1250.encode(POLISH).0;
+    stored_as_imap_does(ctx, config, folder, polish_header(charset), &text).await
+}
+
+/// Store `header` as IMAP lists it, and then its text, `text` as its plan
+/// names it.
+async fn stored_as_imap_does(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    header: FetchedHeader,
+    text: &[u8],
+) -> crate::models::MessageDetail {
     let plan = header.mime_plan.clone().unwrap();
+    let named = plan.text_sections[0].charset.clone();
     store_headers(ctx, config, folder, vec![header], None, NewHeaders::Insert)
         .await
         .unwrap();
@@ -6065,7 +6078,7 @@ async fn polish_message(
         })
         .await
         .unwrap();
-    let named = charset.map_or(String::new(), |charset| format!("; charset={charset}"));
+    let named = named.map_or(String::new(), |charset| format!("; charset={charset}"));
     let content = decode_selective_content(
         PlannedBodyFetch {
             message_id,
@@ -6076,7 +6089,7 @@ async fn polish_message(
         vec![imap::FetchedSection {
             section: "1".into(),
             mime_header: format!("Content-Type: text/plain{named}\r\n\r\n").into_bytes(),
-            body: encoding_rs::WINDOWS_1250.encode(POLISH).0.into_owned(),
+            body: text.to_vec(),
         }],
     )
     .unwrap();
@@ -6106,6 +6119,39 @@ async fn a_raw_sender_and_subject_read_as_the_text_that_comes_later() {
         assert_eq!(shown.from.name.as_deref(), Some("Łucja"), "{charset:?}");
         assert_eq!(shown.text_body.as_deref().map(str::trim), Some(POLISH));
         assert_eq!(shown.text_repair, crate::models::TextRepair::None);
+    }
+}
+
+/// Text in plain letters says nothing about a subject that names the wrong
+/// encoding, and one that names the right one has nothing to repair.
+#[tokio::test]
+async fn a_wrong_subject_over_a_plain_text_offers_a_repair() {
+    use crate::models::TextRepair;
+    use base64::Engine;
+    let subject = encoding_rs::WINDOWS_1250.encode(POLISH_SUBJECT).0;
+    let subject = base64::engine::general_purpose::STANDARD.encode(subject);
+    for (name, text_repair) in [
+        ("iso-8859-1", TextRepair::Offered),
+        ("windows-1250", TextRepair::None),
+    ] {
+        for charset in [None, Some("us-ascii"), Some("iso-8859-1")] {
+            let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+            let header = FetchedHeader {
+                header_bytes: format!(
+                    "Message-ID: <bill@example.test>\r\nFrom: Ana <ana@example.pl>\r\n\
+                     Subject: =?{name}?B?{subject}?=\r\n\r\n"
+                )
+                .into_bytes(),
+                ..polish_header(charset)
+            };
+            let shown = stored_as_imap_does(&ctx, &config, &folder, header, b"Hello Ana").await;
+            assert_eq!(
+                shown.subject == POLISH_SUBJECT,
+                name == "windows-1250",
+                "{name}"
+            );
+            assert_eq!(shown.text_repair, text_repair, "{name} over {charset:?}");
+        }
     }
 }
 

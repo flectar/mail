@@ -4322,7 +4322,10 @@ async fn store_headers(
                     account_id,
                     parsed.message_id.as_deref(),
                 )?;
-                if repaired || parsed.reread && named.is_none() {
+                let repairable = parsed.repair_differs
+                    && crate::mime::repaired_header_block(&fh.header_bytes, None)
+                        .is_ok_and(|other| !other.reads_as(&parsed));
+                if repaired || repairable || parsed.reread && named.is_none() {
                     repo::text_readings::hold_header(&tx, msg_id, &fh.header_bytes)?;
                 }
                 if let Some(plan) = fh.mime_plan.as_ref() {
@@ -4829,6 +4832,8 @@ struct SelectiveText {
     snippet: String,
     /// The encoding the message's own text is in, when that shows.
     encoding: Option<crate::mime::TextEncoding>,
+    /// The one its letters show, for a repair.
+    encoding_shown: Option<crate::mime::TextEncoding>,
 }
 
 impl SelectiveText {
@@ -4842,7 +4847,7 @@ impl SelectiveText {
     ) -> Self {
         let mut plain = Vec::new();
         let mut html = Vec::new();
-        let mut encoding = None;
+        let (mut encoding, mut encoding_shown) = (None, None);
         // The text of each message the body shows (#455), as `plain` and
         // `html` are the message's own.
         let mut shown = vec![(Vec::new(), Vec::new()); plan.messages.len()];
@@ -4854,7 +4859,10 @@ impl SelectiveText {
             let (texts, htmls) = match message.and_then(|index| shown.get_mut(usize::from(index))) {
                 Some((texts, htmls)) => (texts, htmls),
                 None => {
-                    encoding = encoding.or_else(|| section.encoding.clone());
+                    let found = section.encoding.as_ref();
+                    encoding = encoding.or_else(|| found.cloned());
+                    encoding_shown =
+                        encoding_shown.or_else(|| found.filter(|found| found.is_shown()).cloned());
                     (&mut plain, &mut html)
                 }
             };
@@ -4882,6 +4890,7 @@ impl SelectiveText {
             written,
             snippet,
             encoding,
+            encoding_shown,
         }
     }
 }
@@ -6616,26 +6625,30 @@ async fn persist_selective_batch(
                     &content.plan.attachments,
                 )?;
                 let repaired = repo::text_readings::is_repaired(&tx, message_id)?;
-                let text = match &content.repaired {
-                    Some(other) if repaired => other,
-                    _ => &content.text,
-                };
+                let as_repaired = content.repaired.as_ref().unwrap_or(&content.text);
+                let text = if repaired { as_repaired } else { &content.text };
                 // Its header came first, and couldn't say which encoding it
                 // is in.
-                let header = repo::text_readings::held_header(&tx, message_id)?.and_then(|held| {
-                    let read = if repaired {
-                        crate::mime::repaired_header_block(&held, text.encoding.as_ref())
-                    } else {
-                        crate::mime::parse_header_block_with(&held, text.encoding.as_ref())
-                    };
-                    read.ok()
-                });
+                let mut header = None;
+                let mut repairable = content.repaired.is_some();
+                if let Some(held) = repo::text_readings::held_header(&tx, message_id)? {
+                    let named =
+                        crate::mime::parse_header_block_with(&held, content.text.encoding.as_ref());
+                    let other = crate::mime::repaired_header_block(
+                        &held,
+                        as_repaired.encoding_shown.as_ref(),
+                    );
+                    if let (Ok(named), Ok(other)) = (named, other) {
+                        repairable |= !other.reads_as(&named);
+                        header = Some(if repaired { other } else { named });
+                    }
+                }
                 if let Some(headers) = &header {
                     repo::text_readings::store_header(&tx, message_id, headers)?;
                 }
                 let own_header =
                     header.is_some() || repo::text_readings::has_own_header(&tx, message_id)?;
-                repo::text_readings::note(&tx, message_id, content.repaired.is_some(), own_header)?;
+                repo::text_readings::note(&tx, message_id, repairable, own_header)?;
                 repo::messages::store_body(
                     &tx,
                     message_id,

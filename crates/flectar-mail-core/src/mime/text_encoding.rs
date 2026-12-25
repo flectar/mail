@@ -206,6 +206,8 @@ pub struct TextEncoding {
     named: Option<String>,
     /// The one it's read in.
     read: String,
+    /// The text has letters that show it, not only a name.
+    shown: bool,
 }
 
 impl TextEncoding {
@@ -214,7 +216,13 @@ impl TextEncoding {
         known(name).map(|name| Self {
             named: Some(name.clone()),
             read: name,
+            shown: false,
         })
+    }
+
+    /// Whether the text has letters of it. A repair goes by no other.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
     }
 }
 
@@ -270,6 +278,7 @@ fn collect_edits<'a, 'x>(
             body = Some(TextEncoding {
                 named: known,
                 read: read.unwrap_or_else(|| "UTF-8".to_owned()),
+                shown: shows,
             });
         }
         names[id] = found;
@@ -442,9 +451,11 @@ pub(crate) fn may_be_misread(text: &str, named: Option<&str>) -> bool {
 }
 
 /// The encoding text section `section`, a part's header fields and its text,
-/// is read in. None when neither its name nor its letters say.
+/// is read in. None when neither its name nor its letters say. `text` is what
+/// it reads as.
 pub(super) fn section_encoding(
     section: &[u8],
+    text: &str,
     reading: Reading,
     country: Option<&str>,
 ) -> Option<TextEncoding> {
@@ -467,6 +478,7 @@ pub(super) fn section_encoding(
     Some(TextEncoding {
         named: known,
         read: read.unwrap_or_else(|| "UTF-8".to_owned()),
+        shown: !text.is_ascii(),
     })
 }
 
@@ -677,6 +689,7 @@ impl HeaderEncoding {
         tested: &[String],
     ) -> Self {
         let mut sample = Vec::new();
+        let mut named = false;
         let headers = message.parts.iter().flat_map(|part| &part.headers);
         for header in headers.filter(|header| shows_text(&header.name, tested)) {
             let value = &raw[field_range(raw, header.offset_start as usize)];
@@ -685,15 +698,18 @@ impl HeaderEncoding {
             }
             for word in encoded_words(value) {
                 let bytes = word.bytes(value);
-                let unnamed = reading == Reading::Repaired || known(word.name(value)).is_none();
-                if unnamed && !is_plain(&bytes) && !is_utf8(&bytes) {
+                let names_one = known(word.name(value)).is_some();
+                let weighed = reading == Reading::Repaired || !names_one;
+                if weighed && !is_plain(&bytes) && !is_utf8(&bytes) {
+                    named |= names_one;
                     sample.extend_from_slice(&bytes);
                     sample.push(b'\n');
                 }
             }
         }
-        // As with text, the country was no help the first time.
-        let country = country.filter(|_| reading == Reading::AsNamed);
+        // As with text, the country was no help the first time, unless a
+        // name was believed.
+        let country = country.filter(|_| reading == Reading::AsNamed || named);
         let alone = (!sample.is_empty()).then(|| guess(&sample, country).name().to_owned());
         Self {
             reading,

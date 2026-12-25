@@ -64,6 +64,9 @@ pub struct ParsedHeaders {
     /// It held text in no encoding it named, which was worked out. Someone
     /// else who read it may have read it otherwise.
     pub reread: bool,
+    /// Of a header read alone: a repair of the text encoding would read
+    /// something of it in another one, which may show the same.
+    pub repair_differs: bool,
     /// Raw List-Unsubscribe header value, e.g. "<https://…>, <mailto:…>".
     pub list_unsubscribe: Option<String>,
     /// Raw List-Unsubscribe-Post header value; "List-Unsubscribe=One-Click"
@@ -1474,8 +1477,8 @@ impl TextSection<'_> {
         })
         .ok_or_else(|| CoreError::Mime("unparseable MIME section".into()))?;
         Ok(SectionText {
+            encoding: text_encoding::section_encoding(&raw, &read.value, reading, self.country),
             content: read.value,
-            encoding: text_encoding::section_encoding(&raw, reading, self.country),
             repair_differs: read.repair_differs,
         })
     }
@@ -2345,11 +2348,18 @@ impl ParsedBody {
         };
         self.text == other.text
             && self.html == other.html
-            && self.headers.subject == other.headers.subject
-            && self.headers.from == other.headers.from
-            && self.headers.to == other.headers.to
-            && self.headers.cc == other.headers.cc
+            && self.headers.reads_as(&other.headers)
             && names(self) == names(other)
+    }
+}
+
+impl ParsedHeaders {
+    /// Whether it shows the same as `other`.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        self.subject == other.subject
+            && self.from == other.from
+            && self.to == other.to
+            && self.cc == other.cc
     }
 }
 
@@ -4411,6 +4421,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         reference_chain,
         is_automated,
         reread: false,
+        repair_differs: false,
         // mail-parser types List-Unsubscribe as an Address header, so as_text()
         // is always None; read the raw value and unfold it ourselves.
         list_unsubscribe: raw_header(msg, "List-Unsubscribe"),
@@ -5003,6 +5014,7 @@ fn read_header_block(
         .ok_or_else(|| CoreError::Mime("unparseable headers".into()))?;
     let mut headers = read.value;
     headers.reread = read.header_reread;
+    headers.repair_differs = read.repair_differs;
     Ok(headers)
 }
 
