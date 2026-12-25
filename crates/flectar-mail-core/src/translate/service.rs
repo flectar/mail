@@ -338,6 +338,18 @@ fn jitter() -> u64 {
     RandomState::new().hash_one(std::time::SystemTime::now()) % 250
 }
 
+/// What the service said went wrong, else the status.
+fn said(status: u16, body: &str) -> TranslationError {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let message = value["message"]
+        .as_str()
+        .or_else(|| value["error"]["message"].as_str())
+        .or_else(|| value["error"].as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("The service answered {status}."));
+    TranslationError::Service(message.chars().take(300).collect())
+}
+
 /// The error a status stands for, with the service's own message where it
 /// gives one.
 fn status_error(status: u16, body: &str) -> TranslationError {
@@ -346,16 +358,7 @@ fn status_error(status: u16, body: &str) -> TranslationError {
         413 => TranslationError::TooLong,
         429 | 529 => TranslationError::TooMany,
         456 => TranslationError::QuotaUsed,
-        _ => {
-            let value: Value = serde_json::from_str(body).unwrap_or_default();
-            let message = value["message"]
-                .as_str()
-                .or_else(|| value["error"]["message"].as_str())
-                .or_else(|| value["error"].as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("The service answered {status}."));
-            TranslationError::Service(message.chars().take(300).collect())
-        }
+        _ => said(status, body),
     }
 }
 
@@ -471,13 +474,17 @@ async fn deepl_targets(base: &str, key: &str) -> Result<Vec<Target>, Translation
 
 // ---- Microsoft Translator -------------------------------------------------
 
+/// Microsoft refuses a key with 401, and a wrong or missing region the same
+/// way. A 403 is about something else: the free characters are used up, or
+/// the resource's own rules don't allow the request
+/// (learn.microsoft.com/azure/ai-services/translator/text-translation/reference/status-response-codes).
 fn microsoft_error(status: u16, body: &str) -> TranslationError {
     let value: Value = serde_json::from_str(body).unwrap_or_default();
     let code = value["error"]["code"].as_i64().unwrap_or_default();
     match (status, code) {
-        (401, _) => TranslationError::KeyRefused,
-        (403, 403000 | 403001) => TranslationError::QuotaUsed,
-        (400, 400050) => TranslationError::TooLong,
+        (403, 403001) => TranslationError::QuotaUsed,
+        (403, _) => said(status, body),
+        (400, 400050 | 400077) => TranslationError::TooLong,
         _ => status_error(status, body),
     }
 }

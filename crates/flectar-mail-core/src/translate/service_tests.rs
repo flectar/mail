@@ -533,8 +533,23 @@ async fn microsoft_errors_say_what_happened() {
             TranslationError::QuotaUsed,
         ),
         (
+            403,
+            json!({ "error": { "code": 403000, "message": "The operation is not allowed." } }),
+            TranslationError::Service("The operation is not allowed.".into()),
+        ),
+        (
+            403,
+            json!({ "error": { "code": "AccessDenied", "message": "Access denied by the network rules." } }),
+            TranslationError::Service("Access denied by the network rules.".into()),
+        ),
+        (
             400,
             json!({ "error": { "code": 400050, "message": "The input text is too long." } }),
+            TranslationError::TooLong,
+        ),
+        (
+            400,
+            json!({ "error": { "code": 400077, "message": "The maximum request size has been exceeded." } }),
             TranslationError::TooLong,
         ),
         (
