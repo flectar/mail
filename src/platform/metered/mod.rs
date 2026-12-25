@@ -28,8 +28,7 @@ pub(crate) fn watch(
 ) -> bool {
     #[cfg(linux_desktop)]
     {
-        let _ = woke;
-        linux::watch(metered_alone(reported), runtime);
+        linux::watch(reported, woke, runtime);
         true
     }
     #[cfg(target_os = "windows")]
