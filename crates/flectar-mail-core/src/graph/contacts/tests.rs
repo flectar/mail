@@ -194,17 +194,17 @@ fn updates_keep_structured_data_and_local_extensions() {
     assert!(edit.postal_address.contains("London"));
     assert_eq!(edit.birthday, "1815-12-10");
     assert_eq!(edit.notes, "line 1\nX-ATTACK:line 2");
-    assert_eq!(mapping::patch(&edit, &value).unwrap(), json!({}));
+    assert_eq!(mapping::patch(&edit, &value, 0).unwrap(), json!({}));
     edit.job_title = "Mathematician".into();
     assert_eq!(
-        mapping::patch(&edit, &value).unwrap(),
+        mapping::patch(&edit, &value, 0).unwrap(),
         json!({"displayName":"Ada","jobTitle":"Mathematician"})
     );
     edit.details.emails.push(crate::models::ContactValue {
         value: "second@example.org".into(),
         ..Default::default()
     });
-    let patch = mapping::patch(&edit, &value).unwrap();
+    let patch = mapping::patch(&edit, &value, 0).unwrap();
     assert_eq!(patch["emailAddresses"][0], value["emailAddresses"][0]);
     assert!(patch.get("homeAddress").is_none());
     let local = card
@@ -216,7 +216,119 @@ fn updates_keep_structured_data_and_local_extensions() {
     assert_eq!(merged.record().notes, "hello");
     assert_eq!(merged.record().details.phones.len(), 1);
     edit.birthday = "not a date".into();
-    assert!(mapping::patch(&edit, &value).is_err());
+    assert!(mapping::patch(&edit, &value, 0).is_err());
+}
+
+#[test]
+fn a_name_edit_sends_the_parts_it_changed() {
+    let value = person("id", "v1", "Ada Lovelace");
+    let card = mapping::card(&value, "uid").unwrap();
+    let before = card.record().details.name_parts.clone().unwrap();
+    assert_eq!(
+        (&before.given[..], &before.surname[..]),
+        ("Ada", "Lovelace")
+    );
+    let mut edit = card.record().clone();
+    edit.name = "Ada King, Jr.".into();
+    let parts = edit.details.name_parts.as_mut().unwrap();
+    parts.surname = "King".into();
+    parts.suffix = "Jr.".into();
+    let changes = before.changes(parts);
+    assert_eq!(
+        mapping::patch(&edit, &value, changes).unwrap(),
+        json!({"displayName":"Ada King, Jr.","surname":"King","generation":"Jr."})
+    );
+    // Parts that differ without an edit here are older than Outlook's.
+    edit.name = "Ada Lovelace".into();
+    assert_eq!(mapping::patch(&edit, &value, 0).unwrap(), json!({}));
+    // A new contact has all of its parts.
+    let created = mapping::patch(&edit, &Value::Null, 0).unwrap();
+    assert_eq!(created["givenName"], "Ada");
+    assert_eq!(created["surname"], "King");
+    assert_eq!(created["generation"], "Jr.");
+    assert!(created.get("middleName").is_none());
+}
+
+/// Earlier versions sent Outlook an imported contact's display name alone.
+#[test]
+fn name_parts_that_only_this_device_has_stay_and_are_sent() {
+    let mut value = person("id", "v2", "Ada Lovelace");
+    value["givenName"] = Value::Null;
+    value["surname"] = Value::Null;
+    let local = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:uid\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nEND:VCARD\r\n";
+    let answer = mapping::card(&value, "uid").unwrap();
+    let merged = mapping::overlay(local, &answer).unwrap();
+    assert!(
+        merged.document().contains("N:Lovelace;Ada;;;\r\n"),
+        "{}",
+        merged.document()
+    );
+    let mut edit = merged.record().clone();
+    edit.notes = "Met in Turin".into();
+    assert_eq!(
+        mapping::patch(&edit, &value, 0).unwrap(),
+        json!({"displayName":"Ada Lovelace","personalNotes":"Met in Turin",
+            "givenName":"Ada","surname":"Lovelace"})
+    );
+    // The whole name in the given name's place says nothing Outlook lacks.
+    edit.details.name_parts = Some(crate::models::ContactName {
+        given: "Ada Lovelace".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        mapping::patch(&edit, &value, 0).unwrap(),
+        json!({"displayName":"Ada Lovelace","personalNotes":"Met in Turin"})
+    );
+
+    // Renamed in Outlook, the contact has the name it has there.
+    value["displayName"] = json!("Ada King");
+    let renamed = mapping::card(&value, "uid").unwrap();
+    let merged = mapping::overlay(local, &renamed).unwrap();
+    assert!(
+        merged.document().contains("FN:Ada King\r\nN:;;;;\r\n"),
+        "{}",
+        merged.document()
+    );
+}
+
+#[test]
+fn a_name_without_parts_is_created_as_a_display_name_alone() {
+    let mut record = mapping::card(&person("id", "v1", "Acme Widgets GmbH"), "uid")
+        .unwrap()
+        .record()
+        .clone();
+    record.details.name_parts = Some(Default::default());
+    let record = vcard::parse(&vcard::serialize(&record, "new")).unwrap();
+    let created = mapping::patch(&record, &Value::Null, 0).unwrap();
+    assert_eq!(created["displayName"], "Acme Widgets GmbH");
+    for part in ["title", "givenName", "middleName", "surname", "generation"] {
+        assert!(created.get(part).is_none(), "{part}");
+    }
+}
+
+#[test]
+fn a_refresh_keeps_surnames_that_outlook_has_in_one_field() {
+    let mut value = person("id", "v2", "Ana García López");
+    value["givenName"] = json!("Eva");
+    value["surname"] = json!("García López");
+    let remote = mapping::card(&value, "uid").unwrap();
+    let local = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:uid\r\nFN:Ana García López\r\nN:García,López;Ana;;;;López;\r\nEND:VCARD\r\n";
+    let merged = mapping::overlay(local, &remote).unwrap();
+    assert!(
+        merged
+            .document()
+            .contains("N:García,López;Eva;;;;López;\r\n"),
+        "{}",
+        merged.document()
+    );
+    value["surname"] = json!("Ruiz");
+    let remote = mapping::card(&value, "uid").unwrap();
+    let merged = mapping::overlay(local, &remote).unwrap();
+    assert!(
+        merged.document().contains("N:Ruiz;Eva;;;;;\r\n"),
+        "{}",
+        merged.document()
+    );
 }
 
 #[test]

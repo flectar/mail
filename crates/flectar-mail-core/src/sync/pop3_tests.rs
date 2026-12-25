@@ -1719,3 +1719,32 @@ async fn removals_take_effect_only_when_the_session_ends_with_quit() {
     assert!(fixture.retrieved().is_empty());
     assert!(fixture.maildrop().is_empty());
 }
+
+#[tokio::test]
+async fn a_pop3_account_is_back_soon_after_its_server() {
+    let server = crate::sync::outage::Outage::start().await;
+    let fixture = fixture(Vec::new()).await;
+    let config = AccountConfig {
+        incoming_port: server.port,
+        ..fixture.config.clone()
+    };
+    let (commands, commands_rx) = mpsc::channel(8);
+    let (_reads, reads) = mpsc::channel(1);
+    let (_restores, restores) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(config.settings.clone());
+    let inputs = Inputs {
+        commands: commands_rx,
+        reads,
+        restores,
+        settings,
+    };
+    let worker = tokio::spawn(run(fixture.ctx.clone(), config, inputs));
+    server
+        .passes(|| {
+            commands
+                .try_send(SyncCmd::SyncNow { complete: None })
+                .unwrap()
+        })
+        .await;
+    worker.abort();
+}

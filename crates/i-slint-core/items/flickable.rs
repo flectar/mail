@@ -45,7 +45,7 @@ use crate::lengths::{
 use crate::once_box::OnceBox;
 #[cfg(feature = "rtti")]
 use crate::rtti::*;
-use crate::window::WindowAdapter;
+use crate::window::{WindowAdapter, WindowInner};
 use crate::{Callback, Coord, Property};
 use alloc::boxed::Box;
 use alloc::rc::{Rc, Weak};
@@ -731,6 +731,15 @@ impl FlickableDataInner {
             self.running_animation = None;
             self.velocity_rb = Default::default();
             return InputEventResult::EventIgnored;
+        }
+
+        if self.capture_events.is_none() && matches!(phase, TouchPhase::Moved) {
+            // A step of a mouse wheel. It goes no further than what is in view, or the content
+            // between would never be seen.
+            let geo = Flickable::geometry_without_virtual_keyboard(flick_rc);
+            let (width, height) = (geo.width().max(0 as Coord), geo.height().max(0 as Coord));
+            delta.x = delta.x.clamp(-width, width);
+            delta.y = delta.y.clamp(-height, height);
         }
 
         if self.capture_events.is_none()
@@ -1586,6 +1595,9 @@ impl FlickableData {
         drop(inner);
         if flicked {
             (Flickable::FIELD_OFFSETS.flicked()).apply_pin(flick).call(&());
+        }
+        if matches!(event, MouseEvent::Wheel { .. }) {
+            WindowInner::from_pub(window_adapter.window()).content_scrolled(flick_rc);
         }
         result
     }

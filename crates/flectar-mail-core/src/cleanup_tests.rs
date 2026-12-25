@@ -233,6 +233,10 @@ async fn trash_and_junk_lose_what_sat_there_longer_than_set() {
     assert_eq!(core.empty_old_mail().await.unwrap(), 0);
     core.set_folder_cleanup(30, 30).await.unwrap();
     assert!(queued(junk).await);
+    // The user isn't told should the server refuse one.
+    let made = core.db.read(|conn| Ok(testutil::queued(conn))).await;
+    let deletion = || ("delete_permanently".to_owned(), true);
+    assert_eq!(made.unwrap(), [deletion(), deletion()]);
     let settings = core
         .db
         .read(|conn| repo::settings::get(conn))

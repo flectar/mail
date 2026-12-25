@@ -1333,8 +1333,6 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb 0.23.0",
@@ -2183,6 +2181,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "unicode-bidi",
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",
@@ -2264,6 +2263,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-script",
  "unicode-security",
+ "unicode-segmentation",
  "unicode-width",
  "url",
  "webpki-roots",

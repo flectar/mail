@@ -4,6 +4,7 @@ import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
@@ -268,7 +269,7 @@ export component WhenDialog inherits Rectangle {
     changed back-presses => { WhenUi.open = false; }
 
     // A click outside the card closes the picker.
-    TouchArea {
+    InputShield {
         clicked => { WhenUi.open = false; }
     }
 

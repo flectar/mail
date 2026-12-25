@@ -69,18 +69,21 @@ export component InvitationCard inherits Rectangle {
     in property <bool> compact: false;
 
     private property <bool> answer-kind: Invitation.kind == "reply" || Invitation.kind == "counter" || Invitation.kind == "refresh";
+    // In a shared mailbox its owner is who is invited or organizes, not the
+    // user.
+    private property <bool> yours: Invitation.owner == "";
     private property <string> headline: Invitation.kind == "request"
-        ? (Invitation.organized ? @tr("You sent this invitation")
+        ? (root.yours && Invitation.organized ? @tr("You sent this invitation")
             : Invitation.organizer == "" ? @tr("Invitation")
-            : Invitation.invited ? @tr("{} invited you", Invitation.organizer)
+            : root.yours && Invitation.invited ? @tr("{} invited you", Invitation.organizer)
             : @tr("Invitation from {}", Invitation.organizer))
         : Invitation.kind == "cancel"
-        ? (Invitation.organized ? (Invitation.occurrence ? @tr("You cancelled one occurrence") : @tr("You cancelled this event"))
+        ? (root.yours && Invitation.organized ? (Invitation.occurrence ? @tr("You cancelled one occurrence") : @tr("You cancelled this event"))
             : Invitation.organizer == "" ? (Invitation.occurrence ? @tr("One occurrence was cancelled") : @tr("This event was cancelled"))
             : Invitation.occurrence ? @tr("{} cancelled one occurrence", Invitation.organizer)
             : @tr("{} cancelled this event", Invitation.organizer))
         : Invitation.kind == "reply"
-        ? (Invitation.invited
+        ? (root.yours && Invitation.invited
             ? (Invitation.their-answer == "ACCEPTED" ? @tr("You accepted the invitation")
                 : Invitation.their-answer == "TENTATIVE" ? @tr("You might attend")
                 : Invitation.their-answer == "DECLINED" ? @tr("You declined the invitation")
@@ -103,7 +106,11 @@ export component InvitationCard inherits Rectangle {
         ? (Invitation.occurrence ? @tr("This occurrence") : Invitation.repeats ? @tr("Repeats") : "")
         : Invitation.occurrence ? @tr("{} · This occurrence", Invitation.when)
         : Invitation.repeats ? @tr("{} · Repeats", Invitation.when) : Invitation.when;
-    private property <string> answer-text: Invitation.my-answer == "ACCEPTED" ? @tr("You accepted")
+    private property <string> answer-text: !root.yours
+        ? (Invitation.my-answer == "ACCEPTED" ? @tr("{} accepted the invitation", Invitation.owner)
+            : Invitation.my-answer == "TENTATIVE" ? @tr("{} might attend", Invitation.owner)
+            : Invitation.my-answer == "DECLINED" ? @tr("{} declined the invitation", Invitation.owner) : "")
+        : Invitation.my-answer == "ACCEPTED" ? @tr("You accepted")
         : Invitation.my-answer == "TENTATIVE" ? @tr("You might attend")
         : Invitation.my-answer == "DECLINED" ? @tr("You declined") : "";
     // A link from mail kept out of the calendar, from a version since
@@ -247,7 +254,8 @@ export component InvitationCard inherits Rectangle {
         }
         if Invitation.answerable && !Invitation.invited : CardNote {
             icon: Icons.info;
-            text: @tr("You aren't on the guest list, so the organizer may not count your answer.");
+            text: root.yours ? @tr("You aren't on the guest list, so the organizer may not count your answer.")
+                : @tr("{} isn't on the guest list, so the organizer may not count the answer.", Invitation.owner);
         }
         if Invitation.held : CardNote {
             icon: Icons.calendar;
@@ -262,6 +270,10 @@ export component InvitationCard inherits Rectangle {
         if !Invitation.answerable && root.answer-text != "" && !Invitation.organized && !Invitation.cancelled : CardNote {
             icon: Icons.check;
             text: root.answer-text;
+        }
+        if Invitation.owners-alone : CardNote {
+            icon: Icons.info;
+            text: @tr("You can't answer this invitation for {}.", Invitation.owner);
         }
 
         // On a phone the answers fill their row, and Join gets its own.

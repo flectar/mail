@@ -416,6 +416,7 @@ fn the_editor_takes_typed_and_picked_times() {
                 local: false,
                 provider: "generic".into(),
                 paused: false,
+                plain_events_only: false,
             },
             CalendarEditorTarget {
                 calendar_id: "9".into(),
@@ -424,11 +425,20 @@ fn the_editor_takes_typed_and_picked_times() {
                 local: false,
                 paused: true,
                 provider: "generic".into(),
+                plain_events_only: false,
             },
             CalendarEditorTarget {
                 account_id: "0".into(),
                 label: "Local calendar".into(),
                 local: true,
+                ..Default::default()
+            },
+            CalendarEditorTarget {
+                calendar_id: "10".into(),
+                account_id: "4".into(),
+                label: "Family · them@calendar.example".into(),
+                provider: "jmap".into(),
+                plain_events_only: true,
                 ..Default::default()
             },
         ],
@@ -519,8 +529,18 @@ fn the_editor_takes_typed_and_picked_times() {
     ui.global::<CalendarEditorCalendars>().set_current_index(2);
     settle();
     assert!(labelled(&ui, device).is_some() && labelled(&ui, caption).is_none());
+    assert!(labelled(&ui, "Attendees").is_none());
+    // Someone else's calendar where the user adds only plain events says who
+    // invites there, in the place of the attendees.
+    let owner = "You don't have permission to invite people in this calendar.";
+    assert!(labelled(&ui, owner).is_none());
+    ui.global::<CalendarEditorCalendars>().set_current_index(3);
+    settle();
+    assert!(labelled(&ui, owner).is_some() && labelled(&ui, "Attendees").is_none());
+    render(&window, "plain-events-only");
     ui.global::<CalendarEditorCalendars>().set_current_index(0);
     settle();
+    assert!(labelled(&ui, owner).is_none() && labelled(&ui, "Attendees").is_some());
     click(&ui, "Calendar");
     key(&ui, Key::DownArrow.into());
     key(&ui, Key::Return.into());

@@ -255,7 +255,8 @@ impl Tokens for AccountTokens {
 }
 
 /// A client of the account's web services and the ids of its well-known
-/// folders, which never change, once read.
+/// folders, which never change, once read. Without them it isn't known
+/// whether the server is there.
 struct Session {
     client: Mailbox,
     folders: Option<WellKnown>,
@@ -294,7 +295,7 @@ async fn actor(
     let mut waiters = Vec::new();
     // Waits after failures other than the server asking to wait. Those the
     // account's pace keeps.
-    let mut backoff = pacing::Backoff::default();
+    let mut retry = pacing::Retry::default();
     // Mail that came in before this worker started is caught up on silently.
     let live_since = ingest::live_since(now_ms());
     // The folders whose unread count was read since the worker started.
@@ -362,7 +363,7 @@ async fn actor(
             set_state(&ctx, config.id, "syncing").await;
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made.
-            run_actions(&ctx, &config, &session.client).await?;
+            make_changes(&ctx, &config, &mut session).await?;
             let pass = sync_mail(
                 &ctx,
                 &config,
@@ -379,16 +380,16 @@ async fn actor(
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
             // Those that rules queued on mail the pass brought, and those
             // made meanwhile.
-            run_actions(&ctx, &config, &session.client).await?;
+            make_changes(&ctx, &config, &mut session).await?;
             Ok::<_, CoreError>((session, pass))
         })
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
         let interval = check_interval(&ctx.db, &config.settings).await;
-        let (connected, delay) = match outcome {
+        let (mut connected, delay) = match outcome {
             Ok((session, pass)) => {
-                backoff.reset();
+                retry.reset();
                 ctx.pace.account(config.id).reached();
                 signal
                     .signed_in
@@ -457,10 +458,11 @@ async fn actor(
                         ctx.bus.emit(CoreEvent::NetworkState { online: false });
                         finish_waiters(&mut waiters, Err(message));
                         // Never later than the next check would be.
-                        let retry = backoff.after(&error).duration;
+                        let due = retry.failed(&error);
+                        let wait = due.saturating_duration_since(tokio::time::Instant::now());
                         (
                             None,
-                            Some(interval.map_or(retry, |interval| interval.min(retry))),
+                            Some(interval.map_or(wait, |interval| interval.min(wait))),
                         )
                     }
                 }
@@ -497,6 +499,14 @@ async fn actor(
                 },
                 _ => wake.await,
             };
+            // After a pass that failed, what wants the next one waits a moment.
+            if connected.is_none() && matches!(wake, Wake::Sync | Wake::Pushed | Wake::Actions) {
+                let at = retry.sooner(deadline.deadline());
+                if at > tokio::time::Instant::now() {
+                    deadline.as_mut().reset(at);
+                    continue;
+                }
+            }
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync => break,
@@ -521,11 +531,16 @@ async fn actor(
                 // Changes made here go out at once, without a pass, over the
                 // pass's connection. A failure leaves them to the next pass,
                 // which starts with them.
-                Wake::Actions => match &connected {
+                Wake::Actions => match &mut connected {
                     Some(session) => {
-                        let actions = run_actions(&ctx, &config, &session.client);
+                        let actions = make_changes(&ctx, &config, session);
                         if let Err(error) = large_step(actions).await {
                             tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
+                            break;
+                        }
+                        // One got no answer. A pass asks the server for
+                        // something else first, then makes those behind it.
+                        if session.folders.is_none() {
                             break;
                         }
                     }
@@ -547,6 +562,24 @@ enum Wake {
     Pushed,
     /// Changes were queued here.
     Actions,
+}
+
+/// Carries out the changes queued on the account's mail (see
+/// [`run_actions`]), on a server that just answered something else. One that
+/// is away, behind a gateway that answers in its place, would use up the tries
+/// of all that waits: so once a change gets no answer, the rest waits until
+/// the server gave one to another request. A change that the server fails over
+/// every time still runs out of tries.
+async fn make_changes(ctx: &SyncCtx, config: &AccountConfig, session: &mut Session) -> Result<()> {
+    known_folders(session).await?;
+    match run_actions(ctx, config, &session.client).await {
+        Err(error @ CoreError::Network(_)) => {
+            tracing::warn!(account_id = config.id, %error, "Exchange changes got no answer");
+            session.folders = None;
+            Ok(())
+        }
+        outcome => outcome,
+    }
 }
 
 /// Carries out the changes queued on the account's mail, all that are due,
@@ -620,17 +653,7 @@ async fn sync_mail(
     checks: &HashSet<i64>,
     counted: &mut HashSet<i64>,
 ) -> Result<Pass> {
-    let known = match &session.folders {
-        Some(known) => known.clone(),
-        None => {
-            let known = match &session.client {
-                Mailbox::Ews(client) => well_known(client).await?,
-                Mailbox::Graph(client) => graph_known(client).await?,
-            };
-            session.folders = Some(known.clone());
-            known
-        }
-    };
+    let known = known_folders(session).await?;
     let client = &session.client;
     match client {
         Mailbox::Ews(client) if scope.tree() => sync_folders(ctx, config, client, &known).await?,
@@ -692,6 +715,20 @@ async fn sync_mail(
         }
     }
     Ok(pass)
+}
+
+/// The ids of the account's well-known folders, which a session asks its
+/// server for once.
+async fn known_folders(session: &mut Session) -> Result<WellKnown> {
+    if let Some(known) = &session.folders {
+        return Ok(known.clone());
+    }
+    let known = match &session.client {
+        Mailbox::Ews(client) => well_known(client).await?,
+        Mailbox::Graph(client) => graph_known(client).await?,
+    };
+    session.folders = Some(known.clone());
+    Ok(known)
 }
 
 /// Resolve roles by well-known name, even in a localized mailbox.
@@ -823,10 +860,12 @@ async fn well_known(client: &Client) -> Result<WellKnown> {
         }
     }
     // A server whose schema doesn't know Sync Issues turns the request down
-    // whole, which is why it's asked for on its own.
+    // whole, which is why it's asked for on its own. Not every server says so
+    // in a SOAP fault, and this one just named the other folders, so no answer
+    // is taken as a no: it would hold up each pass otherwise.
     known.sync_issues = match client.distinguished_folders(&[SYNC_ISSUES]).await {
         Ok(answers) => answers.into_iter().next().and_then(|answer| answer.ok()),
-        Err(CoreError::Exchange(_)) => None,
+        Err(CoreError::Exchange(_) | CoreError::Network(_)) => None,
         Err(error) => return Err(error),
     };
     Ok(known)

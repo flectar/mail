@@ -13,6 +13,7 @@ pub mod changes;
 mod document;
 mod export;
 mod import;
+pub(crate) mod name;
 mod values;
 
 #[cfg(test)]

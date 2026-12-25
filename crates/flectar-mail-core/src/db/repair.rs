@@ -72,16 +72,12 @@ pub(super) const SYNCED_EVERY: u64 = if cfg!(test) {
 pub(super) const STEPS_BETWEEN_LOOKS: std::ffi::c_int = 1_000;
 
 /// What the file library's search holds of each attachment, as the triggers
-/// of migration 002 keep it.
-const ATTACHMENT_FILE_ROWS: &str =
-    "INSERT INTO attachment_files_fts(rowid, filename, media_type, sender, subject)
-     SELECT a.id, a.filename, a.mime_type,
-            COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,''), m.subject
-     FROM attachments a JOIN messages m ON m.id = a.message_id";
+/// of migration 120 keep it.
+const ATTACHMENT_FILE_ROWS: &str = repo::search::FILE_ROWS;
 /// What the files store's search holds of each file, as the triggers of its
-/// first migration keep it.
+/// third migration keep it.
 const NODE_ROWS: &str = "INSERT INTO nodes_fts(rowid, name, media_type)
-     SELECT id, name, media_type FROM nodes";
+     SELECT id, search_text(name), media_type FROM nodes";
 
 /// How a rebuild ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2607,13 +2603,48 @@ pub(crate) mod tests {
         // A file that is named again is found by its new name alone.
         let conn = crate::db::open_connection(&store, StoreKind::Files).unwrap();
         conn.execute(
-            "UPDATE nodes SET name = 'Agreement.pdf' WHERE remote_id = 'node-5'",
+            "UPDATE nodes SET name = '十二月会议.pdf' WHERE remote_id = 'node-5'",
             [],
         )
         .unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
         drop(conn);
-        assert_eq!(found(&store, "nodes_fts", "agreement"), 1);
+        let meeting = crate::search::starting("会议");
+        assert_eq!(found(&store, "nodes_fts", &meeting), 1);
         assert_eq!(found(&store, "nodes_fts", "draft5"), 0);
+        // Made again, the search finds a word inside a name as before.
+        lose(&store, root(&store, "nodes_fts_data"));
+        whole(rebuild(&store, StoreKind::Files).unwrap());
+        assert_eq!(found(&store, "nodes_fts", &meeting), 1);
+    }
+
+    #[test]
+    fn words_inside_a_sentence_are_found_in_a_rebuilt_store() {
+        let fixture = fixture();
+        let conn = crate::db::open_connection(&fixture.store, StoreKind::Mail).unwrap();
+        let message: i64 = conn
+            .query_row("SELECT message_id FROM attachments LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        conn.execute(
+            "UPDATE messages SET subject = '十二月会议安排' WHERE id = ?1",
+            [message],
+        )
+        .unwrap();
+        repo::search::index_message(&conn, message).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        drop(conn);
+        let meeting = crate::search::starting("会议");
+        for tree in ["messages_fts_data", "attachment_files_fts_data"] {
+            lose(&fixture.store, root(&fixture.store, tree));
+            whole(rebuild(&fixture.store, StoreKind::Mail).unwrap());
+            for search in ["messages_fts", "attachment_files_fts"] {
+                assert_eq!(found(&fixture.store, search, &meeting), 1, "{tree}");
+            }
+        }
     }
 
     thread_local! {
