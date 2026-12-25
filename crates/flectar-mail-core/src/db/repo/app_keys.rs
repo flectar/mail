@@ -180,6 +180,7 @@ mod tests {
     fn keys_saved_here_go_up_until_shared() {
         let conn = testutil::conn();
         mark_fresh(&conn, "gmail", "android").unwrap();
+        assert!(crate::db::repo::sign_ins::any_fresh(&conn).unwrap());
         let share = get(&conn, "gmail", "android").unwrap().unwrap();
         assert!(share.fresh);
         assert_eq!(share.sealed, None);

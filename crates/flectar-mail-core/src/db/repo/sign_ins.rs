@@ -113,6 +113,17 @@ pub fn mark_fresh(conn: &Connection, account_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Whether a sign-in or app keys entered on this device have yet to be
+/// shared.
+pub fn any_fresh(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sign_in_shares WHERE fresh = 1)
+             OR EXISTS (SELECT 1 FROM app_key_shares WHERE fresh = 1)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// The share this device keeps under `record_id`, if it took that record
 /// on: shared it, or adopted what another device shared.
 pub fn share_of_record(conn: &Connection, record_id: &[u8; 16]) -> Result<Option<Share>> {
@@ -292,7 +303,9 @@ mod tests {
         };
         put_share(&conn, &share).unwrap();
         assert_eq!(shares(&conn).unwrap(), std::slice::from_ref(&share));
+        assert!(!any_fresh(&conn).unwrap());
         mark_fresh(&conn, 1).unwrap();
+        assert!(any_fresh(&conn).unwrap());
         let marked = super::share(&conn, 1, "password", "any").unwrap().unwrap();
         assert!(marked.fresh);
         assert_eq!(marked.checked_at, 0);

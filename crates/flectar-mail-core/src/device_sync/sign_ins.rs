@@ -344,6 +344,17 @@ impl Core {
             .unwrap_or(false)
     }
 
+    /// Whether a sign-in or app keys entered here are still to be shared, or
+    /// that can't be told.
+    pub(super) async fn sign_ins_wait(&self) -> bool {
+        self.db
+            .read(|conn| {
+                Ok(repo::settings::get(conn)?.sync_sign_ins && repo::sign_ins::any_fresh(conn)?)
+            })
+            .await
+            .unwrap_or(true)
+    }
+
     /// Before an upload: read the credential store for the shares that may
     /// have changed, and seal what goes up.
     pub(super) async fn share_sign_ins(&self, client: &SyncClient) {
