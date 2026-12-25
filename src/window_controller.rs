@@ -120,8 +120,8 @@ pub(super) fn create_and_register_window_lifecycle(
 
         let app = app.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
-            // Apply initial Dock policy after winit's didFinishLaunching runs,
-            // so a background start hides the Dock icon when configured.
+            // Again after the launch, during which winit gives an app that
+            // runs outside its bundle a Dock icon.
             if let Some(app) = app.upgrade() {
                 sync_dock_icon(&app);
             }
@@ -350,7 +350,7 @@ fn should_hide_dock_icon(
 }
 
 #[cfg(target_os = "macos")]
-fn sync_dock_icon(app: &AppWindow) {
+pub(super) fn sync_dock_icon(app: &AppWindow) {
     let hide = should_hide_dock_icon(
         app.get_hide_dock_icon(),
         app.get_show_tray_icon(),
