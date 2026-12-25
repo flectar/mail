@@ -8,7 +8,7 @@ export global ArchiveByDate {
     // The account of the choice, or -1.
     in property <int> account-id: -1;
     in property <bool> ready;
-    // One folder, one for each year, or one for each month.
+    // None, one for each year, or one for each month.
     in-out property <int> choice;
     // Why the choice couldn't be read or saved, or "".
     in property <string> error;
@@ -34,7 +34,7 @@ export component ArchiveByDateField inherits VerticalLayout {
     }
     if root.shown : SettingsSelect {
         choices: [
-            @tr("One folder"),
+            @tr("None"),
             @tr("One for each year"),
             @tr("One for each month, inside its year"),
         ];

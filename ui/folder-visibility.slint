@@ -70,7 +70,7 @@ export component FoldersDialog inherits DialogSurface {
     // The list keeps the height it opens with, so the dialog doesn't jump
     // while a search narrows it.
     private property <int> opened-rows: 0;
-    private property <length> list-height: max(root.row-height, min(root.compact ? 5 : 7, max(1, root.opened-rows)) * root.row-height);
+    private property <length> list-height: max(root.row-height, min(root.compact ? 7 : 9, max(1, root.opened-rows)) * root.row-height);
 
     // Up to the content's height; taller content scrolls.
     out property <length> content-height: content.preferred-height;
@@ -143,8 +143,9 @@ export component FoldersDialog inherits DialogSurface {
                 wrap: word-wrap;
             }
 
-            // Archiving in Gmail only takes the Inbox label off.
-            if root.account.mail_protocol != "gmail" : ArchiveByDateField { account-id: root.account.id; }
+            // Archiving in Gmail only takes the Inbox label off, and mail kept on
+            // this device has no Archive.
+            if root.account.mail_protocol != "gmail" && root.account.mail_protocol != "local" : ArchiveByDateField { account-id: root.account.id; }
 
             if !root.loaded : Text {
                 text: @tr("Reading the folders…");
@@ -190,8 +191,11 @@ export component FoldersDialog inherits DialogSurface {
                     }
                 }
 
+                // Shorter in a window that has no room for it all.
                 Rectangle {
-                    height: root.list-height;
+                    preferred-height: root.list-height;
+                    max-height: root.list-height;
+                    min-height: root.row-height;
 
                     folder-list := ScrollView {
                         accessible-role: list;

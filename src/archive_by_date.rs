@@ -70,7 +70,7 @@ fn read(
             let refused = current.as_ref().ok().and_then(|it| it.refused.as_ref());
             let error = match (&saved, &current, refused) {
                 (Err(error), ..) => {
-                    Some(UiMessage::detail("Could not save the setting: {}", error))
+                    Some(UiMessage::detail("Could not update folder settings: {}", error))
                 }
                 (_, Err(error), _) => {
                     Some(UiMessage::detail("Could not read the folders: {}", error))

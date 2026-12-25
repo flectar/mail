@@ -4889,7 +4889,8 @@ msgid "Folders in the Archive"
 msgstr ""
 
 #: ui/archive-by-date.slint
-msgid "One folder"
+#: ui/translation.slint
+msgid "None"
 msgstr ""
 
 #: ui/archive-by-date.slint
@@ -16083,10 +16084,6 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Messages aren't translated."
-msgstr ""
-
-#: ui/translation.slint
-msgid "None"
 msgstr ""
 
 #: ui/translation.slint
