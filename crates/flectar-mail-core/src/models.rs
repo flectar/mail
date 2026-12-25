@@ -3796,7 +3796,8 @@ pub struct MailboxBadgeCounts {
     pub non_empty: NonEmptyMailboxes,
 }
 
-/// Items listed in these mailboxes but unread only in Spam or Trash.
+/// Items listed in these mailboxes but unread only in Spam or Trash, and all
+/// of those listed in the folders inside Spam and Trash.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpamTrashOverlap {
     pub inbox: i64,

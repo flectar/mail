@@ -587,14 +587,11 @@ fn in_folders(folders: &str) -> String {
     )
 }
 
-/// Message `m` is in neither Trash nor Spam. Starred lists only such mail.
+/// Message `m` is in neither Trash nor Spam, nor in a folder inside them.
+/// Starred lists only such mail.
 pub(super) fn not_in_trash_or_spam() -> String {
-    let folders = format!(
-        "IN (SELECT f.id FROM folders f WHERE f.role IN ('{}', '{}'))",
-        roles::TRASH,
-        roles::SPAM
-    );
-    format!("NOT {}", in_folders(&folders))
+    let away = super::folders::ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
+    format!("NOT {}", in_folders(&format!("IN ({away})")))
 }
 
 /// The WHERE clause for one mail-list scope. Conversations match when any of
@@ -2190,6 +2187,50 @@ mod tests {
         // The mail keeps its stars where Trash and Spam list it.
         assert_eq!(thread_ids(View::Trash), [kept, trashed, labelled]);
         assert_eq!(thread_ids(View::Spam), [junk]);
+    }
+
+    /// A folder deleted elsewhere can sit in Trash as a whole, with its mail
+    /// still in it (#1622).
+    #[test]
+    fn starred_leaves_out_mail_in_folders_inside_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        crate::db::testutil::seed_folders_inside_trash(&conn);
+        let starred = |folder: i64| {
+            let (thread_id, message_id) =
+                crate::db::testutil::seed_message(&conn, "sender@example.com", "Starred", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = ?1, is_starred = 1 WHERE id = ?2",
+                [folder, message_id],
+            )
+            .unwrap();
+            recompute(&conn, thread_id).unwrap();
+            (folder, thread_id, message_id)
+        };
+        let all = (2..=9).map(starred).collect::<Vec<_>>();
+        let kept = all.iter().filter(|(folder, ..)| *folder >= 7);
+        let (threads, messages): (Vec<_>, Vec<_>) = kept.map(|(_, t, m)| (*t, *m)).unzip();
+
+        let mut listed = list(&conn, &scope(View::Starred))
+            .unwrap()
+            .threads
+            .iter()
+            .map(|thread| thread.id)
+            .collect::<Vec<_>>();
+        listed.sort_unstable();
+        assert_eq!(listed, threads);
+        assert_eq!(count(&conn, &scope(View::Starred)).unwrap(), 3);
+        let mut listed = message_ids(&conn, &scope(View::Starred));
+        listed.sort_unstable();
+        assert_eq!(listed, messages);
+        // The folder itself still shows its mail.
+        for (folder, thread, _) in all {
+            let folder = ListArgs {
+                folder_id: Some(folder),
+                ..scope(View::All)
+            };
+            assert_eq!(list(&conn, &folder).unwrap().threads[0].id, thread);
+        }
     }
 
     /// A conversation whose first message is in the inbox and whose reply was

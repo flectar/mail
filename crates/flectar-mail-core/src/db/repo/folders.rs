@@ -278,6 +278,28 @@ fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with(delimiter)))
 }
 
+/// SQL for the ids of the folders with one of `roles`, and of those inside
+/// them: some servers and programs move a deleted folder into Trash as a
+/// whole. A folder with a role of its own is what that says, wherever it is,
+/// as in the sidebar. The path of a JMAP folder has its own delimiter.
+pub(super) fn ids_with_role_sql(roles: &[&str]) -> String {
+    let roles = roles
+        .iter()
+        .map(|role| format!("'{role}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT f.id FROM folders f
+         WHERE f.role IN ({roles})
+            OR (f.role IS NULL AND EXISTS (
+                SELECT 1 FROM folders held INDEXED BY idx_folders_parent
+                WHERE held.account_id = f.account_id AND held.role IN ({roles})
+                  AND instr(f.path, held.path || CASE WHEN f.jmap_id IS NULL
+                                                     THEN NULLIF(f.delimiter, '')
+                                                     ELSE ' / ' END) = 1))"
+    )
+}
+
 /// Change the paths of the account's hidden folders, and of those it
 /// doesn't sync, as `change` says (#253).
 fn update_folder_choices(

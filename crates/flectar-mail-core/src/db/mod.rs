@@ -1236,6 +1236,24 @@ pub(crate) mod testutil {
         .unwrap();
     }
 
+    /// Folders of account 1 inside Trash and Spam, by paths as IMAP and JMAP
+    /// have them, and others that only look like them: 2 to 4 are in Trash,
+    /// 5 and 6 in Spam, 7 to 9 in neither.
+    pub fn seed_folders_inside_trash(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO folders (id, account_id, path, delimiter, role, jmap_id, parent_id)
+             VALUES (2, 1, 'Trash', '/', 'trash', NULL, NULL),
+                    (3, 1, 'Trash/Old project', '/', NULL, NULL, NULL),
+                    (4, 1, 'Trash/Old project/2024', '/', NULL, NULL, NULL),
+                    (5, 1, 'Junk', '/', 'spam', 'junk', NULL),
+                    (6, 1, 'Junk / Offers', '/', NULL, 'offers', 5),
+                    (7, 1, 'Trash bags', '/', NULL, NULL, NULL),
+                    (8, 1, 'Trash/Archive', '/', 'archive', NULL, NULL),
+                    (9, 1, 'Projects', '/', NULL, NULL, NULL);",
+        )
+        .unwrap();
+    }
+
     /// Makes account `id` a mailbox shared with another account.
     pub fn share_account(c: &Connection, id: i64) {
         c.execute(
