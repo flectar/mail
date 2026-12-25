@@ -154,7 +154,7 @@ with text start the composition again, and an empty one end it.
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
-`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus fourteen patches.
+`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus fifteen patches.
 
 `0001-dependency-scanner.patch` lists four dependencies that `cargo machete`
 can't see used: `cfg_aliases`, which only the build script imports, and `ndk`,
@@ -242,6 +242,11 @@ pressed with Cmd or Control. With Unicode Hex Input, Option and 0 0 E 9 typed
 00eé instead of é. On six Latin and Cyrillic layouts no other key with text
 stays without a call (macOS 26). Upstream has no change for this yet.
 
+`0015-macos-send-the-key-that-ends-a-syllable.patch` sends the key after the
+committed text when a command came with it, as Return after a Korean syllable
+does. A Return that only confirms a word in Chinese or Japanese brings no
+command, so it still adds no line. Upstream has no change for this yet.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -287,7 +292,8 @@ counts it at once. After a change to it, type on a Mac with Apple's Korean input
 method, right after switching to it, 한글 and a full stop, and with Pinyin a
 comma and quotation marks, in the subject and in a long message.
 
-Patch 0014 stays until winit leaves out the keys AppKit keeps.
+Patch 0014 stays until winit leaves out the keys AppKit keeps, and patch 0015
+until it sends a key whose command follows a commit.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and
