@@ -4,6 +4,7 @@
 mod removal_tests;
 
 use super::*;
+use crate::mail::ListedFor;
 use crate::mail_scope::{category_role, label_category, label_role};
 use chrono::{Datelike, Timelike};
 use flectar_mail_core::autolabel::Category;
@@ -1287,6 +1288,68 @@ fn show_selected(
         refresh_thread_rows(app, &state);
     }
     applied
+}
+
+/// A read of a conversation, by its generation: its row, and the message asked
+/// for.
+pub(super) type BodyRequest = (u64, (CoreMailSource, MailMessage, Option<i64>));
+
+/// The read the main window's reader waits for: the row, the message asked
+/// for, what its list has the row for, and the read's generation.
+pub(super) type PendingBody = Cell<Option<(i32, Option<i64>, ListedFor, u64)>>;
+
+/// Asks for the body of row or message `id`, unless that is being read. The
+/// same conversation from another list may open on another message, which a
+/// read for the list before didn't choose.
+pub(super) fn ensure_body(
+    state: &InboxState,
+    id: i32,
+    pending: &PendingBody,
+    generation: &Cell<u64>,
+    requests: &tokio::sync::watch::Sender<Option<BodyRequest>>,
+) {
+    let selected_row = selected_row(state);
+    let request_matches = selected_row.is_some_and(|row| row.id == id)
+        || state
+            .conversation_messages
+            .iter()
+            .any(|message| message.id == id);
+    let selected_message_id = if let Some(row) = selected_row.filter(|row| row.id == id) {
+        if state.conversation_owner_id == Some(row.id) {
+            state
+                .conversation_messages
+                .get(state.conversation_selected_index)
+                .map(|message| i64::from(message.id))
+        } else {
+            // A restored tab reopens the message it had open.
+            state
+                .restore_thread_message
+                .filter(|(conversation, _)| *conversation == row.id)
+                .map(|(_, message)| i64::from(message))
+        }
+    } else {
+        Some(i64::from(id))
+    };
+    let row = selected_row.filter(|row| request_matches && row.thread_id.is_some());
+    if let Some((core, row)) = state.core.as_ref().zip(row) {
+        let listed_for = row.listed_for();
+        if pending.get().is_some_and(|(active, message, before, _)| {
+            (active, message, before) == (row.id, selected_message_id, listed_for)
+        }) {
+            return;
+        }
+        let next = generation.get().wrapping_add(1);
+        generation.set(next);
+        pending.set(Some((row.id, selected_message_id, listed_for, next)));
+        let mut row = row.clone();
+        row.html = None;
+        row.text = None;
+        requests.send_replace(Some((next, (core.clone(), row, selected_message_id))));
+    } else if pending.get().is_some_and(|(active, ..)| active != id) {
+        generation.set(generation.get().wrapping_add(1));
+        pending.set(None);
+        requests.send_replace(None);
+    }
 }
 
 /// Whether the conversation the reader shows opens anew from `row`: another

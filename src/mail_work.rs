@@ -1083,6 +1083,9 @@ fn show_page(
         }
         now.new_list = true;
         let shown = now.rendered_id;
+        let anew = opens
+            .as_ref()
+            .is_some_and(|opens| mail_view_model::opens_anew(&now, &opens.0));
         if let Some(id) = now.pending_selection.take() {
             let found = now.messages.iter().any(|row| row.id == id);
             now.selected_id = found.then_some(id);
@@ -1094,7 +1097,7 @@ fn show_page(
         }
         drop(now);
         if let Some((row, conversation)) = opens.map(|opens| *opens)
-            && shown != Some(row.id)
+            && (shown != Some(row.id) || anew)
         {
             crate::body_prefetch::put(&row, conversation);
         }

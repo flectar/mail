@@ -924,6 +924,8 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         .as_mut()
         .unwrap()
         .one_step = Duration::from_secs(20);
+    // The message is beside the list, which is read along with it.
+    inbox.app.global::<TabsUi>().set_compact(false);
     let main = ReaderRef::main(&inbox.app);
     for (scope, shown) in [
         (Scope::UNIFIED_INBOX, 5),
@@ -935,6 +937,8 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         let row = inbox.state.borrow().messages[0].clone();
         assert_eq!(row.thread_id, Some(1));
         assert_eq!(inbox.state.borrow().rendered_id, Some(row.id));
+        // It shows in the same step, not its row's preview first.
+        assert_eq!(inbox.state.borrow().conversation_owner_id, Some(row.id));
         open_in_main(&inbox, &row);
         assert_eq!(opened(&inbox, &main).0, shown);
     }
@@ -950,6 +954,48 @@ fn the_open_conversation_follows_the_mailbox_it_is_shown_from() {
         open_in_main(&inbox, &row);
         assert_eq!(opened(&inbox, &main).0, shown);
     }
+}
+
+/// A read that began for the Inbox isn't the one Drafts waits for, as it opens
+/// the conversation on its last message.
+#[test]
+fn a_conversation_that_still_loads_is_read_again_for_drafts() {
+    use crate::mail::ListedFor;
+    let (inbox, _events) = inbox_with_events();
+    add_two_drafts(&inbox);
+    write(&inbox, "DELETE FROM messages WHERE id=4");
+    add_answer(&inbox);
+    // No body is on the device, so nothing is read along with a list.
+    write(
+        &inbox,
+        "UPDATE messages SET body_state='none' WHERE thread_id=1",
+    );
+    inbox
+        .state
+        .borrow_mut()
+        .mail_work
+        .as_mut()
+        .unwrap()
+        .one_step = Duration::from_secs(20);
+    let (requests, asked) = tokio::sync::watch::channel(None);
+    let pending = mail_view_model::PendingBody::default();
+    let (state, generation) = (Rc::clone(&inbox.state), Cell::new(0));
+    inbox.app.global::<EmailReader>().on_ensure_body(move |id| {
+        let state = state.borrow();
+        mail_view_model::ensure_body(&state, id, &pending, &generation, &requests);
+    });
+    let choose = |mailbox| {
+        let (handle, scope) = (inbox.runtime.handle(), Scope::Unified(mailbox));
+        mail_view_model::choose_mailbox(&inbox.app, &inbox.state, handle, scope).unwrap();
+        let state = inbox.state.borrow();
+        assert_eq!(state.messages[0].thread_id, Some(1));
+        assert_eq!(state.rendered_id, Some(state.messages[0].id));
+        let (generation, (_, row, message)) = asked.borrow().clone().unwrap();
+        (generation, row.listed_for(), message)
+    };
+    assert_eq!(choose(StandardMailbox::Inbox), (1, ListedFor::Mail, None));
+    assert_eq!(choose(StandardMailbox::Inbox), (1, ListedFor::Mail, None));
+    assert_eq!(choose(StandardMailbox::Drafts), (2, ListedFor::Draft, None));
 }
 
 #[test]

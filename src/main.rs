@@ -4671,10 +4671,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // One active read and one replaceable pending selection. Never build a
     // queue of expanded bodies while the user moves quickly through the list.
     let (body_requests, body_request_rx) =
-        tokio::sync::watch::channel(None::<(u64, (CoreMailSource, MailMessage, Option<i64>))>);
+        tokio::sync::watch::channel(None::<mail_view_model::BodyRequest>);
     let body_requests = Rc::new(body_requests);
     let body_generation = Rc::new(Cell::new(0_u64));
-    let body_pending = Rc::new(Cell::new(None::<(i32, Option<i64>, u64)>));
+    let body_pending = Rc::new(mail_view_model::PendingBody::default());
     let body_updates = message_load_tx.clone();
     runtime.spawn(latest_load::run(
         body_request_rx,
@@ -4702,60 +4702,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let generation = body_generation.clone();
     let requests = body_requests.clone();
     app.global::<EmailReader>().on_ensure_body(move |id| {
-        let load = {
-            let state = body_state.borrow();
-            let selected_row = state
-                .selected_id
-                .and_then(|selected_id| state.messages.iter().find(|row| row.id == selected_id));
-            let request_matches = selected_row.is_some_and(|row| row.id == id)
-                || state
-                    .conversation_messages
-                    .iter()
-                    .any(|message| message.id == id);
-            let selected_message_id = if selected_row.is_some_and(|row| row.id == id) {
-                selected_row.and_then(|row| {
-                    if state.conversation_owner_id == Some(row.id) {
-                        state
-                            .conversation_messages
-                            .get(state.conversation_selected_index)
-                            .map(|message| i64::from(message.id))
-                    } else {
-                        // A restored tab reopens the message it had open.
-                        state
-                            .restore_thread_message
-                            .filter(|(conversation, _)| *conversation == row.id)
-                            .map(|(_, message)| i64::from(message))
-                    }
-                })
-            } else {
-                Some(i64::from(id))
-            };
-            state.core.clone().zip(
-                request_matches
-                    .then(|| selected_row.cloned())
-                    .flatten()
-                    .filter(|row| row.thread_id.is_some())
-                    .map(|row| (row, selected_message_id)),
-            )
-        };
-        if let Some((core, (mut row, selected_message_id))) = load {
-            let request_id = row.id;
-            if pending.get().is_some_and(|(active, message, _)| {
-                active == request_id && message == selected_message_id
-            }) {
-                return;
-            }
-            let next = generation.get().wrapping_add(1);
-            generation.set(next);
-            pending.set(Some((request_id, selected_message_id, next)));
-            row.html = None;
-            row.text = None;
-            requests.send_replace(Some((next, (core, row, selected_message_id))));
-        } else if pending.get().is_some_and(|(active, _, _)| active != id) {
-            generation.set(generation.get().wrapping_add(1));
-            pending.set(None);
-            requests.send_replace(None);
-        }
+        mail_view_model::ensure_body(&body_state.borrow(), id, &pending, &generation, &requests);
     });
     let (mail_list_raw_tx, mail_list_rx) = bounded_ui_channel::<MailListUpdate>();
     let mail_list_tx = UiSender::new(
@@ -5628,7 +5575,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         while let Ok(update) = message_load_rx.borrow_mut().try_recv() {
             if !message_load_pending_for_ui
                 .get()
-                .is_some_and(|(id, _, generation)| {
+                .is_some_and(|(id, _, _, generation)| {
                     id == update.id && generation == update.generation
                 })
             {
