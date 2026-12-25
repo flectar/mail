@@ -16,7 +16,7 @@ use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{Flickable, ScrollBehavior, TextInput};
 use i_slint_core::lengths::{LogicalEdges, LogicalPoint, LogicalRect};
 use i_slint_core::platform::InternalEvent;
-use i_slint_core::window::WindowInner;
+use i_slint_core::window::{PopupWindowLocation, WindowInner};
 use slint::platform::{
     Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -670,6 +670,70 @@ fn a_searchs_first_match_stays_above_a_small_phones_keyboard() {
     phone.type_key("a");
     assert_eq!(people.get_query(), "a");
     shows("Ann, ann@example.com, Sales", 26.0, above);
+    phone.app.hide().unwrap();
+}
+
+/// A label's row has its name and its account in it, one under the other, and
+/// it grows with the text.
+#[test]
+fn a_labels_row_is_as_high_as_its_two_lines() {
+    let phone = Phone::new();
+    let trips = MailLabelRow {
+        name: "Trips".into(),
+        account_name: "Ann's work".into(),
+        ..Default::default()
+    };
+    phone
+        .app
+        .global::<ReaderUi>()
+        .set_mail_label_results(ModelRc::new(VecModel::from(vec![trips])));
+    phone.show_messages(1);
+    for button in ["Sender 0, Subject", "Manage labels"] {
+        phone
+            .item(button)
+            .accessible_action(&AccessibilityAction::Default);
+        phone.picture();
+    }
+    // An iPhone's own size, and the largest that Settings makes of it.
+    for size in [17.0, 17.0 * 1.5] {
+        phone.app.set_interface_text_size(size);
+        phone.picture();
+        let row = phone.place_of("Trips, Ann's work");
+        let (name, account) = (phone.place_of("Trips"), phone.place_of("Ann's work"));
+        assert!(
+            name.start >= row.start + 4.0 && account.end <= row.end - 4.0,
+            "{name:?} and {account:?} have room in {row:?} at {size} px"
+        );
+    }
+    phone.app.hide().unwrap();
+}
+
+/// A message's menu fills a small phone's screen. Three buttons are at the
+/// screen's end there, which take the presses.
+#[test]
+fn a_menus_last_entry_stays_above_androids_buttons() {
+    let phone = Phone::of_size(360, 640, LogicalEdges::new(24.0, 48.0, 0.0, 0.0));
+    phone.show_messages(1);
+    for button in ["Sender 0, Subject", "More message actions"] {
+        phone
+            .item(button)
+            .accessible_action(&AccessibilityAction::Default);
+        phone.picture();
+    }
+    let inner = WindowInner::from_pub(phone.app.window());
+    let popups = inner.active_popups();
+    let menu = popups.last().expect("the menu is open");
+    let PopupWindowLocation::ChildWindow(origin) = menu.location else {
+        panic!("it is a window of its own");
+    };
+    let height = ItemRc::new_root(menu.component.clone()).geometry().height();
+    let end = origin.y + height;
+    assert!(
+        height > 300.0 && origin.y >= 24.0 && end <= 592.0,
+        "the menu goes from {} to {end}",
+        origin.y
+    );
+    drop(popups);
     phone.app.hide().unwrap();
 }
 

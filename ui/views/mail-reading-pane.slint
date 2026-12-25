@@ -393,8 +393,8 @@ component MessageDetailsPopup {
     in property <color> secondary-text;
     in property <bool> compact: false;
 
-    private property <length> room-below: PopupMenuSpace.window-height - root.absolute-position.y - root.top;
-    private property <length> room-above: root.absolute-position.y - 4px;
+    private property <length> room-below: PopupMenuSpace.bottom - root.absolute-position.y - root.top;
+    private property <length> room-above: root.absolute-position.y - 4px - PopupMenuSpace.covered-top;
 
     public function open() {
         popup.show();
@@ -1662,7 +1662,7 @@ export component MailReadingPane inherits FocusScope {
                             align-end: true;
                             compact: root.compact;
                             label: @tr("More message actions");
-                            max-menu-height: max(160px, root.height - (root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height) - 12px);
+                            max-menu-height: max(160px, root.height - (root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height) - 12px - WindowChrome.end-inset);
                             entries: root.message-menu-entries;
                             activated(action, index) => {
                                 if action == "snooze" {
