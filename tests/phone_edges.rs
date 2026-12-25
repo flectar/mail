@@ -11,9 +11,9 @@ use flectar_mail::{
 };
 use i_slint_core::InternalToken;
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::input::TouchPhase;
+use i_slint_core::input::{FocusReason, TouchPhase};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::Flickable;
+use i_slint_core::items::{Flickable, ScrollBehavior, TextInput};
 use i_slint_core::lengths::{LogicalEdges, LogicalPoint, LogicalRect};
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
@@ -199,22 +199,27 @@ impl Phone {
         })
     }
 
+    /// The text field with this accessible label, which the text above it has too.
+    /// It can be scrolled out of view.
+    fn field(&self, label: &str) -> ItemRc {
+        let inner = WindowInner::from_pub(self.app.window());
+        ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                let name = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.downcast::<TextInput>().is_some() && name.is_some_and(|name| name == label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no field called {label:?}"))
+    }
+
     /// The part of the screen that the scroll view takes which has the element
     /// with this accessible label in it.
     fn scrolls_in(&self, label: &str) -> LogicalRect {
-        let mut item = Some(self.item(label));
-        let mut place = None;
-        while let Some(around) = item {
-            if around.downcast::<Flickable>().is_some() {
-                let geometry = around.geometry();
-                place = Some(LogicalRect::new(
-                    around.map_to_window(geometry.origin),
-                    geometry.size,
-                ));
-            }
-            item = around.parent_item(ParentItemTraversalMode::StopAtPopups);
-        }
-        place.unwrap_or_else(|| panic!("{label:?} doesn't scroll"))
+        scroll_view_of(&self.item(label)).unwrap_or_else(|| panic!("{label:?} doesn't scroll"))
     }
 
     /// From which side to which that is.
@@ -253,15 +258,36 @@ impl Phone {
 
     /// From where to where the element with this accessible label goes.
     fn place_of(&self, label: &str) -> Range<f32> {
-        let item = self.item(label);
-        let geometry = item.geometry();
-        let start = item.map_to_window(geometry.origin).y;
-        start..start + geometry.height()
+        place(&self.item(label))
     }
 
     fn end_of(&self, label: &str) -> f32 {
         self.place_of(label).end
     }
+}
+
+/// From where to where an element goes.
+fn place(item: &ItemRc) -> Range<f32> {
+    let geometry = item.geometry();
+    let start = item.map_to_window(geometry.origin).y;
+    start..start + geometry.height()
+}
+
+/// Where the outermost scroll view around an element is.
+fn scroll_view_of(item: &ItemRc) -> Option<LogicalRect> {
+    let mut item = Some(item.clone());
+    let mut place = None;
+    while let Some(around) = item {
+        if around.downcast::<Flickable>().is_some() {
+            let geometry = around.geometry();
+            place = Some(LogicalRect::new(
+                around.map_to_window(geometry.origin),
+                geometry.size,
+            ));
+        }
+        item = around.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    place
 }
 
 struct Picture(Vec<Rgb8Pixel>);
@@ -526,6 +552,45 @@ fn an_events_field_stays_above_a_small_phones_keyboard() {
         title.start >= shown.min_y() && title.end <= shown.max_y().min(above),
         "the title at {title:?} is in view in {shown:?} and above {above}"
     );
+    phone.app.hide().unwrap();
+}
+
+/// The forms of Settings and of Files scroll with their title and their buttons,
+/// so the field being filled in has room.
+#[test]
+fn a_forms_field_stays_above_a_small_phones_keyboard() {
+    let phone = Phone::small_and_turned();
+    let stays_above = |label: &str| {
+        phone.picture();
+        let field = phone.field(label);
+        field.try_scroll_into_visible(ScrollBehavior::Instant);
+        WindowInner::from_pub(phone.app.window()).set_focus_item(
+            &field,
+            true,
+            FocusReason::PointerClick,
+        );
+        phone.picture();
+        let above = phone.keyboard_of_android();
+        let at = place(&phone.field(label));
+        let shown = scroll_view_of(&phone.field(label)).expect("the form scrolls");
+        assert!(
+            at.start >= shown.min_y() && at.end <= shown.max_y().min(above),
+            "{label} at {at:?} is in view in {shown:?} and above {above}"
+        );
+        phone.type_key("a");
+    };
+
+    phone.app.set_active_view("files".into());
+    phone.app.global::<FilesUi>().set_setup_open(true);
+    stays_above("Storage URL");
+    assert_eq!(phone.app.global::<FilesUi>().get_endpoint(), "a");
+    phone.app.global::<FilesUi>().set_setup_open(false);
+    phone.keyboard(0);
+
+    phone.app.invoke_open_settings();
+    phone.app.set_account_form_open(true);
+    stays_above("Password or app password");
+    assert_eq!(phone.app.get_account_password(), "a");
     phone.app.hide().unwrap();
 }
 
