@@ -307,7 +307,8 @@ pub fn settle_copies(conn: &Connection, account_id: i64) -> Result<()> {
         "UPDATE sync_failures SET next_retry_at = ?3
          WHERE account_id = ?1 AND stage = 'header' AND next_retry_at = ?2 AND attempts = 0
            AND EXISTS (SELECT 1 FROM messages m
-                       WHERE m.account_id = ?1 AND m.message_id = sync_failures.last_error)",
+                       WHERE m.account_id = ?1 AND m.message_id = sync_failures.last_error
+                         AND m.is_draft = 0)",
     )?
     .execute(params![account_id, WANTED, NOT_WANTED])?;
     Ok(())
@@ -459,15 +460,19 @@ mod tests {
         assert_eq!(wanted_copies(&c, 1).unwrap(), [(1, 43)]);
         assert!(due_headers(&c, 1, i64::MAX, 10).unwrap().is_empty());
 
-        // The app has the message again.
+        // A draft of it isn't the message, which the app then has again.
         let (_, message) = testutil::seed_message(&c, "a@test.dev", "Two", false);
         c.execute(
             "UPDATE messages SET message_id = 'two@test.dev', uid = 7 WHERE id = ?1",
             [message],
         )
         .unwrap();
-        settle_copies(&c, 1).unwrap();
-        assert!(wanted_copies(&c, 1).unwrap().is_empty());
+        for (draft, wanted) in [(true, vec![(1, 43)]), (false, vec![])] {
+            c.execute("UPDATE messages SET is_draft = ?1", [draft])
+                .unwrap();
+            settle_copies(&c, 1).unwrap();
+            assert_eq!(wanted_copies(&c, 1).unwrap(), wanted);
+        }
         assert_eq!(header_uids(&c, 1).unwrap(), [43].into());
 
         want_copies(&c, 1, &["two@test.dev".into()]).unwrap();
