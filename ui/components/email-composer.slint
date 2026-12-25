@@ -488,23 +488,23 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
-    function reveal-editor-caret() {
-        if (root.editor-caret-y * 1px + body-scroll.content-y < 8px) {
-            body-scroll.content-y = min(
+    // Brings the cursor's line into view with the page's margin around it, as far as there
+    // is room. A line higher than the view, as one with a picture in it can be, shows from
+    // its top. Without `keep-margin`, a line that is whole in view stays where it is, under
+    // the pointer that chose it. `ensure-visible` wouldn't scroll while a hardware keyboard
+    // makes Android report the whole window as the place of the one on the screen.
+    function reveal-editor-caret(keep-margin: bool) {
+        let view = body-scroll.visible-height;
+        let margin = clamp((view - caret.height) / 2, 0px, 14px);
+        let edge = keep-margin ? margin : 0px;
+        let top = caret.y + body-scroll.content-y;
+        if top < edge || top + caret.height > view - edge {
+            body-scroll.content-y = clamp(
+                top < edge || caret.height > view
+                    ? margin - caret.y
+                    : view - margin - caret.height - caret.y,
+                view - body-scroll.content-height,
                 0px,
-                max(
-                    body-scroll.visible-height - body-input.height,
-                    8px - root.editor-caret-y * 1px,
-                ),
-            );
-        } else if ((root.editor-caret-y + root.editor-caret-height) * 1px + body-scroll.content-y > body-scroll.visible-height - 8px) {
-            body-scroll.content-y = min(
-                0px,
-                max(
-                    body-scroll.visible-height - body-input.height,
-                    body-scroll.visible-height
-                        - (root.editor-caret-y + root.editor-caret-height) * 1px - 8px,
-                ),
             );
         }
     }
@@ -550,7 +550,7 @@ export component EmailComposer inherits Rectangle {
     changed editor-viewport-height => {
         root.editor-layout-changed();
         // A phone's keyboard opens over the end of the text the user tapped.
-        if PopupMenuSpace.touch && body-input.has-focus { root.reveal-editor-caret(); }
+        if PopupMenuSpace.touch && body-input.has-focus { root.reveal-editor-caret(true); }
     }
     changed editor-scroll-y => { root.editor-layout-changed(); }
     changed quote-expanded => { root.editor-layout-changed(); }
@@ -571,8 +571,8 @@ export component EmailComposer inherits Rectangle {
     }
     changed body-color => { root.editor-layout-changed(); }
     changed accent-color => { root.editor-layout-changed(); }
-    changed editor-caret-y => { root.reveal-editor-caret(); }
-    changed editor-caret-height => { root.reveal-editor-caret(); }
+    changed editor-caret-y => { root.reveal-editor-caret(false); }
+    changed editor-caret-height => { root.reveal-editor-caret(false); }
 
     caret-timer := Timer {
         interval: root.caret-blink-time;
@@ -1092,7 +1092,7 @@ export component EmailComposer inherits Rectangle {
                                 self.cursor-position_byte_offset,
                             );
                         }
-                        root.reveal-editor-caret();
+                        root.reveal-editor-caret(false);
                     }
                 }
 
@@ -1398,7 +1398,7 @@ export component EmailComposer inherits Rectangle {
                     accessible-label: root.quote-text;
                 }
 
-                Rectangle {
+                caret := Rectangle {
                     x: 18px + root.editor-caret-x * 1px;
                     y: 14px + root.editor-caret-y * 1px;
                     width: 1px;
