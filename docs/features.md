@@ -911,6 +911,11 @@ shows the text a sender wrote beside the HTML, or else the HTML's text. **View
 plain text** in a message's menu switches one message, and **Show formatted
 message** switches it back. A reply to a message shown as plain text quotes
 its text as it was written, quote marks included.
+
+A message that names the wrong text encoding, or none, shows other letters in
+place of the accented ones. **Text encoding** in its menu reads it in the one
+you choose, until you open the message again.
+
 To temporarily show the sender's original colors, use the contrast icon between
 Find and Reader mode in the desktop message toolbar, or choose **Show original
 colors** from the message's three-dot menu on any screen size.
