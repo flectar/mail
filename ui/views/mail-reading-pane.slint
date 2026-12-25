@@ -2682,12 +2682,14 @@ export component MailReadingPane inherits FocusScope {
                                                         visible: !root.alternate-body-active;
                                                         x: email-scroll.content-x + missing.x * 1px; y: missing.y * 1px + root.banner-offset;
                                                         width: missing.width * 1px; height: missing.height * 1px;
-                                                        clip: true; accessible-role: image; accessible-label: missing.alt;
+                                                        clip: true; accessible-role: image; accessible-label: missing-text.text;
                                                         Rectangle {
                                                             background: root.control-bg; border-width: 1px; border-color: root.border;
                                                         }
-                                                        Text {
+                                                        missing-text := Text {
                                                             x: 4px; y: 2px; width: max(0px,parent.width - 8px); height: max(0px,parent.height - 4px);
+                                                            // The box has it as its name.
+                                                            accessible-role: none;
                                                             text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image can't be shown here") : @tr("Image unavailable");
                                                             wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.caption;
                                                         }

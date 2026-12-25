@@ -3,7 +3,8 @@ use crate::email_document::append_escaped;
 use crate::remote::{ResourceState, resource_key};
 use std::collections::HashMap;
 use style::computed_values::{unicode_bidi::T as UnicodeBidi, visibility::T as Visibility};
-use style::values::generics::length::Size;
+use style::values::computed::LengthPercentage;
+use style::values::generics::length::{MaxSize, Size};
 
 fn reads_rtl(node: &blitz_dom::Node) -> bool {
     if let Some(inline) = node
@@ -424,27 +425,39 @@ const SMALLEST_IMAGE: f32 = 4.0;
 
 /// Whether the message itself asks for an image smaller than
 /// [`SMALLEST_IMAGE`]. One that names no size isn't tiny, though it takes no
-/// room until it loads.
+/// room until it loads, and neither is one whose box is larger all the same.
 fn tiny(node: &blitz_dom::Node) -> bool {
     let Some(style) = node.primary_styles() else {
         return false;
     };
+    let size = node.final_layout().size;
+    if size.width >= SMALLEST_IMAGE && size.height >= SMALLEST_IMAGE {
+        return false;
+    }
     let position = style.get_position();
+    let small = |length: &LengthPercentage| {
+        let length = length.to_length();
+        length.is_some_and(|length| length.px() < SMALLEST_IMAGE)
+    };
+    let capped = [&position.max_width, &position.max_height]
+        .into_iter()
+        .any(|size| matches!(size, MaxSize::LengthPercentage(length) if small(&length.0)));
+    if capped {
+        return true;
+    }
     [
         (&position.width, local_name!("width")),
         (&position.height, local_name!("height")),
     ]
     .into_iter()
-    .any(|(size, attribute)| {
-        let length = match size {
-            Size::LengthPercentage(length) => length.0.to_length().map(|length| length.px()),
-            Size::Auto => node
-                .data
-                .attr(attribute)
-                .and_then(|value| value.trim().trim_end_matches("px").parse().ok()),
-            _ => None,
-        };
-        length.is_some_and(|length| length < SMALLEST_IMAGE)
+    .any(|(size, attribute)| match size {
+        Size::LengthPercentage(length) => small(&length.0),
+        Size::Auto => node
+            .data
+            .attr(attribute)
+            .and_then(|value| value.trim().trim_end_matches("px").parse::<f32>().ok())
+            .is_some_and(|length| length < SMALLEST_IMAGE),
+        _ => false,
     })
 }
 

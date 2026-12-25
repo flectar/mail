@@ -1750,6 +1750,9 @@ fn tiny_images_and_hidden_ones_are_not_missed() {
          <div style='display:none'><img src='https://a.example/phone.png' width='300'></div>\
          <img src='https://a.example/unsized.png'>\
          <img src='https://a.example/wide.png' width='100%'>\
+         <img src='https://a.example/flat.png' width='300' style='height:auto;max-height:0'>\
+         <img src='https://a.example/narrow.png' width='300' height='200' style='max-width:1px'>\
+         <img src='https://a.example/widened.png' style='width:1px;min-width:300px;height:200px'>\
          </body>",
     );
     r.render_cpu_if_needed(400, 300, 1.0).unwrap();
@@ -1761,6 +1764,9 @@ fn tiny_images_and_hidden_ones_are_not_missed() {
         "phone.png",
         "unsized.png",
         "wide.png",
+        "flat.png",
+        "narrow.png",
+        "widened.png",
     ];
     for state in [ResourceState::Limited, ResourceState::Failed] {
         let id = r.email.as_ref().unwrap().document.id();
@@ -1772,9 +1778,10 @@ fn tiny_images_and_hidden_ones_are_not_missed() {
                 .insert(resource_key(id, &url), state);
         }
         let counts = r.missing_image_counts();
-        // The one without a size and the wide one, which someone would miss.
-        assert_eq!(counts.limited + counts.failed, 2, "{state:?}");
-        assert_eq!(counts.limited == 2, state == ResourceState::Limited);
+        // The one without a size, the wide one and the widened one, which
+        // someone would miss.
+        assert_eq!(counts.limited + counts.failed, 3, "{state:?}");
+        assert_eq!(counts.limited == 3, state == ResourceState::Limited);
     }
 }
 
