@@ -792,6 +792,8 @@ export component ComposerRecipients inherits Rectangle {
         + max(15px, suggestion-email-probe.preferred-height);
     callback search-contacts(string);
     callback contact-selected(int);
+    // Return in the last of the fields, with nothing typed there.
+    callback finished();
     private property <bool> show-cc: root.cc != "";
     private property <bool> show-bcc: root.bcc != "";
     // Recipients filled in for the user, such as from a mail link, always
@@ -843,6 +845,16 @@ export component ComposerRecipients inherits Rectangle {
         if has-cursor {
             root.active-recipient = 0;
             to-row.focus();
+        }
+    }
+
+    function go-on-after(field: int) {
+        if field < 1 && root.show-cc {
+            cc-row.focus();
+        } else if field < 2 && root.show-bcc {
+            bcc-row.focus();
+        } else {
+            root.finished();
         }
     }
 
@@ -921,6 +933,7 @@ export component ComposerRecipients inherits Rectangle {
                     chip-border: root.subtle-border-color;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => { root.search-field(0, value); }
+                    finished => { root.go-on-after(0); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
                     dismiss-suggestions => { root.suggestions-dismissed = true; }
@@ -930,6 +943,7 @@ export component ComposerRecipients inherits Rectangle {
                     visible: root.show-cc;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => { root.search-field(1, value); }
+                    finished => { root.go-on-after(1); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
                     dismiss-suggestions => { root.suggestions-dismissed = true; }
@@ -949,6 +963,7 @@ export component ComposerRecipients inherits Rectangle {
                     visible: root.show-bcc;
                     suggestions-open: root.contact-menu-open;
                     edited(value) => { root.search-field(2, value); }
+                    finished => { root.go-on-after(2); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
                     dismiss-suggestions => { root.suggestions-dismissed = true; }
@@ -1009,6 +1024,8 @@ export component ComposerSubject inherits Rectangle {
     in property <color> muted-color;
     in property <color> title-color;
     out property <bool> has-cursor: subject-input.has-focus;
+    // Return, which goes on to the text.
+    callback finished();
 
     public function focus-subject() {
         subject-input.focus();
@@ -1053,5 +1070,6 @@ export component ComposerSubject inherits Rectangle {
                 font-weight: 600;
                 single-line: true;
                 vertical-alignment: center;
+                accepted => { root.finished(); }
             }
 }
