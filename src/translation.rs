@@ -30,6 +30,8 @@ struct Open {
     offer: bool,
     /// Its language was asked for.
     asked: bool,
+    /// Its translation, while that is under way.
+    task: Option<tokio::task::AbortHandle>,
 }
 
 /// A message shown translated.
@@ -294,11 +296,46 @@ fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
         ui.set_state("translating".into());
         let weak = env.app.clone();
         let languages = reader_languages();
-        env.runtime.spawn(async move {
+        let task = env.runtime.spawn(async move {
             let result = core.translate_message(message_id, languages).await;
             let _ = weak.upgrade_in_event_loop(move |_| shown(key, message_id, result));
         });
+        OPEN.with(|open| {
+            open.with(key, |open| {
+                if let Some(open) = open {
+                    open.task = Some(task.abort_handle());
+                }
+            });
+        });
     });
+}
+
+/// `task` translates the message the reader `key` shows.
+#[cfg(test)]
+pub(super) fn under_way(key: ReaderKey, task: tokio::task::AbortHandle) {
+    OPEN.with(|open| open.with(key, |open| open.unwrap().task = Some(task)));
+}
+
+/// Stops translating the open message. What is translated so far is kept for
+/// the next try.
+fn cancel(reader: &ReaderRef) {
+    let ui = reader.global::<Translation>();
+    if ui.get_state() != "translating" {
+        return;
+    }
+    let known = OPEN.with(|open| {
+        open.with(reader.key(), |open| {
+            open.is_some_and(|open| {
+                if let Some(task) = open.task.take() {
+                    task.abort();
+                }
+                open.language.is_some()
+            })
+        })
+    });
+    // The way to translate it stays where its language is known, and the
+    // message's menu has it anyway.
+    ui.set_state(if known { "offer" } else { "" }.into());
 }
 
 pub(super) fn shown(
@@ -795,6 +832,12 @@ pub(super) fn attach(reader: &ReaderRef) {
         let Some(reader) = host.upgrade() else { return };
         if let Some(message_id) = open_message(reader.key()) {
             translate(&reader, message_id, true);
+        }
+    });
+    let host = reader.host();
+    ui.on_cancel(move || {
+        if let Some(reader) = host.upgrade() {
+            cancel(&reader);
         }
     });
     let host = reader.host();

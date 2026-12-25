@@ -36,6 +36,8 @@ export global Translation {
     in property <string> failure;
     in property <string> detail;
     callback translate();
+    // Stop translating it.
+    callback cancel();
     callback show-original();
     // Put the message's language on a list: "always", "never" or "ask".
     callback choose(string);
@@ -103,9 +105,8 @@ export component TranslationBar {
         : Translation.state == "shown" ? @tr("Translated into {}.", Translation.target-name)
         : TranslationWords.failure(Translation.failure, Translation.detail, Translation.target-name, false);
     private property <length> button-height: root.compact ? 36px : 26px;
-    private property <bool> has-button: Translation.state != "translating";
     private property <bool> has-menu: Translation.state == "offer" || Translation.state == "shown";
-    private property <length> buttons-width: (root.has-button ? action.width : 0px) + (root.has-menu ? 8px + more-area.width : 0px);
+    private property <length> buttons-width: action.width + (root.has-menu ? 8px + more-area.width : 0px);
     private property <length> text-left: LayoutMetrics.icon-size + 8px;
     // One line with the buttons beside it where it fits; otherwise the text
     // wraps and the buttons go under it.
@@ -148,12 +149,12 @@ export component TranslationBar {
     }
 
     action := Button {
-        visible: root.has-button;
         x: root.inline ? parent.width - root.buttons-width : root.text-left;
         y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 8px;
         width: max(96px, self.content-width);
         height: root.button-height;
         text: Translation.state == "shown" ? @tr("Show original")
+            : Translation.state == "translating" ? @tr("Cancel")
             : Translation.state == "failed" && (Translation.failure == "not-set-up" || Translation.failure == "key" || Translation.failure == "address") ? @tr("Settings")
             : Translation.state == "failed" ? @tr("Try again")
             : @tr("Translate");
@@ -161,6 +162,8 @@ export component TranslationBar {
         clicked => {
             if Translation.state == "shown" {
                 Translation.show-original();
+            } else if Translation.state == "translating" {
+                Translation.cancel();
             } else if Translation.state == "failed" && (Translation.failure == "not-set-up" || Translation.failure == "key" || Translation.failure == "address") {
                 Translation.open-settings();
             } else {
