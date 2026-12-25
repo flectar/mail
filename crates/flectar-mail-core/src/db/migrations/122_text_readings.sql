@@ -4,8 +4,9 @@ CREATE TABLE text_readings (
   message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
   -- "Repair text encoding" may show it another way.
   repairable INTEGER NOT NULL DEFAULT 0,
-  -- The user had it repaired.
-  repaired INTEGER NOT NULL DEFAULT 0,
+  -- 1 when its text is stored as a repair reads it, 0 when the user took that
+  -- back, and NULL when nobody asked for this copy of it.
+  repaired INTEGER,
   -- Its subject and its names were read here from the message itself, so
   -- they stay when its server lists them again.
   own_header INTEGER NOT NULL DEFAULT 0,
@@ -16,7 +17,8 @@ CREATE TABLE text_readings (
 
 -- The messages the user had repaired, by their Message-ID. One that a server
 -- hands over anew, after a move or when its folder is read from the start, is
--- another message here.
+-- another message here. One without a Message-ID isn't known again, and reads
+-- as it came then.
 CREATE TABLE text_repairs (
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   original_message_id TEXT NOT NULL,

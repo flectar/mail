@@ -362,7 +362,15 @@ pub(crate) fn store_body(
     if own_header || repo::text_readings::has_own_header(conn, message_id)? {
         repo::text_readings::store_header(conn, message_id, &parsed.headers)?;
     }
-    repo::text_readings::note(conn, message_id, repairable, own_header)?;
+    repo::text_readings::note(
+        conn,
+        message_id,
+        repo::text_readings::TextReading {
+            repairable,
+            repaired,
+            own_header,
+        },
+    )?;
     // First, as a code in the body is offered only from a confirmed sender.
     let verification = repo::messages::vouched_for_message(conn, message_id, &parsed.headers)?;
     repo::messages::set_sender_verification(conn, message_id, verification)?;

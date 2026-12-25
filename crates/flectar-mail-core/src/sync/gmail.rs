@@ -3114,6 +3114,8 @@ struct HydratedBody {
     headers: Option<crate::mime::ParsedHeaders>,
     /// A repair of its text encoding may show it another way.
     repairable: bool,
+    /// It's as a repair reads it.
+    repaired: bool,
     /// Gmail lost letters of its text in converting it.
     broken: bool,
     /// Its original says what Gmail lost. It's read once the message is
@@ -3241,6 +3243,7 @@ async fn hydrate_at(
         raw_path: Some(path.to_string_lossy().into_owned()),
         headers: (known.repaired || parsed.headers.reread).then_some(parsed.headers),
         repairable,
+        repaired: known.repaired,
         broken: false,
         read_again: false,
     })
@@ -3438,7 +3441,8 @@ async fn store_hydrated_body(
     let disposition_report = body.disposition_report;
     let raw_path = body.raw_path;
     let headers = body.headers;
-    let (repairable, read_again) = (body.repairable, body.read_again);
+    let (repairable, repaired) = (body.repairable, body.repaired);
+    let read_again = body.read_again;
     let (local_message_id, thread_ids, cached_inline, fresh) = ctx
         .db
         .write(move |conn| {
@@ -3470,7 +3474,15 @@ async fn store_hydrated_body(
             }
             let own_header =
                 headers.is_some() || repo::text_readings::has_own_header(&tx, local_message_id)?;
-            repo::text_readings::note(&tx, local_message_id, repairable, own_header)?;
+            repo::text_readings::note(
+                &tx,
+                local_message_id,
+                repo::text_readings::TextReading {
+                    repairable,
+                    repaired,
+                    own_header,
+                },
+            )?;
             repo::messages::store_body(
                 &tx,
                 local_message_id,

@@ -37,7 +37,11 @@ impl Core {
             self.db
                 .write(move |conn| {
                     let own_header = repo::text_readings::has_own_header(conn, message_id)?;
-                    repo::text_readings::note(conn, message_id, false, own_header)
+                    let reading = repo::text_readings::TextReading {
+                        own_header,
+                        ..Default::default()
+                    };
+                    repo::text_readings::note(conn, message_id, reading)
                 })
                 .await?;
             self.announce_text(message_id).await?;

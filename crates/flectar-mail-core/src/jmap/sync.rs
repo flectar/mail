@@ -3368,7 +3368,15 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                     repo::messages::set_sender_verification(&tx, message_id, verification)?;
                 }
                 let own_header = repo::text_readings::has_own_header(&tx, message_id)?;
-                repo::text_readings::note(&tx, message_id, body.repairable, own_header)?;
+                repo::text_readings::note(
+                    &tx,
+                    message_id,
+                    repo::text_readings::TextReading {
+                        repairable: body.repairable,
+                        repaired: false,
+                        own_header,
+                    },
+                )?;
                 if body.read_again {
                     repo::messages::read_body_again_later(&tx, message_id)?;
                 }

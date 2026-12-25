@@ -6648,7 +6648,15 @@ async fn persist_selective_batch(
                 }
                 let own_header =
                     header.is_some() || repo::text_readings::has_own_header(&tx, message_id)?;
-                repo::text_readings::note(&tx, message_id, repairable, own_header)?;
+                repo::text_readings::note(
+                    &tx,
+                    message_id,
+                    repo::text_readings::TextReading {
+                        repairable,
+                        repaired,
+                        own_header,
+                    },
+                )?;
                 repo::messages::store_body(
                     &tx,
                     message_id,

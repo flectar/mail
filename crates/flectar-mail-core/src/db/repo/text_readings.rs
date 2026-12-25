@@ -6,26 +6,24 @@ use crate::mime::ParsedHeaders;
 use crate::models::TextRepair;
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// SQL that holds for message row `m` when the user had its text encoding
-/// repaired, here or as another copy of it.
-const IS_REPAIRED: &str = "(EXISTS (SELECT 1 FROM text_readings r
-                 WHERE r.message_id = m.id AND r.repaired = 1)
-        OR EXISTS (SELECT 1 FROM text_repairs p
-                   WHERE p.account_id = m.account_id AND p.original_message_id = m.message_id))";
+/// SQL that holds for message row `m` when its text is to be stored as a
+/// repair of its encoding reads it: the user asked for this copy, or for
+/// another one and not against this.
+const IS_REPAIRED: &str = "COALESCE(
+        (SELECT r.repaired FROM text_readings r WHERE r.message_id = m.id),
+        EXISTS (SELECT 1 FROM text_repairs p
+                WHERE p.account_id = m.account_id AND p.original_message_id = m.message_id))";
 
-/// SQL for what [`text_repair`] reads of message row `m`.
-pub(super) fn state_column() -> String {
-    format!(
-        "CASE WHEN m.is_draft = 1 THEN 0
-              WHEN {IS_REPAIRED} THEN 2
+/// SQL for what [`text_repair`] reads of message row `m`: how its own text is
+/// stored, whatever another copy of it reads as.
+pub(super) const STATE_COLUMN: &str = "CASE WHEN m.is_draft = 1 THEN 0
               WHEN EXISTS (SELECT 1 FROM text_readings r WHERE r.message_id = m.id)
-              THEN (SELECT r.repairable FROM text_readings r WHERE r.message_id = m.id)
+              THEN (SELECT CASE WHEN r.repaired = 1 THEN 2 ELSE r.repairable END
+                    FROM text_readings r WHERE r.message_id = m.id)
               WHEN m.is_outgoing = 0 AND m.id < (SELECT MAX(below) FROM text_readings_kept_from)
-              THEN 3 ELSE 0 END"
-    )
-}
+              THEN 3 ELSE 0 END";
 
-/// What a message's menu offers, from [`state_column`]. Of mail stored before
+/// What a message's menu offers, from [`STATE_COLUMN`]. Of mail stored before
 /// readings were kept, only `texts` say whether there is anything to repair.
 pub(super) fn text_repair(state: i64, texts: &[Option<&str>]) -> TextRepair {
     match state {
@@ -36,7 +34,7 @@ pub(super) fn text_repair(state: i64, texts: &[Option<&str>]) -> TextRepair {
     }
 }
 
-/// Whether the user had message `id` repaired.
+/// Whether the text of message `id` is to be stored as a repair reads it.
 pub fn is_repaired(conn: &Connection, id: i64) -> Result<bool> {
     let sql = format!("SELECT {IS_REPAIRED} FROM messages m WHERE m.id = ?1");
     let repaired = conn
@@ -60,14 +58,15 @@ pub fn was_repaired(conn: &Connection, account_id: i64, message_id: Option<&str>
         .query_row(params![account_id, message_id], |row| row.get(0))?)
 }
 
-/// The user had message `id` repaired, or took that back.
+/// The user had message `id` repaired, or took that back. Its Message-ID is
+/// kept while any copy of it in the account is repaired.
 pub fn set_repaired(conn: &Connection, id: i64, repaired: bool) -> Result<()> {
+    conn.execute(
+        "INSERT INTO text_readings (message_id, repairable, repaired) VALUES (?1, 1, ?2)
+         ON CONFLICT (message_id) DO UPDATE SET repaired = excluded.repaired",
+        params![id, repaired],
+    )?;
     if repaired {
-        conn.execute(
-            "INSERT INTO text_readings (message_id, repairable, repaired) VALUES (?1, 1, 1)
-             ON CONFLICT (message_id) DO UPDATE SET repaired = 1",
-            [id],
-        )?;
         conn.execute(
             "INSERT OR IGNORE INTO text_repairs (account_id, original_message_id)
              SELECT account_id, message_id FROM messages
@@ -76,36 +75,60 @@ pub fn set_repaired(conn: &Connection, id: i64, repaired: bool) -> Result<()> {
         )?;
     } else {
         conn.execute(
-            "UPDATE text_readings SET repaired = 0 WHERE message_id = ?1",
-            [id],
-        )?;
-        conn.execute(
             "DELETE FROM text_repairs WHERE (account_id, original_message_id) IN
-             (SELECT account_id, message_id FROM messages WHERE id = ?1)",
+                 (SELECT account_id, message_id FROM messages WHERE id = ?1)
+             AND NOT EXISTS (
+                 SELECT 1 FROM messages m JOIN text_readings r ON r.message_id = m.id
+                 WHERE m.account_id = text_repairs.account_id
+                   AND m.message_id = text_repairs.original_message_id AND r.repaired = 1)",
             [id],
         )?;
     }
     Ok(())
 }
 
-/// Note how the text of message `id` was read, which is stored now:
-/// `repairable` when a repair may show it another way, `own_header` when its
-/// subject and names are from the message itself. The header kept for this
-/// goes.
-pub fn note(conn: &Connection, id: i64, repairable: bool, own_header: bool) -> Result<()> {
+/// How the text of a message was read.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TextReading {
+    /// A repair may show it another way.
+    pub repairable: bool,
+    /// It was read as a repair reads it.
+    pub repaired: bool,
+    /// Its subject and names are from the message itself.
+    pub own_header: bool,
+}
+
+/// Note how the text of message `id` was read, which is stored now. The
+/// header kept for this goes.
+pub fn note(conn: &Connection, id: i64, reading: TextReading) -> Result<()> {
+    let TextReading {
+        repairable,
+        repaired,
+        own_header,
+    } = reading;
     let old = conn
         .prepare_cached("SELECT EXISTS (SELECT 1 FROM text_readings_kept_from WHERE ?1 < below)")?
         .query_row([id], |row| row.get::<_, bool>(0))?;
-    if repairable || own_header || old {
+    if repairable || repaired || own_header || old {
         conn.prepare_cached(
-            "INSERT INTO text_readings (message_id, repairable, own_header) VALUES (?1, ?2, ?3)
+            "INSERT INTO text_readings (message_id, repairable, repaired, own_header)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (message_id) DO UPDATE SET
-                 repairable = excluded.repairable, own_header = excluded.own_header, header = NULL",
+                 repairable = excluded.repairable,
+                 repaired = COALESCE(excluded.repaired, repaired),
+                 own_header = excluded.own_header, header = NULL",
         )?
-        .execute(params![id, repairable, own_header])?;
+        .execute(params![
+            id,
+            repairable,
+            repaired.then_some(true),
+            own_header
+        ])?;
     } else {
-        conn.prepare_cached("DELETE FROM text_readings WHERE message_id = ?1 AND repaired = 0")?
-            .execute([id])?;
+        conn.prepare_cached(
+            "DELETE FROM text_readings WHERE message_id = ?1 AND repaired IS NULL",
+        )?
+        .execute([id])?;
     }
     Ok(())
 }

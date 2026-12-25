@@ -18,13 +18,17 @@ fn polish(text: &str) -> Vec<u8> {
 /// A message in Windows-1250 that says it's in `charset`, in its subject as
 /// well.
 fn message(charset: &str) -> Vec<u8> {
+    message_with_id(charset, "bill")
+}
+
+fn message_with_id(charset: &str, id: &str) -> Vec<u8> {
     let mut word = String::new();
     for byte in polish(SUBJECT) {
         word.push_str(&format!("={byte:02X}"));
     }
     let header = format!(
         "From: Ana <ana@example.pl>\r\nTo: me@example.com\r\n\
-         Date: Mon, 1 Jan 2001 10:00:00 +0000\r\nMessage-ID: <bill@example.pl>\r\n\
+         Date: Mon, 1 Jan 2001 10:00:00 +0000\r\nMessage-ID: <{id}@example.pl>\r\n\
          Subject: =?{charset}?Q?{word}?=\r\n\
          Content-Type: text/plain; charset={charset}\r\n\r\n"
     );
@@ -159,6 +163,77 @@ async fn a_repair_holds_when_the_message_comes_again() {
     let undone = detail(&core, again).await;
     assert_eq!(undone.text_repair, TextRepair::Offered);
     assert_ne!(undone.subject, SUBJECT);
+}
+
+/// A message in two folders is two copies here, and each reads as the user
+/// asked for it.
+#[tokio::test]
+async fn a_copy_in_another_folder_is_repaired_on_its_own() {
+    let (_directory, core) = core().await;
+    let first = import(&core, &message("iso-8859-1")).await;
+    let second = import(&core, &message_with_id("iso-8859-1", "copy")).await;
+    assert_ne!(first, second);
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO folders (account_id, path)
+                 SELECT account_id, 'Copies' FROM messages WHERE id = ?1",
+                [second],
+            )?;
+            let folder = conn.last_insert_rowid();
+            conn.execute(
+                "UPDATE messages SET folder_id = ?2,
+                     message_id = (SELECT message_id FROM messages WHERE id = ?3)
+                 WHERE id = ?1",
+                [second, folder, first],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Whether the message reads repaired when a server hands it over anew.
+    let kept = || async {
+        core.db
+            .read(move |conn| {
+                let row = repo::messages::get_row(conn, first)?.unwrap();
+                let id = row.message_id.as_deref();
+                assert!(id.is_some());
+                repo::text_readings::was_repaired(conn, row.account_id, id)
+            })
+            .await
+            .unwrap()
+    };
+    let reads = |id: i64| {
+        let core = &core;
+        async move {
+            let shown = detail(core, id).await;
+            let right = shown.text_body.as_deref().unwrap().trim() == TEXT;
+            assert_eq!(shown.subject == SUBJECT, right);
+            (right, shown.text_repair)
+        }
+    };
+    let (broken, repaired) = ((false, TextRepair::Offered), (true, TextRepair::Repaired));
+
+    assert!(core.repair_text_encoding(first).await.unwrap());
+    assert_eq!(
+        (reads(first).await, reads(second).await),
+        (repaired, broken)
+    );
+    assert!(core.repair_text_encoding(second).await.unwrap());
+    assert_eq!(
+        (reads(first).await, reads(second).await),
+        (repaired, repaired)
+    );
+
+    core.undo_text_encoding_repair(first).await.unwrap();
+    assert_eq!(
+        (reads(first).await, reads(second).await),
+        (broken, repaired)
+    );
+    assert!(kept().await);
+    core.undo_text_encoding_repair(second).await.unwrap();
+    assert_eq!((reads(first).await, reads(second).await), (broken, broken));
+    assert!(!kept().await);
 }
 
 #[tokio::test]

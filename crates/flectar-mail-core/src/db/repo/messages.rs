@@ -2381,7 +2381,7 @@ fn detail_message_cols() -> String {
     EXISTS (SELECT 1 FROM written_bodies w WHERE w.message_id = m.id)
         AS shows_messages_inside,
     {} AS text_repair",
-        super::text_readings::state_column()
+        super::text_readings::STATE_COLUMN
     )
 }
 
