@@ -824,3 +824,24 @@ async fn a_limit_gmail_names_is_waited_out_as_an_imap_account_does() {
     until(|| server.connections() == 3).await;
     signal.task.abort();
 }
+
+#[tokio::test]
+async fn a_check_asked_for_while_connected_does_not_cut_a_later_wait_short() {
+    use crate::sync::outage::settle;
+    let server = Server::start(false).await;
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&server, |_| {}, true, timing).await;
+    server.idling(1).await;
+    signal.ctx.pace.note_asked(1);
+    server.send("DROP");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
+}

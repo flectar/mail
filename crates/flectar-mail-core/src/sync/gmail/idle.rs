@@ -232,6 +232,8 @@ async fn run_with(
             Ok(session) => {
                 tracing::debug!(account_id, "Gmail IDLE: waiting for new mail");
                 let end = listen(session, &mut settings, &mut actor, timing, account_id).await;
+                // What was asked for while it lived needed no new one.
+                asks.take();
                 if started.elapsed() >= timing.steady {
                     limits.reset();
                 }

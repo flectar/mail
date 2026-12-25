@@ -2,6 +2,7 @@
 //! changes go out as streaming notifications (#809).
 
 use super::*;
+use crate::accounts::credentials::{self, Slot};
 use crate::exchange::test_mailbox::{Item as Mail, Mailbox, ago};
 use crate::sync::exchange::tests::{Fixture, fixture};
 use std::collections::HashSet;
@@ -447,5 +448,57 @@ async fn a_check_someone_asks_for_ends_the_wait_after_a_failure() {
     assert_eq!(tries(), 1);
     signal.fixture.ctx.pace.note_asked(1);
     at_once(|| tries() == 2).await;
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_check_asked_for_while_connected_does_not_cut_a_later_wait_short() {
+    use crate::sync::outage::settle;
+    let mailbox = Mailbox::new();
+    let timing = Timing {
+        failed_first: Duration::from_secs(240),
+        failed_most: pacing::FAILURE_MOST,
+        ..FAST
+    };
+    let signal = Signal::start_with(&mailbox, true, timing).await;
+    listening(&mailbox, 1).await;
+    signal.fixture.ctx.pace.note_asked(1);
+    mailbox.hang_up_streams();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::pause();
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
+    assert_eq!(mailbox.requests("GetStreamingEvents").len(), 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_check_someone_asks_for_does_not_try_a_refused_sign_in_again() {
+    use crate::sync::outage::settle;
+    let mailbox = Mailbox::new();
+    let signal = Signal::start_with(&mailbox, false, FAST).await;
+    let ctx = &signal.fixture.ctx;
+    credentials::store_async(
+        ctx.credentials.clone(),
+        1,
+        Slot::Password,
+        "no longer right".into(),
+    )
+    .await
+    .unwrap();
+    let tries = || signal.fixture._server.seen().len();
+    let before = tries();
+    signal.signed_in.send_replace(true);
+    until("a try", || tries() > before).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let refused = tries();
+    tokio::time::pause();
+    ctx.pace.note_asked(1);
+    settle().await;
+    tokio::time::advance(pacing::SOONEST * 2).await;
+    settle().await;
+    assert_eq!(tries(), refused);
+    // Nothing got past the sign-in.
+    assert!(mailbox.requests("Subscribe").is_empty());
     signal.task.abort();
 }

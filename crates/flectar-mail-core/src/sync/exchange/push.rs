@@ -331,6 +331,10 @@ async fn run_with(
             timing,
         )
         .await;
+        // What was asked for while the connection lived needed no new one.
+        if heard {
+            asks.take();
+        }
         // A proxy that holds the answer back lets nothing through.
         let steady = heard && started.elapsed() >= timing.steady;
         let turned_down = matches!(
