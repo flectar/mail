@@ -9,11 +9,16 @@
 //! cursor there.
 //!
 //! Android hangs a round handle from the cursor, which goes as its line scrolls away. So the
-//! system also has to know where the field shows.
+//! system also has to know where the field shows. Two more hang from a selection, and where the
+//! app draws the text itself, it says where that starts and ends.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use i_slint_core::window::{InputMethodProperties, InputMethodRequest, WindowAdapterInternal};
+use i_slint_core::items::{DrawnText, TextInput};
+use i_slint_core::lengths::{LogicalPoint, LogicalRect};
+use i_slint_core::window::{
+    InputMethodProperties, InputMethodRequest, WindowAdapterInternal, WindowInner,
+};
 use slint::platform::software_renderer::SoftwareRenderer;
 use slint::platform::{Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, PhysicalSize, PlatformError, Window};
@@ -32,6 +37,11 @@ slint::slint! {
         out property <string> texts: first.text + "|" + second.text;
         out property <string> unfinished: first.preedit-text + "|" + second.preedit-text;
         public function select-second() { second.select-all(); }
+        public function select-drawn() { drawn.select-all(); }
+        public function select-in-second(text: string, start: int, end: int) {
+            second.text = text;
+            second.set-selection-offsets(start, end);
+        }
         public function leave() { second.clear-focus(); }
         in property <bool> sending;
         // What is typed into the first field takes the cursor to the last.
@@ -340,6 +350,101 @@ fn a_text_says_that_it_was_pressed() {
     ui.on_lifted(move || input_method::text_pressed(window.unwrap().window()));
     tap(&ui, 180.);
     assert_eq!(pressed(), 1, "for which the app says so");
+}
+
+/// A text on lines twice as high as those of the field that stands for it. The selection comes
+/// from the line above, further left.
+struct Shown;
+
+impl DrawnText for Shown {
+    fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)> {
+        let on_line = |x, y| LogicalRect::new(LogicalPoint::new(x, y), (0., 36.).into());
+        Some((on_line(0., 0.), on_line(-30., -36.)))
+    }
+    fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize> {
+        Some(if position.y < 0. { 0 } else { 2 })
+    }
+}
+
+#[test]
+fn handles_hang_where_the_app_shows_the_text() {
+    let (noting, ui) = fields();
+    let told = || {
+        noting
+            .field
+            .borrow()
+            .clone()
+            .expect("a field has the cursor")
+    };
+    tap(&ui, 180.);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: "wörd".into(),
+    });
+    ui.invoke_select_drawn();
+    let own = told();
+    let (cursor, line) = (own.cursor_rect_origin, own.cursor_rect_size);
+    assert!(cursor.x > 0. && line.height < 36.);
+    assert_eq!(own.anchor_position, Some(0));
+    assert_eq!(
+        (own.anchor_point.x, own.anchor_point.y),
+        (line.width, 160. + line.height),
+        "the field's own text starts at its left"
+    );
+
+    input_method::shows_in_field(ui.window(), Rc::new(Shown));
+    ui.invoke_select_drawn();
+    let shown = told();
+    assert_eq!(
+        shown.cursor_rect_origin, cursor,
+        "the cursors are at one place"
+    );
+    assert_eq!(shown.cursor_rect_size, LogicalSize::new(0., 36.));
+    assert_eq!(
+        (shown.anchor_point.x, shown.anchor_point.y),
+        (cursor.x - 30., cursor.y)
+    );
+
+    // A handle finds the letters that show as well.
+    let window = WindowInner::from_pub(ui.window());
+    let item = window.focus_item.borrow().upgrade().unwrap();
+    let field = item.downcast::<TextInput>().unwrap();
+    let letter_at = |y: f32| {
+        let place = LogicalPoint::new(cursor.x, cursor.y - 160. + y);
+        let field = field.as_pin_ref();
+        field
+            .byte_offset_for_shown_position(place, &window.window_adapter(), &item)
+            .0
+    };
+    assert_eq!(letter_at(-5.), 0, "on the line above");
+    assert_eq!(letter_at(5.), 3, "and never within a letter");
+}
+
+/// A line that runs in both directions goes on elsewhere where they meet, so each end of a
+/// selection is beside the letter that is selected there, not beside the next one.
+#[test]
+fn the_ends_of_a_selection_are_beside_its_letters() {
+    let (noting, ui) = fields();
+    tap(&ui, 60.);
+    let ends = |text: &str, start: usize, end: usize| {
+        ui.invoke_select_in_second(text.into(), start as i32, end as i32);
+        let field = noting.field.borrow();
+        let field = field.as_ref().expect("the field has the cursor");
+        assert_eq!(field.anchor_position, Some(start));
+        let anchor = field.anchor_point.x - field.cursor_rect_size.width;
+        (anchor.round(), field.cursor_rect_origin.x.round())
+    };
+    let word = "שלום";
+    let text = format!("Re {word} now");
+    let (from, to) = (3, 3 + word.len());
+    let (before, after) = (ends(&text, 0, from).1, ends(&text, to, text.len()).0);
+    assert!(before < after, "{before} {after}");
+    assert_eq!(
+        ends(&text, from, to),
+        (after, before),
+        "the word starts on the right"
+    );
+    assert_eq!(ends(&text, to, from), (before, after), "from its end");
+    assert_eq!(ends(&text, 0, text.len()).0, 0., "all of it");
 }
 
 #[test]

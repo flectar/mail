@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-nine patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -344,6 +344,16 @@ finger then stops the content where the last frame showed it. A `Flickable` or
 `SwipeGestureHandler` around the gliding one doesn't hold that finger back
 first, so the content stops at once.
 
+`0030-a-text-the-application-draws.patch` lets an application that draws a text
+itself, with an unseen text input over it, say where the selection starts and
+ends and which letter is at a place. Such an input lies where its cursor is at
+the one drawn, and its other letters are elsewhere. So Android's handle at the
+start of a selection hung beside the word, and took letters away from the finger
+that dragged it. In an input's own text it reports each end beside the letter
+that is selected there, as Android's own handles hang. With an Arabic word in an
+English line both hung on the same side of it. The Android backend's
+`0014-handles-at-the-text-that-shows.patch` goes together with it.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -360,17 +370,22 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
 eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
-save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
-scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
-limit, places the Android text menu of read-only text, shows an image the
-application draws at the size it takes, lets the application choose its own
-motion preference, stops blinking the text cursor after a while, doesn't repaint
-an input of which nothing shows, gives a list's rows the swipes across them and
-a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
-leaves, lets the application ask for the keyboard, clicks nothing with two
-fingers, gives the hover to what is under the mouse after scrolling and keeps a
-step of the wheel in view, remove the vendored crate, this directory, the three
-manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in
+save memory and time, and don't have to outlive the others. When a Slint release
+keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
+edge, reports a reliable layer texture limit, places the Android text menu of
+read-only text, shows an image the application draws at the size it takes, lets
+the application choose its own motion preference, stops blinking the text cursor
+after a while, doesn't repaint an input of which nothing shows, gives a list's
+rows the swipes across them and a list the quick drags over its scroll bar,
+keeps a touch when the mouse pointer leaves, lets the application ask for the
+keyboard, clicks nothing with two fingers, gives the hover to what is under the
+mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
+line of a tall text input in view, tells the backend when an input is pressed
+and which part of it shows, lets a list on iOS give at its top, taps nothing
+with a finger that stops a list, asks the application where the text is that it
+draws itself and places each end of a selection beside its own letter, remove
+the vendored crate, this directory, the three manifest patches, the root
+workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
+its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.
