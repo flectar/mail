@@ -201,6 +201,7 @@ pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
+mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
@@ -1692,12 +1693,7 @@ impl InboxState {
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
-            collapsed_sidebar_sections: HashSet::from([
-                "categories".into(),
-                "global-labels".into(),
-                // The mailboxes under More wait there, as in Gmail.
-                sidebar_views::UNIFIED_MORE.into(),
-            ]),
+            collapsed_sidebar_sections: sidebar_state::sections_closed_at_first(),
             drag_opened_rows: Default::default(),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
@@ -1817,11 +1813,27 @@ impl InboxState {
             .collect()
     }
 
+    /// Takes the sidebar's mailboxes. A later folder can get the number of
+    /// one that is gone, so what was open goes with the folder. The folders
+    /// of accounts that a profile hides are only out of view, and keep it.
+    fn set_mailboxes(&mut self, mailboxes: Vec<MailboxEntry>) {
+        let before = std::mem::replace(&mut self.mailboxes, mailboxes);
+        let accounts: HashSet<i64> = self.mailboxes.iter().map(|row| row.account_id).collect();
+        let folders: HashSet<i64> = self.mailboxes.iter().map(|row| row.folder_id).collect();
+        for gone in before
+            .iter()
+            .filter(|row| accounts.contains(&row.account_id) && !folders.contains(&row.folder_id))
+        {
+            self.collapsed_folder_ids.remove(&gone.folder_id);
+            self.initialized_sidebar_folders.remove(&gone.folder_id);
+        }
+    }
+
     /// Takes the sidebar's mailboxes and badges from fresh metadata.
     /// Returns whether the end of the list says something else now.
     fn set_mail_metadata(&mut self, metadata: MailMetadata) -> bool {
         let note = self.server_only_note();
-        self.mailboxes = metadata.mailboxes;
+        self.set_mailboxes(metadata.mailboxes);
         self.unified_mailboxes = metadata.unified_mailboxes;
         self.sidebar_badges = metadata.sidebar_badges;
         self.non_empty_views = metadata.non_empty_views;
@@ -1957,7 +1969,20 @@ impl InboxState {
     /// stay visible, in which case the caller must reload the message list.
     #[must_use]
     fn set_connected_accounts(&mut self, accounts: Vec<Account>) -> bool {
-        self.connected_accounts = accounts;
+        let before = std::mem::replace(&mut self.connected_accounts, accounts);
+        // An empty list can also mean that the accounts couldn't be read, and
+        // removing the last one forgets it by itself.
+        let read = !self.connected_accounts.is_empty();
+        for gone in before {
+            if read
+                && !self
+                    .connected_accounts
+                    .iter()
+                    .any(|kept| kept.id == gone.id)
+            {
+                sidebar_state::forget_account(self, gone.id);
+            }
+        }
         let previous = self.scope;
         self.set_scope(previous);
         self.scope != previous
@@ -2529,6 +2554,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_places::install(&platform.paths.data_dir, &runtime);
         window_places::restore(window_places::Kind::Main, &app);
     }
+    sidebar_state::install(&platform.paths.data_dir, &runtime);
     motion::watch(&app, &runtime);
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
@@ -2681,6 +2707,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    sidebar_state::restore(&mut initial_state);
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
@@ -3011,11 +3038,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .on_drag_finished(move |dropped| {
             let closed = {
                 let state = &mut *state_for_drag_end.borrow_mut();
-                state.drag_opened_rows.finish(
+                let closed = state.drag_opened_rows.finish(
                     dropped,
                     &mut state.collapsed_sidebar_sections,
                     &mut state.collapsed_folder_ids,
-                )
+                );
+                // Rows opened for a drop stay open, so they are saved too.
+                sidebar_state::changed(state);
+                closed
             };
             if closed {
                 let animate = app_for_drag_end
@@ -5992,7 +6022,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             state.messages = page.messages;
                             state.list_order = page.order;
                             state.labels = page.labels;
-                            state.mailboxes = page.mailboxes;
+                            state.set_mailboxes(page.mailboxes);
                             state.unified_mailboxes = page.unified_mailboxes;
                             state.next_cursor = page.next_cursor;
                             // Preparing the first HTML body can be much more
@@ -9904,6 +9934,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // And where the windows were.
         #[cfg(desktop)]
         window_places::flush();
+        // And which sidebar folders and sections were open.
+        sidebar_state::flush();
         // So are the messages still being written.
         composer::save_open_messages();
         // Messages sent with an undo delay leave now, not at the next start.
