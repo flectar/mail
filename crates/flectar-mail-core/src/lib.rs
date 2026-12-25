@@ -6679,17 +6679,20 @@ impl Core {
         let mut detail = self
             .load_body(message_id, None, InlineImageLimits::QUOTE, false)
             .await?;
-        if detail.reply_to.is_empty() {
-            detail.reply_to = self.kept_reply_to(message_id).await?;
-        }
+        self.fill_reply_addresses(&mut detail).await?;
         Ok(detail)
     }
 
-    /// The Reply-To of the original kept on this device, stored for the
-    /// message: mail stored before Reply-To was kept has none in its row.
-    /// Empty when there is no original, or it names none. It reads only the
-    /// original's headers, and downloads nothing.
-    pub async fn kept_reply_to(&self, message_id: i64) -> Result<Vec<Address>> {
+    /// Fill in the Reply-To and the mailing list's address of a message whose
+    /// row lacks them from the original kept on this device: mail stored
+    /// before they were kept has them only there. They're stored for the
+    /// message too. It reads only the original's headers, and downloads
+    /// nothing.
+    pub async fn fill_reply_addresses(&self, detail: &mut MessageDetail) -> Result<()> {
+        if !detail.reply_to.is_empty() && detail.list_post.is_some() {
+            return Ok(());
+        }
+        let message_id = detail.id;
         let Some(raw_path) = self
             .db
             .read(move |conn| {
@@ -6697,31 +6700,42 @@ impl Core {
             })
             .await?
         else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let Ok(raw) =
             crate::file_io::read_headers(&raw_path, MAX_CACHED_HEADER_BYTES, "cached headers")
                 .await
         else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let Ok(headers) = crate::mime::parse_header_block(&raw) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
-        let reply_to = headers.reply_to;
-        if !reply_to.is_empty() {
-            let stored = reply_to.clone();
-            // Keeping it saves reading the original next time. The reply
-            // answers it either way.
-            if let Err(error) = self
-                .db
-                .write(move |conn| repo::messages::fill_reply_to(conn, message_id, &stored))
-                .await
-            {
-                tracing::warn!(message_id, %error, "could not keep the Reply-To read from the original");
-            }
+        let mut reply_to = Vec::new();
+        if detail.reply_to.is_empty() {
+            reply_to = headers.reply_to;
+            detail.reply_to = reply_to.clone();
         }
-        Ok(reply_to)
+        let mut list_post = None;
+        if detail.list_post.is_none() {
+            list_post = headers.list_post;
+            detail.list_post = list_post.clone();
+        }
+        // Keeping them saves reading them from the original next time. The
+        // reply answers them either way.
+        if (!reply_to.is_empty() || list_post.is_some())
+            && let Err(error) = self
+                .db
+                .write(move |conn| {
+                    repo::messages::fill_reply_to(conn, message_id, &reply_to)?;
+                    let list_post = list_post.as_deref();
+                    repo::messages::fill_list_headers(conn, message_id, None, None, None, list_post)
+                })
+                .await
+        {
+            tracing::warn!(message_id, %error, "could not keep the reply addresses read from the original");
+        }
+        Ok(())
     }
 
     /// Read a kept body again when it was read before the body showed the
@@ -29706,7 +29720,7 @@ mod body_read_again_tests {
             .unwrap();
 
         for id in [missing, none] {
-            assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+            assert!(kept_reply_to(&core, id).await.is_empty());
             let source = core.get_body_for_compose(id).await.unwrap();
             assert!(source.reply_to.is_empty());
             assert_eq!(source.text_body.as_deref(), Some("Hi."));
@@ -29733,6 +29747,18 @@ mod body_read_again_tests {
             })
             .await
             .unwrap()
+    }
+
+    /// The Reply-To the original alone gives.
+    async fn kept_reply_to(core: &Core, id: i64) -> Vec<Address> {
+        let mut detail = core
+            .db
+            .read(move |conn| repo::messages::detail(conn, id))
+            .await
+            .unwrap();
+        detail.reply_to.clear();
+        core.fill_reply_addresses(&mut detail).await.unwrap();
+        detail.reply_to
     }
 
     async fn stored_reply_to(core: &Core, id: i64) -> Option<String> {
@@ -29764,7 +29790,7 @@ mod body_read_again_tests {
         .unwrap();
         let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
 
-        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert!(kept_reply_to(&core, id).await.is_empty());
         assert!(
             core.get_body_for_compose(id)
                 .await
@@ -29800,15 +29826,61 @@ mod body_read_again_tests {
             email: "support@service.example".into(),
         }];
 
-        assert_eq!(core.kept_reply_to(id).await.unwrap(), expected);
+        assert_eq!(kept_reply_to(&core, id).await, expected);
         assert!(stored_reply_to(&core, id).await.is_some());
         std::fs::remove_file(&original).unwrap();
-        assert!(core.kept_reply_to(id).await.unwrap().is_empty());
+        assert!(kept_reply_to(&core, id).await.is_empty());
         assert_eq!(core.get_body(id).await.unwrap().reply_to, expected);
         assert_eq!(
             core.get_body_for_compose(id).await.unwrap().reply_to,
             expected
         );
+    }
+
+    /// Mail stored before the list's address was kept has it only in the
+    /// original on this device. Once read, it is the row's, and the Reply-To
+    /// the row has stays.
+    #[tokio::test]
+    async fn the_lists_address_is_read_from_the_kept_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let original = temp.path().join("kept.eml");
+        std::fs::write(
+            &original,
+            "From: ana@example.org\r\n\
+             Reply-To: old@example.org\r\n\
+             To: users@lists.example\r\n\
+             List-Post: <mailto:users@lists.example>\r\n\
+             Subject: Ticket\r\n\
+             \r\n\
+             Hi.\r\n",
+        )
+        .unwrap();
+        let id = seed_kept_original(&core, original.to_string_lossy().into_owned()).await;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    r#"UPDATE messages SET reply_to = '[{"name":null,"email":"new@example.org"}]'
+                       WHERE id = ?1"#,
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let mut detail = core.get_body(id).await.unwrap();
+        assert_eq!(detail.list_post, None);
+        core.fill_reply_addresses(&mut detail).await.unwrap();
+        assert_eq!(detail.list_post.as_deref(), Some("users@lists.example"));
+        assert_eq!(detail.reply_to[0].email, "new@example.org");
+
+        std::fs::remove_file(&original).unwrap();
+        let again = core.get_body(id).await.unwrap();
+        assert_eq!(again.list_post, detail.list_post);
+        assert_eq!(again.reply_to, detail.reply_to);
     }
 
     #[tokio::test]

@@ -59,14 +59,18 @@ pub(super) fn prepare_message_compose(
     rendered_plain_text: &str,
     translate: impl Fn(UiMessage) -> String,
 ) -> Result<PreparedMessageCompose, String> {
-    // A reply that goes to nobody but the list.
+    // Reply all, narrowed to the list.
     if action == "reply_list" {
         let list = source
-            .list_post
+            .reply_list
             .clone()
             .ok_or("the message names no list to write to")?;
-        let reply = prepare_message_compose(source, "reply", rendered_plain_text, translate)?;
-        return Ok(PreparedMessageCompose { to: list, ..reply });
+        let mut reply =
+            prepare_message_compose(source, "reply_all", rendered_plain_text, translate)?;
+        reply.to = list;
+        reply.cc.clear();
+        reply.intent.mode = "reply".to_owned();
+        return Ok(reply);
     }
     if !matches!(action, "reply" | "reply_all" | "forward" | "edit_as_new") {
         return Err(format!("unsupported compose action: {action}"));
@@ -752,7 +756,7 @@ mod tests {
                 address("Lena", "lena@example.com"),
             ],
             reply_to: Vec::new(),
-            list_post: None,
+            reply_list: None,
             subject: "Launch plan".to_owned(),
             date: 1_777_000_000_000,
             text_body: "First line\nSecond line".to_owned(),
@@ -929,12 +933,18 @@ mod tests {
         source.reply_to = vec![address("Maya", "maya@example.com")];
         assert!(prepare_message_compose(&source, "reply_list", "", english).is_err());
 
-        source.list_post = Some("users@lists.example".to_owned());
+        source.reply_list = Some("users@lists.example".to_owned());
         let prepared = prepare_message_compose(&source, "reply_list", "", english).unwrap();
         assert_eq!(prepared.to, "users@lists.example");
         assert_eq!(prepared.cc, "");
         assert_eq!(prepared.intent.mode, "reply");
         assert_eq!(prepared.intent.in_reply_to_message_id, Some(91));
+
+        // One's own message with the list in Cc, where Reply has nobody.
+        source.from = source.to.remove(0);
+        source.to = vec![source.from.clone()];
+        let prepared = prepare_message_compose(&source, "reply_list", "", english);
+        assert_eq!(prepared.unwrap().to, "users@lists.example");
     }
 
     #[test]

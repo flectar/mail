@@ -61,7 +61,7 @@ export global Shortcuts {
     // web; Ctrl+F finds.
     in property <[Shortcut]> reply: [{ keys: @keys(Control + R) }];
     in property <[Shortcut]> reply-all: [{ keys: @keys(Control + Shift + R) }];
-    // Thunderbird's, but on a Mac that key stars mail.
+    // On a Mac that key stars mail.
     in property <[Shortcut]> reply-list: KeyboardKeys.apple ? [] : [{ keys: @keys(Control + Shift + L) }];
     in property <[Shortcut]> forward: KeyboardKeys.apple
         ? [{ keys: @keys(Control + Shift + F) }]

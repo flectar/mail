@@ -1,5 +1,6 @@
 //! The reader's "Reply to" line: where Reply sends an answer, when that
-//! isn't plain from the message's sender and recipients (#1111).
+//! isn't plain from the message's sender and recipients (#1111), and the
+//! mailing list that Reply to list writes to.
 
 use crate::models::{Address, MessageDetail, SenderVerification};
 use std::collections::HashSet;
@@ -50,6 +51,42 @@ pub fn reply_to_line(
         message.sender_verification,
         message.is_draft,
     )
+}
+
+/// The mailing list Reply to list writes to: the address that List-Post
+/// names (RFC 2369 section 3.4), as the message is addressed to it. None for
+/// a draft or mail in Spam, for a list that isn't in To or Cc, so that no
+/// reply goes to anyone Reply all leaves out, and when Reply goes to the
+/// list alone anyway. `is_own` tells the account's own addresses, as Reply
+/// tells them.
+pub fn list_to_reply_to(message: &MessageDetail, is_own: impl Fn(&str) -> bool) -> Option<String> {
+    if message.is_draft || message.in_spam {
+        return None;
+    }
+    let list = mailbox_key(message.list_post.as_deref()?)?;
+    let is_list = |address: &&Address| mailbox_key(&address.email).as_ref() == Some(&list);
+    let others = |addresses: &[Address]| -> Vec<Address> {
+        addresses
+            .iter()
+            .filter(|address| !address.email.trim().is_empty() && !is_own(&address.email))
+            .cloned()
+            .collect()
+    };
+    let to = others(&message.to);
+    let cc = others(&message.cc);
+    let address = to.iter().chain(&cc).find(is_list)?;
+    // One's own message is followed up with those it was to. Another's goes
+    // to its Reply-To, else to its author.
+    let answered = if is_own(&message.from.email) {
+        to.clone()
+    } else {
+        match others(&message.reply_to) {
+            reply_to if reply_to.is_empty() => vec![message.from.clone()],
+            reply_to => reply_to,
+        }
+    };
+    let goes_there_anyway = !answered.is_empty() && answered.iter().all(|to| is_list(&to));
+    (!goes_there_anyway).then(|| address.email.trim().to_owned())
 }
 
 fn line(
@@ -573,5 +610,68 @@ mod tests {
             ),
             Some(true)
         );
+    }
+
+    fn from_list(to: &[&str], reply_to: &[&str]) -> MessageDetail {
+        MessageDetail {
+            list_post: Some("users@lists.example".into()),
+            ..detail("ana@example.org", to, reply_to)
+        }
+    }
+
+    #[test]
+    fn reply_to_list_writes_to_the_list_as_the_message_does() {
+        // The case of an address and the form of its domain don't matter.
+        for to in ["users@lists.example", "Users@LISTS.example"] {
+            let message = from_list(&["bo@example.com", to], &[]);
+            assert_eq!(list_to_reply_to(&message, me).as_deref(), Some(to));
+        }
+        let mut message = from_list(&["users@xn--bcher-kva.example"], &[]);
+        message.list_post = Some("users@b\u{fc}cher.example".into());
+        assert_eq!(
+            list_to_reply_to(&message, me).as_deref(),
+            Some("users@xn--bcher-kva.example")
+        );
+        let mut message = from_list(&["bo@example.com"], &[]);
+        message.cc = vec![address("users@lists.example")];
+        assert!(list_to_reply_to(&message, me).is_some());
+        // Reply goes to the list and to someone else.
+        let both = ["users@lists.example", "ana@example.org"];
+        assert!(list_to_reply_to(&from_list(&["users@lists.example"], &both), me).is_some());
+    }
+
+    #[test]
+    fn reply_to_list_stays_away() {
+        type Change = fn(&mut MessageDetail);
+        let changes: [(&str, Change); 8] = [
+            ("no list", |message| message.list_post = None),
+            ("a draft", |message| message.is_draft = true),
+            ("mail in Spam", |message| message.in_spam = true),
+            ("a list the message isn't to", |message| {
+                message.to = vec![address("me@home.test")]
+            }),
+            ("a list only in Reply-To", |message| {
+                message.to = vec![address("me@home.test")];
+                message.reply_to = vec![address("users@lists.example"), address("bo@example.com")];
+            }),
+            ("a Reply that goes to the list", |message| {
+                message.reply_to = vec![address("Users@lists.example")]
+            }),
+            ("mail the list sends as itself", |message| {
+                message.from = address("users@lists.example")
+            }),
+            ("one's own mail to the list", |message| {
+                message.from = address("me@home.test")
+            }),
+        ];
+        for (mail, change) in changes {
+            let mut message = from_list(&["users@lists.example"], &[]);
+            assert!(list_to_reply_to(&message, me).is_some());
+            change(&mut message);
+            assert_eq!(list_to_reply_to(&message, me), None, "{mail}");
+        }
+        // An address of one's own is no list, as Reply all leaves it out.
+        let message = from_list(&["users@lists.example"], &[]);
+        assert_eq!(list_to_reply_to(&message, |_| true), None);
     }
 }

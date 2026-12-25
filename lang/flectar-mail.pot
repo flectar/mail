@@ -15436,7 +15436,6 @@ msgstr ""
 
 #: ui/menu-bar.slint
 #: ui/shortcuts.slint
-#: ui/views/mail-reading-pane.slint
 msgid "Reply to list"
 msgstr ""
 
@@ -15488,6 +15487,12 @@ msgstr ""
 #: ui/menu-bar.slint
 msgctxt "menu in a Mac's menu bar"
 msgid "Help"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/models.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Reply to {}"
 msgstr ""
 
 #: ui/network.slint
@@ -17092,11 +17097,6 @@ msgstr ""
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
-msgstr ""
-
-#. {} is one or more email addresses, separated by commas.
-#: ui/views/mail-reading-pane.slint
-msgid "Reply to {}"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

@@ -839,7 +839,7 @@ export component MailListPane inherits FocusScope {
     }
     for shortcut in Shortcuts.reply-list : KeyBinding {
         keys: shortcut.keys;
-        enabled: root.compose-keys && EmailReader.can-reply-to-list && root.mail-key(shortcut);
+        enabled: root.compose-keys && EmailReader.reply-list != "" && root.mail-key(shortcut);
         activated => { root.compose_message_action("reply_list"); }
     }
     for shortcut in Shortcuts.forward : KeyBinding {

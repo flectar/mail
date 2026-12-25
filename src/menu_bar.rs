@@ -136,6 +136,8 @@ struct Command {
     checked: bool,
     /// It has its other title, as it takes back what it did.
     opposite: bool,
+    /// The title it has for this mail, in place of its own.
+    title: Option<slint::SharedString>,
 }
 
 /// `run` for an item that `can` run now.
@@ -144,6 +146,7 @@ fn when(can: bool, run: impl FnOnce() + 'static) -> Option<Command> {
         run: Box::new(run),
         checked: false,
         opposite: false,
+        title: None,
     })
 }
 
@@ -504,9 +507,16 @@ impl Menus {
             "reply-list" => {
                 let reader = front?.reader()?;
                 let can = !reader.ui().get_selected_is_draft()
-                    && reader.email().get_can_reply_to_list()
+                    && !reader.email().get_reply_list().is_empty()
                     && reader.global::<LocalMailUi>().get_can_send();
-                when(can, move || reader.compose_message_action("reply_list".into()))
+                let title = reader.email().get_reply_list_title();
+                when(can, move || {
+                    reader.compose_message_action("reply_list".into())
+                })
+                .map(|command| Command {
+                    title: Some(title),
+                    ..command
+                })
             }
             "toggle-read" | "toggle-star" | "move-to" | "copy-to" | "archive" | "spam"
             | "trash" => self.target(front?)?.command(name),

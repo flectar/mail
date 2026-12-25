@@ -894,7 +894,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "reply_list", title: @tr("Reply to list"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || !EmailReader.can-reply-to-list, disabled: root.menu-send-off },
+        { id: "reply_list", title: EmailReader.reply-list-title, icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || EmailReader.reply-list == "", disabled: root.menu-send-off },
         { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
@@ -1309,7 +1309,7 @@ export component MailReadingPane inherits FocusScope {
     }
     for shortcut in Shortcuts.reply-list : KeyBinding {
         keys: shortcut.keys;
-        enabled: root.compose-keys && EmailReader.can-reply-to-list && Shortcuts.on(shortcut);
+        enabled: root.compose-keys && EmailReader.reply-list != "" && Shortcuts.on(shortcut);
         activated => { root.compose_message_action("reply_list"); }
     }
     for shortcut in Shortcuts.forward : KeyBinding {
@@ -1611,6 +1611,8 @@ export component MailReadingPane inherits FocusScope {
                             align-end: true;
                             compact: root.compact;
                             label: @tr("More message actions");
+                            // Room for a mailing list's address beside its key.
+                            max-menu-width: root.compact ? 360px : 480px;
                             max-menu-height: max(160px, root.height - (root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height) - 12px);
                             entries: root.message-menu-entries;
                             activated(action, index) => {

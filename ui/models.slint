@@ -869,8 +869,10 @@ export global EmailReader {
     in-out property <[ReaderImage]> images;
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
-    // The message came from a mailing list that takes mail.
-    in property <bool> can-reply-to-list;
+    // The mailing list's address that Reply to list writes to, or none while
+    // that isn't offered. Menus name it before the choice is made.
+    in property <string> reply-list;
+    out property <string> reply-list-title: @tr("Reply to {}", self.reply-list);
     callback ensure-body(int);
     // Ask again for the body of the message with this id.
     callback retry-body(int);
