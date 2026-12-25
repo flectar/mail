@@ -230,7 +230,7 @@ pub(crate) fn parse_dt(value: &str) -> Option<(i64, bool)> {
 
 /// One STANDARD/DAYLIGHT observance from a VTIMEZONE: its initial transition,
 /// explicit RDATE transitions and optional yearly transition rule.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TzObservance {
     offset_from: Option<i32>,
     /// Offset from UTC in seconds (TZOFFSETTO). Wall clock = UTC + this.
@@ -949,7 +949,15 @@ pub(crate) fn parse_ics_on(text: &str, on_google: bool) -> Vec<IcsEvent> {
 pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
     let lines = unfold(text);
     let google = google.unwrap_or_else(|| google_wrote(&lines));
-    let tztable = parse_vtimezones(&lines);
+    parse_lines(&lines, google, &parse_vtimezones(&lines))
+}
+
+/// The events of the unfolded `lines`, with the time zones `tztable`.
+fn parse_lines(
+    lines: &[Cow<'_, str>],
+    google: bool,
+    tztable: &HashMap<String, Vec<TzObservance>>,
+) -> Vec<IcsEvent> {
     let mut method: Option<String> = None;
     let mut events = Vec::new();
     let mut current: Option<IcsEvent> = None;
@@ -965,8 +973,10 @@ pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
     // (section 3.2.1, and RFC 9073 section 6.5). Such a property may come
     // after DESCRIPTION.
     let mut alternative = false;
+    // Whether it says when it starts, which may be at 0, in 1970.
+    let mut starts = false;
 
-    for line in &lines {
+    for line in lines {
         let Some((key, params, value)) = split_prop(line) else {
             continue;
         };
@@ -977,6 +987,7 @@ pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
                 duration_ms = None;
                 join_link = None;
                 alternative = false;
+                starts = false;
             }
             "BEGIN" if current.is_some() => nested += 1,
             "END" if current.is_some() && nested > 0 => nested -= 1,
@@ -1003,7 +1014,7 @@ pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
                         method.as_deref(),
                         Some("REPLY" | "CANCEL" | "REFRESH" | "COUNTER" | "DECLINECOUNTER")
                     );
-                    if !ev.uid.is_empty() && (ev.starts_at_ms != 0 || names_only) {
+                    if !ev.uid.is_empty() && (starts || names_only) {
                         events.push(ev);
                     }
                 }
@@ -1028,7 +1039,7 @@ pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
                     "RRULE" => ev.rrule = Some(value.trim().to_string()),
                     "RECURRENCE-ID" => {
                         let tzid = param(&params, "TZID");
-                        ev.recurrence_id_ms = resolve_dt(value, tzid, &tztable).map(|(ms, _)| ms);
+                        ev.recurrence_id_ms = resolve_dt(value, tzid, tztable).map(|(ms, _)| ms);
                         ev.recurrence_id = Some(value.to_string());
                     }
                     "EXDATE" => {
@@ -1094,7 +1105,8 @@ pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
                     }
                     "DTSTART" => {
                         let tzid = param(&params, "TZID");
-                        if let Some((ms, all_day)) = resolve_dt(value, tzid, &tztable) {
+                        if let Some((ms, all_day)) = resolve_dt(value, tzid, tztable) {
+                            starts = true;
                             ev.starts_at_ms = ms;
                             ev.all_day = all_day;
                         }
@@ -1104,7 +1116,7 @@ pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
                     }
                     "DTEND" => {
                         let tzid = param(&params, "TZID");
-                        if let Some((ms, _)) = resolve_dt(value, tzid, &tztable) {
+                        if let Some((ms, _)) = resolve_dt(value, tzid, tztable) {
                             ev.ends_at_ms = Some(ms);
                         }
                     }
@@ -1788,14 +1800,14 @@ pub(crate) fn stored_form(calendar: &str) -> String {
 /// (RFC 6638 §3.1).
 pub(crate) fn own_copies(calendar: &str) -> HashMap<String, String> {
     taken_apart(CalendarParts::parse(&stored_form(calendar)))
-        .into_iter()
         .map(|(uid, parts)| (uid, parts.render()))
         .collect()
 }
 
 /// The events of `parts` by UID, in their order, each as [`own_copies`]
-/// describes, with the time zones it names.
-fn taken_apart(mut parts: CalendarParts) -> Vec<(String, CalendarParts)> {
+/// describes, with the time zones it names. One at a time, as together they
+/// may be far larger than `parts`.
+fn taken_apart(mut parts: CalendarParts) -> impl Iterator<Item = (String, CalendarParts)> {
     without_people(&mut parts.properties);
     for component in &mut parts.components {
         without_people(&mut component.lines);
@@ -1816,35 +1828,44 @@ fn taken_apart(mut parts: CalendarParts) -> Vec<(String, CalendarParts)> {
             copies[place].1.push(event);
         }
     }
-    let zones: Vec<(String, Component)> = others
-        .into_iter()
-        .filter(|component| component.kind == "VTIMEZONE")
-        .filter_map(|zone| Some((CalendarParts::zone_id(&zone)?, zone)))
-        .collect();
-    copies
-        .into_iter()
-        .map(|(uid, events)| {
-            let named: HashSet<String> = events
-                .iter()
-                .flat_map(|event| &event.lines)
-                .filter_map(|line| line_tzid(line))
-                .collect();
-            let components = zones
-                .iter()
-                .filter(|(id, _)| named.contains(id))
-                .map(|(_, zone)| zone.clone())
-                .chain(events)
-                .collect();
-            let properties = parts.properties.clone();
-            (
-                uid,
-                CalendarParts {
-                    properties,
-                    components,
-                },
-            )
-        })
-        .collect()
+    let mut zones: Vec<Component> = Vec::new();
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for zone in others {
+        if zone.kind == "VTIMEZONE"
+            && let Some(id) = CalendarParts::zone_id(&zone)
+        {
+            by_name.entry(id).or_default().push(zones.len());
+            zones.push(zone);
+        }
+    }
+    let properties = parts.properties;
+    copies.into_iter().map(move |(uid, events)| {
+        let named: HashSet<String> = events
+            .iter()
+            .flat_map(|event| &event.lines)
+            .filter_map(|line| line_tzid(line))
+            .collect();
+        let mut named: Vec<usize> = named
+            .iter()
+            .filter_map(|id| by_name.get(id))
+            .flatten()
+            .copied()
+            .collect();
+        named.sort_unstable();
+        let components = named
+            .into_iter()
+            .map(|at| zones[at].clone())
+            .chain(events)
+            .collect();
+        let properties = properties.clone();
+        (
+            uid,
+            CalendarParts {
+                properties,
+                components,
+            },
+        )
+    })
 }
 
 /// Take everyone out of `lines`, at every depth. A stranger wrote them, so a
@@ -1873,6 +1894,32 @@ fn without_people(lines: &mut Vec<String>) {
         let name = name.rsplit('.').next().unwrap_or_default().trim();
         participant == 0 && !matches!(name, "ORGANIZER" | "ATTENDEE" | "REQUEST-STATUS")
     });
+}
+
+/// `calendar` with its events as made in their calendar just now (RFC 5545
+/// section 3.8.7.1).
+pub(crate) fn created_now(calendar: &str) -> String {
+    let mut parts = CalendarParts::parse(calendar);
+    for event in &mut parts.components {
+        if event.kind == "VEVENT" {
+            event.lines.retain(|line| !property_is(line, &["CREATED"]));
+            event
+                .lines
+                .insert(1, format!("CREATED:{}", fmt_utc(crate::models::now_ms())));
+        }
+    }
+    parts.render()
+}
+
+/// When `calendar` says its event was made, as it is written.
+pub(crate) fn created(calendar: &str) -> Option<String> {
+    CalendarParts::parse(calendar)
+        .components
+        .iter()
+        .filter(|component| component.kind == "VEVENT")
+        .flat_map(Component::own_lines)
+        .find(|line| property_is(line, &["CREATED"]))
+        .map(str::to_owned)
 }
 
 /// Whether the event in `calendar` has occurrences of its own: changed,
@@ -1993,7 +2040,7 @@ pub(crate) fn combined<'a>(calendars: impl IntoIterator<Item = &'a str>) -> Opti
     let mut zones: Vec<Component> = Vec::new();
     // The time zones so far by the name their calendar gives them, each with
     // its rules and its name in the one calendar.
-    let mut known: HashMap<String, Vec<(Vec<TzObservance>, String)>> = HashMap::new();
+    let mut known: HashMap<String, HashMap<Vec<TzObservance>, String>> = HashMap::new();
     let mut names: HashSet<String> = HashSet::new();
     let mut others = Vec::new();
     for calendar in std::iter::once(first).chain(calendars) {
@@ -2012,15 +2059,20 @@ pub(crate) fn combined<'a>(calendars: impl IntoIterator<Item = &'a str>) -> Opti
             // Calendars write the rules of a zone everyone knows in more or
             // less detail.
             let everyones = jiff::tz::db().get(&id).is_ok();
-            let name = match same.iter().find(|(had, _)| everyones || *had == rules) {
-                Some((_, name)) => name.clone(),
+            let had = if everyones {
+                same.values().next()
+            } else {
+                same.get(&rules)
+            };
+            let name = match had {
+                Some(name) => name.clone(),
                 None => {
                     let name = std::iter::once(id.clone())
-                        .chain((2..).map(|count| format!("{id} ({count})")))
+                        .chain((same.len() + 1..).map(|count| format!("{id} ({count})")))
                         .find(|name| !names.contains(name))
                         .unwrap_or_else(|| id.clone());
                     names.insert(name.clone());
-                    same.push((rules, name.clone()));
+                    same.insert(rules, name.clone());
                     if name != id {
                         for line in &mut component.lines {
                             if property_is(line, &["TZID"]) {

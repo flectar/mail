@@ -1,11 +1,15 @@
 //! A calendar file with any number of events, as an export has them, taken
 //! apart into the events the calendar store keeps, and made from them.
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+use chrono::NaiveDate;
 use sha2::{Digest, Sha256};
 
 use super::{
-    CalendarParts, Component, EventKey, IcsEvent, combined, editor, escape, parse_ics, property_is,
-    split_prop, taken_apart, unescape, unfold,
+    CalendarParts, Component, EventKey, IcsEvent, combined, editor, escape, lone_occurrence, param,
+    parse_ics, parse_lines, property_is, split_prop, taken_apart, unescape, unfold,
 };
 
 const PROD_ID: &str = "PRODID:-//FlectarMail//FlectarMail Calendar//EN";
@@ -16,47 +20,136 @@ pub(crate) struct CalendarFile {
     /// the time zones they are in, without the people in it.
     pub(crate) events: Vec<(IcsEvent, String)>,
     /// How many events say nothing that a calendar can keep, such as when
-    /// they are, or are only an occurrence of a series the file doesn't have.
+    /// they are.
     pub(crate) unreadable: usize,
 }
 
 /// The events of a calendar file, in their order. One that can't be read
-/// takes no other along.
-pub(crate) fn read(file: &[u8]) -> CalendarFile {
-    let text = crate::carddav::import::decode(file);
-    let (whole, mut unreadable) = whole_components(text.trim_start_matches('\u{feff}'));
-    let mut parts = CalendarParts::parse(&whole);
-    // What the file says of itself is no event's, but its PRODID tells how
-    // to read them.
-    let mut kept = [false; 3];
-    parts.properties.retain(|line| {
-        ["PRODID", "VERSION", "CALSCALE"]
+/// takes no other along. None when their calendars together are larger than
+/// `most`: each has the time zones it names, however many share one.
+pub(crate) fn read_within(file: &[u8], most: usize) -> Option<CalendarFile> {
+    // Without control characters every line reads the same from here on.
+    // Files that were joined have their byte order marks inside.
+    let text: String = crate::carddav::import::decode(file)
+        .chars()
+        .filter(|character| {
+            matches!(character, '\n' | '\t')
+                || !(character.is_control() || *character == '\u{feff}')
+        })
+        .collect();
+    let (whole, mut unreadable) = whole_components(&text);
+    let mut calendars = calendars(&whole);
+    let parts = if calendars.len() > 1 {
+        // Each has names for its time zones and a writer of its own.
+        let calendars: Vec<String> = calendars
             .iter()
-            .position(|name| property_is(line, &[name]))
-            .is_some_and(|name| !std::mem::replace(&mut kept[name], true))
-    });
-    for component in &mut parts.components {
-        if component.kind == "VEVENT" {
-            named(component);
-            without_mail_alarms(component);
-        }
-    }
+            .map(|calendar| plain_descriptions(&calendar.render(), false))
+            .collect();
+        CalendarParts::parse(&combined(calendars.iter().map(String::as_str))?)
+    } else {
+        calendars.pop().unwrap_or_default()
+    };
     let mut events = Vec::new();
+    let mut uids = HashSet::new();
+    let mut size = 0;
     for (uid, copy) in taken_apart(parts) {
         let (copy, lost) = readable(copy);
         unreadable += lost;
-        let copy = copy.render();
-        let event = parse_ics(&copy)
-            .into_iter()
-            .find(|event| event.uid == uid && event.recurrence_id_ms.is_none());
-        match event {
-            // The calendar doesn't show one that was cancelled.
-            Some(event) if event.status.as_deref() == Some("CANCELLED") => {}
-            Some(event) => events.push((event, copy)),
-            None => unreadable += parse_ics(&copy).len(),
+        for (uid, copy) in whole_or_alone(uid, copy) {
+            size += copy.len();
+            if size > most {
+                return None;
+            }
+            let event = parse_ics(&copy)
+                .into_iter()
+                .find(|event| event.uid == uid && event.recurrence_id_ms.is_none());
+            match event {
+                // The calendar doesn't show one that was cancelled.
+                Some(event) if event.status.as_deref() == Some("CANCELLED") => {}
+                Some(event) if uids.insert(uid) => events.push((event, copy)),
+                _ => unreadable += 1,
+            }
         }
     }
-    CalendarFile { events, unreadable }
+    Some(CalendarFile { events, unreadable })
+}
+
+#[cfg(test)]
+pub(crate) fn read(file: &[u8]) -> CalendarFile {
+    read_within(file, usize::MAX).unwrap()
+}
+
+/// The calendars in `text`, one after another (RFC 5545 section 3.4), with
+/// what they say of themselves that tells how to read them.
+fn calendars(text: &str) -> Vec<CalendarParts> {
+    let mut each: Vec<String> = Vec::new();
+    for line in text.split_inclusive("\r\n") {
+        if each.is_empty() || line.trim().eq_ignore_ascii_case("BEGIN:VCALENDAR") {
+            each.push(String::new());
+        }
+        if let Some(calendar) = each.last_mut() {
+            calendar.push_str(line);
+        }
+    }
+    each.iter()
+        .map(|calendar| {
+            let mut parts = CalendarParts::parse(calendar);
+            // A calendar that calls its events off says so once for all of
+            // them (RFC 5546 section 3.2.5).
+            let cancels = parts.properties.iter().any(|line| {
+                split_prop(line).is_some_and(|(key, _, value)| {
+                    key == "METHOD" && value.trim().eq_ignore_ascii_case("CANCEL")
+                })
+            });
+            let mut kept = [false; 3];
+            parts.properties.retain(|line| {
+                ["PRODID", "VERSION", "CALSCALE"]
+                    .iter()
+                    .position(|name| property_is(line, &[name]))
+                    .is_some_and(|name| !std::mem::replace(&mut kept[name], true))
+            });
+            for event in &mut parts.components {
+                if event.kind != "VEVENT" {
+                    continue;
+                }
+                named(event);
+                without_mail_alarms(event);
+                if cancels {
+                    event.lines.retain(|line| !property_is(line, &["STATUS"]));
+                    event.lines.insert(1, "STATUS:CANCELLED".into());
+                }
+            }
+            parts
+        })
+        .collect()
+}
+
+/// The calendar `copy` of the event `uid`, or one for each occurrence when
+/// it has only those of a series (see [`lone_occurrence`]).
+fn whole_or_alone(
+    uid: String,
+    mut copy: CalendarParts,
+) -> Box<dyn Iterator<Item = (String, String)>> {
+    let occurrence = |event: &Component| -> Option<Option<NaiveDate>> {
+        event.own_lines().find_map(|line| {
+            let (key, _, value) = split_prop(line)?;
+            let day = || NaiveDate::parse_from_str(value.trim().get(..8)?, "%Y%m%d").ok();
+            (key == "RECURRENCE-ID").then(day)
+        })
+    };
+    let (events, zones): (Vec<_>, Vec<_>) = std::mem::take(&mut copy.components)
+        .into_iter()
+        .partition(|component| component.kind == "VEVENT");
+    if events.iter().any(|event| occurrence(event).is_none()) {
+        copy.components = zones.into_iter().chain(events).collect();
+        return Box::new(std::iter::once((uid, copy.render())));
+    }
+    Box::new(events.into_iter().filter_map(move |event| {
+        let id = lone_occurrence::id(&uid, occurrence(&event)??);
+        copy.components = zones.iter().cloned().chain([event]).collect();
+        let own = lone_occurrence::own(&copy.render(), &id);
+        Some((id, own))
+    }))
 }
 
 /// The calendar `text` without the components that don't come to their end,
@@ -124,32 +217,30 @@ fn readable(copy: CalendarParts) -> (CalendarParts, usize) {
         .components
         .into_iter()
         .partition(|component| component.kind == "VEVENT");
-    let mut alone = CalendarParts {
-        properties: copy.properties.clone(),
-        components: components.clone(),
-    };
     let mut unreadable = 0;
     let mut kept: Vec<(EventKey, Component)> = Vec::new();
+    // Where in `kept` each occurrence is, by its start in the series.
+    let mut places: HashMap<Option<i64>, usize> = HashMap::new();
     for event in events {
-        alone.components.push(event);
-        let read = parse_ics(&alone.render());
-        let (Some(event), [read]) = (alone.components.pop(), &read[..]) else {
+        let lines: Vec<Cow<'_, str>> = event.lines.iter().map(|line| line.into()).collect();
+        let read = parse_lines(&lines, false, &zones);
+        let key = match &read[..] {
+            [read] if read.recurrence_id.is_some() == read.recurrence_id_ms.is_some() => {
+                CalendarParts::event_key(&event, &zones).filter(|_| !moves_the_rest(&event))
+            }
+            _ => None,
+        };
+        let Some(key) = key else {
             unreadable += 1;
             continue;
         };
-        let Some(key) = CalendarParts::event_key(&event, &zones)
-            .filter(|_| read.recurrence_id.is_some() == read.recurrence_id_ms.is_some())
-        else {
-            unreadable += 1;
-            continue;
-        };
-        match kept
-            .iter_mut()
-            .find(|(had, _)| had.recurrence_id_ms == key.recurrence_id_ms)
-        {
-            Some(had) if key.supersedes(&had.0) => *had = (key, event),
+        match places.get(&key.recurrence_id_ms) {
+            Some(&place) if key.supersedes(&kept[place].0) => kept[place] = (key, event),
             Some(_) => {}
-            None => kept.push((key, event)),
+            None => {
+                places.insert(key.recurrence_id_ms, kept.len());
+                kept.push((key, event));
+            }
         }
     }
     components.extend(kept.into_iter().map(|(_, event)| event));
@@ -160,6 +251,18 @@ fn readable(copy: CalendarParts) -> (CalendarParts, usize) {
         },
         unreadable,
     )
+}
+
+/// Whether `event` changes an occurrence and all that follow (RFC 5545
+/// section 3.2.13), which this app would take for that one alone.
+fn moves_the_rest(event: &Component) -> bool {
+    event.own_lines().any(|line| {
+        split_prop(line).is_some_and(|(key, params, _)| {
+            key == "RECURRENCE-ID"
+                && param(&params, "RANGE")
+                    .is_some_and(|range| range.eq_ignore_ascii_case("THISANDFUTURE"))
+        })
+    })
 }
 
 /// Leaves out the reminders of `event` that go out by mail, so that no

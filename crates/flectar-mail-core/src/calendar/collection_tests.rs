@@ -167,11 +167,109 @@ fn an_occurrence_that_cannot_be_read_leaves_its_series() {
     assert!(!file.events[0].1.contains("noon"));
 }
 
+/// The user may have been invited to those alone.
 #[test]
-fn an_occurrence_without_its_series_is_no_whole_event() {
-    let alone = event("series", "RECURRENCE-ID:20270601T090000Z\r\n");
-    let text = file(&format!("{alone}{}", event("other", "")));
-    assert_eq!(titles(&text), (vec!["other".to_owned()], 1));
+fn occurrences_without_their_series_are_events_of_their_own() {
+    let on = |day: &str| {
+        event("series", &format!("RECURRENCE-ID:{day}T090000Z\r\n"))
+            .replace("20270601", day)
+            .replace("SUMMARY:series", &format!("SUMMARY:{day}"))
+    };
+    let text = file(&format!(
+        "{}{}{}",
+        on("20270601"),
+        on("20270608"),
+        event("other", "")
+    ));
+    let days = ["20270601", "20270608", "other"].map(str::to_owned);
+    assert_eq!(titles(&text), (days.into(), 0));
+    let file = read(text.as_bytes());
+    assert_ne!(file.events[0].0.uid, file.events[1].0.uid);
+    assert_eq!(parse_ics(&file.events[1].1).len(), 1);
+}
+
+/// As a folder's files put together: each event has the zone of its own
+/// calendar, once, though all have one of that name.
+#[test]
+fn calendars_one_after_another_are_read_each_by_itself() {
+    let office = |uid: &str, offset: &str, more: &str| {
+        file(&format!(
+            "BEGIN:VTIMEZONE\r\nTZID:Office\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\n\
+             TZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n{}",
+            event(uid, more).replace(
+                "DTSTART:20270601T090000Z",
+                "DTSTART;TZID=Office:20270601T090000"
+            )
+        ))
+    };
+    let many: String = (0..2_000)
+        .map(|n| format!("\u{feff}{}", office(&n.to_string(), "+0100", "")))
+        .collect();
+    let whole = read(many.as_bytes());
+    assert_eq!((whole.events.len(), whole.unreadable), (2_000, 0));
+    for (_, copy) in &whole.events {
+        assert_eq!(copy.matches("BEGIN:VTIMEZONE").count(), 1, "{copy}");
+    }
+
+    let two = format!("{}{}", office("a", "+0100", ""), office("b", "+0500", ""));
+    let hours: Vec<_> = read(two.as_bytes())
+        .events
+        .iter()
+        .map(|(event, _)| event.starts_at_ms / 3_600_000 % 24)
+        .collect();
+    assert_eq!(hours, [8, 4]);
+
+    // A series in one and its changed occurrence in another are one event,
+    // and only Google's calendar has Google's HTML.
+    let series = office("a", "+0100", "RRULE:FREQ=DAILY\r\nDESCRIPTION:<b>a</b>\r\n");
+    let changed = office(
+        "a",
+        "+0100",
+        "RECURRENCE-ID;TZID=Office:20270602T090000\r\n",
+    );
+    let google = file(&event("g", "DESCRIPTION:<b>g</b> and more\r\n")).replace(
+        "-//Example//EN",
+        "-//Google Inc//Google Calendar 70.9054//EN",
+    );
+    let read = read(format!("{series}{changed}{google}").as_bytes());
+    assert_eq!((read.events.len(), read.unreadable), (2, 0));
+    assert_eq!(parse_ics(&read.events[0].1).len(), 2);
+    let texts = |n: usize| read.events[n].0.description.as_deref().unwrap_or_default();
+    assert_eq!((texts(0), texts(1)), ("<b>a</b>", "g and more"));
+}
+
+#[test]
+fn copies_that_grow_far_beyond_the_file_are_too_large() {
+    let file = read(LEAGUE.as_bytes());
+    let size = file.events.iter().map(|(_, copy)| copy.len()).sum();
+    assert!(read_within(LEAGUE.as_bytes(), size).is_some());
+    assert!(read_within(LEAGUE.as_bytes(), size - 1).is_none());
+}
+
+/// It moves the dates after it too, which this app would leave.
+#[test]
+fn a_change_to_all_later_occurrences_counts_as_unreadable() {
+    let text = LEAGUE.replace("RECURRENCE-ID;", "RECURRENCE-ID;RANGE=THISANDFUTURE;");
+    let file = read(text.as_bytes());
+    assert_eq!((file.events.len(), file.unreadable), (2, 1));
+    assert_eq!(parse_ics(&file.events[0].1).len(), 1);
+}
+
+#[test]
+fn an_event_may_start_when_1970_does() {
+    let text = file(
+        &event("birthday", "").replace("DTSTART:20270601T090000Z", "DTSTART;VALUE=DATE:19700101"),
+    );
+    assert_eq!(titles(&text), (vec!["birthday".to_owned()], 0));
+}
+
+#[test]
+fn a_file_cut_off_inside_a_letter_keeps_the_others() {
+    let text = file(&format!("{}{}", event("Für", ""), event("Später", "")));
+    let cut = text.rfind('ä').unwrap() + 1;
+    let file = read(&text.as_bytes()[..cut]);
+    assert_eq!(file.events[0].0.summary.as_deref(), Some("Für"));
+    assert_eq!(file.unreadable, 1);
 }
 
 #[test]
@@ -191,6 +289,11 @@ fn a_cancelled_event_stays_out() {
         event("on", "")
     ));
     assert_eq!(titles(&text), (vec!["on".to_owned()], 0));
+    // A calendar can say it for all it has.
+    let off = file(&event("off", "STATUS:CONFIRMED\r\n"))
+        .replace("VERSION:2.0", "VERSION:2.0\r\nMETHOD:CANCEL");
+    let both = format!("{off}{}", file(&event("on", "")));
+    assert_eq!(titles(&both), (vec!["on".to_owned()], 0));
 }
 
 #[test]
@@ -216,6 +319,8 @@ fn no_one_the_file_names_is_left_however_it_is_written() {
          BEGIN:PARTICIPANT\r\nUID:p\r\nCALENDAR-ADDRESS:mailto:other@example.com\r\n\
          END:PARTICIPANT\r\n\
          BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT1H\r\nSUMMARY:By mail\r\nEND:VALARM\r\n\
+         BEGIN:VALARM\r\nACT\u{1}ION:EMAIL\r\nTRIGGER:-PT2H\r\nSUMMARY:By mail\r\nEND:VALARM\r\n\
+         BEGIN:VALARM\r\nAC\rTION:EMAIL\r\nTRIGGER:-PT3H\r\nSUMMARY:By mail\r\nEND:VALARM\r\n\
          BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
     ));
     let file = read(text.as_bytes());
