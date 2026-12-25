@@ -21,6 +21,7 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.ActionMode;
 import android.view.Gravity;
@@ -44,6 +45,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.PopupWindow;
 import android.window.OnBackInvokedDispatcher;
+import java.text.Bidi;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -57,7 +59,10 @@ class InputHandle extends ImageView {
     private final SlintInputView mRootView;
     private final PopupWindow mPopupWindow;
     private final int mId;
-    private final int mOffsetX;
+    private int mOffsetX;
+    // Whether it is at a letter that is written from right to left, and whether it hangs as there.
+    private boolean mAtRtl;
+    private boolean mHangsAsAtRtl;
     private int mCursorX;
     private int mCursorY;
     private float mDownX;
@@ -77,23 +82,21 @@ class InputHandle extends ImageView {
         mPopupWindow = new PopupWindow(ctx, null, android.R.attr.textSelectHandleWindowStyle);
         mPopupWindow.setSplitTouchEnabled(true);
         mPopupWindow.setClippingEnabled(false);
-        int attr;
-        int offsetQuarters;
-        switch (id) {
-            case SELECTION_START:
-                attr = android.R.attr.textSelectHandleLeft;
-                offsetQuarters = 3;
-                break;
-            case SELECTION_END:
-                attr = android.R.attr.textSelectHandleRight;
-                offsetQuarters = 1;
-                break;
-            default:
-                attr = android.R.attr.textSelectHandle;
-                offsetQuarters = 2;
-                break;
+        hang(false);
+        mPopupWindow.setContentView(this);
+    }
+
+    // As Android's own, the handles of a selection hang outside it. Letters that are written
+    // from right to left start on its right.
+    private void hang(boolean atRtl) {
+        int attr = android.R.attr.textSelectHandle;
+        int offsetQuarters = 2;
+        if (mId != CURSOR) {
+            boolean left = (mId == SELECTION_START) != atRtl;
+            attr = left ? android.R.attr.textSelectHandleLeft : android.R.attr.textSelectHandleRight;
+            offsetQuarters = left ? 3 : 1;
         }
-        TypedArray a = ctx.getTheme().obtainStyledAttributes(new int[] { attr });
+        TypedArray a = getContext().getTheme().obtainStyledAttributes(new int[] { attr });
         Drawable drawable = a.getDrawable(0);
         a.recycle();
         int width = drawable.getIntrinsicWidth();
@@ -101,7 +104,7 @@ class InputHandle extends ImageView {
         mPopupWindow.setWidth(width);
         mPopupWindow.setHeight(drawable.getIntrinsicHeight());
         setImageDrawable(drawable);
-        mPopupWindow.setContentView(this);
+        mHangsAsAtRtl = atRtl;
     }
 
     @Override
@@ -158,6 +161,8 @@ class InputHandle extends ImageView {
         }
         if (mOutOfView) {
             hide();
+        } else if (mPopupWindow.isShowing()) {
+            place();
         }
     }
 
@@ -174,12 +179,21 @@ class InputHandle extends ImageView {
         return handle != null && handle.mHeld;
     }
 
-    public void setPosition(int x, int y) {
+    public void setPosition(int x, int y, boolean atRtl) {
         mCursorX = x;
         mCursorY = y;
+        mAtRtl = atRtl;
         mOutOfView = false;
-        x -= mOffsetX;
+        place();
+    }
 
+    private void place() {
+        // It doesn't turn under a finger.
+        if (!mHeld && mAtRtl != mHangsAsAtRtl) {
+            hang(mAtRtl);
+        }
+        int x = mCursorX - mOffsetX;
+        int y = mCursorY;
         if (mPopupWindow.isShowing()) {
             mPopupWindow.update(x, y, -1, -1);
         } else {
@@ -685,7 +699,7 @@ class SlintInputView extends View {
         SlintAndroidJavaHelper.setFontScale(newConfig.fontScale);
     }
 
-    private InputHandle updateHandle(InputHandle handle, int id, int x, int y) {
+    private InputHandle updateHandle(InputHandle handle, int id, int x, int y, boolean atRtl) {
         if (x == -1) {
             if (handle != null) {
                 handle.leaveView();
@@ -698,8 +712,24 @@ class SlintInputView extends View {
                 handle.setHandleColor(mHandleColor);
             }
         }
-        handle.setPosition(x, y);
+        handle.setPosition(x, y, atRtl);
         return handle;
+    }
+
+    // Whether the letter at that place in the text is written from right to left.
+    private boolean isRtlAt(int offset) {
+        if (offset < 0 || offset >= mEditable.length()) {
+            return false;
+        }
+        int start = TextUtils.lastIndexOf(mEditable, '\n', offset - 1) + 1;
+        int end = TextUtils.indexOf(mEditable, '\n', offset) + 1;
+        if (end == 0) {
+            end = mEditable.length();
+        }
+        char[] paragraph = new char[end - start];
+        mEditable.getChars(start, end, paragraph, 0);
+        Bidi bidi = new Bidi(paragraph, 0, null, 0, paragraph.length, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
+        return bidi.getLevelAt(offset - start) % 2 == 1;
     }
 
     private static void hideHandle(InputHandle handle) {
@@ -733,7 +763,7 @@ class SlintInputView extends View {
     private void updateCursorHandle() {
         // In an empty text it only comes with the menu of a long press.
         if (mCursorHandlePlaced && mCursorHandleWanted && (mEditable.length() > 0 || hasActionMenu())) {
-            mCursorHandle = updateHandle(mCursorHandle, InputHandle.CURSOR, mCursorHandleX, mCursorHandleY);
+            mCursorHandle = updateHandle(mCursorHandle, InputHandle.CURSOR, mCursorHandleX, mCursorHandleY, false);
         } else {
             hideHandle(mCursorHandle);
         }
@@ -754,11 +784,13 @@ class SlintInputView extends View {
             }
         } else if (numHandles == 2) {
             hideCursorHandle();
-            mLeftHandle = updateHandle(mLeftHandle, InputHandle.SELECTION_START, leftX, leftY);
+            int start = Math.min(mEditable.getSelectionStart(), mEditable.getSelectionEnd());
+            int end = Math.max(mEditable.getSelectionStart(), mEditable.getSelectionEnd());
+            mLeftHandle = updateHandle(mLeftHandle, InputHandle.SELECTION_START, leftX, leftY, isRtlAt(start));
             if (leftX != -1) {
                 handleHeight = mLeftHandle.getHeight();
             }
-            mRightHandle = updateHandle(mRightHandle, InputHandle.SELECTION_END, rightX, rightY);
+            mRightHandle = updateHandle(mRightHandle, InputHandle.SELECTION_END, rightX, rightY, isRtlAt(end - 1));
             if (rightX != -1) {
                 handleHeight = mRightHandle.getHeight();
             }
