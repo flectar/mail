@@ -14,7 +14,8 @@ pub struct Item {
     pub address_data: Option<String>,
     pub display_name: Option<String>,
     pub principal: Option<String>,
-    pub home_set: Option<String>,
+    /// Every address the principal's `addressbook-home-set` holds.
+    pub home_sets: Vec<String>,
     pub is_addressbook: bool,
     /// `None` when the server omitted privilege information.
     pub can_write: Option<bool>,
@@ -59,9 +60,7 @@ fn merge_props(item: &mut Item, props: Item) {
     if props.principal.is_some() {
         item.principal = props.principal;
     }
-    if props.home_set.is_some() {
-        item.home_set = props.home_set;
-    }
+    item.home_sets.extend(props.home_sets);
     item.is_addressbook |= props.is_addressbook;
     if props.can_write.is_some() {
         item.can_write = props.can_write;
@@ -215,7 +214,7 @@ pub fn parse(body: &str) -> Result<Multistatus> {
                         if let Some(item) = props.as_mut().or(current.as_mut()) {
                             match href_target {
                                 Some("principal") => item.principal = Some(value.to_owned()),
-                                Some("home") => item.home_set = Some(value.to_owned()),
+                                Some("home") => item.home_sets.push(value.to_owned()),
                                 Some("add-member") => item.add_member = Some(value.to_owned()),
                                 _ if !in_propstat && item.href.is_empty() => {
                                     item.href = value.to_owned()

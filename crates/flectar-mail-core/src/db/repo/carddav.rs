@@ -1,7 +1,7 @@
 //! CardDAV connection, address-book, and remote-object persistence.
 
 use super::contact_entries;
-use crate::caldav::discovery::belongs_to;
+use crate::caldav::{discovery::belongs_to, lies_in};
 use crate::carddav::discovery::DiscoveredAddressBook;
 use crate::carddav::vcard::{self, Card};
 use crate::error::{CoreError, Result};
@@ -250,11 +250,13 @@ pub fn upsert_addressbook(
     .map_err(Into::into)
 }
 
-/// Mark missing collections unavailable while retaining documents and pending work.
+/// Mark missing collections unavailable while retaining documents and pending
+/// work. Those in one of the home sets `unread` stay as they are.
 pub fn retain_addressbooks(
     conn: &Connection,
     account_id: i64,
     urls: &std::collections::HashSet<String>,
+    unread: &[String],
 ) -> Result<()> {
     let mut stmt = conn.prepare("SELECT id,url FROM carddav_addressbooks WHERE account_id=?1")?;
     let books = stmt
@@ -263,9 +265,13 @@ pub fn retain_addressbooks(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, url) in books {
+        let listed = urls.contains(&url);
+        if !listed && unread.iter().any(|home| lies_in(&url, home)) {
+            continue;
+        }
         conn.execute(
             "UPDATE carddav_addressbooks SET available=?2 WHERE id=?1",
-            params![id, urls.contains(&url)],
+            params![id, listed],
         )?;
     }
     Ok(())
@@ -292,12 +298,14 @@ pub fn ensure_default(conn: &Connection, account_id: i64, addressbook_id: i64) -
 
 /// Save an account's connection with the address books just discovered on
 /// it. Books the server no longer lists keep their contacts but stop being
-/// available, and the first discovered book becomes the default when no
-/// writable one is.
+/// available, but for those in the home sets `unread`, which didn't say what
+/// they have. The first discovered book becomes the default when no writable
+/// one is.
 pub fn save_discovery(
     conn: &Connection,
     config: &CardDavConfig,
     books: &[DiscoveredAddressBook],
+    unread: &[String],
 ) -> Result<()> {
     // Check inside the same transaction. A different provider may have
     // connected while discovery or a browser consent prompt was in flight.
@@ -322,7 +330,7 @@ pub fn save_discovery(
         .iter()
         .map(|book| book.url.clone())
         .collect::<std::collections::HashSet<_>>();
-    retain_addressbooks(conn, config.account_id, &urls)?;
+    retain_addressbooks(conn, config.account_id, &urls, unread)?;
     if let Some(id) = first {
         ensure_default(conn, config.account_id, id)?;
     }

@@ -8276,7 +8276,7 @@ async fn real_server_contacts_switch_from_carddav_without_copies() {
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            repo::carddav::save_discovery(&tx, &config, &found.addressbooks)?;
+            repo::carddav::save_discovery(&tx, &config, &found.addressbooks, &[])?;
             tx.commit()?;
             Ok(())
         })

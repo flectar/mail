@@ -11664,12 +11664,12 @@ impl Core {
             enabled: true,
             last_error: None,
         };
-        let books = discovered.addressbooks;
+        let (books, unread) = (discovered.addressbooks, discovered.unread);
         let persisted = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::save_discovery(&tx, &config, &books)?;
+                repo::carddav::save_discovery(&tx, &config, &books, &unread)?;
                 let result = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
                 tx.commit()?;
                 Ok(result)
@@ -11963,7 +11963,7 @@ impl Core {
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::save_discovery(&tx, &config, &found)?;
+                repo::carddav::save_discovery(&tx, &config, &found, &[])?;
                 let books = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
                 tx.commit()?;
                 Ok(books)

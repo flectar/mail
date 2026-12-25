@@ -4,9 +4,10 @@ use super::{
     http::{Transport, validated_url},
     xml,
 };
-use crate::caldav::origins::may_hold_home_set;
+use crate::caldav::{collection_identity, origins::may_hold_home_set};
 use crate::error::{CoreError, Result};
 use crate::models::CardDavKind;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredAddressBook {
@@ -20,6 +21,9 @@ pub struct Discovery {
     pub principal_url: Option<String>,
     pub home_set_url: String,
     pub addressbooks: Vec<DiscoveredAddressBook>,
+    /// Further home sets that didn't list their address books now: nothing
+    /// says that a book in one of them is gone.
+    pub unread: Vec<String>,
 }
 
 /// Resolve a (possibly relative) href against the URL it came from, whose
@@ -110,6 +114,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
                 display_name: item.display_name.clone(),
                 read_only: item.can_write == Some(false),
             }],
+            unread: Vec::new(),
         });
     }
 
@@ -130,27 +135,30 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         }
     }
     let principal = principal.ok_or_else(|| super::err("no current-user-principal found"))?;
-    let home_response = propfind(t, "principal", &principal, "0", xml::home_set()).await?;
-    let home_href = home_response
-        .items
-        .iter()
-        .find_map(|item| item.home_set.clone())
+    let homes = home_sets(t, &principal).await?;
+    let home = homes
+        .first()
+        .cloned()
         .ok_or_else(|| super::err("no addressbook-home-set found"))?;
-    let home = resolve_home_set(&principal, &home_href)?;
     t.follow_home_set(&home)?;
-    let listing = propfind(t, "home set", &home, "1", xml::collections()).await?;
-    let addressbooks = listing
-        .items
-        .iter()
-        .filter(|item| item.is_addressbook && !item.href.is_empty())
-        .map(|item| {
-            Ok(DiscoveredAddressBook {
-                url: resolve(&home, &item.href)?,
-                display_name: item.display_name.clone(),
-                read_only: item.can_write == Some(false),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut addressbooks = list_home_set(t, &home).await?;
+    let mut unread = Vec::new();
+    for further in homes.into_iter().skip(1) {
+        match list_home_set(t, &further).await {
+            Ok(books) => addressbooks.extend(books),
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "a further home set did not list its address books");
+                unread.push(further);
+            }
+        }
+    }
+    let mut found = HashSet::new();
+    addressbooks.retain(|book| found.insert(collection_identity(&book.url)));
     if addressbooks.is_empty() {
         return Err(super::err("no address books found on the server"));
     }
@@ -158,7 +166,46 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         principal_url: Some(principal),
         home_set_url: home,
         addressbooks,
+        unread,
     })
+}
+
+/// The home sets the principal at `principal` names (RFC 6352 §7.1.1), the
+/// first one first. Others count only on the principal's host or the first
+/// one's, as the password goes to no more than those two.
+async fn home_sets(t: &dyn Transport, principal: &str) -> Result<Vec<String>> {
+    let answer = propfind(t, "principal", principal, "0", xml::home_set()).await?;
+    let mut homes: Vec<String> = Vec::new();
+    for href in answer.items.iter().flat_map(|item| &item.home_sets) {
+        let Some(first) = homes.first() else {
+            homes.push(resolve_home_set(principal, href)?);
+            continue;
+        };
+        let (principal, home) = join(principal, href)?;
+        if home.origin() == principal.origin()
+            || url::Url::parse(first).is_ok_and(|first| first.origin() == home.origin())
+        {
+            homes.push(home.to_string());
+        }
+    }
+    Ok(homes)
+}
+
+/// The address books in the home set at `home`.
+async fn list_home_set(t: &dyn Transport, home: &str) -> Result<Vec<DiscoveredAddressBook>> {
+    propfind(t, "home set", home, "1", xml::collections())
+        .await?
+        .items
+        .iter()
+        .filter(|item| item.is_addressbook && !item.href.is_empty())
+        .map(|item| {
+            Ok(DiscoveredAddressBook {
+                url: resolve(home, &item.href)?,
+                display_name: item.display_name.clone(),
+                read_only: item.can_write == Some(false),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

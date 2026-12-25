@@ -177,7 +177,7 @@ fn permissions_and_database_are_scoped_to_the_owner() {
     assert!(old.session.check(&c).is_err());
     let mut dav = carddav::get_config(&c, 1).unwrap().unwrap();
     dav.kind = crate::models::CardDavKind::Generic;
-    assert!(carddav::save_discovery(&c, &dav, &[]).is_err());
+    assert!(carddav::save_discovery(&c, &dav, &[], &[]).is_err());
     carddav::disconnect(&c, 1).unwrap();
     carddav::upsert_config(&c, &dav).unwrap();
     assert!(store::owner(&c, 1).is_err());

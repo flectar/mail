@@ -227,7 +227,7 @@ async fn refresh_books(
     let account_id = config.account_id;
     let discovered =
         super::discovery::discover_for(config.kind, transport, &config.base_url).await?;
-    let books = discovered.addressbooks;
+    let (books, unread) = (discovered.addressbooks, discovered.unread);
     let refreshed = repo::carddav::CardDavConfig {
         principal_url: discovered.principal_url,
         home_set_url: discovered.home_set_url,
@@ -238,7 +238,7 @@ async fn refresh_books(
         .write(move |conn| {
             let tx = conn.transaction()?;
             let before = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
-            repo::carddav::save_discovery(&tx, &refreshed, &books)?;
+            repo::carddav::save_discovery(&tx, &refreshed, &books, &unread)?;
             let changed = before != repo::carddav::list_addressbooks(&tx, Some(account_id))?;
             tx.commit()?;
             Ok(changed)
@@ -375,6 +375,108 @@ mod tests {
         assert!(t.responses.lock().unwrap().is_empty());
         assert_eq!(books().await, ["https://dav.test/books/work/"]);
         assert!(told.try_recv().is_ok(), "open windows hear of it");
+    }
+
+    /// A server may name one home set for each person who shares with the
+    /// user. An account set up when only the last was read gets the others.
+    #[tokio::test]
+    async fn a_refresh_reads_every_home_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let config = repo::carddav::CardDavConfig {
+            account_id: 1,
+            kind: CardDavKind::Generic,
+            base_url: "https://dav.test/".into(),
+            username: "me".into(),
+            principal_url: None,
+            home_set_url: "https://dav.test/card/kim/".into(),
+            enabled: true,
+            last_error: None,
+        };
+        let stored = config.clone();
+        db.write(move |conn| {
+            crate::db::testutil::seed_account(conn);
+            repo::carddav::upsert_config(conn, &stored)?;
+            for name in ["team", "old"] {
+                let url = format!("https://dav.test/card/kim/{name}/");
+                repo::carddav::upsert_addressbook(conn, 1, &url, Some(name), true)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let answer = |status, items: &[(&str, &str)]| {
+            let items: String = items
+                .iter()
+                .map(|(path, props)| {
+                    format!(
+                        "<d:response><d:href>{path}</d:href><d:propstat><d:prop>{props}</d:prop>\
+                         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    )
+                })
+                .collect();
+            DavResponse {
+                status,
+                body: format!(
+                    "<d:multistatus xmlns:d=\"DAV:\" \
+                     xmlns:c=\"urn:ietf:params:xml:ns:carddav\">{items}</d:multistatus>"
+                ),
+                etag: None,
+                location: None,
+            }
+        };
+        let principal =
+            "<d:current-user-principal><d:href>/me/</d:href></d:current-user-principal>";
+        let homes = "<c:addressbook-home-set><d:href>/card/me/</d:href>\
+                     <d:href>/card/kim/</d:href><d:href>/card/lee/</d:href>\
+                     </c:addressbook-home-set>";
+        let book = "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>";
+        let found = || {
+            vec![
+                answer(207, &[("/", "")]),
+                answer(207, &[("/", principal)]),
+                answer(207, &[("/me/", homes)]),
+                answer(207, &[("/card/me/own/", book)]),
+            ]
+        };
+        let refresh = async |answers| {
+            let t = MockTransport::new(answers);
+            refresh_books(&db, &EventBus::new(), &t, config.clone())
+                .await
+                .unwrap();
+            assert!(t.responses.lock().unwrap().is_empty());
+            db.read(|conn| {
+                let home = repo::carddav::get_config(conn, 1)?.unwrap().home_set_url;
+                let mut books: Vec<String> = repo::carddav::list_addressbooks(conn, Some(1))?
+                    .into_iter()
+                    .filter(|book| book.enabled)
+                    .map(|book| book.url.replace("https://dav.test/card/", ""))
+                    .collect();
+                books.sort();
+                Ok((home, books))
+            })
+            .await
+            .unwrap()
+        };
+
+        // One that fails keeps its books, and hides none of the others'.
+        let mut answers = found();
+        answers.push(answer(403, &[]));
+        answers.push(answer(207, &[("/card/lee/club/", book)]));
+        let (home, books) = refresh(answers).await;
+        assert_eq!(home, "https://dav.test/card/me/");
+        assert_eq!(books, ["kim/old/", "kim/team/", "lee/club/", "me/own/"]);
+
+        // Once all are read, the books in none of them are gone. One that two
+        // list counts once.
+        let mut answers = found();
+        answers.push(answer(207, &[("/card/kim/team/", book)]));
+        answers.push(answer(
+            207,
+            &[("/card/kim/team", book), ("/card/lee/club/", book)],
+        ));
+        let (_, books) = refresh(answers).await;
+        assert_eq!(books, ["kim/team/", "lee/club/", "me/own/"]);
     }
 
     fn handle() -> (CardDavTaskHandle, mpsc::Receiver<()>, watch::Sender<Cycles>) {

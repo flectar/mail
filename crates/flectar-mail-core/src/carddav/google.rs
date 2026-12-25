@@ -76,6 +76,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
             display_name: item.display_name,
             read_only: item.can_write == Some(false),
         }],
+        unread: Vec::new(),
     })
 }
 
