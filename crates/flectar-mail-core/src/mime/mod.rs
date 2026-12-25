@@ -5326,6 +5326,11 @@ fn message_part(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
 /// addresses it was blind copied to, which its recipients never saw, and which a forward
 /// mustn't show either.
 pub fn without_bcc(raw: &[u8]) -> Vec<u8> {
+    without_fields(raw, &["bcc"])
+}
+
+/// `raw`, a whole message, without the header fields of these `names`.
+pub(crate) fn without_fields(raw: &[u8], names: &[&str]) -> Vec<u8> {
     let mut kept = Vec::with_capacity(raw.len());
     let mut rest = raw;
     let mut skipping = false;
@@ -5346,9 +5351,12 @@ pub fn without_bcc(raw: &[u8]) -> Vec<u8> {
             .first()
             .is_some_and(|byte| *byte == b' ' || *byte == b'\t');
         if !folded {
-            skipping = line
-                .get(..4)
-                .is_some_and(|name| name.eq_ignore_ascii_case(b"bcc:"));
+            skipping = names.iter().any(|name| {
+                line.split_at_checked(name.len())
+                    .is_some_and(|(start, rest)| {
+                        start.eq_ignore_ascii_case(name.as_bytes()) && rest.starts_with(b":")
+                    })
+            });
         }
         if !skipping {
             kept.extend_from_slice(line);
@@ -5786,7 +5794,7 @@ pub fn check_addresses<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> 
 /// A new Message-ID for `domain`, in angle brackets. Its left part is random:
 /// one made from the time would tell every recipient when the message was
 /// written, which a scheduled message is often meant not to.
-fn new_message_id(domain: &str) -> String {
+pub(crate) fn new_message_id(domain: &str) -> String {
     use rand::Rng;
     let mut rng = rand::rng();
     let token: String = (0..26)

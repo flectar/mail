@@ -35,6 +35,7 @@ import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-re
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
+import { AttachmentRemoval } from "../attachment-removal.slint";
 import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
 import { MailRules } from "../rules.slint";
@@ -3143,6 +3144,13 @@ export component MailReadingPane inherits FocusScope {
                                                         icon-color: AppTheme.secondary;
                                                         tooltip-text: @tr("Download");
                                                         clicked => { MailAttachments.command("download", attachment.id); }
+                                                    }
+                                                    if AttachmentRemoval.available && !root.trash_view && !root.menu-draft : ToolbarIconButton {
+                                                        compact: root.compact;
+                                                        icon: Icons.trash;
+                                                        icon-color: AppTheme.secondary;
+                                                        tooltip-text: @tr("Remove attachment");
+                                                        clicked => { AttachmentRemoval.start(attachment.id, attachment.name); }
                                                     }
                                                 }
                                             }

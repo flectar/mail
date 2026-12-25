@@ -5,6 +5,8 @@
 pub mod accounts;
 pub mod agents;
 pub mod ai;
+mod attachment_removal;
+pub use attachment_removal::RemovableFile;
 mod auto_replies;
 pub mod autolabel;
 pub mod caldav;

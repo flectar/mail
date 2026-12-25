@@ -14,15 +14,15 @@
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
-    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
-    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
-    ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow, ContactSidebarRowKind,
-    ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
-    ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
-    MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow,
+    AttachmentRemoval, CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay,
+    CalendarEditorTimes, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay,
+    ComposerUi, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
+    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow,
+    ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
+    MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
+    MessageDetails, MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -796,6 +796,8 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    app.global::<AttachmentRemoval>().set_available(false);
+    app.global::<AttachmentRemoval>().set_stage("".into());
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
     app.global::<SyncUi>().set_held_sign_ins(false);
@@ -1018,7 +1020,15 @@ fn states() -> Vec<State> {
         state("mail minimal", |app| {
             app.set_workspace_layout("minimal".into())
         }),
+        state("mail attachment removal", |app| {
+            let removal = app.global::<AttachmentRemoval>();
+            removal.set_name("Quarterly plan and launch notes, final version.pdf".into());
+            removal.set_signed(true);
+            removal.set_error("Could not remove the attachment: connection closed".into());
+            removal.set_stage("confirm".into());
+        }),
         state("mail attachments", |app| {
+            app.global::<AttachmentRemoval>().set_available(true);
             app.global::<MailAttachments>().set_rows(model(
                 [
                     ("Quarterly plan.pdf", "PDF · 2.4 MB"),

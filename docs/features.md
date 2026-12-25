@@ -1420,6 +1420,14 @@ from this device or from the server, and a copy of mail sent from here leaves
 out who it was blind copied to. A forward waits for its files, these and the
 original's attachments, before it can be sent.
 
+**Remove attachment**, beside each file of a message on an IMAP account, takes
+the file out of the message on the server to free its space, and can save it
+first. A short note takes the file's place. IMAP can't change a message, so a
+copy without the file goes into the same folder, with the same date, star and
+labels, and the original goes to Trash only once the server has given back that
+copy unchanged. Removing a file from a signed message breaks its signature, so
+the question says so. Files of an encrypted message can't be removed.
+
 A message that carries another message inside it, forwarded inline or as an
 attachment, or returned by a bounce, shows that message below its own text,
 under the sender, date, subject and recipients it had. It's listed with the

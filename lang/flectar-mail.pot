@@ -456,6 +456,7 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/components/composer-controls.slint
 #: ui/device-sync.slint
+#: ui/dialogs/attachment-removal-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
 #: ui/link-services.slint
@@ -3350,6 +3351,22 @@ msgid "Could not unblock: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "This file can't be removed from its message."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not remove the attachment: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Removed attachment: {}, {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Removed from the message: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "You can allow up to {} senders and domains."
 msgstr ""
 
@@ -4949,6 +4966,7 @@ msgstr ""
 #: ui/components/notice-toast.slint
 #: ui/components/rule-editor.slint
 #: ui/device-sync.slint
+#: ui/dialogs/attachment-removal-dialog.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
@@ -6998,6 +7016,7 @@ msgid "FILE"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Remove attachment"
 msgstr ""
 
@@ -10030,6 +10049,28 @@ msgstr ""
 #: ui/dialogs/attachment-preview-dialog.slint
 #: ui/views/files-view.slint
 msgid "Loading preview…"
+msgstr ""
+
+#: ui/dialogs/attachment-removal-dialog.slint
+msgid "Remove attachment?"
+msgstr ""
+
+#: ui/dialogs/attachment-removal-dialog.slint
+msgid ""
+"“{}” will be removed from the message on the mail server, and a short "
+"note will take its place. The original message will go to Trash."
+msgstr ""
+
+#: ui/dialogs/attachment-removal-dialog.slint
+msgid "This message is signed. Without the file, its signature won't be valid."
+msgstr ""
+
+#: ui/dialogs/attachment-removal-dialog.slint
+msgid "Removing…"
+msgstr ""
+
+#: ui/dialogs/attachment-removal-dialog.slint
+msgid "Save and remove"
 msgstr ""
 
 #: ui/dialogs/block-sender-dialog.slint

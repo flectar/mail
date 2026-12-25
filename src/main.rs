@@ -13,6 +13,7 @@ mod app_icon;
 mod account_removal_tests;
 mod app_runtime;
 mod attachment_controller;
+mod attachment_removal;
 mod attachment_reminder;
 mod auto_replies;
 #[cfg(desktop)]
@@ -2947,6 +2948,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     attachment_controller::register(
+        &ReaderRef::main(&app),
+        &state,
+        &runtime,
+        platform.documents.clone(),
+    );
+    attachment_removal::register(
         &ReaderRef::main(&app),
         &state,
         &runtime,

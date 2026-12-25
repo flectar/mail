@@ -1,0 +1,122 @@
+import { AttachmentRemoval } from "../attachment-removal.slint";
+import { Button } from "../components/button.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { FormAnswers } from "../look-parts.slint";
+import { DialogSurface, FormTitle } from "../look.slint";
+import { TypeScale } from "../typography.slint";
+
+// Asks before a file goes out of its message, and offers to save it first
+// (src/attachment_removal.rs).
+export component AttachmentRemovalDialog inherits Rectangle {
+    private property <bool> narrow: panel.width < 440px;
+    private property <bool> removing: AttachmentRemoval.stage == "removing";
+
+    background: AppTheme.scrim;
+    accessible-role: groupbox;
+    accessible-label: title.text;
+
+    function cancel() {
+        if !root.removing { AttachmentRemoval.close(); }
+    }
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { root.cancel(); }
+
+    init => { keys.focus(); }
+
+    InputShield { }
+
+    panel := DialogSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(480px, parent.width - 32px);
+        height: content.preferred-height;
+        foot: root.narrow ? 0px : DialogMetrics.form-foot;
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                reject
+            }
+
+            content := VerticalLayout {
+                padding: 22px;
+                padding-bottom: 20px;
+                spacing: 12px;
+
+                title := FormTitle {
+                    text: @tr("Remove attachment?");
+                    color: AppTheme.title;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("“{}” will be removed from the message on the mail server, and a short note will take its place. The original message will go to Trash.", AttachmentRemoval.name);
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if AttachmentRemoval.signed : Text {
+                    text: @tr("This message is signed. Without the file, its signature won't be valid.");
+                    color: AppTheme.destructive-text;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                if AttachmentRemoval.error != "" : Text {
+                    text: AttachmentRemoval.error;
+                    color: AppTheme.destructive-text;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                // Wide panels put the buttons in a row, the main one last;
+                // narrow ones stack them, the main one first.
+                if !root.narrow : FormAnswers {
+                    above: 24px;
+                    below: 20px;
+                    even: true;
+                    has-others: true;
+                    cancel-label: @tr("Cancel");
+                    can-cancel: !root.removing;
+                    confirm-label: root.removing ? @tr("Removing…") : @tr("Remove");
+                    can-confirm: !root.removing;
+                    cancelled => { AttachmentRemoval.close(); }
+                    confirmed => { AttachmentRemoval.remove(); }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.removing;
+                        text: @tr("Save and remove");
+                        clicked => { AttachmentRemoval.save-and-remove(); }
+                    }
+                }
+                if root.narrow : VerticalLayout {
+                    spacing: 8px;
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        primary: true;
+                        enabled: !root.removing;
+                        text: root.removing ? @tr("Removing…") : @tr("Remove");
+                        clicked => { AttachmentRemoval.remove(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.removing;
+                        text: @tr("Save and remove");
+                        clicked => { AttachmentRemoval.save-and-remove(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.removing;
+                        text: @tr("Cancel");
+                        clicked => { AttachmentRemoval.close(); }
+                    }
+                }
+            }
+        }
+    }
+}

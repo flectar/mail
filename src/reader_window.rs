@@ -591,6 +591,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
             &reader.label_search.borrow(),
         );
         crate::mail_limits::show_selected(&host, Some(&row));
+        crate::attachment_removal::show_selected(&host, &state.connected_accounts, Some(&row));
         crate::mail_view_model::apply_selected_favicon(
             &host,
             state.favicon_icons.get(&shown.domain),
@@ -862,6 +863,12 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
     crate::attachment_controller::register(
+        &host,
+        &windows.state,
+        &windows.runtime,
+        windows.documents.clone(),
+    );
+    crate::attachment_removal::register(
         &host,
         &windows.state,
         &windows.runtime,

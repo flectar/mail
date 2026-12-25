@@ -1,0 +1,15 @@
+// Taking a file out of the open message on its server
+// (src/attachment_removal.rs).
+export global AttachmentRemoval {
+    // The message is on an IMAP server.
+    in property <bool> available;
+    // "" (closed), "confirm" or "removing".
+    in property <string> stage;
+    in property <string> name;
+    in property <bool> signed;
+    in property <string> error;
+    callback start(id: string, name: string);
+    callback remove();
+    callback save-and-remove();
+    callback close();
+}

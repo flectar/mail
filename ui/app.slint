@@ -41,6 +41,7 @@ export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
+export { AttachmentRemoval } from "attachment-removal.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
 export { ContactEditor, ContactNameForm }
@@ -116,6 +117,8 @@ import { DiscardQuestion } from "dialogs/discard-question.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
 import { BlockSender } from "block-sender.slint";
+import { AttachmentRemovalDialog } from "dialogs/attachment-removal-dialog.slint";
+import { AttachmentRemoval } from "attachment-removal.slint";
 import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
@@ -1004,6 +1007,10 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "This file can't be removed from its message.") { return @tr("This file can't be removed from its message."); }
+        if (key == "Could not remove the attachment: {}") { return @tr("Could not remove the attachment: {}", argument); }
+        if (key == "Removed attachment: {}, {}") { return @tr("Removed attachment: {}, {}", argument, second-argument); }
+        if (key == "Removed from the message: {}") { return @tr("Removed from the message: {}", argument); }
         if (key == "You can allow up to {} senders and domains.") { return @tr("You can allow up to {} senders and domains.", argument); }
         if (key == "Import allowed senders") { return @tr("Import allowed senders"); }
         if (key == "Export allowed senders") { return @tr("Export allowed senders"); }
@@ -2206,6 +2213,7 @@ export component AppWindow inherits Window {
         || UnsavedChanges.asking
         || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
     private property <bool> form-open: Unsubscribe.stage != ""
+        || AttachmentRemoval.stage != ""
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || AccountImport.open
@@ -3761,6 +3769,14 @@ export component AppWindow inherits Window {
     }
 
     if BlockSender.stage == "confirm" : BlockSenderDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
+    if AttachmentRemoval.stage != "" : AttachmentRemovalDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
