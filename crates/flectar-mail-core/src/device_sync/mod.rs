@@ -44,8 +44,9 @@ use tokio::task::JoinHandle;
 /// new devices when they pair.
 pub const DEFAULT_SERVER_URL: &str = "https://mail-sync.flectar.com";
 
-/// How often a device that syncs looks for local changes. Uploads follow
-/// within this time even when no part of the app asks for a sync.
+/// How often a device that syncs looks for local changes while its mail store
+/// changes. Uploads follow within this time even when no part of the app asks
+/// for a sync.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// How often it reads the server even without a live event.
 const PULL_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -98,6 +99,33 @@ fn retry_backoff(failures: u32) -> Duration {
         .saturating_mul(2u32.saturating_pow(failures - 1))
         .min(MAX_RETRY_BACKOFF)
 }
+
+/// When the sync loop looks for changes again, unless it is woken.
+#[derive(Clone, Copy)]
+enum Look {
+    /// After a check's interval.
+    Soon,
+    /// As [`Self::Soon`], but only once the store was written to or the next
+    /// pull is due.
+    AfterChange(tokio::time::Instant),
+    WhenWoken,
+}
+
+impl Look {
+    async fn comes(self, writes: &mut tokio::sync::watch::Receiver<u64>) {
+        let soon = tokio::time::Instant::now() + CHECK_INTERVAL;
+        match self {
+            Self::Soon => {}
+            Self::AfterChange(pull) => tokio::select! {
+                Ok(()) = writes.changed() => {}
+                () = tokio::time::sleep_until(pull) => {}
+            },
+            Self::WhenWoken => std::future::pending().await,
+        }
+        tokio::time::sleep_until(soon).await;
+    }
+}
+
 /// How long what the group pays is shown before the server is asked again.
 /// Uploads the server refuses, and leaving that state, ask at once.
 const BILLING_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
@@ -641,11 +669,25 @@ impl Core {
         // or Sync now, tries at once.
         let mut failures: u32 = 0;
         let mut retry_at = tokio::time::Instant::now();
+        let mut writes = self.db.writes();
+        // The last look found nothing to do, which only a change here, a word
+        // from the server or the next pull alters.
+        let mut rests = false;
         loop {
-            let woken = tokio::select! {
-                () = self.sync_service().wake.notified() => true,
-                () = tokio::time::sleep(CHECK_INTERVAL) => false,
+            let service = self.sync_service();
+            let look = if rests {
+                Look::AfterChange(last_pull + PULL_INTERVAL)
+            } else if service.client().is_some() || service.resume_pending.load(Ordering::Relaxed) {
+                Look::Soon
+            } else {
+                // Off: turning it on wakes the loop.
+                Look::WhenWoken
             };
+            let woken = tokio::select! {
+                () = service.wake.notified() => true,
+                () = look.comes(&mut writes) => false,
+            };
+            rests = false;
             if self.sync_service().client().is_none() {
                 if self.sync_service().resume_pending.load(Ordering::Relaxed) {
                     large_step(self.try_resume_device_sync()).await;
@@ -661,6 +703,7 @@ impl Core {
                 continue;
             }
             let pull = woken || turned_away || last_pull.elapsed() >= PULL_INTERVAL;
+            let written = *writes.borrow_and_update();
             match large_step(self.run_device_sync(pull)).await {
                 Ok(true) => last_pull = tokio::time::Instant::now(),
                 Ok(false) => {}
@@ -683,15 +726,35 @@ impl Core {
                 } else {
                     retry_backoff(failures)
                 };
-            large_step(self.drive_scheduled_sends()).await;
+            let sends = large_step(self.drive_scheduled_sends()).await;
+            // What this run wrote itself brings on one more look, and a new
+            // sign-in that couldn't be read or shared is tried again.
+            rests = !failed
+                && !turned_away
+                && !sends
+                && !self.sign_ins_wait().await
+                && *writes.borrow_and_update() == written;
         }
     }
 
     /// Move the sends shared with the user's other devices along: claim the
     /// ones coming due, send the ones this device holds the claim for, and
     /// report how they went. A claim or result is uploaded at once, and the
-    /// server's answer acted on.
-    async fn drive_scheduled_sends(&self) {
+    /// server's answer acted on. Returns whether there can be any, now or
+    /// later: without one, nothing is written.
+    async fn drive_scheduled_sends(&self) -> bool {
+        let left = self
+            .db
+            .read(|conn| crate::db::repo::synced_sends::anything_left(conn))
+            .await;
+        if matches!(left, Ok(false)) {
+            return false;
+        }
+        self.drive_sends_left().await;
+        true
+    }
+
+    async fn drive_sends_left(&self) {
         let Some(client) = self.sync_service().client() else {
             return;
         };
@@ -2129,6 +2192,40 @@ mod tests {
         assert_eq!(retry_backoff(5), CHECK_INTERVAL * 16);
         assert_eq!(retry_backoff(6), MAX_RETRY_BACKOFF);
         assert_eq!(retry_backoff(u32::MAX), MAX_RETRY_BACKOFF);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_with_nothing_new_waits_for_a_change_or_the_next_pull() {
+        use tokio::time::Instant;
+        let (store, mut writes) = tokio::sync::watch::channel(0_u64);
+        let start = Instant::now();
+        let pull = start + PULL_INTERVAL;
+        Look::AfterChange(pull).comes(&mut writes).await;
+        assert_eq!(start.elapsed(), PULL_INTERVAL);
+
+        // A change goes up within a check's interval of it, also one from
+        // before the wait.
+        let start = Instant::now();
+        store.send_modify(|writes| *writes += 1);
+        Look::AfterChange(start + PULL_INTERVAL)
+            .comes(&mut writes)
+            .await;
+        assert_eq!(start.elapsed(), CHECK_INTERVAL);
+        let (start, late) = (Instant::now(), CHECK_INTERVAL * 3);
+        tokio::join!(
+            Look::AfterChange(start + PULL_INTERVAL).comes(&mut writes),
+            async {
+                tokio::time::sleep(late).await;
+                store.send_modify(|writes| *writes += 1);
+            }
+        );
+        assert_eq!(start.elapsed(), late);
+
+        let start = Instant::now();
+        Look::Soon.comes(&mut writes).await;
+        assert_eq!(start.elapsed(), CHECK_INTERVAL);
+        let off = Look::WhenWoken.comes(&mut writes);
+        assert!(tokio::time::timeout(PULL_INTERVAL * 10, off).await.is_err());
     }
 
     #[test]
