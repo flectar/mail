@@ -4288,6 +4288,30 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"The storage has changed in the meantime. Dismiss this and make the change "
+"again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Files couldn't check what is in this folder now. Dismiss this and delete the "
+"folder while connected."
+msgstr ""
+
+#: ui/app.slint
+msgid "The app was closed before the server answered."
+msgstr ""
+
+#: ui/app.slint
+msgid "Cancelled before the server answered."
+msgstr ""
+
+#: ui/app.slint
+msgid "The upload was interrupted before it was sent. Choose the file again."
+msgstr ""
+
+#: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
 msgstr ""
 
@@ -4959,6 +4983,7 @@ msgstr ""
 #: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 #: ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Cancel"
 msgstr ""
 
@@ -5203,6 +5228,7 @@ msgstr ""
 #: ui/folder-roles.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/files-view.slint
+#: ui/views/transfers-page.slint
 #: ui/window-chrome.slint
 msgid "Close"
 msgstr ""
@@ -8808,8 +8834,10 @@ msgstr ""
 msgid "{0}, no shortcut"
 msgstr ""
 
+#. A screen reader hears which file it is for.
 #: ui/components/settings-components.slint
 #: ui/views/mail-list-pane.slint
+#: ui/views/transfers-page.slint
 msgid "{}, {}"
 msgstr ""
 
@@ -11174,8 +11202,8 @@ msgid "Show"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
-#: ui/views/files-view.slint
 #: ui/views/mail-reading-pane.slint
+#: ui/views/transfers-page.slint
 msgid "Dismiss"
 msgstr ""
 
@@ -15158,9 +15186,9 @@ msgstr ""
 
 #: ui/file-words.slint
 msgctxt ""
-"a change to stored files in the list of transfers: its number, what it is, "
-"the file, and where it stands"
-msgid "#{0} · {1} · {2} · {3}"
+"a change to stored files in the list of transfers: what it is, the folder, "
+"and where it stands"
+msgid "{0} · {1} · {2}"
 msgstr ""
 
 #: ui/file-words.slint
@@ -16544,6 +16572,7 @@ msgid "File list width"
 msgstr ""
 
 #: ui/views/files-view.slint
+#: ui/views/transfers-page.slint
 msgid "Back to files"
 msgstr ""
 
@@ -16844,24 +16873,6 @@ msgid "One waiting change will be dropped. Nothing changes in OneDrive."
 msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
 msgstr[0] ""
 msgstr[1] ""
-
-#: ui/views/files-view.slint
-msgid "Transfers and operations"
-msgstr ""
-
-#: ui/views/files-view.slint
-msgid ""
-"Interrupted changes need review before retrying. Refresh storage and inspect "
-"the destination first."
-msgstr ""
-
-#: ui/views/files-view.slint
-msgid "Resume"
-msgstr ""
-
-#: ui/views/files-view.slint
-msgid "Reviewed as completed"
-msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "Copied verification code {}"
@@ -17544,6 +17555,28 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to find it with Autodiscover from your email domain."
+msgstr ""
+
+#: ui/views/transfers-page.slint
+msgid "Resume"
+msgstr ""
+
+#: ui/views/transfers-page.slint
+msgid "Reviewed as completed"
+msgstr ""
+
+#: ui/views/transfers-page.slint
+msgid "Transfers and operations"
+msgstr ""
+
+#: ui/views/transfers-page.slint
+msgid "No transfers yet"
+msgstr ""
+
+#: ui/views/transfers-page.slint
+msgid ""
+"Interrupted changes need review before retrying. Refresh storage and inspect "
+"the destination first."
 msgstr ""
 
 #: ui/window-chrome.slint

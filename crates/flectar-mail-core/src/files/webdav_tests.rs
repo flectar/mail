@@ -233,26 +233,30 @@ impl Profile {
             .await
             .unwrap();
         assert!(!self.server.lock().unwrap().has_reports());
-        assert_eq!(self.state(id).await, "completed");
+        assert_eq!(self.entry(id).await, ("completed".into(), String::new()));
     }
 
     async fn assert_kept(&mut self, id: i64, reason: &str) {
         let before = self.server.lock().unwrap().items.clone();
-        let resumed = self.run("retry-operation", &id.to_string(), "").await;
-        let error = resumed.err().unwrap();
+        self.run("retry-operation", &id.to_string(), "")
+            .await
+            .unwrap();
+        let (state, error) = self.entry(id).await;
         assert!(error.contains(reason), "{error}");
         assert_eq!(self.server.lock().unwrap().items, before);
-        assert_eq!(self.state(id).await, "queued");
+        assert_eq!(state, "queued");
     }
 
-    async fn state(&self, id: i64) -> String {
+    /// Where it stands and why.
+    async fn entry(&self, id: i64) -> (String, String) {
         let listed = store::operations(&self.core.files_db, 1).await.unwrap();
         let mut listed = listed.into_iter();
-        listed.find(|operation| operation.id == id).unwrap().state
+        let entry = listed.find(|operation| operation.id == id).unwrap();
+        (entry.state, entry.error)
     }
 }
 
-const CHANGED: &str = "Storage changed";
+const CHANGED: &str = "storage has changed";
 const UNKNOWN: &str = "couldn't check";
 const ITEMS: [&str; 5] = [
     "a%20plan.txt",

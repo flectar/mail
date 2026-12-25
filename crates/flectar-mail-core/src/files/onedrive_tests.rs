@@ -1455,17 +1455,25 @@ impl Profile {
         id
     }
 
-    async fn resume(&self, files: &mut FilesService, id: i64) -> Result<Output, String> {
-        let id = id.to_string();
+    /// Whether it went through, or the reason its entry gives.
+    async fn resume(&self, files: &mut FilesService, id: i64) -> Result<(), String> {
+        let row = id.to_string();
         files
-            .execute(&self.core, "retry-operation", &id, "", None, None, None)
-            .await
+            .execute(&self.core, "retry-operation", &row, "", None, None, None)
+            .await?;
+        let listed = store::operations(&self.core.files_db, self.account).await;
+        let mut listed = listed.unwrap().into_iter();
+        let entry = listed.find(|operation| operation.id == id).unwrap();
+        if entry.state == "completed" {
+            return Ok(());
+        }
+        Err(entry.error)
     }
 
     /// It was made for something else by now, and stays waiting.
     async fn assert_refused(&self, files: &mut FilesService, id: i64) {
         let error = self.resume(files, id).await.err().unwrap();
-        assert!(error.contains("Storage changed"), "{error}");
+        assert!(error.contains("storage has changed"), "{error}");
         assert_eq!(self.state(id).await, "queued");
     }
 
@@ -2219,19 +2227,7 @@ async fn a_resumed_upload_replaces_nothing() {
     let Ok(Output::Status(Status::Queued(id))) = queued else {
         panic!("not queued");
     };
-    let error = files
-        .execute(
-            &profile.core,
-            "retry-operation",
-            &id.to_string(),
-            "",
-            None,
-            None,
-            None,
-        )
-        .await
-        .err()
-        .unwrap();
+    let error = profile.resume(&mut files, id).await.err().unwrap();
     assert!(error.contains("already exists"), "{error}");
     assert!(
         drive

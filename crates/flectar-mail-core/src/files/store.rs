@@ -12,8 +12,16 @@ pub struct Operation {
     pub state: String,
     pub error: String,
     pub bytes: u64,
-    pub description: String,
+    /// The folder it was made in, from the top.
+    pub folder: String,
+    /// The file or folder it is about.
+    pub name: String,
 }
+/// Why nobody knows whether a change went through after the app was closed.
+pub(super) const CLOSED: &str = "The app was closed before the server answered.";
+/// Why an upload can't go on whose file wasn't kept yet.
+pub(super) const NOT_COMPLETE: &str =
+    "The upload was interrupted before it was sent. Choose the file again.";
 /// The latest changes, and those that still wait, however old they are. The
 /// newest comes first, so a change keeps its place when it no longer waits.
 pub async fn operations(db: &Db, account: i64) -> Result<Vec<Operation>> {
@@ -22,35 +30,26 @@ pub async fn operations(db: &Db, account: i64) -> Result<Vec<Operation>> {
         let rows=query.query_map([account],|r|{
             let payload=r.get::<_,String>(5)?;
             let payload=serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
-            Ok(Operation{id:r.get(0)?,action:r.get(1)?,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,description:operation_description(&payload)})
+            let (folder,name)=folder_and_name(&payload);
+            Ok(Operation{id:r.get(0)?,action:r.get(1)?,state:r.get(2)?,error:r.get(3)?,bytes:r.get::<_,i64>(4)?.max(0) as u64,folder,name})
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }).await
 }
 
-fn operation_description(payload: &serde_json::Value) -> String {
+fn folder_and_name(payload: &serde_json::Value) -> (String, String) {
     let name = payload["stagedName"]
         .as_str()
         .or_else(|| payload["node"]["name"].as_str())
         .or_else(|| payload["a"].as_str())
         .unwrap_or("");
-    let mut description = String::from("/");
-    let mut first = true;
-    for folder in payload["history"]
+    let folders = payload["history"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|node| node["name"].as_str())
-    {
-        if !first {
-            description.push_str(" / ");
-        }
-        description.push_str(folder);
-        first = false;
-    }
-    description.push_str(" · ");
-    description.push_str(name);
-    description
+        .collect::<Vec<_>>();
+    (format!("/{}", folders.join(" / ")), name.to_owned())
 }
 
 impl Core {
@@ -94,8 +93,8 @@ impl Core {
             let tx=c.transaction()?;
             let ids={let mut q=tx.prepare("SELECT account_id FROM connections")?;q.query_map([],|r| r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?};
             for id in ids { if !accounts.contains(&id) { tx.execute("DELETE FROM connections WHERE account_id=?1",[id])?; } }
-            tx.execute("UPDATE operations SET state='uncertain',error='Interrupted during a server request. Refresh and reconcile before retrying.',updated_at=?1 WHERE state='running'",[chrono::Utc::now().timestamp_millis()])?;
-            tx.execute("UPDATE operations SET state='failed',error='Interrupted while staging an upload. Select the source again.' WHERE state='preparing'",[])?;
+            tx.execute("UPDATE operations SET state='uncertain',error=?2,updated_at=?1 WHERE state='running'",params![chrono::Utc::now().timestamp_millis(),CLOSED])?;
+            tx.execute("UPDATE operations SET state='failed',error=?1 WHERE state='preparing'",[NOT_COMPLETE])?;
             tx.commit()?; Ok(())
         }).await?;
         self.prune_file_staging().await
