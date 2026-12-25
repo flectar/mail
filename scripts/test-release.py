@@ -2284,6 +2284,12 @@ for name in {ios_release.LICENSE_FILES!r}:
         self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
         self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
 
+    def test_apt_repository_has_one_address(self):
+        script = (SCRIPTS / "build-apt-repo.sh").read_text()
+        address = re.search(r"\$\{FLECTAR_APT_REPO_URL:-(https://[^}]+)\}", script).group(1)
+        self.assertIn(f" {address}/flectar-mail.sources\n", (SCRIPTS.parent / "docs/install.md").read_text())
+        self.assertIn(f" {address}/ serves", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+
     def test_notes_say_how_macos_downloads_are_signed(self):
         adhoc = release_assets.release_notes("0.1.0-beta.1", "ad-hoc")
         self.assertIn("macOS downloads are ad-hoc signed, not Developer ID signed or notarized", adhoc)
