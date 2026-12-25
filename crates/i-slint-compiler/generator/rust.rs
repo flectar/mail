@@ -2762,7 +2762,7 @@ fn generate_item_tree_body(
             Some(quote!(
                 impl sp::PinnedDrop for #inner_component_id {
                     fn drop(self: ::core::pin::Pin<&mut #inner_component_id>) {
-                        sp::vtable::new_vref!(let vref : VRef<sp::ItemTreeVTable> for sp::ItemTree = self.as_ref().get_ref());
+                        let vref = sp::vtable::VRef::new(self.as_ref().get_ref());
                         if let Some(wa) = self.globals().maybe_window_adapter_impl() {
                             sp::unregister_item_tree(self.as_ref(), vref, Self::item_array(), &wa);
                         }
