@@ -20,9 +20,9 @@ use flectar_mail::{
     ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
     ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
     MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow,
+    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SenderWarning, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -796,6 +796,7 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    app.global::<SenderWarning>().set_shown(false);
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
     app.global::<SyncUi>().set_held_sign_ins(false);
@@ -1035,6 +1036,18 @@ fn states() -> Vec<State> {
                 })
                 .collect(),
             ))
+        }),
+        state("mail unconfirmed sender", |app| {
+            let warning = app.global::<SenderWarning>();
+            warning.set_address("billing@example.com".into());
+            warning.set_spf(true);
+            warning.set_dkim(true);
+            warning.set_dmarc(true);
+            warning.set_checks_open(true);
+            warning.set_shown(true);
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
         }),
         state("message details", |app| {
             // The phone shows the message on a page of its own.

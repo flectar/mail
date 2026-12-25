@@ -44,6 +44,10 @@ impl AuthenticationResult<'_> {
         self.is(method) && self.result.eq_ignore_ascii_case("pass")
     }
 
+    pub(super) fn failed(&self, method: &str) -> bool {
+        self.is(method) && self.result.eq_ignore_ascii_case("fail")
+    }
+
     pub(super) fn property(&self, name: &str) -> Option<&str> {
         self.properties
             .iter()
@@ -286,7 +290,7 @@ mod tests {
 
     /// Those of `fields` that verify the sender.
     fn accepted<'a>(fields: &[&'a str]) -> Vec<&'a str> {
-        let verifies = |field: &&&str| verification(field) != SenderVerification::None;
+        let verifies = |field: &&&str| verification(field).is_verified();
         fields.iter().filter(verifies).copied().collect()
     }
 

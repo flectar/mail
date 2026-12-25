@@ -15866,6 +15866,40 @@ msgstr ""
 msgid "Remove all…"
 msgstr ""
 
+#: ui/sender-warning.slint
+msgid "The mail server couldn't confirm that {} sent this message."
+msgstr ""
+
+#: ui/sender-warning.slint
+msgid "Hide checks"
+msgstr ""
+
+#: ui/sender-warning.slint
+msgid "Show checks"
+msgstr ""
+
+#: ui/sender-warning.slint
+msgid "Failed checks:"
+msgstr ""
+
+#: ui/sender-warning.slint
+msgid "DMARC: the sender's domain doesn't confirm this message."
+msgstr ""
+
+#: ui/sender-warning.slint
+msgid "DKIM: the domain's signature under the message is wrong."
+msgstr ""
+
+#: ui/sender-warning.slint
+msgid "SPF: the server that sent the message isn't on its domain's list."
+msgstr ""
+
+#: ui/sender-warning.slint
+msgid ""
+"A forwarded message can fail them too. If in doubt, ask the sender another "
+"way."
+msgstr ""
+
 #: ui/shared-mailboxes.slint
 msgid "Email address or name"
 msgstr ""
