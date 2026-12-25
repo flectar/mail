@@ -8,12 +8,13 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use std::{cell::Cell, ops::ControlFlow, rc::Rc};
+use std::{ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { AppTheme } from "../ui/design-system.slint";
+    import { Typeface } from "@look/font.slint";
     import { MailView } from "../ui/views/mail-view.slint";
     export { EmailReader } from "../ui/models.slint";
     export { ReaderUi } from "../ui/reader-ui.slint";
@@ -23,7 +24,9 @@ slint::slint! {
         preferred-height: 800px;
         in property <length> text-size: 12px;
         default-font-size: root.text-size;
-        out property <string> composed;
+        default-font-family: Typeface.family;
+        in property <bool> phone;
+        in-out property <string> composed;
 
         MailView {
             width: parent.width;
@@ -53,6 +56,8 @@ slint::slint! {
             surface: AppTheme.surface;
             surface-raised: AppTheme.surface-raised;
             title-color: AppTheme.title;
+            compact: root.phone;
+            compact_page: "message";
             compose_message_action(action) => { root.composed = action; }
         }
     }
@@ -119,7 +124,7 @@ fn click(window: &slint::Window, item: &ItemRc) {
     slint::platform::update_timers_and_animations();
 }
 
-/// Opens the More menu and finds `entry` in it, closing it again without one.
+/// Opens the More menu and finds `entry` in it.
 fn in_menu(window: &slint::Window, entry: &str) -> Option<ItemRc> {
     let label = AccessibleStringProperty::Label;
     let more = find(
@@ -133,14 +138,14 @@ fn in_menu(window: &slint::Window, entry: &str) -> Option<ItemRc> {
         find(window, label, "Show message source").is_some(),
         "the menu is open"
     );
-    let found = find(window, label, entry);
-    if found.is_none() {
-        let text: slint::SharedString = Key::Escape.into();
-        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        window.dispatch_event(WindowEvent::KeyReleased { text });
-        slint::platform::update_timers_and_animations();
-    }
-    found
+    find(window, label, entry)
+}
+
+fn close_menu(window: &slint::Window) {
+    let text: slint::SharedString = Key::Escape.into();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
 }
 
 #[test]
@@ -151,38 +156,51 @@ fn the_more_menu_names_the_lists_address() {
     let window = ui.window();
     window.set_size(slint::PhysicalSize::new(1200, 800));
     slint::platform::update_timers_and_animations();
-
-    assert!(in_menu(window, TO_LIST).is_none());
     let email = ui.global::<EmailReader>();
-    let room = Rc::new(Cell::new(0));
-    let given = Rc::clone(&room);
-    email.on_email_within(move |address, room| {
-        given.set(room);
+    email.on_email_within(|address, room| {
         let room = usize::try_from(room).unwrap();
         flectar_mail_core::link_safety::shown_email_within(&address, room).into()
     });
-    email.set_reply_list("users@lists.example".into());
-    ui.global::<ReaderUi>().set_selected_is_draft(true);
-    assert!(in_menu(window, TO_LIST).is_none());
+
+    for _ in 0..2 {
+        assert!(in_menu(window, TO_LIST).is_none());
+        assert!(find(window, AccessibleStringProperty::Label, "Reply to list").is_none());
+        close_menu(window);
+        // Nor is it there for a draft.
+        email.set_reply_list("users@lists.example".into());
+        ui.global::<ReaderUi>().set_selected_is_draft(true);
+    }
     ui.global::<ReaderUi>().set_selected_is_draft(false);
 
-    // A long address keeps its domain, and has less room in larger text.
-    let list = format!("{}@lists.example", "discussion-".repeat(9));
-    email.set_reply_list(list.into());
-    for (size, takes, title) in [
-        (12.0, 95, "Reply to discussion-discus…@lists.example"),
-        (18.0, 43, "Reply to …@lists.example"),
+    let long = format!("{}@lists.example", "discussion-".repeat(9));
+    let long = long.as_str();
+    let wide_domain = "users@lists.example-org-mailing-lists-community.net";
+    for (phone, size, address, title) in [
+        (false, 12.0, "users@lists.example", TO_LIST),
+        (
+            false,
+            12.0,
+            long,
+            "Reply to discussion-discussion-discuss…@lists.example",
+        ),
+        (false, 18.0, long, "Reply to discussio…@lists.example"),
+        (true, 12.0, "users@lists.example", TO_LIST),
+        (true, 18.0, long, "Reply to …@lists.example"),
+        // The menu would cut the end of these domains.
+        (true, 12.0, wide_domain, "Reply to list"),
+        (true, 20.0, "users@googlegroups.com", "Reply to list"),
     ] {
+        ui.set_phone(phone);
+        let width = if phone { 390 } else { 1200 };
+        window.set_size(slint::PhysicalSize::new(width, 800));
         ui.set_text_size(size);
-        assert!(in_menu(window, TO_LIST).is_none());
-        assert_eq!(room.get(), takes);
-        assert_eq!(email.invoke_reply_list_title(takes), title);
+        email.set_reply_list(address.into());
+        slint::platform::update_timers_and_animations();
+        let entry = in_menu(window, title);
+        let entry = entry.unwrap_or_else(|| panic!("{address} at {size} isn't {title}"));
+        entry.accessible_action(&AccessibilityAction::Default);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(ui.get_composed(), "reply_list");
+        ui.set_composed("".into());
     }
-    ui.set_text_size(12.0);
-    email.set_reply_list("users@lists.example".into());
-
-    let entry = in_menu(window, TO_LIST).expect("the menu names the list");
-    entry.accessible_action(&AccessibilityAction::Default);
-    slint::platform::update_timers_and_animations();
-    assert_eq!(ui.get_composed(), "reply_list");
 }

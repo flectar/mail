@@ -15436,6 +15436,7 @@ msgstr ""
 
 #: ui/menu-bar.slint
 #: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Reply to list"
 msgstr ""
 
