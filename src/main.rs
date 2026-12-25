@@ -6819,6 +6819,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
+    let state_for_unsent = Rc::clone(&state);
+    let runtime_for_unsent = runtime.clone();
+    app.on_account_has_unsent(move |account_id| {
+        let core = state_for_unsent.borrow().core.clone();
+        core.is_some_and(|core| {
+            let core = core.file_core();
+            runtime_for_unsent
+                .block_on(core.has_unsent(i64::from(account_id)))
+                .unwrap_or_default()
+        })
+    });
+
     let app_weak = app.as_weak();
     let state_for_account_delete = Rc::clone(&state);
     let runtime_for_account_delete = runtime.clone();

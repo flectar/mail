@@ -2547,6 +2547,7 @@ mod tests {
         for id in [owner, mailbox] {
             core.stop_actor(id).await;
         }
+        assert!(!core.has_unsent(owner).await.unwrap());
         let file = directory.path().join("menu.txt");
         std::fs::write(&file, "Soup").unwrap();
         let mut drafts = std::collections::BTreeMap::new();
@@ -2621,6 +2622,8 @@ mod tests {
             Ok(())
         });
         written.await.unwrap();
+        // Removing the account by hand would delete them with the mailbox.
+        assert!(core.has_unsent(owner).await.unwrap());
 
         core.follow_jmap_shared_accounts(owner, &[]).await.unwrap();
         assert!(shared_ids(&core, owner).await.is_empty());

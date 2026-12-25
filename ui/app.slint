@@ -1416,6 +1416,7 @@ export component AppWindow inherits Window {
     // F5: the accounts whose mail the view shows.
     callback check_mail_in_view();
     callback delete_account(int);
+    callback account_has_unsent(int) -> bool;
     callback message_action(string);
     callback message_action_for_email(int, string);
     callback bulk_message_action(string);
@@ -3512,6 +3513,7 @@ export component AppWindow inherits Window {
             sync_mail => { root.sync_mail(); }
             sync_account(account-id) => { root.sync_account(account-id); }
             delete_account(account-id) => { root.delete_account(account-id); }
+            account_has_unsent(account-id) => { return root.account_has_unsent(account-id); }
             add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
                 root.add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port);
             }

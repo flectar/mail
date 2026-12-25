@@ -11,7 +11,7 @@ use crate::Core;
 use crate::db::repo::{self, actions::SEND_TAKEN};
 use crate::device_sync::{self, GroupView};
 use crate::error::{CoreError, Result};
-use crate::models::{AccountConfig, MissingFile, now_ms, roles};
+use crate::models::{AccountConfig, MailProtocol, MissingFile, now_ms, roles};
 use crate::sync::engine::SyncCmd;
 
 /// The setting that keeps what the user has yet to hear of.
@@ -32,14 +32,17 @@ pub struct MovedDrafts {
 /// gone out. Its text is here, and the server doesn't have it as it is now,
 /// or it waits to be sent or failed to. `?2` says whether the account keeps
 /// drafts off its server, and `?3` names this device to the user's others.
-/// What one of those scheduled is that device's to keep.
+/// What one of those scheduled is that device's to keep. An account of
+/// another kind links a draft to its server by another id, and `?4` says that
+/// it uploads no draft saved here.
 fn unsent_sql() -> String {
     format!(
         "m.is_draft = 1 AND m.body_state = 'cached'
          AND NOT EXISTS (SELECT 1 FROM pending_actions
                          WHERE message_id = m.id AND kind = 'send' AND {SEND_TAKEN})
-         AND (m.jmap_id IS NULL
+         AND (COALESCE(m.jmap_id, m.gm_msgid, m.ews_id, m.uid) IS NULL
               OR (?2 AND m.internal_date IS NOT m.date)
+              OR (?4 AND EXISTS (SELECT 1 FROM drafts_meta w WHERE w.message_id = m.id))
               OR (SELECT a.state FROM pending_actions a
                   WHERE a.message_id = m.id AND a.kind = 'save_draft'
                   ORDER BY a.id DESC LIMIT 1) IN ('pending', 'inflight', 'failed', 'cancelled')
@@ -55,16 +58,19 @@ fn unsent_sql() -> String {
     )
 }
 
-/// The drafts of the shared mailbox that move once it is no longer shared.
-fn unsent(conn: &Connection, mailbox: &AccountConfig, me: Option<&str>) -> Result<Vec<i64>> {
+/// The drafts of the account that are lost with it, or move once it is a
+/// mailbox that is no longer shared.
+fn unsent(conn: &Connection, account: &AccountConfig, me: Option<&str>) -> Result<Vec<i64>> {
+    let jmap = account.mail_protocol == MailProtocol::Jmap;
+    let uploads = jmap || account.mail_protocol == MailProtocol::Gmail;
+    let protected = jmap && account.settings.security.enabled();
     let mut statement = conn.prepare(&format!(
         "SELECT m.id FROM messages m WHERE m.account_id = ?1 AND {} ORDER BY m.id",
         unsent_sql()
     ))?;
-    let drafts = statement.query_map(
-        params![mailbox.id, mailbox.settings.security.enabled(), me],
-        |row| row.get(0),
-    )?;
+    let drafts = statement.query_map(params![account.id, protected, me, !uploads], |row| {
+        row.get(0)
+    })?;
     Ok(drafts.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -282,6 +288,25 @@ impl Core {
             self.device_sync_now();
         }
         Ok(())
+    }
+
+    /// Whether removing the account, and the shared mailboxes it opens, would
+    /// delete a draft that is only on this device or a message that waits to
+    /// be sent.
+    pub async fn has_unsent(&self, account_id: i64) -> Result<bool> {
+        let mut accounts = self.mailboxes_opened_by(account_id).await?;
+        let group = self.group_view().await;
+        self.db
+            .read(move |conn| {
+                accounts.extend(repo::accounts::get_config(conn, account_id)?);
+                for account in &accounts {
+                    if !unsent(conn, account, group.me())?.is_empty() {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await
     }
 
     /// The mailboxes no longer shared whose unsent messages moved, that the

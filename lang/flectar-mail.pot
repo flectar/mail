@@ -14195,6 +14195,12 @@ msgid "Messages on the mail server will not be deleted."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Drafts that are only on this device and messages waiting to be sent will be "
+"deleted."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Remove account"
 msgstr ""
 
