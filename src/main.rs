@@ -886,6 +886,8 @@ struct InboxState {
     /// selected (#710).
     whole_list: whole_list::WholeList,
     rendered_id: Option<i32>,
+    /// The mailbox whose list named that conversation, and what for.
+    rendered_from: Option<(Scope, mail::ListedFor)>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
     favicon_icons: HashMap<String, FaviconImages>,
@@ -1716,6 +1718,7 @@ impl InboxState {
             checked_ids: HashSet::new(),
             whole_list: Default::default(),
             rendered_id: None,
+            rendered_from: None,
             preview_closed: false,
             favicon_loader,
             favicon_icons: HashMap::new(),
@@ -5641,52 +5644,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let is_selected =
                             state.selected_id == Some(update.id) && !state.preview_closed;
                         if is_selected {
-                            // A restored tab reopens the message it had open
-                            // when its conversation first loads.
-                            let restored = state
-                                .restore_thread_message
-                                .take_if(|(conversation, _)| *conversation == update.id)
-                                .filter(|_| state.conversation_owner_id != Some(update.id))
-                                .map(|(_, message)| message);
-                            let selected_message_id = restored.or_else(|| {
-                                state
-                                    .conversation_messages
-                                    .get(state.conversation_selected_index)
-                                    .map(|message| message.id)
-                            });
-                            let mut messages = conversation.messages;
-                            // Messages kept open keep their bodies when the
-                            // same conversation loads again (#435).
-                            if state.conversation_owner_id == Some(update.id) {
-                                kept_messages::keep_bodies(
-                                    &state.kept,
-                                    &state.conversation_messages,
-                                    &mut messages,
-                                );
-                            }
-                            state.conversation_owner_id = Some(update.id);
-                            state.conversation_messages = messages;
-                            state.conversation_selected_index = selected_message_id
-                                .and_then(|id| {
-                                    state
-                                        .conversation_messages
-                                        .iter()
-                                        .position(|message| message.id == id)
-                                })
-                                .unwrap_or_else(|| {
-                                    state.conversation_messages.len().saturating_sub(1)
-                                });
-                            let any_body_pending = state
-                                .conversation_messages
-                                .iter()
-                                .any(|message| message.body_pending);
-                            if let Some(current) = state
-                                .messages
-                                .iter_mut()
-                                .find(|current| current.id == update.id)
-                            {
-                                current.body_pending = any_body_pending;
-                            }
+                            mail_view_model::conversation_loaded(
+                                &mut state,
+                                update.id,
+                                conversation,
+                            );
                         }
                         is_selected
                     };

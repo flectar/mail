@@ -953,7 +953,7 @@ fn load_from(
 fn opens(app: &AppWindow, state: &InboxState) -> Opens {
     if app.get_active_view() != "mail"
         || !mail_view_model::shows_message_beside_list(app)
-        // It opens one of its conversation's messages, not the last.
+        // It opens the message its tab had open.
         || state.restore_thread_message.is_some()
     {
         return Opens::Nothing;
@@ -986,8 +986,9 @@ async fn read_along(
 
 /// Whether the message a conversation opens at has a [`LONG_BODY`].
 pub(super) fn opens_long(conversation: &MailConversation) -> bool {
-    conversation.messages.last().is_some_and(|newest| {
-        let body = newest.html.as_ref().or(newest.text.as_ref());
+    let opens_on = conversation.messages.get(conversation.opening_index());
+    opens_on.is_some_and(|message| {
+        let body = message.html.as_ref().or(message.text.as_ref());
         body.is_some_and(|body| body.len() > LONG_BODY)
     })
 }

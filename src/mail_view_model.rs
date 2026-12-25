@@ -761,7 +761,17 @@ pub(super) fn render_current(
 
     let (selection_changed, checked_ids) = {
         let mut state = state.borrow_mut();
-        let selection_changed = state.rendered_id != selected_id;
+        // The conversation the reader shows opens anew when another list
+        // shows it for another message, as Drafts does.
+        let listed = selected_id
+            .and_then(|id| state.messages.iter().find(|row| row.id == id))
+            .map(|row| (state.scope, row.listed_for()));
+        let other_message = state
+            .rendered_from
+            .zip(listed)
+            .is_some_and(|(before, now)| before.0 != now.0 && before.1 != now.1);
+        state.rendered_from = listed;
+        let selection_changed = state.rendered_id != selected_id || other_message;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
         state.checked_ids = state.checked_rows(&visible_ids);
@@ -787,7 +797,7 @@ pub(super) fn render_current(
         {
             let any_body_pending =
                 conversation.messages.iter().any(|message| message.body_pending);
-            state.conversation_selected_index = conversation.messages.len() - 1;
+            state.conversation_selected_index = conversation.opening_index();
             state.conversation_messages = conversation.messages;
             state.conversation_owner_id = Some(id);
             if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
@@ -1283,6 +1293,52 @@ fn show_selected(
         refresh_thread_rows(app, &state);
     }
     applied
+}
+
+/// Keeps the conversation that was loaded for row `id`, the selected one. It
+/// shows the message a restored tab had open, else the one the reader shows
+/// already, else the one the conversation opens on.
+pub(super) fn conversation_loaded(
+    state: &mut InboxState,
+    id: i32,
+    conversation: crate::mail::MailConversation,
+) {
+    let opening_index = conversation.opening_index();
+    let mut messages = conversation.messages;
+    let again = state.conversation_owner_id == Some(id);
+    let restored = state
+        .restore_thread_message
+        .take_if(|(conversation, _)| *conversation == id)
+        .filter(|_| !again)
+        .map(|(_, message)| message);
+    let selected_message_id = restored.or_else(|| {
+        state
+            .conversation_messages
+            .get(state.conversation_selected_index)
+            .map(|message| message.id)
+    });
+    // Messages kept open keep their bodies when the same conversation loads
+    // again (#435).
+    if again {
+        kept_messages::keep_bodies(&state.kept, &state.conversation_messages, &mut messages);
+    }
+    state.conversation_owner_id = Some(id);
+    state.conversation_messages = messages;
+    state.conversation_selected_index = selected_message_id
+        .and_then(|id| {
+            state
+                .conversation_messages
+                .iter()
+                .position(|message| message.id == id)
+        })
+        .unwrap_or(opening_index);
+    let any_body_pending = state
+        .conversation_messages
+        .iter()
+        .any(|message| message.body_pending);
+    if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
+        row.body_pending = any_body_pending;
+    }
 }
 
 pub(super) fn select_thread_message(

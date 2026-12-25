@@ -241,6 +241,17 @@ impl MailMessage {
     pub fn opens_as_draft(&self) -> bool {
         self.send_at.is_some() || (self.rights.edit_drafts && self.label == "DRAFT")
     }
+
+    /// What its list shows it for, as a row.
+    pub(crate) fn listed_for(&self) -> ListedFor {
+        if self.send_at.is_some() {
+            ListedFor::Send
+        } else if self.label == "DRAFT" {
+            ListedFor::Draft
+        } else {
+            ListedFor::Mail
+        }
+    }
 }
 
 /// What became of an action on mail.
@@ -453,9 +464,32 @@ impl MailTarget {
     }
 }
 
+/// What a list shows a conversation for, which its reader opens on: its
+/// soonest scheduled draft in Scheduled, its newest draft in Drafts, and its
+/// last message elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListedFor {
+    Send,
+    Draft,
+    Mail,
+}
+
 #[derive(Clone, Debug)]
 pub struct MailConversation {
     pub messages: Vec<MailMessage>,
+    /// The message it opens on, whose body it has: the one asked for, else
+    /// the one its list is about.
+    pub opens_on: i64,
+}
+
+impl MailConversation {
+    /// Where the message it opens on is in `messages`.
+    pub fn opening_index(&self) -> usize {
+        self.messages
+            .iter()
+            .position(|message| i64::from(message.id) == self.opens_on)
+            .unwrap_or(self.messages.len().saturating_sub(1))
+    }
 }
 
 /// The accounts and the scheduled sends, which conversation windows that load
@@ -1768,7 +1802,10 @@ impl CoreMailSource {
             (None, None) => None,
         };
         Ok(current.map(|current| MailMessage {
+            // Only its list says these: when it comes back, and that the list
+            // is about its scheduled draft.
             snoozed_until: row.snoozed_until,
+            send_at: row.send_at,
             ..current
         }))
     }
@@ -1816,6 +1853,7 @@ impl CoreMailSource {
             }
             return Ok(Some(MailConversation {
                 messages: vec![message],
+                opens_on: message_id,
             }));
         }
         let thread_id = row
@@ -1826,9 +1864,10 @@ impl CoreMailSource {
             .get_thread_outline(thread_id)
             .await
             .map_err(|error| error.to_string())?;
+        let sends = self.sends_for(&thread.messages, sends).await?;
         let selected_message_id = selected_message_id
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
-            .or_else(|| thread.messages.last().map(|message| message.id))
+            .or_else(|| opening_message(row.listed_for(), &thread.messages, &sends))
             .ok_or_else(|| "thread has no messages".to_owned())?;
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
@@ -1841,7 +1880,6 @@ impl CoreMailSource {
         {
             *message = selected;
         }
-        let sends = self.sends_for(&thread.messages, sends).await?;
         let mut messages = thread
             .messages
             .iter()
@@ -1871,7 +1909,10 @@ impl CoreMailSource {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
         }
-        Ok(Some(MailConversation { messages }))
+        Ok(Some(MailConversation {
+            messages,
+            opens_on: selected_message_id,
+        }))
     }
 
     /// The message the reader opens, with the Reply-To that Reply answers:
@@ -5596,6 +5637,27 @@ fn display_thread_subject(subject: &str) -> String {
         (false, true) => leading_tags,
         (false, false) => format!("{leading_tags} {remaining}"),
     }
+}
+
+/// The message a conversation opens on when none was asked for. One without
+/// the draft its list is about, as when that was sent meanwhile, opens on its
+/// newest message.
+fn opening_message(
+    listed_for: ListedFor,
+    messages: &[MessageDetail],
+    sends: &[ScheduledSend],
+) -> Option<i64> {
+    let drafts = || messages.iter().rev().filter(|message| message.is_draft);
+    let draft = match listed_for {
+        ListedFor::Send => sends
+            .iter()
+            .filter(|send| drafts().any(|draft| draft.id == send.draft_id))
+            .min_by_key(|send| send.send_at)
+            .map(|send| send.draft_id),
+        ListedFor::Draft => drafts().next().map(|draft| draft.id),
+        ListedFor::Mail => None,
+    };
+    draft.or_else(|| messages.last().map(|message| message.id))
 }
 
 /// `message` of the conversation that `row` lists. A draft has its own send

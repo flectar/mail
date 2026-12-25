@@ -12,7 +12,7 @@
 //! their own.
 
 use super::*;
-use crate::mail::WindowReads;
+use crate::mail::{MailConversation, WindowReads};
 use crate::reader_host::ChangedMail;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -478,7 +478,7 @@ fn close(id: u64) {
 // ---- What the window shows ---------------------------------------------------
 
 /// Read the conversation again, and show the message `selected` of it, else
-/// the one shown, else its last.
+/// the one shown, else the one it opens on.
 fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>) {
     load_with(windows, reader, selected, &Arc::default());
 }
@@ -519,7 +519,7 @@ fn load_with(
         reader.loading.set(None);
         match result {
             Ok((row, conversation)) if !conversation.messages.is_empty() => {
-                show_loaded(&windows, &reader, row, conversation.messages, shown);
+                show_loaded(&windows, &reader, row, conversation, shown);
             }
             // The conversation is gone from the mail.
             Ok(_) => close(id),
@@ -540,23 +540,25 @@ fn load_with(
     }
 }
 
-/// Show the conversation a load read, and the message `shown` of it, else its
-/// last. Its row is newer than the list's, which is read later, or only once
+/// Show the conversation a load read, and the message `shown` of it, else the
+/// one it opens on. Its row is newer than the list's, which is read later, or only once
 /// the main window shows mail again.
 fn show_loaded(
     windows: &Windows,
     reader: &WindowReader,
     row: MailMessage,
-    messages: Vec<MailMessage>,
+    conversation: MailConversation,
     shown: Option<i64>,
 ) {
+    let opening_index = conversation.opening_index();
+    let messages = conversation.messages;
     let index = shown
         .and_then(|shown| {
             messages
                 .iter()
                 .position(|message| i64::from(message.id) == shown)
         })
-        .unwrap_or(messages.len().saturating_sub(1));
+        .unwrap_or(opening_index);
     *reader.row.borrow_mut() = row;
     *reader.messages.borrow_mut() = messages;
     reader.selected.set(index);
@@ -575,7 +577,7 @@ pub(crate) fn load_now(id: u64, runtime: &tokio::runtime::Runtime) {
     let (row, conversation) = runtime
         .block_on(core.load_window(&row, shown, &WindowReads::default()))
         .unwrap();
-    show_loaded(&windows, &reader, row, conversation.messages, shown);
+    show_loaded(&windows, &reader, row, conversation, shown);
 }
 
 /// Show what the window's reader shows, as the main window's does for its
