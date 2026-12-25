@@ -59,6 +59,16 @@ actions! {
     "copy-to" => get_copy_to set_copy_to,
     "spam" => get_spam set_spam,
     "trash" => get_trash set_trash,
+    "label-1" => get_label_1 set_label_1,
+    "label-2" => get_label_2 set_label_2,
+    "label-3" => get_label_3 set_label_3,
+    "label-4" => get_label_4 set_label_4,
+    "label-5" => get_label_5 set_label_5,
+    "label-6" => get_label_6 set_label_6,
+    "label-7" => get_label_7 set_label_7,
+    "label-8" => get_label_8 set_label_8,
+    "label-9" => get_label_9 set_label_9,
+    "labels-none" => get_labels_none set_labels_none,
     "previous-message" => get_previous_message set_previous_message,
     "next-message" => get_next_message set_next_message,
     "open-message" => get_open_message set_open_message,
@@ -338,11 +348,6 @@ fn tab_number(chord: &Chord) -> bool {
         && ('1'..='9').contains(&chord.key.chars().next().unwrap_or_default())
 }
 
-/// 0 to 9 alone, which put labels on mail and take them off (label_keys.rs).
-fn label_number(chord: &Chord) -> bool {
-    chord.types_character() && chord.key.len() == 1 && chord.key.as_bytes()[0].is_ascii_digit()
-}
-
 /// Why a key can't be one of an action's keys, as Settings explains it, or
 /// `None` when it can. An action's own defaults are always allowed.
 fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static str> {
@@ -373,9 +378,6 @@ fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static s
     }
     if tab_number(chord) {
         return Some("tab-number");
-    }
-    if label_number(chord) {
-        return Some("label-number");
     }
     if defaults.iter().any(|default| default.overlaps(chord)) {
         return None;
@@ -522,6 +524,31 @@ fn shortcut(keys: &Keys) -> Shortcut {
     }
 }
 
+/// The number of an action that puts the label at that place on mail or
+/// takes it off, or 0 for the one that takes all labels off.
+fn label_number(action: &str) -> Option<i32> {
+    if action == "labels-none" {
+        return Some(0);
+    }
+    action.strip_prefix("label-")?.parse().ok()
+}
+
+/// The keys of every action for labels, in one list for the views to bind.
+fn label_keys(keys: &[Vec<Keys>]) -> Vec<LabelKey> {
+    let numbered = ACTIONS
+        .iter()
+        .zip(keys)
+        .filter_map(|(action, keys)| Some((label_number(action)?, keys)));
+    numbered
+        .flat_map(|(number, keys)| {
+            keys.iter().map(move |keys| LabelKey {
+                number,
+                shortcut: shortcut(keys),
+            })
+        })
+        .collect()
+}
+
 /// Give a window's `Shortcuts` each action's keys, setting only the lists
 /// that changed so the others' key bindings stay built.
 pub(crate) fn show_in(shortcuts: &Shortcuts<'_>) {
@@ -536,6 +563,14 @@ pub(crate) fn show_in(shortcuts: &Shortcuts<'_>) {
             {
                 set_keys_in(shortcuts, action, ModelRc::new(VecModel::from(list)));
             }
+        }
+        let label_keys = label_keys(&state.keys);
+        if !shortcuts
+            .get_label_keys()
+            .iter()
+            .eq(label_keys.iter().cloned())
+        {
+            shortcuts.set_label_keys(ModelRc::new(VecModel::from(label_keys)));
         }
     });
 }
@@ -1186,8 +1221,6 @@ mod tests {
                 Some("tab-number")
             );
         }
-        assert_eq!(refused("archive", &["Digit0"]), Some("label-number"));
-        assert_eq!(refused("archive", &["Digit9"]), Some("label-number"));
         assert_eq!(refused("archive", &["Alt", "Digit9"]), None);
         if apple() {
             assert_eq!(refused("archive", &["Control", "Q"]), Some("system"));
@@ -1211,6 +1244,7 @@ mod tests {
         assert_eq!(refused("archive", &["Control", "UpArrow"]), None);
         assert_eq!(refused("archive", &["Delete"]), None);
         assert_eq!(refused("archive", &["F9"]), None);
+        assert_eq!(refused("archive", &["Digit9"]), None);
         // An action's defaults are always its own.
         let up = [Chord::of(&keys(&["UpArrow"]))];
         assert_eq!(refusal("previous-message", &up[0], &up), None);
@@ -1258,6 +1292,41 @@ mod tests {
             )]),
         );
         assert_eq!(keys_of(&lists, "archive"), [keys(&["E"])]);
+    }
+
+    #[test]
+    fn a_number_used_for_something_else_leaves_only_its_label() {
+        let defaults = defaults(&[
+            ("archive", &[&["A"]]),
+            ("label-1", &[&["Digit1"]]),
+            ("label-3", &[&["Digit3"]]),
+            ("labels-none", &[&["Digit0"]]),
+        ]);
+        let numbers = |saved: &Saved| {
+            label_keys(&resolve(&defaults, saved))
+                .into_iter()
+                .map(|key| (key.number, key.shortcut.keys, key.shortcut.character))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            numbers(&Saved::new()),
+            [
+                (1, keys(&["Digit1"]), true),
+                (3, keys(&["Digit3"]), true),
+                (0, keys(&["Digit0"]), true),
+            ]
+        );
+        assert_eq!(
+            numbers(&saved(&[
+                ("archive", &[&["Digit3"]]),
+                ("label-1", &[&["Alt", "e"], &["W"]]),
+            ])),
+            [
+                (1, keys(&["Alt", "E"]), false),
+                (1, keys(&["W"]), true),
+                (0, keys(&["Digit0"]), true),
+            ]
+        );
     }
 
     #[test]

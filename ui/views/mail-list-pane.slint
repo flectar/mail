@@ -878,10 +878,10 @@ export component MailListPane inherits FocusScope {
         enabled: root.mail-key(shortcut);
         activated => { root.mark-messages("toggle_star"); }
     }
-    for digit[number] in LabelKeys.digits : KeyBinding {
-        keys: digit.keys;
-        enabled: root.mail-key(digit);
-        activated => { root.label-messages(number); }
+    for key in Shortcuts.label-keys : KeyBinding {
+        keys: key.shortcut.keys;
+        enabled: root.mail-key(key.shortcut);
+        activated => { root.label-messages(key.number); }
     }
     for shortcut in Shortcuts.message-source : KeyBinding {
         keys: shortcut.keys;

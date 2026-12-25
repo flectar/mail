@@ -1337,10 +1337,10 @@ export component MailReadingPane inherits FocusScope {
         enabled: root.mark-keys && root.message-key(shortcut);
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
     }
-    for digit[number] in LabelKeys.digits : KeyBinding {
-        keys: digit.keys;
-        enabled: root.mark-keys && root.message-key(digit);
-        activated => { LabelKeys.press-shown(number); }
+    for key in Shortcuts.label-keys : KeyBinding {
+        keys: key.shortcut.keys;
+        enabled: root.mark-keys && root.message-key(key.shortcut);
+        activated => { LabelKeys.press-shown(key.number); }
     }
 
     // `changed` misses the size a new pane starts with, so it's told as well.

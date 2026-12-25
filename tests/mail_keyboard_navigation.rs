@@ -23,7 +23,7 @@ slint::slint! {
     export { MailDragApi, MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
-    export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
+    export { LabelKey, Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { LabelKeys } from "../ui/label-keys.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
@@ -1423,6 +1423,22 @@ fn number_keys_label_what_has_focus() {
     key(ui.window(), "2");
     assert_eq!(searched.borrow().as_str(), "2");
     assert!(take().is_empty());
+
+    // Settings can give a label another key, and take a key away.
+    let changed = LabelKey {
+        number: 2,
+        shortcut: Shortcut {
+            keys: slint::Keys::from_parts(["w"]).unwrap(),
+            character: true,
+        },
+    };
+    ui.global::<Shortcuts>()
+        .set_label_keys(ModelRc::new(VecModel::from(vec![changed])));
+    ui.invoke_focus_list();
+    key(ui.window(), "2");
+    key(ui.window(), "w");
+    let numbers: Vec<i32> = take().iter().map(|(number, _)| *number).collect();
+    assert_eq!(numbers, [2]);
 }
 
 #[test]

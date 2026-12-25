@@ -8968,6 +8968,7 @@ msgid "All Inboxes"
 msgstr ""
 
 #: ui/components/sidebar.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Labels"
 msgstr ""
@@ -13682,15 +13683,6 @@ msgstr ""
 msgid "Act on mail with one key, such as A to archive or S to star."
 msgstr ""
 
-#. Labels by their place keep their keys.
-#: ui/dialogs/settings-dialog.slint
-msgid "Add or remove label 1–9"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Remove all labels"
-msgstr ""
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Navigation"
 msgstr ""
@@ -14335,10 +14327,6 @@ msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Ctrl+1 to Ctrl+9 go to a tab by its place."
-msgstr ""
-
-#: ui/dialogs/shortcut-editor.slint
-msgid "0 to 9 put labels on mail and take them off."
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
@@ -15917,6 +15905,14 @@ msgstr ""
 
 #: ui/shortcuts.slint
 msgid "Check every account for new mail"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Add or remove label {}"
+msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Remove all labels"
 msgstr ""
 
 #: ui/shortcuts.slint

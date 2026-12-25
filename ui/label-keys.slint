@@ -1,21 +1,6 @@
-import { Shortcut } from "shortcuts.slint";
-
-// The keys that put labels on mail (src/label_keys.rs): 1 to 9 for
-// the label at that place in the message's account, and 0 to take all off.
+// What the keys in `Shortcuts.label-keys` do (src/label_keys.rs): 1 to 9 stand
+// for the label at that place in the message's account, and 0 takes all off.
 export global LabelKeys {
-    // By their number.
-    out property <[Shortcut]> digits: [
-        { keys: @keys(Digit0), character: true },
-        { keys: @keys(Digit1), character: true },
-        { keys: @keys(Digit2), character: true },
-        { keys: @keys(Digit3), character: true },
-        { keys: @keys(Digit4), character: true },
-        { keys: @keys(Digit5), character: true },
-        { keys: @keys(Digit6), character: true },
-        { keys: @keys(Digit7), character: true },
-        { keys: @keys(Digit8), character: true },
-        { keys: @keys(Digit9), character: true },
-    ];
     // On a row of the list by its id, or with -1 on the checked rows.
     callback press(number: int, row-id: int);
     // On the conversation the reader shows.

@@ -47,7 +47,6 @@ import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
-import { LabelKeys } from "../label-keys.slint";
 import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
 import { ReaderWindows } from "../reader-ui.slint";
@@ -5121,9 +5120,20 @@ export component SettingsDialog inherits Rectangle {
                                     quiet-focus: root.shortcut-return-quiet;
                                     clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
                                 }
-                                // Labels by their place keep their keys.
-                                if Shortcuts.single-keys : FixedShortcutRow { title: @tr("Add or remove label 1–9"); compact: root.compact; keys: [LabelKeys.digits[1].keys, LabelKeys.digits[9].keys]; separator: "–"; title-color: root.body-text; separator-color: root.faint-text; }
-                                if Shortcuts.single-keys : FixedShortcutRow { title: @tr("Remove all labels"); compact: root.compact; keys: [LabelKeys.digits[0].keys]; title-color: root.body-text; separator-color: root.faint-text; }
+                            }
+                            ShortcutSection { vertical-stretch: 0; title: @tr("Labels"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
+                                for action in ["label-1", "label-2", "label-3", "label-4", "label-5", "label-6", "label-7", "label-8", "label-9",
+                                    "labels-none"] : ShortcutRow {
+                                    action: action;
+                                    compact: root.compact;
+                                    title-color: root.body-text;
+                                    separator-color: root.faint-text;
+                                    accent: root.accent;
+                                    hover-background: root.accent-soft;
+                                    refocus: root.shortcut-return == action;
+                                    quiet-focus: root.shortcut-return-quiet;
+                                    clicked(pointer) => { root.open-shortcut-editor(action, pointer); }
+                                }
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ReaderWindows.available
