@@ -795,7 +795,7 @@ fn send_worker(
 
 /// A server that opens every connection with `greeting`, takes any message,
 /// and counts the ones it took. Without a greeting it hangs up at once.
-async fn smtp_server(greeting: &'static str) -> (u16, Arc<AtomicUsize>) {
+pub(super) async fn smtp_server(greeting: &'static str) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let taken = Arc::new(AtomicUsize::new(0));

@@ -1,11 +1,12 @@
+use super::sent_tests::smtp_server;
 use super::stand_in::{Mailboxes, Server, stored};
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
-use crate::models::{ActionKind, ActionTarget, PerformActionArgs};
+use crate::models::{ActionKind, ActionTarget, PerformActionArgs, SentCopyPolicy};
 use crate::sync::engine::{AccountHandle, PriorityFetchCmd};
 use crate::{Core, config::Paths, db::testutil};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 #[tokio::test]
 async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
@@ -1473,4 +1474,164 @@ async fn a_move_that_ends_late_leaves_a_sent_draft_where_it_is() {
         .await
         .unwrap();
     assert_eq!(folder_of(&core, draft_id).await, Some(5));
+}
+
+/// Sends the draft `draft_id` from here, over SMTP.
+async fn send_out(core: &Core, config: &AccountConfig, draft_id: i64) {
+    let (port, taken) = smtp_server("220 localhost ESMTP\r\n").await;
+    let config = AccountConfig {
+        smtp_host: "127.0.0.1".into(),
+        smtp_port: port,
+        ..config.clone()
+    };
+    let send = core
+        .db
+        .write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+            settings.connection.smtp_security = ConnectionSecurity::None;
+            settings.connection.smtp_login = LoginMethod::None;
+            settings.sent_copy_policy = SentCopyPolicy::Server;
+            repo::accounts::set_settings(conn, 1, &settings)?;
+            repo::sender_identities::ensure_primary(conn, &config)?;
+            conn.execute(
+                "UPDATE messages SET from_addr = ?2,
+                        to_json = '[{\"email\":\"alice@test.dev\"}]' WHERE id = ?1",
+                rusqlite::params![draft_id, config.email],
+            )?;
+            let payload = serde_json::json!({ "draftId": draft_id });
+            let send =
+                repo::actions::enqueue(conn, 1, "send", Some(draft_id), None, &payload, None)?;
+            Ok((AccountConfig { settings, ..config }, send))
+        })
+        .await
+        .unwrap();
+    let (config, send) = send;
+    execute_due_sends(&core.sync_ctx(), &config).await.unwrap();
+    assert_eq!(outcome(core, send).await, ("done".into(), None));
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+}
+
+/// The server's drafts with their flags.
+fn drafts_there(server: &Server) -> Vec<(u32, bool)> {
+    let deleted = |flags: &[String]| flags.iter().any(|flag| flag == "\\Deleted");
+    let drafts = server.mailbox("Drafts").into_iter();
+    drafts
+        .map(|draft| (draft.uid, deleted(&draft.flags)))
+        .collect()
+}
+
+/// A draft that another device wrote goes from the server once it was sent
+/// here, and nothing else does (#1606).
+#[tokio::test]
+async fn a_sent_draft_goes_from_the_server_too() {
+    enum Then {
+        Nothing,
+        /// Another device saved a new version of the draft meanwhile.
+        Changed,
+        /// The server gave its mail new UIDs.
+        Renumbered,
+        /// The same, and the draft is another version.
+        RenumberedAndChanged,
+        NoUidplus,
+    }
+    let gone = vec![(6, false)];
+    for (then, left) in [
+        (Then::Nothing, gone.clone()),
+        (Then::Changed, vec![(6, false), (21, false)]),
+        (Then::Renumbered, vec![(6, false)]),
+        (Then::RenumberedAndChanged, vec![(6, false), (7, false)]),
+        (Then::NoUidplus, vec![(5, true), (6, false)]),
+    ] {
+        let mut mailboxes = with_draft_in("Drafts");
+        let other = stored(6, "other@mail.example", &["\\Draft"]);
+        mailboxes.get_mut("Drafts").unwrap().1.push(other);
+        let (_temp, core, config, server) = draft_account(mailboxes).await;
+        let draft_id = synced_draft(&core, 2).await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET size = 100 WHERE id = ?1", [draft_id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        send_out(&core, &config, draft_id).await;
+        let draft = |uid, size| super::stand_in::Stored {
+            size,
+            ..stored(uid, "monday@mail.example", &["\\Draft"])
+        };
+        let replace = |with| {
+            server.change(|mailboxes| {
+                let drafts = &mut mailboxes.get_mut("Drafts").unwrap().1;
+                drafts.retain(|draft| draft.uid != 5);
+                drafts.push(with);
+            });
+        };
+        match then {
+            Then::Nothing => {}
+            Then::Changed => replace(draft(21, 120)),
+            Then::Renumbered => {
+                replace(draft(7, 100));
+                server.now(|ways| ways.uid_validity = 8);
+            }
+            Then::RenumberedAndChanged => {
+                replace(draft(7, 120));
+                server.now(|ways| ways.uid_validity = 8);
+            }
+            Then::NoUidplus => server.now(|ways| ways.capabilities = "IMAP4rev1"),
+        }
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+        assert_eq!(drafts_there(&server), left);
+    }
+}
+
+/// So does one whose move into Drafts was not over when it was sent, wherever
+/// the server has it by then.
+#[tokio::test]
+async fn a_sent_draft_goes_from_the_server_in_the_middle_of_a_move() {
+    for moved_first in [false, true] {
+        let (_temp, core, config, server) = draft_account(with_draft_in("Trash")).await;
+        let draft_id = synced_draft(&core, 3).await;
+        core.db
+            .write(move |conn| {
+                conn.execute("UPDATE messages SET size = 100 WHERE id = ?1", [draft_id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.take_draft_back(draft_id).await.unwrap();
+        let mut session = server.connect().await;
+        if moved_first {
+            // Its new UID isn't known here yet.
+            run_queue(&core, &config, &mut session).await;
+            assert_eq!(drafts_there(&server), [(20, false)]);
+        }
+        send_out(&core, &config, draft_id).await;
+        run_queue(&core, &config, &mut session).await;
+        assert!(drafts_there(&server).is_empty(), "{moved_first}");
+        assert!(server.mailbox("Trash").is_empty(), "{moved_first}");
+    }
+}
+
+/// A draft that was only ever here leaves nothing to do on the server.
+#[tokio::test]
+async fn a_draft_written_here_is_not_looked_for_once_sent() {
+    let (_temp, core, config, _server) = draft_account(BTreeMap::new()).await;
+    let draft_id = synced_draft(&core, 2).await;
+    core.db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET uid = NULL WHERE id = ?1", [draft_id])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    send_out(&core, &config, draft_id).await;
+    let queued = core.db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM pending_actions WHERE kind = 'delete_draft'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?)
+    });
+    assert_eq!(queued.await.unwrap(), 0);
 }

@@ -843,6 +843,7 @@ async fn execute_on_imap(
         "remove_label" => keyword_action(ctx, session, action, false).await,
         "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
+        "delete_draft" => delete_sent_draft(ctx, config, session, action).await,
         "remove_transferred" => remove_transferred(ctx, config, session, action).await,
         // Local-only kinds recorded for undo history.
         // Tabs are this device's alone.
@@ -1304,6 +1305,98 @@ async fn remove_transferred(
         }
     }
     crate::sync::finish_permanent_delete(ctx, Some(message_id)).await
+}
+
+/// Where the IMAP server may have a copy of the draft about to be sent, for
+/// [`delete_sent_draft`]. None for a draft that was only ever here.
+fn draft_on_imap(conn: &rusqlite::Connection, draft_id: i64) -> Result<Option<serde_json::Value>> {
+    let Some(row) = repo::messages::get_row(conn, draft_id)? else {
+        return Ok(None);
+    };
+    // Until a move is over, the server has the draft where it was.
+    let moving = repo::actions::next_move_source(conn, draft_id, 0)?;
+    let known = moving.map_or(row.uid, |(_, uid)| uid);
+    if known.is_none() && row.size.is_none() {
+        return Ok(None);
+    }
+    let here = row.folder_id.map(|folder| (folder, row.uid));
+    let mut places = Vec::new();
+    for (folder_id, uid) in moving.into_iter().chain(here) {
+        if let Some(folder) = repo::folders::get(conn, folder_id)? {
+            places.push(serde_json::json!({
+                "folderId": folder_id,
+                "uid": uid,
+                "uidValidity": folder.uidvalidity,
+            }));
+        }
+    }
+    Ok(Some(serde_json::json!({
+        "places": places,
+        "messageId": row.message_id,
+        "size": row.size,
+    })))
+}
+
+/// Remove the server's copy of a draft that was sent from here, which it would
+/// list as one still to be sent. A UID stands for one text for good (RFC 9051
+/// section 2.3.1.1), so a version that another device saved since has another
+/// one, and stays. Where the UID isn't known, as after a move, the copy has the
+/// draft's Message-ID and size.
+async fn delete_sent_draft(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let places = action.payload["places"].as_array();
+    for place in places.into_iter().flatten() {
+        let Some(folder_id) = place["folderId"].as_i64() else {
+            continue;
+        };
+        let folder = ctx
+            .db
+            .read(move |conn| repo::folders::get(conn, folder_id))
+            .await?;
+        let Some(folder) = folder.filter(|folder| folder.account_id == config.id) else {
+            continue;
+        };
+        let selected = imap::select(session, &folder.path).await?;
+        let validity = place["uidValidity"].as_i64();
+        let known = valid_uid(place["uid"].as_i64())
+            .filter(|_| validity.is_some() && validity == selected.uid_validity);
+        let uid = match known {
+            Some(uid) => Some(uid),
+            None => uid_by_message_id(session, action.payload["messageId"].as_str()).await?,
+        };
+        let Some(uid) = uid else {
+            continue;
+        };
+        let size = action.payload["size"].as_i64();
+        let is_there = imap::fetch_headers(session, &uid.to_string())
+            .await?
+            .iter()
+            .any(|copy| {
+                copy.uid == uid
+                    && !copy.flags.deleted
+                    && (known.is_some() || size.is_some() && copy.size.map(i64::from) == size)
+            });
+        if !is_there {
+            continue;
+        }
+        let uidplus = session
+            .capabilities()
+            .await
+            .map_err(imap::command_error)?
+            .has_str("UIDPLUS");
+        // Without UIDPLUS, only a mailbox-wide EXPUNGE could remove it, and that
+        // takes along what other apps marked. Marked itself, no app sends it.
+        return if uidplus {
+            imap::uid_delete_permanently(session, uid).await
+        } else {
+            imap::store_flag(session, uid, "\\Deleted", true).await
+        };
+    }
+    Ok(())
 }
 
 async fn append_sent_action(
@@ -1897,6 +1990,14 @@ async fn send_action(
     } else {
         None
     };
+    // So is a draft that the IMAP server has, as one another device wrote.
+    let imap_draft = if config.mail_protocol == MailProtocol::Imap {
+        ctx.db
+            .read(move |conn| draft_on_imap(conn, draft_id))
+            .await?
+    } else {
+        None
+    };
 
     if recipients.is_empty() {
         return Err(CoreError::Smtp("no recipients".into()));
@@ -2202,6 +2303,11 @@ async fn send_action(
                         None,
                     )?;
                 }
+            }
+            if let Some(draft) = &imap_draft
+                && current.mail_protocol == MailProtocol::Imap
+            {
+                repo::actions::enqueue(&tx, account_id, "delete_draft", None, None, draft, None)?;
             }
             // A Graph upload draft keeps its immutable ID in Sent Items,
             // even if Exchange rewrites the Internet Message-ID.
