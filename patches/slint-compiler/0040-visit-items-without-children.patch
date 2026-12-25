@@ -1,0 +1,27 @@
+diff --git a/crates/i-slint-compiler/generator/rust.rs b/crates/i-slint-compiler/generator/rust.rs
+index 1d008b841..89f03edee 100644
+--- a/crates/i-slint-compiler/generator/rust.rs
++++ b/crates/i-slint-compiler/generator/rust.rs
+@@ -2887,6 +2887,9 @@ fn generate_item_tree_body(
+         fn visit_children_item(self: ::core::pin::Pin<&Self>, index: isize, order: sp::TraversalOrder, visitor: sp::ItemVisitorRefMut<'_>)
+             -> sp::VisitChildrenResult
+         {
++            if sp::is_leaf_item(Self::item_tree(), index) {
++                return sp::VisitChildrenResult::CONTINUE;
++            }
+             #z_sorted_visit_body
+         }
+ 
+diff --git a/crates/slint/private_unstable_api.rs b/crates/slint/private_unstable_api.rs
+index 49826443d..87d7740a5 100644
+--- a/crates/slint/private_unstable_api.rs
++++ b/crates/slint/private_unstable_api.rs
+@@ -240,7 +240,7 @@ pub mod re_exports {
+     };
+     pub use i_slint_core::item_tree::{
+         ItemTreeNode, ItemVisitorRefMut, ItemVisitorVTable, ItemWeak, TraversalOrder,
+-        VisitChildrenResult, visit_item_tree, visit_item_tree_z_sorted,
++        VisitChildrenResult, is_leaf_item, visit_item_tree, visit_item_tree_z_sorted,
+     };
+     pub use i_slint_core::items::{Transform, *};
+     pub use i_slint_core::layout::*;
