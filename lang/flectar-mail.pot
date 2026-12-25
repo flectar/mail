@@ -108,39 +108,12 @@ msgid "I checked this server and trust it"
 msgstr ""
 
 #: ui/address-books.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Address books"
+msgid "Address books of {}"
 msgstr ""
 
 #: ui/address-books.slint
-#: ui/calendars.slint
-#: ui/components/account-mail-preferences.slint
-#: ui/components/calendar.slint
-#: ui/components/composer-fields.slint
-#: ui/components/email-templates.slint
-#: ui/components/notice-toast.slint
-#: ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint
-#: ui/components/search-picker.slint
-#: ui/device-sync.slint
-#: ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/company-directory-dialog.slint
-#: ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint
-#: ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint
-#: ui/folder-visibility.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/files-view.slint
-#: ui/window-chrome.slint
-msgid "Close"
+msgid "Address books"
 msgstr ""
 
 #: ui/address-books.slint
@@ -165,6 +138,15 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-visibility.slint
 msgid "Sync"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/dialogs/folder-dialog.slint
+msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
@@ -194,15 +176,6 @@ msgstr ""
 #: ui/address-books.slint
 #: ui/calendars.slint
 msgid "Actions for {}"
-msgstr ""
-
-#: ui/address-books.slint
-msgid "No address books"
-msgstr ""
-
-#: ui/address-books.slint
-#: ui/dialogs/folder-dialog.slint
-msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
@@ -451,6 +424,7 @@ msgid "Make it shorter, keeping what matters."
 msgstr ""
 
 #: ui/ai.slint
+#: ui/app.slint
 #: ui/certificate-trust.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
@@ -462,7 +436,6 @@ msgstr ""
 #: ui/older-encryption.slint
 #: ui/remote-images.slint
 #: ui/translation.slint
-#: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr ""
 
@@ -1055,7 +1028,6 @@ msgstr ""
 #: ui/components/email-templates.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/delete-question.slint
-#: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "Delete"
 msgstr ""
@@ -4510,6 +4482,7 @@ msgstr ""
 #: ui/app.slint
 #: ui/components/calendar.slint
 #: ui/components/confirmation-dialog.slint
+#: ui/dialogs/delete-question.slint
 #: ui/reader-window.slint
 msgid "This action cannot be undone."
 msgstr ""
@@ -4787,6 +4760,14 @@ msgid "Don't send"
 msgstr ""
 
 #: ui/app.slint
+msgid "Remove this suggestion?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Delete this contact?"
+msgstr ""
+
+#: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr ""
 
@@ -4909,6 +4890,10 @@ msgid "Turn off"
 msgstr ""
 
 #: ui/calendars.slint
+msgid "Calendars of {}"
+msgstr ""
+
+#: ui/calendars.slint
 #: ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 msgid "Calendars"
@@ -4931,17 +4916,17 @@ msgid "Reading the calendars…"
 msgstr ""
 
 #: ui/calendars.slint
-msgctxt "calendar"
-msgid "Default"
-msgstr ""
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr ""
 
 #: ui/calendars.slint
 #: ui/dialogs/folder-dialog.slint
 msgid "New calendar"
+msgstr ""
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
 msgstr ""
 
 #: ui/calendars.slint
@@ -4987,7 +4972,6 @@ msgstr ""
 #: ui/older-encryption.slint
 #: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Cancel"
@@ -5149,7 +5133,6 @@ msgstr[1] ""
 msgid "JMAP"
 msgstr ""
 
-#. The longest label, kept whole in one row.
 #: ui/components/account-calendars.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5202,12 +5185,40 @@ msgstr ""
 
 #: ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
-msgid "Invitations for events you create here are sent from {}."
+msgid "Add CalDAV calendar"
 msgstr ""
 
 #: ui/components/account-calendars.slint
 #: ui/dialogs/settings-dialog.slint
-msgid "Add CalDAV calendar"
+msgid "Invitations for events you create here are sent from {}."
+msgstr ""
+
+#: ui/components/account-list-card.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/calendar.slint
+#: ui/components/composer-fields.slint
+#: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
+#: ui/components/picker-card.slint
+#: ui/components/profile-controls.slint
+#: ui/components/rule-editor.slint
+#: ui/device-sync.slint
+#: ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/files-view.slint
+#: ui/window-chrome.slint
+msgid "Close"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
@@ -8075,6 +8086,15 @@ msgctxt "Keyboard key"
 msgid "Print Screen"
 msgstr ""
 
+#: ui/components/label-row.slint
+msgid "Smart category"
+msgstr ""
+
+#: ui/components/label-row.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Edit label"
+msgstr ""
+
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
 msgstr ""
@@ -8272,6 +8292,10 @@ msgstr ""
 
 #: ui/components/profile-controls.slint
 msgid "{} · in {}"
+msgstr ""
+
+#: ui/components/profile-controls.slint
+msgid "Choose a profile for {}"
 msgstr ""
 
 #: ui/components/profile-controls.slint
@@ -8577,7 +8601,6 @@ msgid "New rule"
 msgstr ""
 
 #: ui/components/rule-editor.slint
-#: ui/dialogs/settings-dialog.slint
 msgid "Edit rule"
 msgstr ""
 
@@ -9200,31 +9223,6 @@ msgstr ""
 
 #: ui/components/theme-editor.slint
 #: ui/dialogs/settings-dialog.slint
-msgid "Theme"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Color scheme"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "System"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Dark"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Palette"
-msgstr ""
-
-#: ui/components/theme-editor.slint
-#: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Default"
 msgstr ""
@@ -9240,6 +9238,11 @@ msgstr ""
 
 #: ui/components/theme-editor.slint
 msgid "Custom palette"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Dark"
 msgstr ""
 
 #: ui/components/theme-editor.slint
@@ -9272,6 +9275,26 @@ msgid "Border"
 msgstr ""
 
 #: ui/components/theme-editor.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Theme"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Color scheme"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "System"
+msgstr ""
+
+#: ui/components/theme-editor.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Palette"
+msgstr ""
+
+#: ui/components/theme-editor.slint
 msgid "Checked text contrast meets 4.5:1 · minimum {}:1"
 msgstr ""
 
@@ -9290,11 +9313,11 @@ msgid "Reset this palette"
 msgstr ""
 
 #: ui/components/theme-editor.slint
-msgid "Revert"
+msgid "Save palette"
 msgstr ""
 
 #: ui/components/theme-editor.slint
-msgid "Save palette"
+msgid "Revert"
 msgstr ""
 
 #: ui/components/time-field.slint
@@ -10492,6 +10515,10 @@ msgid "Delete saved search?"
 msgstr ""
 
 #: ui/dialogs/delete-question.slint
+msgid "Delete signature?"
+msgstr ""
+
+#: ui/dialogs/delete-question.slint
 msgid "Delete folder?"
 msgstr ""
 
@@ -10530,6 +10557,12 @@ msgstr ""
 
 #: ui/dialogs/delete-question.slint
 msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
+msgstr ""
+
+#: ui/dialogs/delete-question.slint
+msgid ""
+"“{}” will be deleted from this account. Messages you have already "
+"written keep it."
 msgstr ""
 
 #: ui/dialogs/delete-question.slint
@@ -11242,9 +11275,15 @@ msgstr ""
 msgid "Move to"
 msgstr ""
 
+#. Many folders are found by searching, as the Move to list finds them.
 #: ui/dialogs/move-dialog.slint
 #: ui/folder-visibility.slint
 msgid "Search folders"
+msgstr ""
+
+#: ui/dialogs/move-dialog.slint
+#: ui/folder-visibility.slint
+msgid "No matching folders"
 msgstr ""
 
 #: ui/dialogs/move-dialog.slint
@@ -11252,11 +11291,6 @@ msgstr ""
 #: ui/folder-visibility.slint
 #: ui/views/files-view.slint
 msgid "Folders"
-msgstr ""
-
-#: ui/dialogs/move-dialog.slint
-#: ui/folder-visibility.slint
-msgid "No matching folders"
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -14050,30 +14084,6 @@ msgid "Could not save this profile. Check the name and try again."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Choose a profile for {}"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Folders of {}"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Shortcut for {}"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Special folders of {}"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Address books of {}"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Calendars of {}"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data?"
 msgstr ""
 
@@ -14359,6 +14369,10 @@ msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "The system uses this key."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Shortcut for {}"
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
@@ -15162,6 +15176,10 @@ msgid "{0} · {1}"
 msgstr ""
 
 #: ui/folder-roles.slint
+msgid "Special folders of {}"
+msgstr ""
+
+#: ui/folder-roles.slint
 msgid ""
 "Flectar Mail files mail in the folders your server marks for each purpose. "
 "Choose others if those aren't right."
@@ -15170,6 +15188,10 @@ msgstr ""
 #: ui/folder-roles.slint
 #: ui/folder-visibility.slint
 msgid "Reading the folders…"
+msgstr ""
+
+#: ui/folder-visibility.slint
+msgid "Folders of {}"
 msgstr ""
 
 #: ui/folder-visibility.slint
@@ -16247,14 +16269,6 @@ msgid "Add to favorites"
 msgstr ""
 
 #: ui/views/contacts-view.slint
-msgid "Remove this suggestion?"
-msgstr ""
-
-#: ui/views/contacts-view.slint
-msgid "Delete this contact?"
-msgstr ""
-
-#: ui/views/contacts-view.slint
 msgid "Remove suggestion"
 msgstr ""
 
@@ -17253,14 +17267,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Available labels"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Smart category"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Edit label"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

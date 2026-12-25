@@ -2,8 +2,11 @@
 //! drags that go on scrolling that list (0015 to 0017 and 0020 in
 //! patches/slint-core).
 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::{AutoBool, Flickable};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType, SoftwareRenderer},
@@ -11,6 +14,7 @@ use slint::platform::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
+    ops::ControlFlow,
     rc::Rc,
     time::Duration,
 };
@@ -102,6 +106,7 @@ slint::slint! {
         height: 400px;
         in property <bool> field-shown;
         in property <bool> divider-shown;
+        in property <length> length: 9000px;
         out property <length> down: list.content-y;
         out property <length> aside: strip.content-x;
         out property <length> popup-down;
@@ -126,7 +131,7 @@ slint::slint! {
         }
 
         list := Flickable {
-            content-height: 9000px;
+            content-height: root.length;
 
             row := TouchArea {
                 x: 0px;
@@ -1371,32 +1376,65 @@ fn a_window_that_was_hidden_under_fingers_takes_a_tap() {
     }
 }
 
-/// The list is still moving, and the strip that would scroll sideways gives way
-/// to the row above it.
+/// It stops a gliding list where the last frame showed it, and takes it along.
 #[test]
-fn a_finger_that_is_left_over_presses_nothing_that_moves_under_it() {
+fn a_finger_that_is_left_over_stops_a_gliding_list() {
     let (screen, ui, log) = scrolling();
-    let strip = || 200.0 + ui.get_down();
     screen.touch((100.0, 380.0), TouchPhase::Started);
     screen.touch((100.0, 222.0), TouchPhase::Moved);
     screen.advance(100);
     screen.touch((100.0, 222.0), TouchPhase::Ended);
-    assert_eq!(strip(), 50.0);
+    assert_eq!(ui.get_down(), -150.0);
 
-    // A flick back to the top, with another finger on the strip.
+    // A flick back to the top, with another finger on the strip that would
+    // scroll sideways.
     screen.touch((100.0, 100.0), TouchPhase::Started);
     screen.touch((100.0, 125.0), TouchPhase::Moved);
     screen.touch_by(1, (300.0, 150.0), TouchPhase::Started);
     screen.touch((100.0, 180.0), TouchPhase::Moved);
     screen.touch((100.0, 180.0), TouchPhase::Ended);
-    assert!(strip() < 150.0, "{}", strip());
+    let shown = ui.get_down();
     // The next frame takes long.
     let late = screen.clock.get() + Duration::from_millis(150);
     screen.clock.set(late);
     screen.touch_by(1, (260.0, 150.0), TouchPhase::Moved);
-    assert!(strip() > 150.0, "{}", strip());
+    assert!((ui.get_down() - shown).abs() < 0.1, "{}", ui.get_down());
+    screen.touch_by(1, (260.0, 130.0), TouchPhase::Moved);
+    let along = ui.get_down() - shown;
+    assert!((along + 20.0).abs() < 0.1, "{along}");
     screen.advance(200);
-    screen.touch_by(1, (260.0, 150.0), TouchPhase::Ended);
+    screen.touch_by(1, (260.0, 130.0), TouchPhase::Ended);
+    assert_eq!(ui.get_aside(), 0.0);
+    assert_eq!(log.take(), [""; 0]);
+}
+
+/// The list goes back from beyond its end, as on an iPhone, and the strip that
+/// would scroll sideways gives way to the row above it.
+#[test]
+fn a_finger_that_is_left_over_presses_nothing_that_moves_under_it() {
+    let (screen, ui, log) = scrolling();
+    ui.set_length(500.0);
+    ItemRc::new_root(WindowInner::from_pub(ui.window()).component()).visit_descendants(|item| {
+        if let Some(list) = item.downcast::<Flickable>() {
+            list.as_pin_ref().set_physics(AutoBool::On, AutoBool::On);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    let strip = || 200.0 + ui.get_down();
+    screen.touch((100.0, 380.0), TouchPhase::Started);
+    screen.touch((100.0, 280.0), TouchPhase::Moved);
+    screen.touch((100.0, 180.0), TouchPhase::Moved);
+    screen.touch_by(1, (300.0, 80.0), TouchPhase::Started);
+    screen.advance(100);
+    screen.touch((100.0, 180.0), TouchPhase::Ended);
+    assert!(strip() < 80.0, "{}", strip());
+    // The next frame takes long.
+    let late = screen.clock.get() + Duration::from_millis(400);
+    screen.clock.set(late);
+    screen.touch_by(1, (260.0, 80.0), TouchPhase::Moved);
+    assert!(strip() > 80.0, "{}", strip());
+    screen.advance(200);
+    screen.touch_by(1, (260.0, 80.0), TouchPhase::Ended);
     assert_eq!(ui.get_aside(), 0.0);
     assert_eq!(log.take(), [""; 0]);
 }

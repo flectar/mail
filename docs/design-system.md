@@ -153,8 +153,9 @@ date with its weekday in the UI language's words, and reads it back typed the
 way that language writes dates, year first as ISO 8601 has it, or with a
 month's name. A date typed without its year is the one nearest the field's.
 Its calendar button opens a picker under the field, or in the middle of the
-screen on a phone, with 44 px days. The picker always shows six weeks, so it
-keeps its height, from the first day of the week in
+screen on a phone, with 44 px days. On a phone held sideways its heading goes
+beside the days, as in Android's own picker. The picker always shows six weeks,
+so it keeps its height, from the first day of the week in
 `DateTimeFields.first-weekday`. It rings today and fills the date chosen, and
 its heading opens the months of the year. The keys follow the
 [WAI-ARIA date picker](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/examples/datepicker-dialog/).
@@ -222,6 +223,9 @@ and questions the system shows).
   `PopupMenuSpace`. A look may ask for room to the window's edges
   (`MenuMetrics.edge-room-x` and `edge-room-y`), as Material does. A menu that
   has none at its button's start then goes to the button's end.
+- A phone's own bars cover the window's edges and take the presses there. Slint
+  places a `PopupWindow` under them too, so give each one its place and height
+  with `clear-x`, `clear-y` and `clear-height` of `PopupMenuSpace`.
 - The keys follow the
   [WAI-ARIA menu pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menubar/).
   The arrows move and wrap around, Home and End go to the ends, Return and
@@ -283,14 +287,33 @@ light paper and `dark-link` on dark. An error is in
 ## Dialogs
 
 A dialog is a card in the middle of the dimmed window, a `DialogSurface`. It is
-as tall as its contents and scrolls them where the window is lower. Under the
-card an `InputShield` (`input-shield.slint`) covers all that is dimmed, so that
-neither a click nor the wheel reaches it. A plain `TouchArea` takes only the
-clicks. A phone's drawer has one over the page beside it as well. Escape,
-Android's back and a mouse's back button close the one on top, and so does a
-window's close button on a computer. For the last three `ui/app.slint` counts up
-`DialogBack.presses`, or `DialogBack.view-presses` for a dialog that Mail or the
-calendar opens over itself, and the dialog closes when its count changes.
+as tall as its contents and scrolls them where the window is lower. What is
+shared by several has a card of its own in `ui/components/`:
+
+| | Card |
+| --- | --- |
+| A form | `FormCard`, a `FormSurface` (below) that scrolls with its title and its buttons on a page too low for its fields |
+| Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
+| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
+
+A list that scrolls by itself never stands in a card that scrolls, where a finger
+on it would move only the list. Where the card scrolls, the list shows all of its
+rows.
+
+A row in a picker (`ui/components/picker-card.slint`) is a `PressSurface` with a
+`PickerRowArea` in it. While it is marked or pressed it has the `row-fill` of the
+look's dialog, and in a contrast theme its text has `ControlMetrics.contrast-ink`
+then.
+
+Under the card an `InputShield` (`input-shield.slint`) covers all that is dimmed,
+so that neither a click nor the wheel reaches it. A plain `TouchArea` takes only
+the clicks. A phone's drawer has one over the page beside it as well.
+
+Escape, Android's back and a mouse's back button close the one on top, and so
+does a window's close button on a computer. For the last three `ui/app.slint`
+counts up `DialogBack.presses`, or `DialogBack.view-presses` for a dialog that
+Mail or the calendar opens over itself, and the dialog closes when its count
+changes.
 
 **A question** (`ConfirmationDialog` in `confirmation-dialog.slint`) asks before
 something is done that can't be taken back, or that covers more than the user
@@ -305,15 +328,45 @@ question, or pressed with Ctrl, Alt or Cmd, answers nothing. Give a reason that
 arrives after the answer to `error`, and the question asks again with it, and
 turn `can-confirm` off while the answer is carried out.
 `DeleteQuestion` (`ui/dialogs/delete-question.slint`) is the one that asks
-before a folder, a label, an address book, a calendar or a saved search is
-deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is the one that
-asks before a form with unsaved changes closes. A form that has nothing to lose
-closes without it. A new form gets a value in `UnsavedForm`
+before a folder, a label, an address book, a calendar, a saved search or a
+signature is deleted. `DiscardQuestion` (`ui/dialogs/discard-question.slint`) is
+the one that asks before a form with unsaved changes closes. A form that has
+nothing to lose closes without it. A new form gets a value in `UnsavedForm`
 (`ui/unsaved-changes.slint`), tells `UnsavedChanges.answered` what was answered,
 and joins the forms the app asks about before it ends
 (`ask_about_unsaved_changes` in `src/window_controller.rs`).
 
-**A form** starts with a `FormTitle` and ends with `FormAnswers`, which puts
+**A form**, and any other dialog that is more than a question, is a
+`FormSurface` (`ui/components/form-surface.slint`), a `DialogSurface` that has
+the keyboard. So are the three cards above. Its `name` is what screen readers
+call it. It has the focus as it
+opens, keeps Tab and Shift+Tab inside, and calls `leave` for Escape. Escape
+first closes what is open inside, such as a select's list or a date picker, and
+ends a word that an input method hasn't finished. Say in `enter` which control
+starts with the focus, `self.enter-first()` for the first one. A phone would
+bring its keyboard up over the form for that, so there the form itself has the
+focus, unless `typing` says that typing is what it is for, as in a new folder's
+name. Call `start` when a step replaces the controls, and `hold-focus` when the
+control that had the focus goes away. A question over a form gives the focus
+back to the control that had it when it is called off. This follows the
+[WAI-ARIA dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
+Each window connects `FormFocus` (`src/form_focus.rs`) for it. A form of Settings
+gives the focus back to the control that opened it, and so do the import and the
+company directory, which the app's window has (`shared-form-open` in
+`ui/app.slint`).
+
+Add a new form to `FORMS` in `tests/form_keyboard.rs`, which opens each and goes
+round it with Tab. `scripts/check-looks.py` asks for a `FormSurface` where it sees
+a `DialogSurface`, and for the form's title in that test. It can't see a form
+drawn on a plain `Rectangle` or another card, or whether the test has one whose
+title comes from what uses it, such as a picker's, so look for those yourself.
+Nor does it notice a new step with a title of its own in a form whose other
+title is in the test.
+Before a form that asks about its changes compares them, it calls
+`FormFocus.finish-word`, since a word that an input method hasn't finished isn't
+in its field yet.
+
+It starts with a `FormTitle` and ends with `FormAnswers`, which puts
 Cancel and the button that confirms where the look has them. A title beside the
 form's close button is a `FittingTitle`, which on a phone wraps where every word
 has room and otherwise ends in "…". Give `FormAnswers` other buttons as
@@ -417,12 +470,24 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   keyboard off a scroll view's room by itself.
 - A phone held sideways leaves little more than a row, a line of text and a bar
   above its keyboard. The rows above a text scroll there, and the text and the bar
-  stay in view, as in the composer. A field without any room to show loses the
-  cursor.
-- A tap into a field shows the keyboard again after it was put away. A `TextInput`
-  does so by itself. Where the app draws the text and lays a `TouchArea` over the
-  input, as for a message's text, Rust calls
-  `input_method::show_keyboard_again` when the finger lifts.
+  stay in view, as in the composer. On a small phone the composer's bar goes while
+  the cursor is in a row, so that 24 px of the text are left to tap. A field
+  without any room to show loses the cursor. One of several lines that is taller
+  than the room shows the line with the cursor, which our copy of Slint sees to.
+- A list below something else scrolls with it on a phone held sideways, such as
+  the chosen day's events below the calendar's month. The bars above slide away
+  as they do over a list alone.
+- A list that a computer opens beside its button is a page of its own on a phone,
+  such as an open message's labels. Its search field waits for a tap, since the
+  keyboard would cover the choices (`PickerCard`). No row is marked for Return
+  until something is typed or a key moves to one, as in Android's
+  [touch mode](https://developer.android.com/develop/ui/views/touch-and-input/input-events#TouchMode).
+- A tap into a field shows the keyboard again after it was put away, and
+  Android's long press selects the word at the cursor. A `TextInput` sees to both
+  by itself. Where the app draws the text and lays a `TouchArea` over the input,
+  as for a message's text, Rust calls `input_method::text_pressed` once the press
+  has moved the cursor and `input_method::show_keyboard_again` when the finger
+  lifts.
 
 ## Looks
 
@@ -579,7 +644,7 @@ else that takes the same properties.
 | The buttons a form ends with | `FormAnswers`, or `ThreeAnswers` where there is a third way on | `Button`s in a row |
 
 A surface is a face that takes contents. Use `CardSurface` for a card,
-`DialogSurface` for a dialog and `PopoverSurface` for what floats over the
+`FormSurface` for a dialog and `PopoverSurface` for what floats over the
 window, in place of a `Rectangle` with an edge and corners of its own. A row of
 the message list stands on `ListRowSurface`, where a look that rules its lists
 draws the line between two rows. A row that draws its own fill, in a list of
@@ -734,11 +799,12 @@ table with `scripts/check-system-symbols.swift`.
 `scripts/check-looks.py` fails the build when a file names an icon's file or
 imports from a look instead of from the seven files that hand it on, when one
 takes a scroll view from Slint's own widgets, when a text takes the red of a
-fill, when a dialog lets the wheel through to what it dims, when a face handles
-input, when another look lacks a file, a face, a value, an input or an icon that
-the default one has, and when a `slint!` test draws the app's UI without naming
-the look. Its `--fix` writes each look's list of icons and turns each icon named
-by file into its role.
+fill, when a dialog lets the wheel through to what it dims, when a form on a
+`DialogSurface` isn't a `FormSurface`, when `tests/form_keyboard.rs` doesn't open
+a form by its title, when a face handles input, when another look lacks a file, a
+face, a value, an input or an icon that the default one has, and when a `slint!`
+test draws the app's UI without naming the look. Its `--fix` writes each look's
+list of icons and turns each icon named by file into its role.
 
 ### Menus and questions the system shows
 

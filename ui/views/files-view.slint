@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
@@ -7,6 +8,7 @@ import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Numbers } from "../numbers.slint";
+import { ActionButtons } from "../components/action-buttons.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -22,7 +24,8 @@ import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
-import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormCard } from "../components/form-card.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
@@ -148,9 +151,9 @@ component FilesNavigation inherits Rectangle {
                 padding-bottom: 12px + (root.touch ? 0px : WindowChrome.end-inset);
                 spacing: 8px;
                 Button {
-                    height: LayoutMetrics.sidebar-action-height;
+                    height: max(LayoutMetrics.sidebar-action-height, self.label-height + 8px);
                     text: @tr("Connect storage"); primary: true; has-icon: true;
-                    label-overflow: elide;
+                    wrap-label: true;
                     icon: Icons.plus;
                     enabled: !FilesUi.busy; clicked => { root.setup(); }
                 }
@@ -498,6 +501,9 @@ export component FilesView inherits Rectangle {
     // shows too. The list has its own ground below its bars.
     background: SidebarMetrics.see-through ? transparent : AppTheme.surface;
     forward-focus: files-focus;
+    // Its forms give the focus back.
+    private property <bool> form-open: FilesUi.dialog != "" || root.setup;
+    changed form-open => { if !root.form-open { files-focus.focus(); } }
     files-focus := FocusScope {
         width: parent.width; height: parent.height;
         key-pressed(event) => {
@@ -674,26 +680,37 @@ export component FilesView inherits Rectangle {
                         highlight-color: AppTheme.surface;
                     }
                 }
-                if FilesUi.rows.length == 0 && !FilesUi.list-loading : VerticalBox {
+                // A phone held sideways has less room than this takes.
+                if FilesUi.rows.length == 0 && !FilesUi.list-loading : ScrollView {
                     y: root.bars-room;
+                    width: parent.width;
                     height: max(0px, parent.height - root.bars-room - root.list-bottom-room);
-                    alignment: center; padding: 24px; spacing: 12px;
-                    Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
-                    Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
-                    Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
-                    if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                        text: @tr("Connect OneDrive");
-                        primary: true;
-                        enabled: !FilesUi.busy;
-                        clicked => { FilesUi.command("connect", "", "onedrive"); }
-                    }
-                    if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
-                        authorization-url: root.oauth-authorization-url;
-                        browser-error: root.oauth-browser-error;
-                        retry => { root.retry-oauth-browser(); }
-                        copy-link => { root.copy-oauth-link(); }
-                        submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                    mouse-drag-pan-enabled: root.compact;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: empty-page.height;
+
+                    empty-page := VerticalBox {
+                        width: parent.visible-width;
+                        height: max(parent.visible-height, self.preferred-height);
+                        alignment: center; padding: 24px; spacing: 12px;
+                        Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
+                        Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
+                        Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                        if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
+                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                            text: @tr("Connect OneDrive");
+                            primary: true;
+                            enabled: !FilesUi.busy;
+                            clicked => { FilesUi.command("connect", "", "onedrive"); }
+                        }
+                        if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
+                            authorization-url: root.oauth-authorization-url;
+                            browser-error: root.oauth-browser-error;
+                            retry => { root.retry-oauth-browser(); }
+                            copy-link => { root.copy-oauth-link(); }
+                            submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                        }
                     }
                 }
                 file-list := ListView {
@@ -977,7 +994,18 @@ export component FilesView inherits Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim;
         InputShield { }
-        DialogSurface {
+        file-form := FormSurface {
+            // An input method is still at a word in the value.
+            property <bool> composing: false;
+
+            private property <string> step: FilesUi.dialog;
+            // Each step of it replaces the controls. Closing takes the form
+            // away, which must not take the focus once more as it goes.
+            changed step => { if self.step != "" && self.step != "delete" { self.start(); } }
+            name: FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file");
+            typing: self.step == "folder";
+            enter => { if self.step != "manage" { self.enter-first(); } }
+            leave => { FilesUi.dialog = ""; }
             x: (parent.width - self.width) / 2; y: max(16px, (parent.height - self.height) / 2);
             width: min(440px, parent.width - 24px); height: min(dialog-layout.preferred-height, parent.height - 32px);
             // It scrolls with the buttons.
@@ -988,7 +1016,7 @@ export component FilesView inherits Rectangle {
             dialog-layout := VerticalBox {
                 width: dialog-scroll.width;
                 padding: 24px; spacing: 12px;
-                FormTitle { text: FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file"); color: AppTheme.heading; size: TypeScale.title; }
+                FormTitle { text: file-form.name; color: AppTheme.heading; size: TypeScale.title; }
                 if FilesUi.dialog == "filter" : VerticalBox {
                     padding:0px;spacing:8px;
                     Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Kind");model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
@@ -1012,7 +1040,7 @@ export component FilesView inherits Rectangle {
                     if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
                     Button { text: @tr("Delete…"); destructive: true; enabled: root.selected-row.deletable; clicked => { FilesUi.dialog = "delete"; } }
                 }
-                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
+                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; init => { file-form.composing = false; } changed composing => { file-form.composing = self.composing; } input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
@@ -1022,7 +1050,7 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog == "share" : VerticalBox {
                     padding: 0px; spacing: 8px;
                     Text { text: FilesUi.onedrive ? @tr("Enter an email address to invite someone. Without one, you get a link that anyone can open without signing in until you remove it.") : FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
-                    LineEdit { text <=> root.value; input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
+                    LineEdit { text <=> root.value; init => { file-form.composing = false; } changed composing => { file-form.composing = self.composing; } input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
                     CheckBox { text: FilesUi.webdav || FilesUi.onedrive ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
                     if !FilesUi.onedrive : VerticalBox {
                         padding: 0px; spacing: 4px;
@@ -1032,7 +1060,7 @@ export component FilesView inherits Rectangle {
                         CheckBox { text: @tr("Delete"); checked <=> root.allow-delete; }
                         CheckBox { text: @tr("Manage sharing"); checked <=> root.allow-share; }
                     }
-                    Button { text: FilesUi.onedrive && root.value == "" ? @tr("Remove link") : @tr("Remove recipient’s access"); enabled: root.value != "" || FilesUi.onedrive; clicked => { FilesUi.command("unshare", root.value, ""); FilesUi.dialog = ""; } }
+                    Button { text: FilesUi.onedrive && root.value == "" && !file-form.composing ? @tr("Remove link") : @tr("Remove recipient’s access"); enabled: root.value != "" || file-form.composing || FilesUi.onedrive; clicked => { FilesUi.command("unshare", root.value, ""); FilesUi.dialog = ""; } }
                 }
                 if FilesUi.dialog == "lock" : VerticalBox {
                     padding:0px;spacing:8px;
@@ -1072,8 +1100,8 @@ export component FilesView inherits Rectangle {
                     fills: true;
                     even: true;
                     cancel-label: @tr("Cancel");
-                    confirm-label: FilesUi.dialog == "manage" ? "" : FilesUi.dialog == "share" && FilesUi.onedrive && root.value == "" ? @tr("Create link") : @tr("Save");
-                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || (FilesUi.dialog == "share" && FilesUi.onedrive) || root.value != "");
+                    confirm-label: FilesUi.dialog == "manage" ? "" : FilesUi.dialog == "share" && FilesUi.onedrive && root.value == "" && !file-form.composing ? @tr("Create link") : @tr("Save");
+                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || (FilesUi.dialog == "share" && FilesUi.onedrive) || root.value != "" || file-form.composing);
                     cancelled => { FilesUi.dialog = ""; }
                     confirmed => {
                         if FilesUi.dialog == "metadata" && !FilesUi.webdav {
@@ -1100,24 +1128,22 @@ export component FilesView inherits Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim; z: 100;
         InputShield {}
-        DialogSurface {
+        FormCard {
+            name: @tr("Connect storage");
+            leave => { root.setup = false; }
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: min(480px, parent.width - 24px); height: min(storage-column.preferred-height, parent.height - 24px);
-            foot: storage-answers.foot;
+            width: min(480px, parent.width - 24px); height: min(self.form-height, parent.height - 24px);
+            form-height: storage-column.preferred-height;
+            least-height: storage-column.min-height;
+            form-foot: storage-answers.foot;
             flat: true;
-            FocusScope {
-                init => { self.focus(); }
-                key-pressed(event) => {
-                    if event.text == Key.Escape { root.setup = false; files-focus.focus(); return accept; }
-                    reject
-                }
             storage-column := VerticalBox {
                 padding: 16px; spacing: 12px;
                 HorizontalBox { height: 40px; vertical-stretch: 0; padding: 0px;
                     FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
                 }
-                ScrollView { vertical-stretch: 1; min-height: 0px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
+                ScrollView { vertical-stretch: 1; min-height: 72px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
             storage-form := VerticalBox {
                 width: parent.visible-width; height: self.preferred-height;
                 alignment: start; padding: 0px; spacing: 10px;
@@ -1164,7 +1190,6 @@ export component FilesView inherits Rectangle {
                     }
                 }
             }
-        }
     }
     }
     // It comes up over the dialog above, which has the button.
@@ -1199,17 +1224,22 @@ export component FilesView inherits Rectangle {
         if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
         VerticalBox {
             padding: 16px; padding-bottom: 16px + root.end-cover - root.navigation-cover; spacing: 12px;
-            HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
+            HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;wrap:word-wrap;horizontal-stretch:1;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
             Text {text:@tr("Interrupted changes need review before retrying. Refresh storage and inspect the destination first.");wrap:word-wrap;color:AppTheme.secondary;}
             ListView {
                 for operation in FilesUi.operations : VerticalBox {
                     padding: 8px; spacing: 8px;
                     Text {text:FileWords.operation-line(operation.id, operation.action, operation.description, operation.state, operation.bytes);color:AppTheme.heading;wrap:word-wrap;}
                     Text {text:operation.error;wrap:word-wrap;color:AppTheme.secondary;}
-                    HorizontalBox {
-                        if operation.state=="queued" : Button {text:@tr("Resume");enabled:!FilesUi.busy;clicked=>{FilesUi.command("retry-operation",operation.id,"");}}
-                        if operation.state=="queued" || operation.state=="uncertain" : Button {text:@tr("Dismiss");enabled:!FilesUi.busy;clicked=>{FilesUi.command("cancel-operation",operation.id,"");}}
-                        if operation.state=="uncertain" : Button {text:@tr("Reviewed as completed");enabled:!FilesUi.busy;clicked=>{FilesUi.command("resolve-operation",operation.id,"");}}
+                    if operation.state=="queued" : ActionButtons {
+                        compact: root.compact;
+                        actions: [{text:@tr("Resume"),primary:false,enabled:!FilesUi.busy},{text:@tr("Dismiss"),primary:false,enabled:!FilesUi.busy}];
+                        clicked(index)=>{FilesUi.command(index==0?"retry-operation":"cancel-operation",operation.id,"");}
+                    }
+                    if operation.state=="uncertain" : ActionButtons {
+                        compact: root.compact;
+                        actions: [{text:@tr("Dismiss"),primary:false,enabled:!FilesUi.busy},{text:@tr("Reviewed as completed"),primary:false,enabled:!FilesUi.busy}];
+                        clicked(index)=>{FilesUi.command(index==0?"cancel-operation":"resolve-operation",operation.id,"");}
                     }
                 }
             }
