@@ -101,7 +101,7 @@ pub(super) struct ComposeSession {
     /// the original's files that finishes later attaches to nothing.
     generation: Cell<u64>,
     pub(super) document: RefCell<RichComposeDocument>,
-    pub(super) editor: RefCell<LazyComposeEditor>,
+    pub(super) editor: Rc<RefCell<LazyComposeEditor>>,
     /// Where a finger pressed in the editor, while it's down.
     touch_down: Cell<Option<(f32, f32)>>,
     /// Whether the system's magnifier shows the text under a finger.
@@ -1114,7 +1114,7 @@ impl Composers {
             link_timer: Timer::default(),
             generation: Cell::new(0),
             document: RefCell::default(),
-            editor: RefCell::default(),
+            editor: Rc::default(),
             touch_down: Cell::new(None),
             magnifying: Cell::new(false),
             contacts: RefCell::default(),
@@ -3770,6 +3770,10 @@ impl ComposeSession {
         let view = host.view();
         apply_rich_compose_state(&view.ui, &document, selection);
         apply_compose_editor_surface(&view, &document, selection, &mut self.editor.borrow_mut());
+        crate::input_method::shows_in_field(
+            host.window(),
+            LazyComposeEditor::drawn_text(&self.editor),
+        );
     }
 
     fn history(&self, direction: &str) {

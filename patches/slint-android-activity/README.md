@@ -57,7 +57,7 @@ did nothing when it was tapped.
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus ten local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eleven local patches
 and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -219,6 +219,11 @@ finger drags one of its handles. In a pop-up, dragging a handle now moves the
 cursor to the finger. A field that was held without the focus selects the word
 as the finger lifts, which is when it gets the focus.
 
+`0014-handles-at-the-text-that-shows.patch` takes the letter under a dragged
+handle from the text that shows. An application can draw that itself, and then
+says which letter is where (the core's
+`0030-a-text-the-application-draws.patch`).
+
 ## Verification and removal
 
 ```sh
@@ -252,9 +257,11 @@ which its main branch didn't in December 2026. Drop
 `0010-wait-for-the-keyboards-movement.patch` when one no longer passes on the
 end of a movement first. Drop `0012-touches-before-timers.patch` together with
 the core's `0026-tell-when-a-text-is-pressed.patch` when one takes the touches
-first and a long press goes by the text that was pressed, and
+first and a long press goes by the text that was pressed,
 `0013-handles-as-in-android.patch` together with the core's
-`0027-visible-part-of-a-text-input.patch`. When no patch is left, because
+`0027-visible-part-of-a-text-input.patch`, and
+`0014-handles-at-the-text-that-shows.patch` together with the core's
+`0030-a-text-the-application-draws.patch`. When no patch is left, because
 Flectar Mail also takes Back as a key itself, remove the vendored crate, this
 directory, the manifest patch, the root workspace exclusion, the `.gitignore`
 and `.gitattributes` entries, the verifier, its CI step, and its paragraph in

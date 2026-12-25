@@ -1,7 +1,12 @@
 //! What the app asks of a text field and its input method, where Slint
 //! doesn't by itself.
 
-use i_slint_core::{InternalToken, items::TextInput, window::WindowInner};
+use i_slint_core::{
+    InternalToken,
+    items::{DrawnText, TextInput},
+    window::WindowInner,
+};
+use std::rc::Rc;
 
 /// Put a word that an input method hasn't finished into the text it is typed
 /// in, as Slint does once the cursor leaves the field. Typing goes on behind
@@ -31,6 +36,18 @@ pub(crate) fn text_pressed(window: &slint::Window) {
     let adapter = WindowInner::from_pub(window).window_adapter();
     if let Some(adapter) = adapter.internal(InternalToken) {
         adapter.text_pressed();
+    }
+}
+
+/// Say that `text` shows in place of what the focused field holds. Android's
+/// handles at a selection then hang from the letters that show, and take the
+/// letters under the finger that drags them.
+pub(crate) fn shows_in_field(window: &slint::Window, text: Rc<dyn DrawnText>) {
+    let focused = WindowInner::from_pub(window).focus_item.borrow().upgrade();
+    if let Some(item) = focused
+        && let Some(field) = item.downcast::<TextInput>()
+    {
+        field.as_pin_ref().set_drawn_text(text);
     }
 }
 

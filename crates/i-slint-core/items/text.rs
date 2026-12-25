@@ -32,7 +32,7 @@ use crate::window::{InputMethodProperties, InputMethodRequest, WindowAdapter, Wi
 use crate::{Callback, Coord, Property, SharedString, SharedVector};
 use alloc::{rc::Rc, string::String};
 use const_field_offset::FieldOffsets;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::pin::Pin;
 #[allow(unused)]
 use euclid::num::Ceil;
@@ -1152,6 +1152,20 @@ pub struct TextInput {
     internal_text: Cell<SharedString>,
     /// Runs `align_to_text` whenever `text` is assigned externally (see issues #331 and #9024).
     text_change_tracker: crate::properties::ChangeTracker,
+    /// The text that shows in place of this input's, see [`Self::set_drawn_text`].
+    drawn_text: RefCell<Option<Rc<dyn DrawnText>>>,
+}
+
+/// A text that the application draws itself. An unseen [`TextInput`] over it takes what is typed,
+/// and the application moves that so that its cursor is at the one drawn.
+///
+/// All places are relative to the drawn cursor's.
+pub trait DrawnText {
+    /// The cursor and the other end of the selection, which without one is the cursor again.
+    fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)>;
+
+    /// The byte offset of the place in the text that is closest to `position`.
+    fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize>;
 }
 
 impl Item for TextInput {
@@ -2280,24 +2294,16 @@ impl TextInput {
         WindowInner::from_pub(window_adapter.window()).last_ime_text.replace(text.clone());
         let cursor_position = self.cursor_position(&text);
         let anchor_position = self.anchor_position(&text);
-        let cursor_relative = self.cursor_rect(window_adapter, self_rc);
+        let (cursor_relative, anchor_relative) =
+            self.shown_cursor_and_anchor(window_adapter, self_rc);
         let geometry = self_rc.geometry();
         let origin = self_rc.map_to_native_window(geometry.origin);
         let origin_vector = origin.to_vector();
         let cursor_rect_origin =
             crate::api::LogicalPosition::from_euclid(cursor_relative.origin + origin_vector);
         let cursor_rect_size = crate::api::LogicalSize::from_euclid(cursor_relative.size);
-        let anchor_point = crate::api::LogicalPosition::from_euclid(
-            self.cursor_rect_for_byte_offset(
-                anchor_position,
-                TextCursorAffinity::NextCharacter,
-                window_adapter,
-                self_rc,
-            )
-            .origin
-                + origin_vector
-                + cursor_relative.size,
-        );
+        let anchor_point =
+            crate::api::LogicalPosition::from_euclid(anchor_relative.max() + origin_vector);
         InputMethodProperties {
             text,
             cursor_position,
@@ -2637,6 +2643,65 @@ impl TextInput {
             window_adapter,
             self_rc,
         )
+    }
+
+    /// Says what shows in place of this input's own text, whose letters are elsewhere. The input
+    /// method hears where the cursor and the selection show, and Android's handles hang there.
+    pub fn set_drawn_text(self: Pin<&Self>, text: Rc<dyn DrawnText>) {
+        self.drawn_text.replace(Some(text));
+    }
+
+    /// The rectangles of the cursor and of the other end of the selection, where they show.
+    fn shown_cursor_and_anchor(
+        self: Pin<&Self>,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> (LogicalRect, LogicalRect) {
+        let cursor = self.cursor_rect(window_adapter, self_rc);
+        let drawn_text = self.drawn_text.borrow().clone();
+        if let Some((drawn_cursor, drawn_anchor)) =
+            drawn_text.and_then(|text| text.cursor_and_anchor())
+        {
+            let offset = cursor.origin.to_vector();
+            return (drawn_cursor.translate(offset), drawn_anchor.translate(offset));
+        }
+        let text = self.text();
+        let (cursor_position, anchor_position) =
+            (self.cursor_position(&text), self.anchor_position(&text));
+        if cursor_position == anchor_position {
+            return (cursor, cursor);
+        }
+        // Each end shows beside the letter that is selected there, which isn't where the next
+        // one is if that runs in the other direction or is on the next line.
+        let end = |position, other| {
+            let affinity = if position < other {
+                TextCursorAffinity::NextCharacter
+            } else {
+                TextCursorAffinity::PreviousCharacter
+            };
+            self.cursor_rect_for_byte_offset(position, affinity, window_adapter, self_rc)
+        };
+        (end(cursor_position, anchor_position), end(anchor_position, cursor_position))
+    }
+
+    /// Like [`Self::byte_offset_for_position`], for a place in what shows.
+    pub fn byte_offset_for_shown_position(
+        self: Pin<&Self>,
+        pos: LogicalPoint,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> (usize, TextCursorAffinity) {
+        let drawn_text = self.drawn_text.borrow().clone();
+        let byte_offset = drawn_text.and_then(|text| {
+            let cursor = self.cursor_rect(window_adapter, self_rc).origin;
+            text.byte_offset_for_position(pos - cursor.to_vector())
+        });
+        match byte_offset {
+            Some(byte_offset) => {
+                (self.text().ceil_char_boundary(byte_offset), TextCursorAffinity::NextCharacter)
+            }
+            None => self.byte_offset_for_position(pos, window_adapter, self_rc),
+        }
     }
 
     /// Brings the input into view, and where it doesn't fit, the line with the cursor,
