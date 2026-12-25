@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use flectar_mail_core::models::Label;
+use flectar_mail_core::models::{Label, RowRights};
 use slint::ComponentHandle;
 
 use crate::{
@@ -11,7 +11,6 @@ use crate::{
     mail::{MailMessage, MailTarget},
     mail_work::{self, Operation},
     reader_host::{self, ReaderRef},
-    ui_message::AppWindowMessages,
 };
 
 /// The keys on the mail list.
@@ -21,7 +20,7 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
         let Some(app) = weak.upgrade() else {
             return;
         };
-        let operations = {
+        let pressed = {
             let state = inbox.borrow();
             let rows = state.messages.iter().filter(|message| {
                 if row_id < 0 {
@@ -30,9 +29,11 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
                     message.id == row_id
                 }
             });
-            operations(&state.labels, rows, key)
+            press_on(&state.labels, rows, key)
         };
-        apply(&app, &inbox, operations);
+        if let Some(operations) = pressed.operations(&app) {
+            show(&app, enqueue(&inbox, operations));
+        }
     });
 }
 
@@ -44,76 +45,149 @@ pub(crate) fn attach(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
         else {
             return;
         };
-        let operations = operations(&inbox.borrow().labels, std::iter::once(&row), key);
+        let pressed = press_on(&inbox.borrow().labels, std::iter::once(&row), key);
+        let Some(operations) = pressed.operations(reader.app()) else {
+            return;
+        };
         match &reader {
-            ReaderRef::Main(app) => apply(app, &inbox, operations),
-            // Its own callback shows the labels in the window as well.
+            ReaderRef::Main(app) => show(app, enqueue(&inbox, operations)),
+            // It shows its labels itself.
             #[cfg(desktop)]
-            ReaderRef::Window { window, .. } => {
-                for (_, _, operation) in operations {
-                    if let Operation::Label(id, add) = operation
-                        && let Ok(id) = i32::try_from(id)
-                    {
-                        window.invoke_toggle_mail_label(id, add);
-                    }
-                }
+            ReaderRef::Window { id, .. } => {
+                crate::reader_window::change_labels(*id, operations);
             }
         }
     });
 }
 
-fn apply(
-    app: &AppWindow,
+/// Changes to labels, each on the row with the id.
+pub(crate) type LabelOperations = Vec<(i32, MailTarget, Operation)>;
+
+pub(crate) fn enqueue(
     state: &Rc<RefCell<InboxState>>,
-    operations: Vec<(i32, MailTarget, Operation)>,
-) {
+    operations: LabelOperations,
+) -> Result<(), String> {
     let core = state.borrow().core.clone();
-    let Some(core) = core.filter(|_| !operations.is_empty()) else {
-        return;
-    };
-    if let Err(error) = mail_work::enqueue(state, core, operations) {
-        app.set_render_status(UiMessage::detail("Could not update label: {}", error));
+    let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
+    mail_work::enqueue(state, core, operations)
+}
+
+/// Tells why a change to labels didn't start.
+pub(crate) fn show(app: &AppWindow, result: Result<(), String>) {
+    if let Err(error) = result {
+        let message = UiMessage::detail("Could not update label: {}", error);
+        crate::undo::warn(app, message);
     }
+}
+
+/// Whether mail of the account with these rights can have `label`: neither
+/// one of another account, nor one its server keeps when its folders don't
+/// let the user label it.
+pub(crate) fn can_have(label: &Label, account_id: i64, rights: RowRights) -> bool {
+    label.is_auto
+        || label
+            .owner_account_id
+            .is_none_or(|owner| owner == account_id && rights.set_keywords)
+}
+
+/// The labels the keys stand for on such mail, by their place: those it can
+/// have, but for the automatic categories.
+pub(crate) fn by_place(
+    labels: &[Label],
+    account_id: i64,
+    rights: RowRights,
+) -> impl Iterator<Item = &Label> {
+    labels
+        .iter()
+        .filter(move |label| !label.is_auto && can_have(label, account_id, rights))
+}
+
+/// What a key goes by on some mail.
+pub(crate) struct Labeled<'a> {
+    pub(crate) account_id: i64,
+    pub(crate) rights: RowRights,
+    pub(crate) labels: &'a [i64],
+}
+
+/// What a key does to some mail.
+pub(crate) struct Pressed<T> {
+    /// The label each piece of mail gets or loses. Those of one label are
+    /// next to each other, so they go in one step.
+    pub(crate) changes: Vec<(T, i64)>,
+    /// They get the labels, rather than lose them.
+    pub(crate) add: bool,
+    /// Some of the mail has or lacks a label that it can't lose or get.
+    pub(crate) refused: bool,
 }
 
 /// What `key` does to `rows`. When any of them lacks its account's label at
 /// that place they all get it, and when none does they all lose it.
-fn operations<'a>(
+pub(crate) fn press<'a, T: Copy>(
+    labels: &[Label],
+    rows: impl Iterator<Item = (T, Labeled<'a>)>,
+    key: i32,
+) -> Pressed<T> {
+    let mut chosen = Vec::new();
+    let mut refused = false;
+    for (row, mail) in rows {
+        let has = |label: &Label| mail.labels.contains(&label.id);
+        let pick = |rights| -> Vec<&Label> {
+            let mut offered = by_place(labels, mail.account_id, rights);
+            match usize::try_from(key - 1) {
+                Ok(place) => offered.nth(place).into_iter().collect(),
+                Err(_) => offered.filter(|label| has(label)).collect(),
+            }
+        };
+        let picked = pick(mail.rights);
+        refused |= picked.is_empty() && !pick(RowRights::ALL).is_empty();
+        chosen.extend(picked.into_iter().map(|label| (row, label.id, has(label))));
+    }
+    let add = chosen.iter().any(|(_, _, applied)| !applied);
+    let mut changes = chosen
+        .into_iter()
+        .filter(|(_, _, applied)| *applied != add)
+        .map(|(row, label, _)| (row, label))
+        .collect::<Vec<_>>();
+    changes.sort_by_key(|(_, id)| labels.iter().position(|label| label.id == *id));
+    Pressed {
+        changes,
+        add,
+        refused,
+    }
+}
+
+fn press_on<'a>(
     labels: &[Label],
     rows: impl Iterator<Item = &'a MailMessage>,
     key: i32,
-) -> Vec<(i32, MailTarget, Operation)> {
-    // Those "Manage labels" offers for it, but for the automatic categories.
-    let offered = |row: &MailMessage| {
-        let (account_id, own) = (row.account_id, row.rights.set_keywords);
-        labels.iter().filter(move |label| {
-            !label.is_auto
-                && label
-                    .owner_account_id
-                    .is_none_or(|owner| own && owner == account_id)
-        })
-    };
-    let mut chosen = Vec::new();
-    for row in rows {
-        let Some(target) = MailTarget::of(row) else {
-            continue;
+) -> Pressed<(i32, MailTarget)> {
+    let rows = rows.filter_map(|row| {
+        let mail = Labeled {
+            account_id: row.account_id,
+            rights: row.rights,
+            labels: &row.labels,
         };
-        if key == 0 {
-            let applied = offered(row).filter(|label| row.labels.contains(&label.id));
-            chosen.extend(applied.map(|label| (row.id, target, label.id, true)));
-        } else if let Some(label) = usize::try_from(key - 1)
-            .ok()
-            .and_then(|place| offered(row).nth(place))
-        {
-            chosen.push((row.id, target, label.id, row.labels.contains(&label.id)));
+        Some(((row.id, MailTarget::of(row)?), mail))
+    });
+    press(labels, rows, key)
+}
+
+impl Pressed<(i32, MailTarget)> {
+    /// The changes to make. `None` when there are none, and the user is told
+    /// when that is because the mail can't be changed.
+    fn operations(self, app: &AppWindow) -> Option<LabelOperations> {
+        if self.changes.is_empty() {
+            if self.refused {
+                crate::undo::not_allowed(app);
+            }
+            return None;
         }
+        let add = self.add;
+        let operations = self.changes.into_iter();
+        let operations = operations
+            .map(|((row_id, target), label)| (row_id, target, Operation::Label(label, add)));
+        Some(operations.collect())
     }
-    let add = chosen.iter().any(|(_, _, _, applied)| !applied);
-    chosen
-        .into_iter()
-        .filter(|(_, _, _, applied)| *applied != add)
-        .map(|(row_id, target, label_id, _)| (row_id, target, Operation::Label(label_id, add)))
-        .collect()
 }
 
 #[cfg(test)]
@@ -149,12 +223,12 @@ mod tests {
             label(2, Some(1), false),
             label(3, Some(2), false),
         ];
-        operations(&labels, rows.iter(), key)
+        let pressed = press_on(&labels, rows.iter(), key);
+        let add = pressed.add;
+        pressed
+            .changes
             .into_iter()
-            .map(|(id, _, operation)| match operation {
-                Operation::Label(label, add) => (id, label, add),
-                other => panic!("{other:?}"),
-            })
+            .map(|((id, _), label)| (id, label, add))
             .collect()
     }
 
@@ -171,7 +245,17 @@ mod tests {
         let mut shared = row(10, 1, &[1]);
         shared.rights.set_keywords = false;
         assert!(changes(&[shared.clone()], 1).is_empty());
-        assert!(changes(&[shared], 0).is_empty());
+        assert!(changes(&[shared.clone()], 0).is_empty());
+
+        // The user is told, but not of a key that stands for no label.
+        let labels = [label(1, Some(1), false), label(2, None, false)];
+        let refused = |key| press_on(&labels[..1], std::iter::once(&shared), key).refused;
+        assert!(refused(1) && refused(0));
+        assert!(!refused(2));
+        // Labels of no account stay on this device.
+        let pressed = press_on(&labels, std::iter::once(&shared), 1);
+        assert_eq!(pressed.changes[0].1, 2);
+        assert!(!pressed.refused);
     }
 
     #[test]
@@ -186,5 +270,13 @@ mod tests {
     fn zero_takes_every_label_off_but_not_the_category() {
         let rows = [row(10, 1, &[90, 1, 2]), row(11, 1, &[])];
         assert_eq!(changes(&rows, 0), [(10, 1, false), (10, 2, false)]);
+    }
+
+    /// The core changes rows next to each other that do the same in one go.
+    #[test]
+    fn mail_that_loses_the_same_label_goes_together() {
+        let rows = [row(10, 1, &[2, 1]), row(11, 1, &[1, 2])];
+        let taken = [(10, 1), (11, 1), (10, 2), (11, 2)].map(|(id, label)| (id, label, false));
+        assert_eq!(changes(&rows, 0), taken);
     }
 }

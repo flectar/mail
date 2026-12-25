@@ -1591,10 +1591,7 @@ fn project_label_rows(
         .iter()
         .filter(|label| {
             selected.is_none_or(|message| {
-                label.is_auto
-                    || label.owner_account_id.is_none()
-                    || (label.owner_account_id == Some(message.account_id)
-                        && message.rights.set_keywords)
+                crate::label_keys::can_have(label, message.account_id, message.rights)
             })
         })
         .filter(|label| {
