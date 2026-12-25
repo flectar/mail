@@ -390,7 +390,7 @@ async fn translate_html(
         pieces.extend(more);
         texts.extend(again.texts);
     }
-    let direction = if detect::right_to_left(target) {
+    let direction = if service.right_to_left(target) {
         "rtl"
     } else {
         "ltr"
@@ -695,7 +695,7 @@ impl Core {
         };
         let target = service_target(&service, &wanted, &targets);
         let id = service.id();
-        let right_to_left = detect::right_to_left(&target);
+        let right_to_left = service.right_to_left(&target);
         let lookup = (target.clone(), id.clone());
         let found = self
             .db

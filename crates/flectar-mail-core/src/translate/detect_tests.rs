@@ -104,7 +104,17 @@ fn primary_tags_are_compared_as_one_language() {
 
 #[test]
 fn direction_follows_the_catalog_or_translation_language() {
-    for tag in ["ar", "ar-EG", "ar_MA.UTF-8", "he", "iw-IL", "fa", "ur"] {
+    for tag in [
+        "ar",
+        "ar-EG",
+        "ar_MA.UTF-8",
+        "he",
+        "iw-IL",
+        "fa",
+        "ur",
+        "ks",
+        "prs",
+    ] {
         assert!(right_to_left(tag), "{tag}");
     }
     for tag in ["en", "en-EG", "fr-MA", "pt_BR", "zh_Hans"] {

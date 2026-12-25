@@ -482,6 +482,19 @@ async fn microsoft_gets_key_and_optional_region_and_tags_as_html() {
     );
 }
 
+/// The languages Microsoft lists with `"dir": "rtl"`.
+#[test]
+fn microsoft_s_right_to_left_languages_are_known() {
+    let microsoft = Service::microsoft("k".into(), String::new());
+    for code in [
+        "ar", "dv", "fa", "he", "ks", "ku", "prs", "ps", "sd", "ug", "ur",
+    ] {
+        assert!(microsoft.right_to_left(code), "{code}");
+    }
+    assert!(!microsoft.right_to_left("kmr"));
+    assert!(!Service::deepl("k".into()).right_to_left("ku"));
+}
+
 #[test]
 fn a_microsoft_region_may_be_written_as_the_portal_shows_it() {
     for (written, sent) in [

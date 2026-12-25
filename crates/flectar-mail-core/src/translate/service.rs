@@ -136,6 +136,13 @@ impl Service {
         }
     }
 
+    /// Whether the service writes `target` right to left. Microsoft's "ku" is
+    /// Central Kurdish, in Arabic script, and its Northern Kurdish "kmr".
+    pub(crate) fn right_to_left(&self, target: &str) -> bool {
+        super::detect::right_to_left(target)
+            || (matches!(self, Service::Microsoft { .. }) && target == "ku")
+    }
+
     /// Translates `pieces` into `target`. `context` is the subject, which
     /// helps DeepL and a model with short pieces.
     pub(crate) async fn translate(
