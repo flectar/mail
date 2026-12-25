@@ -19092,6 +19092,56 @@ fn mailboxes_after_move(
     Ok(after)
 }
 
+/// The folders a message is in, with their roles.
+type Filed = Vec<(i64, Option<String>)>;
+
+/// The folder Archive takes a message out of, one of those it is in, or none
+/// if it stays. It goes on its own (`chosen`) or with its conversation, of
+/// which other mail is in the Inbox (`inbox_first`). `own_folders` are the
+/// user's own (see [`repo::folders::own`]).
+fn archived_from(
+    filed: &Filed,
+    own_folders: &std::collections::HashSet<i64>,
+    from: ArchiveFrom,
+    chosen: bool,
+    inbox_first: bool,
+    protocol: MailProtocol,
+) -> Option<i64> {
+    let with_role = |name: &str| {
+        filed
+            .iter()
+            .find(|(_, role)| role.as_deref() == Some(name))
+            .map(|(folder, _)| *folder)
+    };
+    let inbox = || with_role(roles::INBOX);
+    let drafts = || with_role(roles::DRAFTS);
+    // Mail thrown away stays there. Gmail's mail outside the Inbox is
+    // archived already.
+    let filed_by_user = |leaves: &dyn Fn(i64) -> bool| {
+        let away = with_role(roles::TRASH).or_else(|| with_role(roles::SPAM));
+        if away.is_some() || protocol == MailProtocol::Gmail {
+            return None;
+        }
+        filed
+            .iter()
+            .find(|(folder, role)| role.is_none() && leaves(*folder))
+            .map(|(folder, _)| *folder)
+    };
+    match from {
+        ArchiveFrom::Drafts => drafts(),
+        ArchiveFrom::Folder(id) if protocol != MailProtocol::Gmail => {
+            filed_by_user(&|folder| folder == id)
+        }
+        ArchiveFrom::Wherever => inbox().or_else(|| drafts().filter(|_| chosen)).or_else(|| {
+            filed_by_user(&|folder| own_folders.contains(&folder))
+                .filter(|_| !inbox_first && with_role(roles::ARCHIVE).is_none())
+        }),
+        ArchiveFrom::Inbox | ArchiveFrom::Folder(_) => {
+            inbox().or_else(|| drafts().filter(|_| chosen))
+        }
+    }
+}
+
 /// Move a message out of `src_folder` into `target` here, and queue the move.
 /// None when a folder it would leave or go to doesn't allow it.
 #[allow(clippy::too_many_arguments)]
@@ -19306,6 +19356,7 @@ pub(crate) fn apply_thread_action_in(
     // Most thread actions intentionally ignore drafts. Archive and Trash are
     // exceptions: users can file or discard a draft from the Drafts view, and
     // excluding it here made the optimistic removal snap back on reconciliation.
+    // Archive takes a draft out of Drafts from there alone (see `ArchiveFrom`).
     // A draft chosen on its own is acted on like any other message.
     let include_drafts = only.is_some()
         || matches!(
@@ -19381,7 +19432,7 @@ pub(crate) fn apply_thread_action_in(
             return repo::messages::filed_in(tx, id);
         }
         Ok(folder
-            .map(|folder| (folder, Some(role.to_owned())))
+            .map(|folder| (folder, (!role.is_empty()).then(|| role.to_owned())))
             .into_iter()
             .collect())
     };
@@ -19531,6 +19582,10 @@ pub(crate) fn apply_thread_action_in(
                 ActionKind::Trash => (roles::TRASH, "trash"),
                 _ => (roles::SPAM, "spam"),
             };
+            // Mail kept on this device has no archive.
+            if kind == ActionKind::Archive && mail_protocol == MailProtocol::Local {
+                return Ok(applied);
+            }
             // Gmail-style fallback: archiving with no Archive folder moves to All Mail.
             let target =
                 folder_of(tx, account_id, target_role)?.or(if kind == ActionKind::Archive {
@@ -19541,17 +19596,38 @@ pub(crate) fn apply_thread_action_in(
             let Some(target) = target else {
                 return without_folder(applied, target_role);
             };
+            let mut places = Vec::with_capacity(msgs.len());
             for (id, f, u, _r, _s, role) in &msgs {
-                let filed = filed_in(*id, *f, role)?;
-                let source = filed.iter().find(|(_, role)| match kind {
-                    ActionKind::Archive => {
-                        matches!(role.as_deref(), Some(roles::INBOX | roles::DRAFTS))
-                    }
+                places.push((*id, *u, filed_in(*id, *f, role)?));
+            }
+            let from = params.map(|p| p.archive_from).unwrap_or_default();
+            let own_folders = match (kind, from) {
+                (ActionKind::Archive, ArchiveFrom::Wherever) => repo::folders::own(tx, account_id)?,
+                _ => Default::default(),
+            };
+            let inbox_first = !message_only
+                && places
+                    .iter()
+                    .flat_map(|(_, _, filed)| filed)
+                    .any(|(_, role)| role.as_deref() == Some(roles::INBOX));
+            for (id, u, filed) in &places {
+                let source = match kind {
+                    ActionKind::Archive => archived_from(
+                        filed,
+                        &own_folders,
+                        from,
+                        message_only,
+                        inbox_first,
+                        mail_protocol,
+                    ),
                     // Mail in folders without a role, such as the user's
                     // own, moves too.
-                    _ => role.as_deref() != Some(target_role),
-                });
-                let Some((source, _)) = source else {
+                    _ => filed
+                        .iter()
+                        .find(|(_, role)| role.as_deref() != Some(target_role))
+                        .map(|(folder, _)| *folder),
+                };
+                let Some(source) = source else {
                     continue;
                 };
                 if waiting.contains(id) {
@@ -19563,7 +19639,7 @@ pub(crate) fn apply_thread_action_in(
                     account_id,
                     thread_id,
                     *id,
-                    Some(*source),
+                    Some(source),
                     *u,
                     target,
                     kind_str,
@@ -19577,7 +19653,10 @@ pub(crate) fn apply_thread_action_in(
             }
             // Archiving also clears snooze, once the whole conversation has
             // left the inbox.
-            let whole = !message_only && applied.refused.is_empty();
+            let whole = !message_only
+                && applied.refused.is_empty()
+                && !(kind == ActionKind::Archive
+                    && matches!(from, ArchiveFrom::Drafts | ArchiveFrom::Folder(_)));
             if whole || !thread_in_inbox(tx, thread_id)? {
                 repo::snoozes::clear(tx, thread_id)?;
                 // A conversation back for want of a reply is done with once
@@ -21210,6 +21289,226 @@ mod move_action_validation_tests {
         let inverse: serde_json::Value = serde_json::from_str(&inverse).unwrap();
         assert_eq!(inverse["messageOnly"], true);
         assert_eq!(folder(&conn, first), Some(1));
+    }
+
+    const ARCHIVE_FOLDERS: &str = "INSERT INTO folders (id, account_id, path, role) VALUES
+             (2, 1, 'Archive', 'archive'), (3, 1, 'Projects', NULL), (4, 1, 'Clients', NULL),
+             (5, 1, 'Sent', 'sent'), (6, 1, 'Drafts', 'drafts'), (7, 1, 'Trash', 'trash'),
+             (8, 1, 'Spam', 'spam');
+         INSERT INTO folders (id, account_id, path, parent_id) VALUES
+             (9, 1, 'Trash/Old', 7), (10, 1, 'Trash/Old/Plans', 9), (11, 1, 'Archive/2024', 2),
+             (12, 1, 'Sent/2024', 5), (13, 1, 'INBOX/Projects', 1), (14, 1, 'Projects/Old', 3);
+         INSERT INTO folders (id, account_id, path, parent_id, detected_role) VALUES
+             (15, 1, 'Archives', NULL, 'archive'), (16, 1, 'Archives/2023', 15, NULL);";
+
+    /// Makes its account one that uses JMAP.
+    const TO_JMAP: &str = "UPDATE accounts SET mail_protocol = 'jmap';
+         UPDATE folders SET jmap_id = 'remote-' || id;
+         INSERT OR IGNORE INTO message_folders (message_id, folder_id)
+             SELECT id, folder_id FROM messages;";
+
+    /// One conversation with a message in each of `folders`, a draft where
+    /// that is Drafts.
+    fn conversation_in(folders: &[i64]) -> (rusqlite::Connection, i64, Vec<i64>) {
+        let conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        conn.execute_batch(ARCHIVE_FOLDERS).unwrap();
+        let (threads, messages): (Vec<_>, Vec<_>) = folders
+            .iter()
+            .map(|_| db::testutil::seed_message(&conn, "sender@test.dev", "plans", false))
+            .unzip();
+        for (message, folder) in messages.iter().zip(folders) {
+            conn.execute(
+                "UPDATE messages SET thread_id = ?1, folder_id = ?2, is_draft = ?2 = 6,
+                                     uid = 10000 + id WHERE id = ?3",
+                rusqlite::params![threads[0], folder, message],
+            )
+            .unwrap();
+        }
+        conn.execute("DELETE FROM threads WHERE id != ?1", [threads[0]])
+            .unwrap();
+        repo::threads::recompute(&conn, threads[0]).unwrap();
+        (conn, threads[0], messages)
+    }
+
+    fn archive_from(
+        conn: &mut rusqlite::Connection,
+        thread: i64,
+        only: Option<&[i64]>,
+        from: ArchiveFrom,
+    ) {
+        let params = ActionParams {
+            archive_from: from,
+            ..Default::default()
+        };
+        apply_thread_action(conn, thread, only, ActionKind::Archive, Some(&params)).unwrap();
+    }
+
+    fn homes(conn: &rusqlite::Connection, messages: &[i64]) -> Vec<i64> {
+        let home = |id| repo::messages::get_row(conn, id).unwrap().unwrap();
+        messages
+            .iter()
+            .map(|id| home(*id).folder_id.unwrap())
+            .collect()
+    }
+
+    /// Archive takes a conversation's mail out of the folder whose list it is
+    /// chosen in. From a list of no folder that is the Inbox, or without mail
+    /// there the user's own folders.
+    #[test]
+    fn archive_takes_the_mail_of_the_list_it_is_chosen_in() {
+        use ArchiveFrom::{Drafts, Folder, Inbox, Wherever};
+        let filed = [1, 3, 4, 5, 6, 7, 8];
+        for (from, after) in [
+            (Inbox, [2, 3, 4, 5, 6, 7, 8]),
+            (Folder(3), [1, 2, 4, 5, 6, 7, 8]),
+            (Drafts, [1, 3, 4, 5, 2, 7, 8]),
+            (Wherever, [2, 3, 4, 5, 6, 7, 8]),
+        ] {
+            let (mut conn, thread, messages) = conversation_in(&filed);
+            archive_from(&mut conn, thread, None, from);
+            assert_eq!(homes(&conn, &messages), after, "{from:?}");
+        }
+        let (mut conn, thread, messages) = conversation_in(&filed[1..]);
+        archive_from(&mut conn, thread, None, Inbox);
+        assert_eq!(homes(&conn, &messages), filed[1..], "none is in the Inbox");
+        archive_from(&mut conn, thread, None, Wherever);
+        assert_eq!(homes(&conn, &messages), [2, 2, 5, 6, 7, 8]);
+
+        // A message chosen itself goes, and only that one. Mail in Sent, Trash
+        // or Spam stays.
+        for (index, after) in [2, 2, 2, 5, 2, 7, 8].into_iter().enumerate() {
+            let (mut conn, thread, messages) = conversation_in(&filed);
+            archive_from(&mut conn, thread, Some(&[messages[index]]), Wherever);
+            let mut expected = filed;
+            expected[index] = after;
+            assert_eq!(homes(&conn, &messages), expected);
+        }
+    }
+
+    /// A folder below Trash, Archive or Sent goes with that, so a list of no
+    /// folder leaves its mail there. Its own list takes it. Below the Inbox
+    /// are folders of the user's own. The server's archive isn't one where
+    /// another folder was chosen for it.
+    #[test]
+    fn archive_leaves_mail_below_trash_archive_and_sent() {
+        let filed = [9, 10, 11, 12, 15, 16, 13, 14];
+        for protocol in ["imap", "jmap"] {
+            let (mut conn, thread, messages) = conversation_in(&filed);
+            if protocol == "jmap" {
+                conn.execute_batch(TO_JMAP).unwrap();
+            }
+            archive_from(&mut conn, thread, None, ArchiveFrom::Wherever);
+            let after = [9, 10, 11, 12, 15, 16, 2, 2];
+            assert_eq!(homes(&conn, &messages), after, "{protocol}");
+            for message in &messages[..6] {
+                archive_from(&mut conn, thread, Some(&[*message]), ArchiveFrom::Wherever);
+            }
+            assert_eq!(homes(&conn, &messages), after, "{protocol}");
+            archive_from(&mut conn, thread, None, ArchiveFrom::Folder(11));
+            let after = [9, 10, 2, 12, 15, 16, 2, 2];
+            assert_eq!(homes(&conn, &messages), after, "{protocol}");
+        }
+    }
+
+    /// Mail kept on this device has no archive, so nothing is offered for it
+    /// and nothing happens to it, whatever its list.
+    #[test]
+    fn mail_kept_on_this_device_is_not_archived() {
+        let (mut conn, thread, messages) = conversation_in(&[3]);
+        let device = repo::local::ensure(&conn).unwrap();
+        conn.execute_batch(&format!(
+            "UPDATE folders SET account_id = {device} WHERE id = 3;
+             UPDATE threads SET account_id = {device};
+             UPDATE messages SET account_id = {device}, is_starred = 1;"
+        ))
+        .unwrap();
+        let conversation = repo::threads::get_summary(&conn, thread).unwrap().unwrap();
+        assert_eq!(conversation.archivable, models::Archivable::Never);
+        let rows = repo::threads::get_message_summaries(&conn, &messages).unwrap();
+        assert_eq!(rows[0].archivable, models::Archivable::Never);
+        for from in [ArchiveFrom::Folder(3), ArchiveFrom::Wherever] {
+            archive_from(&mut conn, thread, None, from);
+            assert_eq!(homes(&conn, &messages), [3], "{from:?}");
+        }
+        assert!(db::testutil::queued(&conn).is_empty());
+    }
+
+    /// An answer begun stays in Drafts when its conversation is archived, and
+    /// the conversation still leaves the Inbox.
+    #[test]
+    fn archiving_a_conversation_leaves_its_draft_in_drafts() {
+        for from in [ArchiveFrom::Inbox, ArchiveFrom::Wherever] {
+            let (mut conn, thread, messages) = conversation_in(&[1, 6]);
+            archive_from(&mut conn, thread, None, from);
+            assert_eq!(homes(&conn, &messages), [2, 6]);
+            let tx = conn.transaction().unwrap();
+            assert!(!thread_in_inbox(&tx, thread).unwrap());
+        }
+        // Drafts archives the answer and leaves the rest.
+        let (mut conn, thread, messages) = conversation_in(&[1, 6]);
+        archive_from(&mut conn, thread, None, ArchiveFrom::Drafts);
+        assert_eq!(homes(&conn, &messages), [1, 2]);
+    }
+
+    /// Snoozed mail in the Inbox comes back also after other mail of its
+    /// conversation was archived in a folder.
+    #[test]
+    fn archiving_in_a_folder_keeps_the_inboxs_snooze() {
+        let snoozed = |conn: &rusqlite::Connection| {
+            conn.query_row("SELECT COUNT(*) FROM snoozes", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        for (folders, left) in [(&[1, 3][..], 1), (&[4, 3], 0)] {
+            let (mut conn, thread, _) = conversation_in(folders);
+            repo::snoozes::set(&conn, thread, 1, 9_999_999, Some(1)).unwrap();
+            archive_from(&mut conn, thread, None, ArchiveFrom::Folder(3));
+            assert_eq!(snoozed(&conn), left, "{folders:?}");
+        }
+    }
+
+    /// A JMAP message can be in several mailboxes. Archived in one of them,
+    /// it leaves that and the Inbox, and stays in the others.
+    #[test]
+    fn a_jmap_message_archived_in_a_folder_leaves_the_inbox_too() {
+        let filed = |conn: &rusqlite::Connection, id| {
+            let mut folders = folder_ids(conn, id).unwrap();
+            folders.sort_unstable();
+            folders
+        };
+        for (from, after) in [
+            (ArchiveFrom::Folder(3), [2, 4]),
+            (ArchiveFrom::Inbox, [2, 3]),
+        ] {
+            let (mut conn, thread, messages) = conversation_in(&[1]);
+            conn.execute_batch(TO_JMAP).unwrap();
+            let other = after[1];
+            for folder in [1, 3, other] {
+                conn.execute(
+                    "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
+                    [messages[0], folder],
+                )
+                .unwrap();
+            }
+            archive_from(&mut conn, thread, None, from);
+            assert_eq!(filed(&conn, messages[0]), after, "{from:?}");
+        }
+    }
+
+    /// Gmail's mail outside the Inbox is archived already.
+    #[test]
+    fn archive_takes_gmails_mail_out_of_the_inbox_alone() {
+        for from in [ArchiveFrom::Folder(3), ArchiveFrom::Wherever] {
+            let (mut conn, thread, messages) = conversation_in(&[1, 3]);
+            conn.execute_batch("UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail'")
+                .unwrap();
+            archive_from(&mut conn, thread, None, from);
+            assert_eq!(homes(&conn, &messages), [2, 3], "{from:?}");
+            archive_from(&mut conn, thread, None, from);
+            assert_eq!(homes(&conn, &messages), [2, 3], "{from:?}");
+        }
     }
 
     /// A Gmail conversation has the id of its first message. Once that is

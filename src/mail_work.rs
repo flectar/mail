@@ -1,7 +1,9 @@
 //! Bounded database work for interactive mail navigation and mutations.
 use super::*;
 use crate::mail::{Acted, MailConversation, MailPage};
-use flectar_mail_core::models::{ActionKind, ActionParams, CancelledSend, KeptForSending};
+use flectar_mail_core::models::{
+    ActionKind, ActionParams, ArchiveFrom, CancelledSend, KeptForSending,
+};
 
 #[derive(Clone)]
 struct PageRequest {
@@ -147,8 +149,19 @@ pub(super) enum Operation {
     /// Snoozes the conversation until a time (ms since the epoch), or ends
     /// its snooze.
     Snooze(Option<i64>),
+    /// What Archive takes from the list it was chosen in.
+    Archive(ArchiveFrom),
 }
 impl Operation {
+    /// `action`, as the windows name it, on the mail of `row`. None for an
+    /// archive where the row has nothing to archive.
+    pub(crate) fn on_row(action: &str, row: &MailMessage) -> Option<Self> {
+        match action {
+            "archive" => row.archives().map(Self::Archive),
+            action => Some(Self::Action(action.to_owned())),
+        }
+    }
+
     /// Whether it starts moving (`true`) or copying mail to another
     /// account, which goes on after it returns.
     fn starts_transfer(&self) -> Option<bool> {
@@ -186,6 +199,7 @@ impl Operation {
                 a.as_str(),
                 "archive" | "spam" | "trash" | "not_spam" | "unarchive"
             ),
+            Self::Archive(_) => true,
             Self::EmptyTrash(_) => false,
             // Snoozed mail leaves the inbox; unsnoozed mail leaves Snoozed.
             Self::Snooze(_) => true,
@@ -212,6 +226,13 @@ impl Operation {
         };
         Some(match self {
             Self::Action(action) => (ActionKind::parse(action)?, None),
+            Self::Archive(from) => {
+                let params = ActionParams {
+                    archive_from: *from,
+                    ..ActionParams::default()
+                };
+                (ActionKind::Archive, Some(params))
+            }
             Self::Drop(MailDropDestination::Action(action)) => (ActionKind::parse(action)?, None),
             Self::Drop(MailDropDestination::Folder { id, from }) => {
                 let params = ActionParams {
@@ -238,6 +259,7 @@ impl Operation {
     pub(super) fn undo_kind(&self) -> Option<&'static str> {
         let action = match self {
             Self::Action(action) => action.as_str(),
+            Self::Archive(_) => "archive",
             Self::Drop(MailDropDestination::Action(action)) => *action,
             Self::Drop(MailDropDestination::Folder { .. }) => return Some("move"),
             _ => return None,
@@ -1353,6 +1375,14 @@ where
         for ((id, _, _), done) in alike.iter().zip(done) {
             result.ids.push(*id);
             match done {
+                // A JMAP message in the folder can be in Trash as well, which
+                // Archive leaves as it is. The row stays, and checked.
+                Ok(Acted::Done { action_ids, partly })
+                    if action_ids.is_empty()
+                        && matches!(operation, Operation::Archive(ArchiveFrom::Folder(_))) =>
+                {
+                    result.refused |= partly;
+                }
                 Ok(Acted::Done { action_ids, partly }) => {
                     result.action_ids.extend(action_ids);
                     result.refused |= partly;
@@ -1661,6 +1691,18 @@ mod tests {
         let result = collect_results(1, vec![kept], refused).await;
         assert!(result.refused && result.completed.is_empty() && result.moved.is_empty());
         assert_eq!(result.undoable, None);
+
+        // So does one that had nothing to archive in the folder.
+        let from_folder = [1, 2].map(|id| {
+            let operation = Operation::Archive(ArchiveFrom::Folder(7));
+            (id, MailTarget::Thread(id.into()), operation)
+        });
+        let result = collect_results(1, from_folder.to_vec(), |_, _| async {
+            vec![Ok(queued_actions(vec![1])), Ok(queued_actions(vec![]))]
+        })
+        .await;
+        assert_eq!((result.completed, result.moved), (vec![1], vec![1]));
+        assert_eq!(result.undoable.map(|batch| batch.count), Some(1));
     }
 
     #[test]

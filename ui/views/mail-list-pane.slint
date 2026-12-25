@@ -689,6 +689,7 @@ export component MailListPane inherits FocusScope {
         let action = MailLimitsUi.action-for(email.limits, key);
         // Local mail has no archive or spam to move it to.
         if (action == "archive" || action == "spam") && email.account_id == LocalMailUi.account-id { return; }
+        if action == "archive" && email.limits.archives_nothing { return; }
         let at-cursor = list-keyboard.has-focus && target.id == root.keyboard-email-id;
         if !at-cursor && !email.selected { return; }
         // Mail that stays in its folder keeps the cursor.
@@ -748,20 +749,20 @@ export component MailListPane inherits FocusScope {
     private property <bool> own-folder: root.search_query == "" && SwipeSettings.own-folder;
 
     // Whether a message leaves this list for certain when it gets `action`.
-    // Archived mail stays under Starred, in a label and among search results.
-    // In Scheduled, Trash asks first.
-    pure function leaves-with(action: string) -> bool {
-        return action == "archive" ? root.mailbox != MailboxRole.starred && root.mailbox != MailboxRole.none
+    // Archived mail leaves a folder, but stays under Starred, in a label and
+    // among search results. In Scheduled, Trash asks first.
+    pure function leaves-with(action: string, mail: EmailRow) -> bool {
+        return action == "archive" ? root.mailbox != MailboxRole.starred
+                && (root.mailbox != MailboxRole.none
+                    || (root.own-folder && !mail.account_uses_labels))
             : action == "trash" || action == "spam" ? root.mailbox != MailboxRole.scheduled
             : action == "unsnooze";
     }
 
     // What the swipe chosen in Settings does to a message here, by the ids of
-    // the row's menu, or nothing where it has no use. Archive takes mail out
-    // of the Inbox, so mail in a folder has none, unless folders are labels
-    // that mail in the Inbox can have too. A draft can only be deleted, and
-    // mail kept on this device has no archive or spam. Nor does it do what the
-    // message's folders don't allow.
+    // the row's menu, or nothing where it has no use. A draft can only be
+    // deleted, and mail kept on this device has no archive or spam. Nor does it
+    // do what the message's folders don't allow.
     pure function swipe-action(choice: string, mail: EmailRow) -> string {
         if root.selection-mode { return ""; }
         if choice == "trash" {
@@ -777,8 +778,7 @@ export component MailListPane inherits FocusScope {
         if choice == "archive" {
             return mail.limits.no_archive
                 || root.mailbox == MailboxRole.archive || root.mailbox == MailboxRole.sent
-                || root.mailbox == MailboxRole.spam || root.mailbox == MailboxRole.trash
-                || (root.own-folder && !mail.account_uses_labels) ? "" : "archive";
+                || root.mailbox == MailboxRole.spam || root.mailbox == MailboxRole.trash ? "" : "archive";
         }
         return "";
     }
@@ -1648,7 +1648,7 @@ export component MailListPane inherits FocusScope {
                                 right-action: root.swipe-action(SwipeSettings.right, entry.email);
                                 act(action) => {
                                     root.act-on-row(entry.email.id, action);
-                                    return root.leaves-with(action);
+                                    return root.leaves-with(action, entry.email);
                                 }
 
                             mail-row := PressSurface {

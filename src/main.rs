@@ -1295,6 +1295,7 @@ fn may_go(
 ) -> bool {
     let destination = match operation {
         mail_work::Operation::Action(action) => return mail_limits::allows(rights, action),
+        mail_work::Operation::Archive(_) => return rights.archive,
         mail_work::Operation::Copy { folder_id, .. } => return takes_mail(state, *folder_id),
         mail_work::Operation::Drop(destination) => destination,
         _ => return true,
@@ -1563,9 +1564,11 @@ fn perform_mail_list_action(
                 if action == "trash" && message.in_trash == InTrash::All {
                     return None;
                 }
+                // And Archive takes only what it has something to do with.
+                let operation = mail_work::Operation::on_row(action, message)?;
                 Some(
                     MailTarget::of(message)
-                        .map(|target| (id, target))
+                        .map(|target| (id, target, operation))
                         .ok_or_else(|| "message thread is unavailable".to_owned()),
                 )
             })
@@ -1579,14 +1582,10 @@ fn perform_mail_list_action(
         )
     };
 
-    mail_work::enqueue(
-        state,
-        core,
-        operations
-            .into_iter()
-            .map(|(id, target)| (id, target, mail_work::Operation::Action(action.to_owned())))
-            .collect(),
-    )
+    if operations.is_empty() {
+        return Ok(());
+    }
+    mail_work::enqueue(state, core, operations)
 }
 
 #[cfg(any(test, desktop))]

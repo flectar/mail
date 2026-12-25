@@ -615,6 +615,30 @@ pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<
     with_role(conn, account_id, role, "f.selectable = 1")
 }
 
+/// The ids of the folders of the user's own, as a subquery: those without a
+/// role, and below none with one. The Inbox may be above them, as some servers
+/// keep every folder there. What is below Trash was thrown away, and what is
+/// below Archive is archived, also where another folder was chosen for it since.
+pub(super) const OWN: &str = "(WITH RECURSIVE plain(id, account_id, role) AS (
+       SELECT id, account_id, role FROM folders
+       WHERE parent_id IS NULL
+         AND (role IS NULL AND detected_role IS NOT 'archive' OR role = 'inbox')
+       UNION
+       SELECT f.id, f.account_id, f.role FROM plain
+       JOIN folders f ON f.account_id = plain.account_id AND f.parent_id = plain.id
+       WHERE f.role IS NULL AND f.detected_role IS NOT 'archive' OR f.role = 'inbox')
+     SELECT id FROM plain WHERE role IS NULL)";
+
+/// The account's folders of the user's own (see [`OWN`]).
+pub fn own(conn: &Connection, account_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id FROM folders WHERE account_id = ?1 AND id IN {OWN}"
+    ))?;
+    Ok(stmt
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// The folder with `role` to move mail to. A JMAP mailbox may take the user's
 /// mail and not show it (RFC 8621 section 2, `mayAddItems`).
 pub fn destination(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
