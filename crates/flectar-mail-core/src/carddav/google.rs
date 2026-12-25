@@ -8,7 +8,7 @@
 use super::discovery::{DiscoveredAddressBook, Discovery};
 use super::http::{DavResponse, HttpTransport, Transport};
 use super::xml;
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 
 /// Google's CardDAV host, where every peer client starts.
 const ORIGIN: &str = "https://www.googleapis.com";
@@ -144,9 +144,12 @@ fn refusal(response: &DavResponse) -> Option<CoreError> {
             "userRateLimitExceeded",
         ])
     {
-        return Some(super::err(
-            "Google is limiting how often this account reaches its contacts. They sync again later.",
-        ));
+        return Some(CoreError::RateLimited {
+            service: "Google".into(),
+            kind: LimitKind::Requests,
+            retry_after: None,
+            detail: "the contacts sync again later".into(),
+        });
     }
     None
 }

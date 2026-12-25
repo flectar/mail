@@ -35,6 +35,8 @@ pub(crate) struct Server {
     pub(crate) puts: Mutex<Vec<String>>,
     /// How long it takes over each answer, where it is served.
     pub(crate) takes: Mutex<std::time::Duration>,
+    /// It asks everyone to wait for this many seconds, where it is served.
+    pub(crate) asks_to_wait: Mutex<Option<u64>>,
 }
 
 impl Server {
@@ -1238,8 +1240,12 @@ async fn a_connection_edited_meanwhile_keeps_its_new_calendars() {
 
 /// `server` over HTTP, and its address.
 pub(crate) async fn serve(server: Arc<Server>) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    serve_on(listener, server)
+}
+
+pub(crate) fn serve_on(listener: tokio::net::TcpListener, server: Arc<Server>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
@@ -1270,11 +1276,16 @@ pub(crate) async fn serve(server: Arc<Server>) -> String {
             let mut words = head.split(' ');
             let (method, path) = (words.next().unwrap(), words.next().unwrap());
             let sent = String::from_utf8_lossy(&request[body..]);
-            let (status, body) = server.answer(method, path, &sent);
+            let (mut status, body) = server.answer(method, path, &sent);
             let takes = *server.takes.lock().unwrap();
             tokio::time::sleep(takes).await;
+            let mut wait = String::new();
+            if let Some(seconds) = *server.asks_to_wait.lock().unwrap() {
+                status = 429;
+                wait = format!("Retry-After: {seconds}\r\n");
+            }
             let answer = format!(
-                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Answer\r\n{wait}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(answer.as_bytes()).await.unwrap();

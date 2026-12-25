@@ -36,6 +36,8 @@ pub struct Synced {
     /// The first failed push or pull on this connection, even if other
     /// changes synced successfully.
     pub calendar_error: Option<String>,
+    /// Why the cycle ended early, when what it did until then counts.
+    pub stopped: Option<CoreError>,
 }
 
 impl Synced {
@@ -128,7 +130,11 @@ pub async fn sync_connection(
                     synced.changed |= changed;
                     synced.add_new_events(fresh);
                 }
-                Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+                Err(
+                    error @ (CoreError::NeedsReauth
+                    | CoreError::Offline
+                    | CoreError::RateLimited { .. }),
+                ) => return Err(error),
                 Err(e) => {
                     tracing::warn!(calendar_id = cal.id, error = %e, "calendar sync failed");
                     let name = cal.display_name.as_deref();

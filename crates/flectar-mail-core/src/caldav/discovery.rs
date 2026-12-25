@@ -103,9 +103,6 @@ fn propfind_error_message(step: &str, url: &str, status: u16, body: &str) -> Str
         404 => format!(
             "Google could not find this calendar (HTTP 404). Use the account's primary Google email as its Calendar ID and confirm Calendar is available for that user.{suffix}"
         ),
-        429 => format!(
-            "Google Calendar is temporarily rate-limiting this account (HTTP 429). Retry after a short wait.{suffix}"
-        ),
         500..=599 => format!(
             "Google Calendar is temporarily unavailable (HTTP {status}). Retry automatically or try again later.{suffix}"
         ),
@@ -356,7 +353,9 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         match list_home_set(t, &further, &principal).await {
             Ok(listing) => calendars.extend(listing.calendars),
             Err(
-                error @ (crate::error::CoreError::NeedsReauth | crate::error::CoreError::Offline),
+                error @ (crate::error::CoreError::NeedsReauth
+                | crate::error::CoreError::Offline
+                | crate::error::CoreError::RateLimited { .. }),
             ) => return Err(error),
             Err(error) => {
                 tracing::warn!(%error, "a further home set did not list its calendars");

@@ -1350,6 +1350,23 @@ pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> 
     Ok(())
 }
 
+/// Make the account's calendar changes that wait because of `error` due at
+/// `now`.
+pub fn expedite_offline_calendar(
+    conn: &Connection,
+    account_id: i64,
+    error: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET not_before = ?3
+         WHERE account_id = ?1 AND state = 'pending' AND kind LIKE 'cal_%'
+           AND last_error = ?2 AND not_before > ?3",
+        params![account_id, error, now],
+    )?;
+    Ok(())
+}
+
 /// Move the account's sends that are due at `now` to `until`, without
 /// counting an attempt, noting `error` as the reason. Returns their ids.
 pub fn defer_due_sends(

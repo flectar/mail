@@ -119,6 +119,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     }
 
     let mut principal = None;
+    let mut unreached = false;
     for candidate in [
         base_url.to_owned(),
         resolve(base_url, "/.well-known/carddav")?,
@@ -130,9 +131,15 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
                     break;
                 }
             }
-            Err(CoreError::NeedsReauth) => return Err(CoreError::NeedsReauth),
-            Err(_) => {}
+            Err(error @ (CoreError::NeedsReauth | CoreError::RateLimited { .. })) => {
+                return Err(error);
+            }
+            Err(error) => unreached |= matches!(error, CoreError::Offline),
         }
+    }
+    // Contacts that sync wait for the network, and try again soon.
+    if principal.is_none() && unreached {
+        return Err(CoreError::Offline);
     }
     let principal = principal.ok_or_else(|| super::err("no current-user-principal found"))?;
     let homes = home_sets(t, &principal).await?;

@@ -66,7 +66,11 @@ pub async fn sync_connection(
                 synced.changed |= changed;
                 synced.add_new_events(fresh);
             }
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) => return Err(error),
             Err(e) => {
                 tracing::warn!(
                     calendar_id = cal.id,
@@ -99,7 +103,11 @@ async fn push_routed(
     for push in pushes {
         match push_row(db, owner, token, push).await {
             Ok(()) => any = true,
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) => return Err(error),
             Err(e) => {
                 tracing::warn!(
                     event_id = push.row.event.id,

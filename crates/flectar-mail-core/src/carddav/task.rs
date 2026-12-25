@@ -12,9 +12,11 @@ use crate::{
     models::{CardDavKind, Provider},
     net::proxy::Owner,
     oauth::tokens::TokenProvider,
+    sync::server_wait::{Check, ServerWait, next_check},
     waiting::large_step,
 };
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
 
@@ -67,14 +69,29 @@ pub fn spawn(
         // The first cycle refreshes them: the app may not run for as long as
         // a refresh takes to come due.
         let mut last_collection_refresh_ms = 0;
+        let mut last = Instant::now();
+        let mut wait = ServerWait::default();
+        let mut front = crate::foreground::watch();
         loop {
-            let delay = crate::sync::engine::configured_sync_interval(&db).await;
-            let alive = tokio::select! { message = rx.recv() => message.is_some(), _ = tokio::time::sleep(delay) => true };
-            if !alive {
-                break;
-            }
+            let interval = crate::sync::engine::configured_sync_interval(&db).await;
+            let (at, check) =
+                next_check(last, interval, wait.again_at(), *front.borrow_and_update());
+            let check = tokio::select! {
+                biased;
+                nudged = rx.recv() => match nudged {
+                    Some(()) => Check::Asked,
+                    None => break,
+                },
+                _ = tokio::time::sleep_until(at) => check,
+                Ok(()) = front.changed() => continue,
+            };
             while rx.try_recv().is_ok() {}
+            last = Instant::now();
             cycles.send_modify(|cycles| cycles.started += 1);
+            if wait.sits_out(check) {
+                cycles.send_modify(|cycles| cycles.finished += 1);
+                continue;
+            }
             let refresh_collections = crate::models::now_ms() - last_collection_refresh_ms
                 >= COLLECTION_REFRESH_SECS * 1_000;
             let result = large_step(run_cycle(
@@ -89,12 +106,7 @@ pub fn spawn(
             if result.is_ok() && refresh_collections {
                 last_collection_refresh_ms = crate::models::now_ms();
             }
-            let retry = match &result {
-                Err(CoreError::RateLimited { retry_after, .. }) => {
-                    Some(retry_after.unwrap_or(std::time::Duration::from_secs(60)))
-                }
-                _ => None,
-            };
+            wait.tried(&result);
             let error = result.err().map(|error| match error {
                 CoreError::NeedsReauth => "needs_reauth".into(),
                 other => {
@@ -118,10 +130,6 @@ pub fn spawn(
                 bus.emit(crate::events::CoreEvent::ContactsUpdated { account_id });
             }
             cycles.send_modify(|cycles| cycles.finished += 1);
-            // Coalesce any nudges during Retry-After.
-            if let Some(wait) = retry {
-                tokio::time::sleep(wait).await;
-            }
         }
     });
     CardDavTaskHandle {
@@ -281,6 +289,95 @@ mod tests {
         let elsewhere = "https://contacts.example.com/123/carddavhome/";
         assert!(!transport(CardDavKind::Generic, elsewhere).reaches(elsewhere));
         assert!(!transport(CardDavKind::Google, home_set).reaches(book));
+    }
+
+    /// A store that knows every password.
+    struct Passwords;
+
+    impl credentials::CredentialStore for Passwords {
+        fn store(&self, _: i64, _: Slot, _: &str) -> Result<()> {
+            Ok(())
+        }
+
+        fn load(&self, _: i64, _: Slot) -> Result<String> {
+            Ok("secret".into())
+        }
+
+        fn delete(&self, _: i64, _: Slot) -> Result<()> {
+            Ok(())
+        }
+
+        fn delete_all(&self, _: i64) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The task of an account whose contacts are at `base_url`.
+    async fn contacts_at(base_url: String) -> (CardDavTaskHandle, Db, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let config = repo::carddav::CardDavConfig {
+            account_id: 1,
+            kind: CardDavKind::Generic,
+            home_set_url: format!("{base_url}books/"),
+            base_url,
+            username: "me".into(),
+            principal_url: None,
+            enabled: true,
+            last_error: None,
+        };
+        db.write(move |conn| {
+            crate::db::testutil::seed_account(conn);
+            repo::carddav::upsert_config(conn, &config)
+        })
+        .await
+        .unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(Passwords);
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let task = spawn(db.clone(), EventBus::new(), credentials, tokens, 1);
+        (task, db, dir)
+    }
+
+    #[tokio::test]
+    async fn contacts_whose_server_was_not_reached_try_again_soon() {
+        let (port, in_use) = crate::net::closed_loopback_port().await;
+        let (task, _db, _dir) = contacts_at(format!("http://127.0.0.1:{port}/")).await;
+        task.sync_now().await;
+        drop(in_use);
+        let back = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), back.accept())
+            .await
+            .expect("the contacts try again by themselves")
+            .unwrap();
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn contacts_leave_a_server_that_named_a_wait_alone() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = server.local_addr().unwrap();
+        let (task, _db, _dir) = contacts_at(format!("http://{address}/")).await;
+        let answers = async {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            let answer = "HTTP/1.1 429 Slow down\r\nRetry-After: 600\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        };
+        tokio::join!(task.sync_now(), answers);
+        // Asked again, it ends at once and the server hears nothing.
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, task.sync_now()).await.unwrap();
+        let quiet = std::time::Duration::from_millis(200);
+        assert!(tokio::time::timeout(quiet, server.accept()).await.is_err());
+        task.abort();
     }
 
     #[tokio::test]

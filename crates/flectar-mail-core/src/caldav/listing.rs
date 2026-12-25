@@ -230,7 +230,9 @@ impl<'a> Calendars<'a> {
         self.asked = Some(Asked::Unknown);
         let homes = match discovery::home_sets(self.t, principal).await {
             Ok(homes) => homes,
-            Err(CoreError::NeedsReauth) => return Err(CoreError::NeedsReauth),
+            Err(error @ (CoreError::NeedsReauth | CoreError::RateLimited { .. })) => {
+                return Err(error);
+            }
             Err(error) => {
                 tracing::debug!(
                     connection_id = self.connection.id,
@@ -323,7 +325,9 @@ impl<'a> Calendars<'a> {
                     Some(list) => list.go_on(listing),
                     None => list = Some(listing),
                 },
-                Err(CoreError::NeedsReauth) => return Err(CoreError::NeedsReauth),
+                Err(error @ (CoreError::NeedsReauth | CoreError::RateLimited { .. })) => {
+                    return Err(error);
+                }
                 Err(CoreError::Offline) if list.is_none() => {
                     self.timed_out = true;
                     return Ok(());
@@ -399,7 +403,11 @@ impl<'a> Calendars<'a> {
             Ok((status, _)) => {
                 self.is_missing(calendar, status).await?;
             }
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::RateLimited { .. }),
+            ) => return Err(error),
             Err(_) => return Ok(false),
         }
         let away = self.check.known.away.contains(&calendar.id);
@@ -505,7 +513,7 @@ impl<'a> Calendars<'a> {
             // with it is no error of the check.
             match self.lacks(calendar).await {
                 Ok(true) => {}
-                Err(CoreError::Offline) => break,
+                Err(CoreError::Offline | CoreError::RateLimited { .. }) => break,
                 Ok(false) | Err(_) => {
                     self.check.known.unlisted.insert(calendar.id);
                 }
