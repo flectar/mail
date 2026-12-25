@@ -3461,6 +3461,15 @@ pub struct ScheduledSend {
     pub error: Option<String>,
 }
 
+/// A send that may have gone out, as the mail server never confirmed it. Its
+/// message is still in Drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncertainSend {
+    pub action_id: i64,
+    pub draft_id: i64,
+    pub subject: String,
+}
+
 /// What stopping a draft's scheduled send did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelledSend {

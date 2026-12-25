@@ -93,6 +93,8 @@ impl Undo {
             self.show_consenting(app, request);
         } else if let Some(request) = self.asking.borrow().values().next().copied() {
             self.show_ask(app, request);
+        } else if self.uncertain.get() {
+            self.show_uncertain(app);
         }
     }
 

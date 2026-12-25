@@ -845,15 +845,17 @@ export component MailReadingPane inherits FocusScope {
     in property <bool> selected_is_draft: false;
     // The open draft waits to go out at a time the user chose.
     private property <bool> scheduled: root.selected_is_draft && SendLaterUi.open-send-time != "";
+    // The open draft may have been sent already.
+    private property <bool> may-be-out: root.selected_is_draft && SendLaterUi.open-send-uncertain;
     // The open conversation waits for a reply the user asked to be reminded
     // of.
     private property <bool> reminding: !root.scheduled && ReminderUi.open-remind-time != "";
     // What the open scheduled draft or reply reminder is waiting for. Beside
     // the message actions on wide layouts; on phones, on a line above them.
-    private property <string> waiting-text: root.scheduled
-        ? (SendLaterUi.open-send-uncertain
-            ? @tr("May have gone out. Check Sent first.")
-            : SendLaterUi.open-send-waiting && SendLaterUi.open-send-error != ""
+    private property <string> waiting-text: root.may-be-out
+        ? @tr("May already have been sent")
+        : root.scheduled
+        ? (SendLaterUi.open-send-waiting && SendLaterUi.open-send-error != ""
             // The send is tried again later. {} says why it hasn't gone out yet.
             ? @tr("Not sent yet: {}", SendLaterUi.open-send-error)
             : SendLaterUi.open-send-error != ""
@@ -868,7 +870,7 @@ export component MailReadingPane inherits FocusScope {
                     ? @tr("Reminds you {} if nobody replies", ReminderUi.open-remind-time)
                     : @tr("Reminds you {}", ReminderUi.open-remind-time))
             : "";
-    private property <color> waiting-color: root.scheduled && SendLaterUi.open-send-error != "" ? AppTheme.destructive-text
+    private property <color> waiting-color: root.may-be-out || (root.scheduled && SendLaterUi.open-send-error != "") ? AppTheme.destructive-text
         : root.reminding && ReminderUi.open-due ? AppTheme.accent-text
         : root.secondary-text;
     private property <bool> waiting-line: root.compact && root.waiting-text != "";
@@ -3328,7 +3330,7 @@ export component MailReadingPane inherits FocusScope {
                                                         enabled: root.has_selected;
                                                         clicked => { SendLaterUi.cancel(); }
                                                     }
-                                                    if root.scheduled && !root.waiting-line : Text {
+                                                    if (root.scheduled || root.may-be-out) && !root.waiting-line : Text {
                                                         text: root.waiting-text;
                                                         color: root.waiting-color;
                                                         font-size: TypeScale.secondary;
@@ -3345,7 +3347,7 @@ export component MailReadingPane inherits FocusScope {
                                                         enabled: root.has_selected;
                                                         clicked => { ReminderUi.dismiss(); }
                                                     }
-                                                    if root.reminding && !root.waiting-line : Text {
+                                                    if root.reminding && !root.may-be-out && !root.waiting-line : Text {
                                                         text: root.waiting-text;
                                                         color: root.waiting-color;
                                                         font-size: TypeScale.secondary;

@@ -619,20 +619,25 @@ pub(super) fn hand_over_sends(action_ids: &[i64]) -> Vec<(i64, i64)> {
     .unwrap_or_default()
 }
 
-/// Open the draft `draft_id` again, as when its sending was taken back.
-pub(super) fn reopen_draft(draft_id: i64) {
+/// Open the draft `draft_id` again, as when its sending was taken back. False
+/// when it can't be opened, which the notice then says.
+pub(super) fn reopen_draft(draft_id: i64) -> bool {
     with_composers(|composers| {
         let (Some(app), Some(core)) = (composers.app.upgrade(), composers.core()) else {
-            return;
+            return false;
         };
         // The hold lasts until the composer holds the draft itself.
         match composers.runtime.block_on(core.draft_to_edit(draft_id)) {
-            Ok((draft, _opening)) => composers.show_draft(&app, draft),
+            Ok((draft, _opening)) => composers
+                .show_written_in(&app, draft, "draft", None)
+                .is_some(),
             Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not open draft: {}", error));
+                crate::undo::tell(&app, UiMessage::detail("Could not open draft: {}", error));
+                false
             }
         }
-    });
+    })
+    .unwrap_or_default()
 }
 
 /// Open a new message already written, for the user to look over and send,
@@ -1929,6 +1934,18 @@ impl Composers {
             .zip(self.core())
             .map(|(draft_id, core)| core.file_core().hold_draft(draft_id));
         session.show(mode, Some(draft_sender_email));
+        let may_be_out = draft
+            .draft_id
+            .zip(self.core())
+            .is_some_and(|(draft_id, core)| {
+                self.runtime
+                    .block_on(core.file_core().draft_may_be_out(draft_id))
+                    .inspect_err(|error| tracing::warn!(%error, "whether a draft may be out"))
+                    .unwrap_or_default()
+            });
+        if may_be_out {
+            ui.set_notice(crate::mail::NotSent::MayBeOut.message(), true);
+        }
         #[cfg(desktop)]
         session.show_window();
         // A forward saved before all of its original's files were here gets them now.
@@ -1973,10 +1990,13 @@ impl Composers {
                 mailto_links::open_pending_soon(&app);
             }
             Err(error) => {
-                let message =
-                    UiMessage::detail("Message was not sent: {} Your draft is preserved.", error);
+                let may_be_out = error == crate::mail::NotSent::MayBeOut;
+                let message = error.message();
                 if let Some(host) = session.host() {
                     host.ui().set_notice(message.clone(), true);
+                    if may_be_out {
+                        crate::undo::told_of_uncertain(update.action_id);
+                    }
                 }
                 app.set_sync_status(message);
             }
@@ -4716,6 +4736,7 @@ impl ComposeSession {
                 Ok(_) => {
                     self.kept_as_draft();
                     self.dispose();
+                    crate::undo::sends_changed();
                     app.set_sync_status(UiMessage::detail(
                         "Scheduled to send {}",
                         mail_view_model::upcoming_time(send_at, &chrono::Local::now()),
@@ -4772,6 +4793,7 @@ impl ComposeSession {
                     *self.draft_hold.borrow_mut() =
                         Some(core.file_core().hold_draft(queued.draft_id));
                     self.send_action.set(Some(queued.action_id));
+                    crate::undo::sends_changed();
                     ui.set_sending(true);
                     ui.set_notice(UiMessage::plain("Sending message…"), false);
                     app.set_sync_status(UiMessage::plain("Sending message…"));

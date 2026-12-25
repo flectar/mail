@@ -912,6 +912,18 @@ pub(crate) fn spawn_core_event_listener(
             }
         };
         permissions().await;
+        // Nothing else tells of a send that the app's end cut off (#1621).
+        if let Some(core) = stores.upgrade() {
+            match core.untold_uncertain_sends().await {
+                Ok(sends) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .send_uncertain |= !sends.is_empty()
+                }
+                Err(error) => tracing::warn!(%error, "could not read which sends may be out"),
+            }
+        }
         wake.wake();
 
         // Core events come from database work: sync steps, new and changed

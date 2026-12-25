@@ -945,7 +945,6 @@ export global I18n {
         if (key == "Message action completed.") { return @tr("Message action completed."); }
         if (key == "Permanent deletion queued. Mail will disappear after the server confirms.") { return @tr("Permanent deletion queued. Mail will disappear after the server confirms."); }
         if (key == "Message action failed: {}") { return @tr("Message action failed: {}", argument); }
-        if (key == "Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again.") { return @tr("Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again."); }
         if (key == "Message action failed: message is no longer available") { return @tr("Message action failed: message is no longer available"); }
         if (key == "You don't have permission to change this mail.") { return @tr("You don't have permission to change this mail."); }
         if (key == "You don't have permission to change some of this mail.") { return @tr("You don't have permission to change some of this mail."); }
@@ -1108,6 +1107,8 @@ export global I18n {
         if (key == "Could not take the message back: {}") { return @tr("Could not take the message back: {}", argument); }
         if (key == "Message sent.") { return @tr("Message sent."); }
         if (key == "Message was not sent: {} Your draft is preserved.") { return @tr("Message was not sent: {} Your draft is preserved.", argument); }
+        if (key == "This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("This message may already have been sent. If you send it again, it may arrive twice. Your draft is kept."); }
+        if (key == "“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.") { return @tr("“{}” may already have been sent. If you send it again, it may arrive twice. Your draft is kept.", argument); }
         if (key == "Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages through Microsoft Graph?") { return @tr("Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages through Microsoft Graph?", argument); }
         if (key == "Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail to read, write and send mail?") { return @tr("Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail to read, write and send mail?", argument); }
         if (key == "Finish signing in to {} in your browser to send your queued mail.") { return @tr("Finish signing in to {} in your browser to send your queued mail.", argument); }

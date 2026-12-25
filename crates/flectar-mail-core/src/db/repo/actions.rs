@@ -499,11 +499,7 @@ pub fn waiting_sends_in_trash(conn: &Connection, account_id: Option<i64>) -> Res
          JOIN messages m ON m.id = pa.message_id
          WHERE {WAITING_SEND} AND m.is_draft = 1
            AND (?1 IS NULL OR m.account_id = ?1)
-           AND (EXISTS (SELECT 1 FROM folders f
-                        WHERE f.id = m.folder_id AND f.role = 'trash')
-                OR EXISTS (SELECT 1 FROM message_folders mf
-                           JOIN folders f ON f.id = mf.folder_id
-                           WHERE mf.message_id = m.id AND f.role = 'trash'))
+           AND {IN_TRASH}
          ORDER BY m.id"
     ))?;
     let drafts = statement
@@ -841,6 +837,70 @@ pub fn fail_uncertain(conn: &Connection, id: i64, error: &str) -> Result<()> {
         params![id],
     )?;
     set_state(conn, id, "failed", Some(error))
+}
+
+/// SQL over `pending_actions` as `pa`: a send that may have gone out (see
+/// [`fail_uncertain`]). One its mail server took (see [`SEND_TAKEN`]) was told
+/// of as sent.
+const MAY_BE_OUT: &str = "(pa.kind = 'send' AND pa.state = 'failed'
+    AND json_extract(pa.payload, '$.uncertain') IS 1
+    AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)";
+
+/// SQL over `messages` as `m`: the message is in Trash.
+const IN_TRASH: &str = "(EXISTS (SELECT 1 FROM folders f
+                        WHERE f.id = m.folder_id AND f.role = 'trash')
+                OR EXISTS (SELECT 1 FROM message_folders mf
+                           JOIN folders f ON f.id = mf.folder_id
+                           WHERE mf.message_id = m.id AND f.role = 'trash'))";
+
+/// The drafts whose send may have gone out and that the user hasn't been told
+/// of, oldest first. One in Trash is gone for the user. Sending one again
+/// starts over, as its payload is then a new one.
+pub fn untold_uncertain_sends(conn: &Connection) -> Result<Vec<crate::models::UncertainSend>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT pa.id, m.id, COALESCE(m.subject, '')
+         FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
+         WHERE {MAY_BE_OUT} AND m.is_draft = 1 AND NOT {IN_TRASH}
+           AND json_extract(pa.payload, '$.uncertainTold') IS NOT 1
+         ORDER BY pa.id",
+    ))?;
+    let sends = statement.query_map([], |row| {
+        Ok(crate::models::UncertainSend {
+            action_id: row.get(0)?,
+            draft_id: row.get(1)?,
+            subject: row.get(2)?,
+        })
+    })?;
+    Ok(sends.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The user knows that this send may have gone out.
+pub fn told_of_uncertain_send(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.uncertainTold', json('true'))
+         WHERE id = ?1 AND state = 'failed'
+           AND json_extract(payload, '$.uncertain') = 1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Whether the draft's latest send may have gone out.
+pub fn draft_may_be_out(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {MAY_BE_OUT} FROM pending_actions pa
+                 WHERE pa.message_id = ?1 AND pa.kind = 'send'
+                   AND pa.state IN ('pending', 'inflight', 'failed')
+                 ORDER BY pa.id DESC LIMIT 1"
+            ),
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
 }
 
 pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<()> {
@@ -2711,5 +2771,61 @@ mod tests {
                 .iter()
                 .all(|action| action.id != after)
         );
+    }
+
+    /// The app stopped after the message ended, or its confirmation never
+    /// came: the user is told once, and the draft says so until it is sent
+    /// again (#1621).
+    #[test]
+    fn a_draft_that_may_be_out_is_told_of_until_the_user_knows() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO messages (id, account_id, subject, from_addr, date, is_draft)
+             VALUES (9, 1, 'Plans', 'me@example.test', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let payload = serde_json::json!({"draftId": 9});
+        let send = enqueue(&conn, 1, "send", Some(9), None, &payload, Some(1_000)).unwrap();
+        let untold = || untold_uncertain_sends(&conn).unwrap();
+        assert!(untold().is_empty() && !draft_may_be_out(&conn, 9).unwrap());
+
+        assert!(try_claim(&conn, send).unwrap());
+        note_end_of_data(&conn, send).unwrap();
+        recover_inflight(&conn).unwrap();
+        let expected = crate::models::UncertainSend {
+            action_id: send,
+            draft_id: 9,
+            subject: "Plans".into(),
+        };
+        assert_eq!(untold(), std::slice::from_ref(&expected));
+        assert!(draft_may_be_out(&conn, 9).unwrap());
+
+        // In Trash it is gone for the user, until they put it back.
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (90, 1, 'Trash', 'trash');
+             UPDATE messages SET folder_id = 90 WHERE id = 9;",
+        )
+        .unwrap();
+        assert!(untold().is_empty());
+        conn.execute("UPDATE messages SET folder_id = NULL WHERE id = 9", [])
+            .unwrap();
+        assert_eq!(untold(), std::slice::from_ref(&expected));
+
+        // Known to the user, but not settled.
+        told_of_uncertain_send(&conn, send).unwrap();
+        assert!(untold().is_empty() && draft_may_be_out(&conn, 9).unwrap());
+
+        // Sent again, and again without a confirmation: news again.
+        queue_send_again(&conn, send, 2_000, &payload).unwrap();
+        assert!(untold().is_empty() && !draft_may_be_out(&conn, 9).unwrap());
+        fail_uncertain(&conn, send, "no reply").unwrap();
+        assert_eq!(untold(), [expected]);
+
+        // One that failed for sure is no such send.
+        queue_send_again(&conn, send, 3_000, &payload).unwrap();
+        set_state(&conn, send, "failed", Some("refused")).unwrap();
+        assert!(untold().is_empty() && !draft_may_be_out(&conn, 9).unwrap());
     }
 }

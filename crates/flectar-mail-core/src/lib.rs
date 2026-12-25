@@ -9388,6 +9388,27 @@ impl Core {
         Ok(())
     }
 
+    /// The drafts that may have been sent, until the user is told of each.
+    pub async fn untold_uncertain_sends(&self) -> Result<Vec<models::UncertainSend>> {
+        self.db
+            .read(|conn| repo::actions::untold_uncertain_sends(conn))
+            .await
+    }
+
+    /// The user knows that the message of this send may have been sent.
+    pub async fn told_of_uncertain_send(&self, action_id: i64) -> Result<()> {
+        self.db
+            .write(move |conn| repo::actions::told_of_uncertain_send(conn, action_id))
+            .await
+    }
+
+    /// Whether the draft may have been sent already.
+    pub async fn draft_may_be_out(&self, draft_id: i64) -> Result<bool> {
+        self.db
+            .read(move |conn| repo::actions::draft_may_be_out(conn, draft_id))
+            .await
+    }
+
     /// Drafts waiting to be sent at a time the user chose, soonest first.
     pub async fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
         self.db
@@ -9632,7 +9653,8 @@ impl Core {
                         .query_row(
                             &format!(
                                 "SELECT kind, state, last_error, not_before,
-                                        {}, {}, account_id
+                                        {}, {}, account_id,
+                                        json_extract(payload, '$.uncertain') IS 1
                                  FROM pending_actions WHERE id = ?1",
                                 repo::actions::SEND_TAKEN,
                                 repo::graph_sends::WAITS_FOR_PERMISSION
@@ -9647,14 +9669,23 @@ impl Core {
                                     row.get::<_, bool>(4)?,
                                     row.get::<_, bool>(5)?,
                                     row.get::<_, i64>(6)?,
+                                    row.get::<_, bool>(7)?,
                                 ))
                             },
                         )
                         .optional()?)
                 })
                 .await?;
-            let Some((kind, state, last_error, not_before, taken, needs_permission, account_id)) =
-                status
+            let Some((
+                kind,
+                state,
+                last_error,
+                not_before,
+                taken,
+                needs_permission,
+                account_id,
+                uncertain,
+            )) = status
             else {
                 return Err(CoreError::NotFound("send action".into()));
             };
@@ -9670,9 +9701,12 @@ impl Core {
                 // only files it, and a failure there is no failure to send.
                 _ if taken => return Ok(()),
                 "failed" => {
-                    return Err(CoreError::Other(
-                        last_error.unwrap_or_else(|| "message delivery failed".into()),
-                    ));
+                    let error = last_error.unwrap_or_else(|| "message delivery failed".into());
+                    return Err(if uncertain {
+                        CoreError::SendUncertain(error)
+                    } else {
+                        CoreError::Other(error)
+                    });
                 }
                 "cancelled" => {
                     return Err(CoreError::Other("message delivery was cancelled".into()));

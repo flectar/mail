@@ -188,3 +188,127 @@ fn a_rule_tells_what_it_changed() {
         says(applied, "1", "Message action failed: {}", true)
     );
 }
+
+/// The app ended while a message waited for its confirmation. The next start
+/// tells of it, though nothing happens to it then (#1621).
+#[test]
+fn a_start_tells_of_a_message_that_may_be_out() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let core = inbox.state.borrow().core.clone().unwrap();
+    let listens = |core: &mail::CoreMailSource| {
+        let pending = Arc::new(Mutex::new(startup::PendingCoreUpdates::default()));
+        startup::spawn_core_event_listener(
+            inbox.runtime.handle(),
+            core.clone(),
+            Arc::clone(&pending),
+            UiWake::new(app.as_weak(), |_| {}),
+        );
+        inbox.runtime.block_on(async {
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                if pending.lock().unwrap().send_uncertain {
+                    return true;
+                }
+            }
+            false
+        })
+    };
+    inbox
+        .runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO messages (id,account_id,subject,from_addr,date,is_draft)
+                 VALUES (11,1,'Plans','me@example.test',1,1);
+                 INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+                 VALUES (21,1,'send',11,'{\"uncertain\":true}','failed',1);",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    assert!(listens(&core));
+    sends_uncertain(app);
+    let notice = app.global::<Notice>();
+    assert!(notice.get_shown());
+    notice.invoke_dismiss();
+    // Closed, it is no news at the start after that.
+    assert!(!listens(&core));
+}
+
+/// A message that may have been sent is told of until the user closes the
+/// notice, one after another, and after a notice that took its place (#1621).
+#[test]
+fn a_message_that_may_be_out_is_told_of_until_closed() {
+    let inbox = open_app();
+    let app = &inbox.app;
+    let core = inbox.state.borrow().core.clone().unwrap().file_core();
+    let notice = app.global::<Notice>();
+    let said = || {
+        let message = notice.get_message();
+        notice
+            .get_shown()
+            .then(|| (message.key.to_string(), message.argument.to_string()))
+    };
+    // None waits.
+    sends_uncertain(app);
+    assert_eq!(said(), None);
+
+    inbox
+        .runtime
+        .block_on(core.db.write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO messages (id,account_id,subject,from_addr,date,is_draft)
+                 VALUES (11,1,'Pl\u{202e}ans','me@example.test',1,1),
+                        (12,1,'','me@example.test',1,1);
+                 INSERT INTO pending_actions (id,account_id,kind,message_id,payload,state,created_at)
+                 VALUES (21,1,'send',11,'{\"uncertain\":true}','failed',1),
+                        (22,1,'send',12,'{\"uncertain\":true}','failed',1);",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let rest =
+        "may already have been sent. If you send it again, it may arrive twice. Your draft is kept.";
+    let plans = Some((format!("“{{}}” {rest}"), "Plans".to_owned()));
+    let unnamed = Some((format!("This message {rest}"), String::new()));
+    sends_uncertain(app);
+    assert_eq!(said(), plans);
+    assert_eq!(notice.get_action(), "open-draft");
+    warn(app, UiMessage::plain("Add an event title."));
+    notice.invoke_dismiss();
+    assert_eq!(said(), plans);
+    notice.invoke_dismiss();
+    assert_eq!(said(), unnamed);
+
+    // It stays while other mail changes, and goes once the message is sent
+    // again.
+    sends_changed();
+    assert_eq!(said(), unnamed);
+    inbox
+        .runtime
+        .block_on(core.db.write(|conn| {
+            Ok(conn.execute(
+                "UPDATE pending_actions SET state='pending', payload='{}' WHERE id=22",
+                [],
+            )?)
+        }))
+        .unwrap();
+    sends_changed();
+    assert_eq!(said(), None);
+    sends_uncertain(app);
+    assert_eq!(said(), None);
+}
+
+/// Why a message wasn't sent is a sentence of its own in the notice.
+#[test]
+fn a_failed_send_says_why_in_a_sentence() {
+    let says =
+        |why: &str| UiMessage::detail("Message was not sent: {} Your draft is preserved.", why);
+    for (error, why) in [
+        ("the server refused it", "the server refused it."),
+        ("Not allowed. ", "Not allowed."),
+    ] {
+        let message = mail::NotSent::Failed(error.into()).message();
+        assert!(message == says(why), "{error:?}");
+    }
+}

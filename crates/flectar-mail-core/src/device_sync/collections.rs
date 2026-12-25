@@ -698,6 +698,8 @@ pub(crate) struct Applied {
     /// Conversations whose state changed here, such as one another device
     /// snoozed: the mail lists show them again.
     pub threads_changed: Vec<i64>,
+    /// Sends here that another device says may have gone out.
+    pub maybe_sent: Vec<i64>,
     /// Another device blocked a sender, or stopped blocking one.
     pub blocked_changed: bool,
     /// Another device chose other folders for an account's roles, such as
@@ -1566,6 +1568,15 @@ fn apply_scheduled(
     let sync_id = sync_id_hex(id);
     if let Some(thread) = super::scheduled::put(conn, &sync_id, &shared, crate::models::now_ms())? {
         applied.threads_changed.push(thread);
+    }
+    if shared.error == Some(super::scheduled::MAYBE_SENT) {
+        let send = repo::synced_sends::get(conn, &sync_id)?;
+        let action = send.and_then(|send| send.action_id);
+        let untold = repo::actions::untold_uncertain_sends(conn)?.into_iter();
+        let untold = untold.map(|send| send.action_id);
+        applied
+            .maybe_sent
+            .extend(untold.filter(|send| Some(*send) == action));
     }
     // An IMAP or POP3 message travels with its schedule, or in a file. A
     // message in a file stays here once fetched, while the record names that
@@ -3031,6 +3042,56 @@ mod tests {
         // Stored again after an edit: the copy here is out of date.
         change(Some(claimed), record(8, Value::Null));
         assert_eq!(fetched(), None);
+    }
+
+    /// Another device says that a send waiting here may have gone out: the app
+    /// hears of it at once, and only once the user hasn't been told (#1621).
+    #[test]
+    fn a_send_another_device_calls_uncertain_is_told_of_here() {
+        let account = "cc".repeat(16);
+        let (phone, _) = device_with(&account, Some("plans@example.com"), 10);
+        phone
+            .execute("UPDATE messages SET is_draft = 1", [])
+            .unwrap();
+        let draft = phone
+            .query_row("SELECT id FROM messages", [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        let id = [5u8; 16];
+        let record = |state: &str, error: Value| {
+            entry(
+                SCHEDULED,
+                json!({
+                    "account": account, "messageId": "plans@example.com",
+                    "sendAt": 4_000_000_000_000_i64, "origin": "aa", "draft": "v1",
+                    "state": state, "error": error, "claim": null,
+                }),
+            )
+        };
+        let change = |next: Entry| {
+            let next = Some(next);
+            let incoming = BTreeMap::from([(
+                id,
+                Incoming {
+                    previous: None,
+                    next,
+                },
+            )]);
+            let none = BTreeMap::new();
+            apply(&phone, &incoming, &none, &BTreeMap::new(), &BTreeMap::new())
+                .unwrap()
+                .maybe_sent
+        };
+        assert!(change(record("scheduled", Value::Null)).is_empty());
+        let payload = json!({"draftId": draft});
+        let held = Some(4_000_000_000_000);
+        let send =
+            repo::actions::enqueue(&phone, 1, "send", Some(draft), None, &payload, held).unwrap();
+        repo::synced_sends::set_action(&phone, &sync_id_hex(&id), Some(send)).unwrap();
+
+        let failed = record("failed", json!(super::super::scheduled::MAYBE_SENT));
+        assert_eq!(change(failed.clone()), [send]);
+        repo::actions::told_of_uncertain_send(&phone, send).unwrap();
+        assert!(change(failed).is_empty());
     }
 
     #[test]

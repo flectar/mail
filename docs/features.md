@@ -1600,8 +1600,10 @@ out once however many devices you have: a device sends only in its turn, and
 one that takes over a send another device may have started first makes sure
 it didn't go out already. When a mail server never confirms that it took a
 message, Flectar Mail doesn't send it again by itself, and the message shows
-**May have gone out. Check Sent first.** Look in Sent, then send it again or
-cancel it.
+**May already have been sent**. If you send it again, it may arrive twice. On
+accounts whose server keeps a copy of what goes out, such as Gmail and
+Outlook, the message is in Sent if it went out. On other accounts, a message
+that isn't in Sent may still have gone out.
 
 ## Reply reminders
 

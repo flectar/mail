@@ -1351,6 +1351,13 @@ impl Core {
                 thread_ids: applied.threads_changed,
             });
         }
+        for action_id in applied.maybe_sent {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id,
+                state: "uncertain".into(),
+                error: None,
+            });
+        }
 
         // Turned away before, the device listens again.
         if lock(&service.events_task).is_none() {
