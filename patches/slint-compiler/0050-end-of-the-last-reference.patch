@@ -1,0 +1,113 @@
+diff --git a/crates/vtable/src/vrc.rs b/crates/vtable/src/vrc.rs
+index 7a22e6b76..90ee2ab09 100644
+--- a/crates/vtable/src/vrc.rs
++++ b/crates/vtable/src/vrc.rs
+@@ -115,30 +115,49 @@ pub struct VRc<VTable: VTableMetaDropInPlace + 'static, X = Dyn> {
+ }
+ 
+ impl<VTable: VTableMetaDropInPlace + 'static, X> Drop for VRc<VTable, X> {
++    #[inline]
+     fn drop(&mut self) {
+         unsafe {
+             let inner = self.inner.as_ptr();
+-            if (*inner).strong_ref.fetch_sub(1, Ordering::SeqCst) == 1 {
+-                let data_offset = *core::ptr::addr_of!((*inner).data_offset) as usize;
+-                let data = (inner as *mut u8).add(data_offset);
+-                let vtable = core::ptr::addr_of!((*inner).vtable);
+-                let data_layout = VTable::drop_in_place(*vtable, data);
+-                let layout: Layout =
+-                    allocation_layout(data_offset, data_layout.try_into().unwrap()).into();
+-                if (*core::ptr::addr_of!((*inner).weak_ref)).load(Ordering::SeqCst) > 1 {
+-                    // at this point we are sure that no other thread can access the data
+-                    // since we still hold a weak reference, so the other weak references
+-                    // in other thread won't start destroying the object.
+-                    *(data as *mut Layout) = layout;
+-                }
+-                if (*core::ptr::addr_of!((*inner).weak_ref)).fetch_sub(1, Ordering::SeqCst) == 1 {
+-                    VTable::dealloc(*vtable, self.inner.cast().as_ptr(), layout);
+-                }
++            if (*core::ptr::addr_of!((*inner).strong_ref)).fetch_sub(1, Ordering::SeqCst) == 1 {
++                drop_last_strong::<VTable>(self.inner.cast());
+             }
+         }
+     }
+ }
+ 
++/// Drops the object after its last [`VRc`] is gone, and its memory unless a [`VWeak`] is left.
++///
++/// Neither inlined nor generic over the type of the object, because references are dropped in
++/// very many places.
++///
++/// # Safety
++/// `inner` must have a `strong_ref` that just reached 0.
++#[cold]
++#[inline(never)]
++unsafe fn drop_last_strong<VTable: VTableMetaDropInPlace + 'static>(
++    inner: NonNull<VRcInner<'static, VTable, Dyn>>,
++) {
++    unsafe {
++        let inner = inner.as_ptr();
++        let data_offset = *core::ptr::addr_of!((*inner).data_offset) as usize;
++        let data = (inner as *mut u8).add(data_offset);
++        let vtable = *core::ptr::addr_of!((*inner).vtable);
++        let data_layout = VTable::drop_in_place(vtable, data);
++        let layout: Layout = allocation_layout(data_offset, data_layout.try_into().unwrap()).into();
++        let weak_ref = core::ptr::addr_of!((*inner).weak_ref);
++        if (*weak_ref).load(Ordering::SeqCst) > 1 {
++            // at this point we are sure that no other thread can access the data
++            // since we still hold a weak reference, so the other weak references
++            // in other thread won't start destroying the object.
++            *(data as *mut Layout) = layout;
++        }
++        if (*weak_ref).fetch_sub(1, Ordering::SeqCst) == 1 {
++            VTable::dealloc(vtable, inner as *mut u8, layout);
++        }
++    }
++}
++
+ impl<VTable: VTableMetaDropInPlace + 'static, X> core::fmt::Debug for VRc<VTable, X> {
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.debug_struct("VRc").field("inner", &self.inner).finish()
+@@ -325,22 +344,38 @@ impl<VTable: VTableMetaDropInPlace + 'static, X> Clone for VWeak<VTable, X> {
+ }
+ 
+ impl<T: VTableMetaDropInPlace + 'static, X> Drop for VWeak<T, X> {
++    #[inline]
+     fn drop(&mut self) {
+         if let Some(i) = self.inner {
+             unsafe {
+                 if (*core::ptr::addr_of!((*i.as_ptr()).weak_ref)).fetch_sub(1, Ordering::SeqCst)
+                     == 1
+                 {
+-                    // Safety: the last VRc wrote the layout in the data union.
+-                    let vtable = &*core::ptr::addr_of!((*i.as_ptr()).vtable);
+-                    let layout = *(VRcInner::data_ptr(i.as_ptr()) as *const Layout);
+-                    T::dealloc(vtable, i.cast().as_ptr(), layout);
++                    drop_last_weak::<T>(i.cast());
+                 }
+             }
+         }
+     }
+ }
+ 
++/// Frees the memory of an object after its last reference is gone. Shared like
++/// [`drop_last_strong`].
++///
++/// # Safety
++/// `inner` must have a `weak_ref` that just reached 0.
++#[cold]
++#[inline(never)]
++unsafe fn drop_last_weak<VTable: VTableMetaDropInPlace + 'static>(
++    inner: NonNull<VRcInner<'static, VTable, Dyn>>,
++) {
++    unsafe {
++        // Safety: the last VRc wrote the layout in the data union.
++        let vtable = *core::ptr::addr_of!((*inner.as_ptr()).vtable);
++        let layout = *(VRcInner::data_ptr(inner.as_ptr()) as *const Layout);
++        VTable::dealloc(vtable, inner.cast().as_ptr(), layout);
++    }
++}
++
+ impl<VTable: VTableMetaDropInPlace + 'static, X> VWeak<VTable, X> {
+     /// Returns a new `VRc` if some other instance still holds a strong reference to this item.
+     /// Otherwise, returns None.
