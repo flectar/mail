@@ -9,8 +9,10 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::{EventBus, NewEventInfo};
 use crate::models::{Calendar, CalendarConnectionKind, now_ms};
+use std::collections::HashSet;
 
 use super::discovery::Rights;
+use super::listing::{self, Calendars, ListCheck, Said};
 use super::route::PendingPush;
 use super::{Transport, err, push, xml};
 
@@ -45,7 +47,10 @@ impl Synced {
 
 /// One CalDAV connection's cycle: its routed local changes first (local
 /// intent wins, and their PUTs establish etags the pull then agrees with),
-/// then every enabled calendar of the connection.
+/// then every enabled calendar of the connection. With `check`, the
+/// calendars the server has are followed (see [`super::listing`]); without,
+/// they stay as they are, as Google's own list says which there are.
+#[allow(clippy::too_many_arguments)]
 pub async fn sync_connection(
     db: &Db,
     bus: &EventBus,
@@ -54,80 +59,119 @@ pub async fn sync_connection(
     connection_id: i64,
     self_email: &str,
     pushes: &[PendingPush],
+    check: Option<ListCheck<'_>>,
 ) -> Result<Synced> {
-    let mut synced = push::push_routed(db, bus, t, account_id, self_email, pushes).await?;
-
-    let (calendars, principal) = db
-        .read(move |conn| {
-            Ok((
-                repo::caldav::connection_calendars(conn, connection_id)?,
-                repo::caldav::get_connection(conn, connection_id)?
-                    .and_then(|connection| connection.principal_url),
-            ))
-        })
+    let connection = db
+        .read(move |conn| repo::caldav::get_connection(conn, connection_id))
         .await?;
-    for cal in calendars.into_iter().filter(|c| c.enabled) {
-        match sync_calendar(db, t, account_id, &cal, principal.as_deref()).await {
-            Ok((changed, fresh)) => {
-                synced.changed |= changed;
-                synced.add_new_events(fresh);
+    let principal = connection
+        .as_ref()
+        .and_then(|connection| connection.principal_url.clone());
+    let mut list = connection
+        .zip(check)
+        .map(|(connection, check)| Calendars::of(db, bus, t, connection, check));
+    if let Some(list) = &mut list {
+        list.open().await?;
+    }
+
+    let mut synced = Synced::default();
+    let mut changed_here = HashSet::new();
+    for pushes in pushes.chunk_by(|a, b| a.calendar.id == b.calendar.id) {
+        let calendar = &pushes[0].calendar;
+        if let Some(list) = &mut list
+            && list.lacks(calendar).await?
+        {
+            // They wait until it is back or gone.
+            continue;
+        }
+        let pushed = push::push_routed(db, bus, t, account_id, self_email, pushes).await?;
+        changed_here.insert(calendar.id);
+        synced.changed |= pushed.changed;
+        synced.add_new_events(pushed.new_events);
+        synced.calendar_error = synced.calendar_error.or(pushed.calendar_error);
+    }
+
+    // A calendar's answer may have the list read, which may add calendars.
+    let mut done = HashSet::new();
+    loop {
+        let calendars = db
+            .read(move |conn| repo::caldav::connection_calendars(conn, connection_id))
+            .await?;
+        let next: Vec<Calendar> = calendars
+            .iter()
+            .filter(|calendar| calendar.enabled && !done.contains(&calendar.id))
+            .cloned()
+            .collect();
+        if next.is_empty() {
+            if let Some(list) = list {
+                synced.changed |= list.close(&calendars).await?;
             }
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
-            Err(e) => {
-                tracing::warn!(calendar_id = cal.id, error = %e, "calendar sync failed");
-                let name = cal.display_name.as_deref();
-                synced
-                    .calendar_error
-                    .get_or_insert_with(|| push::sync_failure(name, &e));
+            return Ok(synced);
+        }
+        for cal in next {
+            done.insert(cal.id);
+            let said = match &mut list {
+                Some(list) => list.says(&cal, changed_here.contains(&cal.id)).await,
+                None => listing::ask(t, &cal.url)
+                    .await
+                    .map(|(_, item)| Said::Here(item.map(Box::new))),
+            };
+            let pulled = match said {
+                Ok(Said::Missing) => continue,
+                Ok(Said::Here(state)) => {
+                    sync_calendar(db, t, account_id, &cal, principal.as_deref(), state).await
+                }
+                Err(error) => Err(error),
+            };
+            match pulled {
+                Ok((changed, fresh)) => {
+                    synced.changed |= changed;
+                    synced.add_new_events(fresh);
+                }
+                Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
+                Err(e) => {
+                    tracing::warn!(calendar_id = cal.id, error = %e, "calendar sync failed");
+                    let name = cal.display_name.as_deref();
+                    synced
+                        .calendar_error
+                        .get_or_insert_with(|| push::sync_failure(name, &e));
+                }
             }
         }
     }
-    Ok(synced)
 }
 
 /// One calendar's pull, and what the server says of the user's rights in
 /// it now (see [`super::discovery::Rights`]), with `principal_url` the
 /// user's principal as discovery found it. Google's calendar list says
-/// those for its calendars instead.
+/// those for its calendars instead. `state` is what the server said of the
+/// calendar in this cycle, if anything.
 async fn sync_calendar(
     db: &Db,
     t: &dyn Transport,
     account_id: i64,
     calendar: &Calendar,
     principal_url: Option<&str>,
+    state: Option<Box<xml::DavItem>>,
 ) -> Result<(bool, Vec<NewEventInfo>)> {
     let (calendar_id, calendar_url) = (calendar.id, calendar.url.as_str());
     let (stored_ctag, stored_token) = db
         .read(move |conn| repo::caldav::sync_state(conn, calendar_id))
         .await?;
 
-    // Cheap gate: unchanged ctag = nothing to do.
-    let resp = t
-        .request(
-            "PROPFIND",
-            calendar_url,
-            Some("0"),
-            &[],
-            Some(xml::propfind_ctag()),
-        )
-        .await?;
-    let (ctag, current_token, rights) = if resp.status == 207 {
-        let ms = xml::parse_multistatus(&resp.body)?;
-        let item = ms.items.first();
-        (
-            item.and_then(|i| i.ctag.clone()),
-            item.and_then(|i| i.sync_token.clone()),
-            item.map(|i| Rights::of(i, calendar_url, principal_url)),
-        )
-    } else {
-        (None, None, None)
-    };
+    let rights = state
+        .as_ref()
+        .map(|item| Rights::of(item, calendar_url, principal_url));
+    let (ctag, current_token) = state
+        .map(|item| (item.ctag, item.sync_token))
+        .unwrap_or_default();
     let mut rights_changed = false;
     if let Some(rights) = rights.filter(|_| calendar.kind == CalendarConnectionKind::Generic) {
         rights_changed = db
             .write(move |conn| repo::caldav::set_calendar_rights(conn, calendar_id, rights))
             .await?;
     }
+    // Cheap gate: unchanged ctag = nothing to do.
     if ctag.is_some() && ctag == stored_ctag {
         return Ok((rights_changed, Vec::new()));
     }
@@ -371,7 +415,7 @@ pub(crate) mod tests {
             .read(move |c| crate::caldav::route::pending(c, account_id, &[], &own))
             .await?;
         let pushes: Vec<PendingPush> = routes.pushes.into_values().flatten().collect();
-        sync_connection(db, bus, t, account_id, 1, self_email, &pushes)
+        sync_connection(db, bus, t, account_id, 1, self_email, &pushes, None)
             .await
             .map(|synced| synced.changed)
     }
@@ -610,7 +654,7 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
             forbidden.clone(),
             forbidden.clone(),
         ]);
-        let synced = sync_connection(&db, &bus, &t, 1, 1, "me@test.dev", &[])
+        let synced = sync_connection(&db, &bus, &t, 1, 1, "me@test.dev", &[], None)
             .await
             .unwrap();
         assert!(synced.changed);
@@ -645,7 +689,7 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         .await
         .unwrap();
         let t = MockTransport::new(vec![forbidden.clone(), forbidden]);
-        let synced = sync_connection(&db, &bus, &t, 1, 1, "me@test.dev", &[])
+        let synced = sync_connection(&db, &bus, &t, 1, 1, "me@test.dev", &[], None)
             .await
             .unwrap();
         assert_eq!(
