@@ -752,21 +752,23 @@ list marks an ignored conversation **Ignored**.
   It stays in its folder, and that holds in every folder, also one that a filter
   on the server sorts mail into.
 - Replies are recognized by the messages they answer, so one with a new subject
-  is ignored too, and so is one that comes after you deleted the conversation
-  for good.
+  is ignored too. So is one that comes after you deleted the conversation for
+  good, if it names a message that was here.
 - Mail that was already there and unread stays unread.
 - In a shared mailbox, new mail in an ignored conversation is quiet but stays
-  unread, as other people read that mailbox too.
+  unread, as other people read that mailbox too. It also stays unread in a
+  folder where you may not mark mail as read.
 
 Flectar Mail keeps the choice for each account on this device. With JMAP, and on
 IMAP servers that let mail programs add keywords, it also sets the keyword
 `$muted` (RFC 9979) on the conversation's mail on the server. What you ignore in
 another program that uses the keyword is then ignored here, and the other way
-round. Such a server may itself archive, delete or mark as read the mail that
-comes into a muted conversation. A conversation that another program marks as
-followed (`$followed`) isn't quiet while it is. The choice stays on this device
-alone with Gmail, Microsoft accounts, Exchange and POP3, on other IMAP servers,
-and for shared mailboxes.
+round, for recent mail. Such a server may itself archive, delete or mark as read
+the mail that comes into a muted conversation. A conversation that another
+program marks as followed (`$followed`) isn't quiet while it is, except for the
+replies to a message that you ignore with **Ignore replies to this message**.
+The choice stays on this device alone with Gmail, Microsoft accounts, Exchange
+and POP3, on other IMAP servers, and for shared mailboxes.
 
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
