@@ -24,6 +24,7 @@ use crate::sync::engine::{
 };
 use crate::sync::pacing::Backoff;
 use crate::waiting::large_step;
+use crate::wall_clock;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -35,7 +36,7 @@ const SPACING: Duration = Duration::from_millis(
 );
 /// Bodies looked up at a time.
 const BATCH: i64 = 10;
-/// How often to look for missing bodies when none are left, or when the walk
+/// How often to look for missing bodies while mail changes, or when the walk
 /// stopped and nothing woke it.
 const IDLE_INTERVAL: Duration = Duration::from_secs(60);
 /// Messages larger than this, attachments included, wait for an open: a
@@ -72,9 +73,20 @@ async fn run_at(
     let mut failures = Backoff::default();
     let mut delay = IDLE_INTERVAL;
     let mut last_sent: Option<Instant> = None;
+    let mut writes = ctx.db.writes();
+    // Set while no body is left to download: when the next that failed gets
+    // another try, if one does.
+    let mut none_left: Option<Option<i64>> = None;
     loop {
+        let soonest = Instant::now() + delay;
+        let look = async {
+            if let Some(retry_at) = none_left.take() {
+                more_to_download(&mut writes, retry_at).await;
+            }
+            tokio::time::sleep_until(soonest).await;
+        };
         tokio::select! {
-            () = tokio::time::sleep(delay) => {}
+            () = look => {}
             nudge = nudges.recv() => if nudge.is_none() {
                 return; // the sync stopped: account removed / shutdown
             },
@@ -92,11 +104,16 @@ async fn run_at(
             continue;
         }
         let since = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
+        writes.mark_unchanged();
         let queue = ctx
             .db
-            .read(move |conn| queue(conn, account_id, since))
+            .read(move |conn| {
+                let queue = queue(conn, account_id, since)?;
+                let retry_at = repo::messages::next_content_retry(conn, account_id, now_ms())?;
+                Ok((queue, retry_at))
+            })
             .await;
-        let queue = match queue {
+        let (queue, retry_at) = match queue {
             Ok(queue) => queue,
             Err(error) => {
                 tracing::warn!(account_id, %error, "Gmail prefetch: lookup failed");
@@ -104,6 +121,7 @@ async fn run_at(
             }
         };
         if queue.is_empty() {
+            none_left = Some(retry_at);
             continue;
         }
         let mut walk = Walk::default();
@@ -177,6 +195,21 @@ async fn run_at(
                 Duration::ZERO
             }
         };
+    }
+}
+
+/// Wait until there can be a body to download again: something was written to
+/// the store, or `retry_at` came, when one that failed gets another try.
+async fn more_to_download(writes: &mut watch::Receiver<u64>, retry_at: Option<i64>) {
+    let retry = async {
+        match retry_at {
+            Some(at) => wall_clock::until(at).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        Ok(()) = writes.changed() => {}
+        () = retry => {}
     }
 }
 
@@ -426,6 +459,41 @@ mod tests {
         let share = cost::BACKGROUND_MINUTE;
         assert!(pace.room_at(share - 180, share) <= Instant::now());
         assert!(pace.room_at(share - 179, share) > Instant::now());
+    }
+
+    #[tokio::test]
+    async fn with_none_left_it_waits_for_new_mail_or_the_next_try() {
+        let (_dir, ctx, _config) = queued_account().await;
+        let mut writes = ctx.db.writes();
+        let soon = Duration::from_secs(10);
+        let waiting = Duration::from_millis(100);
+        let rests = more_to_download(&mut writes, None);
+        assert!(tokio::time::timeout(waiting, rests).await.is_err());
+
+        // The next try of a body that failed, and none that has passed.
+        let now = now_ms();
+        let retry_at = ctx
+            .db
+            .write(move |conn| {
+                for (message, at) in [(1, now - 1), (2, now + 60_000), (3, now + 300)] {
+                    conn.execute(
+                        "INSERT INTO sync_failures (account_id, stage, message_id, next_retry_at,
+                                                    last_error, created_at, updated_at)
+                         VALUES (1, 'content', ?1, ?2, 'refused', 0, 0)",
+                        rusqlite::params![message, at],
+                    )?;
+                }
+                repo::messages::next_content_retry(conn, 1, now)
+            })
+            .await
+            .unwrap();
+        assert_eq!(retry_at, Some(now + 300));
+        // That write may bring a body to download.
+        let written = more_to_download(&mut writes, None);
+        tokio::time::timeout(soon, written).await.unwrap();
+        let retry = more_to_download(&mut writes, retry_at);
+        tokio::time::timeout(soon, retry).await.unwrap();
+        assert!(now_ms() >= now + 300);
     }
 
     #[tokio::test]
