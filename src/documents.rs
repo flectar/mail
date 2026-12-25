@@ -118,6 +118,10 @@ impl DocumentDialog {
         }
     }
 }
+/// How a host's error starts when more files came at once than were asked for. The number
+/// follows.
+pub(crate) const TOO_MANY_FILES: &str = "Choose at most ";
+
 pub trait DocumentProvider: Send + Sync {
     fn import(&self) -> DocumentFuture<Option<ImportedDocument>>;
     fn export(&self, path: PathBuf, name: String) -> DocumentFuture<bool>;

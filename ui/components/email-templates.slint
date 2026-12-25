@@ -110,6 +110,13 @@ export component EmailTemplates inherits Rectangle {
         }
     }
 
+    private property <bool> writes: TemplateForm.editing;
+    changed writes => {
+        if !root.writes {
+            TemplateForm.ended();
+        }
+    }
+
     changed asks => {
         if !root.asks && root.open {
             template-focus.focus();

@@ -91,6 +91,9 @@ pub(super) struct ComposeSession {
     /// Downloads of a forward's files still on their way, and uploads of files sent by link,
     /// which sending waits for.
     attaching: Cell<u32>,
+    /// How many of those a draft saved now would lose: copies of shared files and uploads by
+    /// link. A forward's files aren't among them, as its draft remembers what it lacks.
+    own_files: Cell<u32>,
     /// Stops copying files another app shared once the message is gone, as
     /// these are dropped.
     copying_shared: RefCell<Vec<tokio::sync::oneshot::Sender<()>>>,
@@ -283,7 +286,7 @@ impl HostRef {
         self.global()
     }
 
-    fn window(&self) -> &slint::Window {
+    pub(super) fn window(&self) -> &slint::Window {
         match self {
             HostRef::Main(app) => app.window(),
             #[cfg(desktop)]
@@ -1112,6 +1115,7 @@ impl Composers {
             host_id: Cell::new(0),
             files: RefCell::default(),
             attaching: Cell::new(0),
+            own_files: Cell::new(0),
             copying_shared: RefCell::default(),
             links: RefCell::default(),
             next_link: Cell::new(0),
@@ -1910,12 +1914,23 @@ impl ComposeSession {
         self.host.borrow().get()
     }
 
+    /// Whether a signature is written here, not a message.
+    pub(super) fn writes_signature(&self) -> bool {
+        self.signature_target.borrow().is_some()
+    }
+
+    /// Whether a template is written over the message.
+    pub(super) fn writes_template(&self) -> bool {
+        self.host()
+            .is_some_and(|host| host.ui().get_open() && host.global::<TemplateForm>().get_editing())
+    }
+
     fn ask_about_unsaved_form(&self, app: &AppWindow) -> Option<UnsavedForm> {
         let host = self.host()?;
         let ui = host.ui();
         let template = host.global::<TemplateForm>();
-        let writes_template = ui.get_open() && template.get_editing();
-        let writes_signature = self.signature_target.borrow().is_some();
+        let writes_template = self.writes_template();
+        let writes_signature = self.writes_signature();
         if !writes_template && !writes_signature {
             return None;
         }
@@ -2461,6 +2476,7 @@ impl ComposeSession {
         self.stop_keeping();
         self.files.borrow_mut().clear();
         self.attaching.set(0);
+        self.own_files.set(0);
         self.copying_shared.borrow_mut().clear();
         // Files already shared stay so: a sent message links to them.
         self.links.borrow_mut().clear();
@@ -2881,6 +2897,13 @@ impl ComposeSession {
         ui.on_use_template(move |id| {
             weak.upgrade()
                 .is_some_and(|session| session.use_template(id))
+        });
+        let weak = self.reference();
+        host.global::<TemplateForm>().on_ended(move || {
+            let composers = weak.upgrade().and_then(|session| session.composers());
+            if let Some(app) = composers.and_then(|composers| composers.app.upgrade()) {
+                mailto_links::open_pending_soon(&app);
+            }
         });
         ui.on_splice_text(|text, start, end, insert| {
             placeholders::splice(&text, start, end, &insert).into()
@@ -4098,10 +4121,7 @@ impl ComposeSession {
                 Ok(documents) => documents,
                 Err(error) => {
                     tracing::warn!(%error, "compose attachment picker failed");
-                    ui.set_notice(
-                        UiMessage::detail("Could not add attachments: {}", error),
-                        true,
-                    );
+                    ui.set_notice(not_attached_notice(&error), true);
                     return;
                 }
             };
@@ -4221,19 +4241,29 @@ impl ComposeSession {
         let Some(composers) = self.composers().filter(|_| !files.is_empty()) else {
             return;
         };
+        let Some(host) = self.host() else {
+            return;
+        };
         let count = files.len();
+        if count > MAX_COMPOSE_ATTACHMENT_FILES {
+            host.ui().set_notice(too_many_files_notice(), true);
+            return;
+        }
         let copies = composers
             .documents
             .copy_shared(files, MAX_COMPOSE_ATTACHMENT_FILES);
         let (stop, stopped) = tokio::sync::oneshot::channel();
         self.copying_shared.borrow_mut().push(stop);
+        // That another message went to Drafts is said again once the files are in.
+        let saved_previous = host.ui().notice_is(&mailto_links::saved_previous_notice());
+        host.ui().set_notice(attaching_shared_notice(), false);
         let request: documents::DocumentFuture<_> = Box::pin(async move {
             tokio::select! {
                 copies = copies => copies,
                 _ = stopped => Ok(Vec::new()),
             }
         });
-        self.count_attaching(true);
+        self.count_own_files(true);
         let weak = Rc::downgrade(self);
         let started_in = self.generation.get();
         documents::run_request(&composers.runtime, request, move |copied| {
@@ -4244,8 +4274,15 @@ impl ComposeSession {
             if session.generation.get() != started_in {
                 return;
             }
+            if saved_previous
+                && let Some(host) = session.host()
+                && host.ui().notice_is(&attaching_shared_notice())
+            {
+                host.ui()
+                    .set_notice(mailto_links::saved_previous_notice(), false);
+            }
             session.shared_copied(count, copied);
-            session.count_attaching(false);
+            session.count_own_files(false);
         });
     }
 
@@ -4271,18 +4308,20 @@ impl ComposeSession {
             Err(error) => {
                 tracing::warn!(%error, "shared files could not be copied");
                 if let Some(host) = self.host() {
-                    host.ui().set_notice(
-                        UiMessage::detail("Could not add attachments: {}", error),
-                        true,
-                    );
+                    host.ui().set_notice(not_attached_notice(&error), true);
                 }
             }
         }
     }
 
     /// Whether files are still on their way into the message.
-    pub(super) fn is_attaching(&self) -> bool {
+    fn is_attaching(&self) -> bool {
         self.attaching.get() > 0
+    }
+
+    /// Whether files are on their way that a draft saved now would lose.
+    pub(super) fn awaits_own_files(&self) -> bool {
+        self.own_files.get() > 0
     }
 
     /// The storage service the message's files go by link from, as its account says: the
@@ -4409,7 +4448,12 @@ impl ComposeSession {
                 Ok(documents) => documents,
                 Err(error) => {
                     tracing::warn!(%error, "compose image picker failed");
-                    ui.set_notice(UiMessage::detail("Could not add images: {}", error), true);
+                    let notice = if error.starts_with(documents::TOO_MANY_FILES) {
+                        too_many_files_notice()
+                    } else {
+                        UiMessage::detail("Could not add images: {}", error)
+                    };
+                    ui.set_notice(notice, true);
                     return;
                 }
             };
@@ -4498,6 +4542,17 @@ impl ComposeSession {
         if let Some(host) = self.host() {
             host.ui().set_attaching_files(count > 0);
         }
+    }
+
+    /// As [`Self::count_attaching`], for files that a draft saved now would lose.
+    fn count_own_files(&self, started: bool) {
+        self.count_attaching(started);
+        let count = if started {
+            self.own_files.get().saturating_add(1)
+        } else {
+            self.own_files.get().saturating_sub(1)
+        };
+        self.own_files.set(count);
         // A link that came meanwhile can save the message and open now.
         if count == 0
             && let Some(app) = self
@@ -5673,6 +5728,28 @@ fn read_image_file(path: &std::path::Path, max_bytes: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max_bytes).then_some(bytes)
 }
 
+/// What a message says while the files another app shared are copied.
+fn attaching_shared_notice() -> UiMessage {
+    UiMessage::plain("Attaching what you shared…")
+}
+
+/// Why no file went in.
+fn not_attached_notice(error: &str) -> UiMessage {
+    if error.starts_with(documents::TOO_MANY_FILES) {
+        too_many_files_notice()
+    } else {
+        UiMessage::detail("Could not add attachments: {}", error)
+    }
+}
+
+/// What a message says about more files at once than it takes.
+fn too_many_files_notice() -> UiMessage {
+    UiMessage::detail(
+        "Add at most {} files at a time.",
+        MAX_COMPOSE_ATTACHMENT_FILES,
+    )
+}
+
 /// Says what adding files did. That another message went to Drafts stays when
 /// all of them went in, which the message shows by itself.
 fn say_attached(ui: &ComposerUi<'_>, added: usize, skipped: usize) {
@@ -5721,7 +5798,8 @@ mod tests {
     use slint::platform::{Platform, WindowAdapter, WindowEvent};
 
     /// A native window for every component, as the desktop backend gives.
-    struct Windows;
+    #[derive(Default)]
+    struct Windows(Option<std::sync::mpsc::Sender<Event>>);
     impl Platform for Windows {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
@@ -5729,6 +5807,22 @@ mod tests {
 
         fn cursor_flash_cycle(&self) -> Duration {
             Duration::from_millis(1200)
+        }
+
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+            Some(Box::new(Events(self.0.clone()?)))
+        }
+    }
+
+    type Event = Box<dyn FnOnce() + Send>;
+    struct Events(std::sync::mpsc::Sender<Event>);
+    impl slint::platform::EventLoopProxy for Events {
+        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+            Ok(())
+        }
+        fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+            let sent = self.0.send(event);
+            sent.map_err(|_| slint::EventLoopError::EventLoopTerminated)
         }
     }
 
@@ -5740,7 +5834,11 @@ mod tests {
     }
 
     pub(super) fn setup() -> Setup {
-        slint::platform::set_platform(Box::new(Windows)).unwrap();
+        setup_on(Windows::default(), documents::default_provider())
+    }
+
+    fn setup_on(platform: Windows, documents: Arc<dyn documents::DocumentProvider>) -> Setup {
+        slint::platform::set_platform(Box::new(platform)).unwrap();
         let app = AppWindow::new().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -5782,7 +5880,7 @@ mod tests {
             &app,
             &state,
             runtime.handle(),
-            documents::default_provider(),
+            documents,
             std::env::temp_dir(),
             true,
         );
@@ -6815,33 +6913,240 @@ mod tests {
         assert!(session.is_blank());
     }
 
+    /// The main window as a phone shows it, with mail links and what other apps share.
+    fn on_a_phone(app: &AppWindow, composers: &Rc<Composers>) {
+        on_screen(app);
+        app.window().set_size(slint::PhysicalSize::new(400, 800));
+        settle(app.window());
+        assert!(app.get_compact_layout());
+        mailto_links::install(app, composers.clone());
+    }
+
+    /// Another app shares a text with this subject, and these files.
+    fn share(app: &AppWindow, subject: &str, files: &[&str]) {
+        let shared = mailto_links::Shared {
+            extras: flectar_mail_core::mailto::Extras {
+                subject: Some(subject.into()),
+                ..Default::default()
+            },
+            files: files.iter().map(|&file| file.into()).collect(),
+            ..Default::default()
+        };
+        mailto_links::open_from_share(app, shared);
+        settle(app.window());
+    }
+
+    /// Copies of shared files, which the test hands over one request at a time.
+    #[derive(Default)]
+    struct Shares(std::sync::Mutex<Vec<tokio::sync::oneshot::Sender<Vec<PathBuf>>>>);
+    impl documents::DocumentProvider for Shares {
+        fn import(&self) -> documents::DocumentFuture<Option<documents::ImportedDocument>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn export(&self, _path: PathBuf, _name: String) -> documents::DocumentFuture<bool> {
+            Box::pin(async { Ok(false) })
+        }
+        fn copy_shared(
+            &self,
+            _files: Vec<String>,
+            _limit: usize,
+        ) -> documents::DocumentFuture<Vec<documents::ImportedDocument>> {
+            let (arrive, copies) = tokio::sync::oneshot::channel();
+            self.0.lock().unwrap().push(arrive);
+            Box::pin(async move {
+                let copies = copies.await.map_err(|error| error.to_string())?;
+                let copies = copies.into_iter();
+                Ok(copies.map(documents::ImportedDocument::source).collect())
+            })
+        }
+    }
+
+    #[test]
+    fn what_waits_for_a_messages_files_opens_once_they_are_in() {
+        let (events, received) = std::sync::mpsc::channel();
+        let shares = Arc::new(Shares::default());
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup_on(Windows(Some(events)), shares.clone());
+        on_a_phone(&app, &composers);
+        let ui = app.global::<ComposerUi>();
+        let files = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = files.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        let names = |session: &Rc<ComposeSession>| {
+            let files = session.attached_files().into_iter();
+            files.map(|(_, name, _)| name).collect::<Vec<_>>()
+        };
+        // Hands over the copies of the oldest request, and runs what follows.
+        let arrive = |path: PathBuf| {
+            let request = shares.0.lock().unwrap().remove(0);
+            request.send(vec![path]).unwrap();
+            for _ in 0..20 {
+                _runtime.block_on(async { tokio::time::sleep(Duration::from_millis(2)).await });
+                received.try_iter().for_each(|event| event());
+                settle(app.window());
+            }
+        };
+
+        share(&app, "First", &["content://example/1"]);
+        let first = composers.in_app().unwrap();
+        assert_eq!(ui.get_message().key, "Attaching what you shared…");
+        assert!(ui.get_attaching_files());
+        app.global::<AccountMailPreferences>()
+            .set_composer_sender_email("me@example.test".into());
+        // What a draft gets, and it closes as one that was saved.
+        let saved = Rc::new(RefCell::new(Vec::new()));
+        ui.on_save({
+            let (saved, first) = (Rc::clone(&saved), Rc::clone(&first));
+            move |_, _, _, _, subject, _, _| {
+                saved.borrow_mut().push((subject, names(&first)));
+                first.dispose();
+            }
+        });
+
+        share(&app, "Second", &["content://example/2"]);
+        assert_eq!(ui.get_subject(), "First");
+        assert_eq!(
+            ui.get_message().key,
+            "What you shared will open once this message's files are in."
+        );
+
+        arrive(file("Plan.pdf"));
+        assert_eq!(
+            *saved.borrow(),
+            [(SharedString::from("First"), vec!["Plan.pdf".to_owned()])]
+        );
+        assert_eq!(ui.get_subject(), "Second");
+        let second = composers.in_app().unwrap();
+        assert!(second.attached_files().is_empty());
+        assert_eq!(ui.get_message().key, "Attaching what you shared…");
+
+        // Once its own file is in, it says again where the first one is.
+        arrive(file("Map.pdf"));
+        assert_eq!(names(&second), ["Map.pdf"]);
+        assert!(ui.notice_is(&mailto_links::saved_previous_notice()));
+        assert!(!ui.get_attaching_files());
+    }
+
     /// A phone shows no notice of the main window while a message is open.
     #[test]
-    fn a_phones_message_says_that_what_was_shared_waits_for_its_files() {
+    fn a_forwards_files_hold_up_nothing_but_a_phones_message_says_what_waits() {
         let Setup {
             app,
             composers,
             _runtime,
             _dir,
         } = setup();
-        on_screen(&app);
-        app.window().set_size(slint::PhysicalSize::new(400, 800));
-        settle(app.window());
-        assert!(app.get_compact_layout());
+        on_a_phone(&app, &composers);
         app.invoke_open_compose("ana@example.test".into());
-        let session = composers.in_app().unwrap();
-        session.count_attaching(true);
-        mailto_links::install(&app, composers.clone());
-        let shared = mailto_links::Shared {
-            files: vec!["content://example/1".into()],
-            ..Default::default()
-        };
-        mailto_links::open_from_share(&app, shared);
         settle(app.window());
-        assert_eq!(app.global::<ComposerUi>().get_to(), "ana@example.test");
+        let session = composers.in_app().unwrap();
+        app.global::<AccountMailPreferences>()
+            .set_composer_sender_email("me@example.test".into());
+        let ui = app.global::<ComposerUi>();
+        let saves = Rc::new(Cell::new(0));
+        ui.on_save({
+            let saves = Rc::clone(&saves);
+            move |_, _, _, _, _, _, _| saves.set(saves.get() + 1)
+        });
+
+        // Its draft remembers these, so it is saved. Here that fails.
+        session.count_attaching(true);
+        share(&app, "Lunch", &[]);
+        assert_eq!(saves.get(), 1);
+        assert_eq!(ui.get_to(), "ana@example.test");
         assert_eq!(
-            app.global::<ComposerUi>().get_message().key,
-            "What you shared will open when you close this message."
+            ui.get_message().key,
+            "What you shared will open when you close this."
+        );
+
+        session.close();
+        settle(app.window());
+        assert_eq!(ui.get_subject(), "Lunch");
+    }
+
+    #[test]
+    fn what_was_shared_waits_for_a_signature_or_a_template() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_a_phone(&app, &composers);
+        let ui = app.global::<ComposerUi>();
+        let waits = || {
+            assert_eq!(
+                ui.get_message().key,
+                "What you shared will open when you close this."
+            );
+        };
+
+        // A new signature is as blank as a new message.
+        let signature = composers.open(&app).unwrap();
+        signature.start_signature(1, None, false);
+        settle(app.window());
+        share(&app, "First", &[]);
+        assert!(signature.writes_signature() && !signature.disposed.get());
+        waits();
+        signature.close();
+        settle(app.window());
+        assert_eq!(ui.get_subject(), "First");
+
+        // Nor does a template go away with the message it is over.
+        let message = composers.in_app().unwrap();
+        app.global::<AccountMailPreferences>()
+            .set_composer_sender_email("me@example.test".into());
+        ui.on_save({
+            let message = Rc::clone(&message);
+            move |_, _, _, _, _, _, _| message.dispose()
+        });
+        let template = app.global::<TemplateForm>();
+        template.invoke_start(-1, "".into(), "".into(), "".into(), "".into());
+        settle(app.window());
+        share(&app, "Second", &[]);
+        assert!(template.get_editing() && !message.disposed.get());
+        waits();
+        template.set_editing(false);
+        settle(app.window());
+        settle(app.window());
+        assert_eq!(ui.get_subject(), "Second");
+    }
+
+    #[test]
+    fn a_share_that_brings_nothing_or_too_much_says_so() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_a_phone(&app, &composers);
+        let ui = app.global::<ComposerUi>();
+        mailto_links::open_from_share(&app, mailto_links::Shared::default());
+        settle(app.window());
+        assert_eq!(
+            ui.get_message().key,
+            "Nothing you shared could be added to this message."
+        );
+        composers.in_app().unwrap().close();
+
+        let files = vec!["content://example/1"; MAX_COMPOSE_ATTACHMENT_FILES + 1];
+        share(&app, "Photos", &files);
+        assert_eq!(ui.get_subject(), "Photos");
+        let message = ui.get_message();
+        assert_eq!(message.key, "Add at most {} files at a time.");
+        assert_eq!(message.argument, "20");
+        assert!(ui.get_notice_is_error() && !ui.get_attaching_files());
+        assert_eq!(
+            not_attached_notice("Choose at most 20 files."),
+            too_many_files_notice()
         );
     }
 

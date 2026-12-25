@@ -308,8 +308,9 @@ enum Room {
     Free,
     /// What the user was writing went to Drafts.
     Saved,
-    /// The open message is sending, its files are on their way, or it could
-    /// not be saved (its notice says why); the link opens when that is over.
+    /// The open message is sending, waits for files that a draft would lose,
+    /// or could not be saved, or it is a signature or a template. The link
+    /// opens when that is over.
     Busy,
     /// The open message's sender identity is still loading, as right after
     /// another link opened it; saving it now would fail.
@@ -328,16 +329,17 @@ fn make_room(app: &AppWindow, composers: &Rc<composer::Composers>, shared: bool)
     if ui.get_sending() {
         return Room::Busy;
     }
-    // Saved now, the message would miss the files still on their way.
-    if session.is_attaching() {
-        // A phone shows no notice of the main window over the message.
-        if app.get_compact_layout() {
-            ui.set_notice(waiting_notice(shared), false);
-        } else {
-            crate::undo::warn(app, waiting_notice(shared));
-        }
+    // Neither has a draft to go to.
+    if session.writes_signature() || session.writes_template() {
+        tell_waiting(app, &ui, until_closed(shared));
         return Room::Busy;
     }
+    // Saved now, the message would lose these files for good.
+    if session.awaits_own_files() {
+        tell_waiting(app, &ui, until_files_are_in(shared));
+        return Room::Busy;
+    }
+    crate::input_method::finish_word(host.window());
     if session.is_blank() {
         ui.invoke_close();
         return if ui.get_open() {
@@ -360,17 +362,36 @@ fn make_room(app: &AppWindow, composers: &Rc<composer::Composers>, shared: bool)
         false,
     );
     if ui.get_open() {
-        crate::undo::warn(app, waiting_notice(shared));
+        tell_waiting(app, &ui, until_closed(shared));
         return Room::Busy;
     }
     Room::Saved
 }
 
-fn waiting_notice(shared: bool) -> UiMessage {
-    if shared {
-        UiMessage::plain("What you shared will open when you close this message.")
+/// Says that something waits. A phone shows no notice of the main window over
+/// an open message, so there the message says it.
+fn tell_waiting(app: &AppWindow, ui: &ComposerUi<'_>, notice: UiMessage) {
+    if app.get_compact_layout() {
+        ui.set_notice(notice, false);
     } else {
-        UiMessage::plain("The email link will open when you close this message.")
+        crate::undo::warn(app, notice);
+    }
+}
+
+/// For a message that couldn't be saved, and a signature or a template.
+fn until_closed(shared: bool) -> UiMessage {
+    if shared {
+        UiMessage::plain("What you shared will open when you close this.")
+    } else {
+        UiMessage::plain("The email link will open when you close this.")
+    }
+}
+
+fn until_files_are_in(shared: bool) -> UiMessage {
+    if shared {
+        UiMessage::plain("What you shared will open once this message's files are in.")
+    } else {
+        UiMessage::plain("The email link will open once this message's files are in.")
     }
 }
 
@@ -390,6 +411,16 @@ fn compose(
     };
     if !fill(composers, &session, &waiting.message, saved_previous) {
         return false;
+    }
+    if waiting.shared
+        && waiting.files.is_empty()
+        && waiting.message == Mailto::default()
+        && let Some(host) = session.host()
+    {
+        host.ui().set_notice(
+            UiMessage::plain("Nothing you shared could be added to this message."),
+            true,
+        );
     }
     session.attach_shared(waiting.files);
     true

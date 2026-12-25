@@ -81,10 +81,7 @@ impl ComposeSession {
                 ),
                 Err(error) => {
                     if let Some(host) = session.host() {
-                        host.ui().set_notice(
-                            UiMessage::detail("Could not add attachments: {}", error),
-                            true,
-                        );
+                        host.ui().set_notice(not_attached_notice(&error), true);
                     }
                 }
             }
@@ -125,7 +122,7 @@ impl ComposeSession {
                 state: LinkState::Uploading(Arc::clone(&observer)),
                 _import: file.import,
             });
-            self.count_attaching(true);
+            self.count_own_files(true);
             let core = core.clone();
             let path = file.path.clone();
             let request: documents::DocumentFuture<_> = Box::pin(async move {
@@ -144,7 +141,7 @@ impl ComposeSession {
                     }
                     return;
                 }
-                session.count_attaching(false);
+                session.count_own_files(false);
                 session.link_finished(id, shared.and_then(|shared| shared));
             });
         }
