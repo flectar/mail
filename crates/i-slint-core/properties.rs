@@ -865,6 +865,7 @@ impl PropertyHandle {
 
     // `value` is the content of the unsafe cell and will be only dereferenced if the
     // handle is not locked. (Upholding the requirements of UnsafeCell)
+    #[inline]
     unsafe fn update<T>(&self, value: *mut T) {
         let binding_ptr = Self::pointer_to_binding(self.handle.get());
 
@@ -911,6 +912,24 @@ impl PropertyHandle {
                 }
             }
         });
+    }
+
+    /// [`Self::update`] and [`Self::register_as_dependency_to_current_binding`] in one call.
+    ///
+    /// Not inlined, as the generated code reads properties in very many places.
+    ///
+    /// Safety: `value` must point to the value of the property of this handle.
+    #[inline(never)]
+    unsafe fn update_and_register(
+        self: Pin<&Self>,
+        value: *mut c_void,
+        #[cfg(slint_debug_property)] debug_name: &str,
+    ) {
+        unsafe { self.update(value) };
+        self.register_as_dependency_to_current_binding(
+            #[cfg(slint_debug_property)]
+            debug_name,
+        );
     }
 
     fn mark_dirty(&self, #[cfg(slint_debug_property)] debug_name: &str) {
@@ -1069,12 +1088,13 @@ impl<T: Clone> Property<T> {
     /// Panics if this property is get while evaluating its own binding or
     /// cloning the value.
     pub fn get(self: Pin<&Self>) -> T {
-        unsafe { self.handle.update(self.value.get()) };
-        let handle = unsafe { Pin::new_unchecked(&self.handle) };
-        handle.register_as_dependency_to_current_binding(
-            #[cfg(slint_debug_property)]
-            self.debug_name.borrow().as_str(),
-        );
+        unsafe {
+            Pin::new_unchecked(&self.handle).update_and_register(
+                self.value.get().cast(),
+                #[cfg(slint_debug_property)]
+                self.debug_name.borrow().as_str(),
+            )
+        };
         self.get_internal()
     }
 
