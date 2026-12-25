@@ -1345,6 +1345,9 @@ export component MailReadingPane inherits FocusScope {
 
     changed transition-message-id => {
         root.show-message-header();
+        // The labels were those of the message before.
+        root.close-labels();
+        root.label-editor-open = false;
     }
     // Where the scroll stops to show a message from its header. It stops one
     // edge fade short, so the fade lies over the message above and the

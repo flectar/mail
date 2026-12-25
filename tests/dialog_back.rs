@@ -6,9 +6,9 @@
 
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
-    CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
-    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
-    SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    CalendarEventRow, ComposerUi, ContactImport, EmailReader, EmailRow, ExchangeSetup, FilesUi,
+    LinkWarning, MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi,
+    RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -584,6 +584,13 @@ fn back_closes_a_messages_own_dialogs() {
         draw();
         assert!(!app.get_dialog_open());
     }
+
+    // The list of labels goes with its message too.
+    press(&app, &draw, "Manage labels");
+    assert!(shown(&app, "Create label…").is_some());
+    app.global::<EmailReader>().set_message_id(7);
+    draw();
+    assert!(shown(&app, "Create label…").is_none());
     app.hide().unwrap();
 }
 
@@ -626,6 +633,13 @@ fn back_and_escape_leave_a_phones_labels_before_the_message() {
             assert!(!app.get_dialog_open(), "{steps:?}");
             assert!(message_shows(), "{steps:?}");
         }
+        // Another message, as one that a notification opens, has labels of its own.
+        open(steps);
+        let reader = app.global::<EmailReader>();
+        reader.set_message_id(reader.get_message_id() + 1);
+        draw();
+        assert!(!app.get_dialog_open(), "{steps:?}");
+        assert!(message_shows(), "{steps:?}");
     }
     // The message has the focus again, and hears its keys.
     key(&app, Key::Escape);
