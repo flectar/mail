@@ -1,4 +1,4 @@
-import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
@@ -7,6 +7,8 @@ import { DateTimeFields } from "../components/date-time-fields.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
+import { PickerRowArea } from "../components/picker-card.slint";
+import { PopupMenuSpace } from "../components/popup-menu.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
 
 // One preset time in the time picker.
@@ -260,7 +262,8 @@ export component WhenDialog inherits Rectangle {
     }
 
     init => {
-        root.highlighted = 0;
+        // Fingers need no mark.
+        root.highlighted = PopupMenuSpace.touch ? -1 : 0;
         keys.focus();
     }
 
@@ -335,7 +338,7 @@ export component WhenDialog inherits Rectangle {
                     for choice[index] in WhenUi.choices : Rectangle {
                         height: root.row-height;
                         border-radius: LayoutMetrics.small-radius;
-                        background: index == root.highlighted ? AppTheme.control-bg : transparent;
+                        background: index == root.highlighted || hit.pressed ? AppTheme.control-bg : transparent;
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -365,7 +368,7 @@ export component WhenDialog inherits Rectangle {
                                 accessible-role: none;
                             }
                         }
-                        TouchArea {
+                        hit := PickerRowArea {
                             accessible-role: button;
                             accessible-label: WhenUi.label(choice.kind) + ", " + choice.when;
                             accessible-item-index: index;
@@ -373,14 +376,11 @@ export component WhenDialog inherits Rectangle {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            changed has-hover => {
-                                if self.has-hover { root.highlighted = index; }
-                            }
+                            pointed-at => { root.highlighted = index; }
                             clicked => {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }
