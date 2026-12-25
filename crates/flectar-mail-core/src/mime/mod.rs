@@ -3612,6 +3612,57 @@ mod receipt_request_tests {
         assert_eq!(to, ["ana@example.com"]);
         assert!(!confirm);
     }
+
+    #[test]
+    fn receipt_addresses_keep_their_order_and_the_first_of_each() {
+        let (to, confirm) = request(
+            "Return-Path: <b@example.com>\r\nDisposition-Notification-To: b@example.com, a@example.com, B@example.com, a@EXAMPLE.com, b@example.com\r\n",
+        );
+        assert_eq!(to, ["b@example.com", "a@example.com", "B@example.com"]);
+        assert!(confirm);
+        // Without a domain there is nothing to compare, so each stays.
+        let (to, _) = request("Disposition-Notification-To: <ana>, <ana>\r\n");
+        assert_eq!(to, ["ana", "ana"]);
+    }
+
+    #[test]
+    fn many_receipt_addresses_are_read_quickly() {
+        let expected = (0..8_000)
+            .map(|n| format!("{n}@example.com"))
+            .collect::<Vec<_>>();
+        let field = expected.join(",\r\n ");
+        let started = std::time::Instant::now();
+        let (to, _) = request(&format!("Disposition-Notification-To: {field}\r\n"));
+        assert!(to == expected);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn many_return_paths_are_compared_quickly() {
+        let (paths, quotes) = (" <a@b>".repeat(32_000), "\"".repeat(100_000));
+        let started = std::time::Instant::now();
+        let (to, confirm) = request(&format!(
+            "Return-Path:{paths}\r\nDisposition-Notification-To: <{quotes}a@b>\r\n"
+        ));
+        assert_eq!(to.len(), 1);
+        // Quotes don't count, so they are all the same address.
+        assert!(!confirm);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_address_without_a_domain_equals_no_return_path() {
+        for (path, to) in [
+            ("ana", "ana"),
+            ("ana", "ana@example.com"),
+            ("ana@example.com", "ana"),
+        ] {
+            let (_, confirm) = request(&format!(
+                "Return-Path: <{path}>\r\nDisposition-Notification-To: <{to}>\r\n"
+            ));
+            assert!(confirm, "{path} {to}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3944,21 +3995,59 @@ fn sender_verification(
     SenderVerification::None
 }
 
-/// Split a List-Unsubscribe header into its URIs. RFC 2369 wraps each URI in
-/// angle brackets; tolerate bare comma-separated values from sloppy senders.
-pub fn parse_unsubscribe_uris(raw: &str) -> Vec<String> {
-    unsubscribe_uris(raw).map(str::to_owned).collect()
+/// Finds the next `sign` in `text` from places that only move forward,
+/// reading the text once however many places there are.
+#[derive(Clone)]
+struct NextSign<'a> {
+    text: &'a str,
+    sign: char,
+    /// Where the last search ended: at a sign, or at the end of the text.
+    found: Option<usize>,
 }
 
-/// Borrow URI text while choosing a mechanism; only the selected plan needs
-/// owned strings. Any nonempty bracketed URI suppresses the bare fallback.
+impl<'a> NextSign<'a> {
+    fn new(text: &'a str, sign: char) -> Self {
+        Self {
+            text,
+            sign,
+            found: None,
+        }
+    }
+
+    /// Where the first sign at `place` or after it is.
+    fn at_or_after(&mut self, place: usize) -> Option<usize> {
+        let found = match self.found {
+            Some(found) if found >= place => found,
+            _ => {
+                let rest = &self.text[place..];
+                let length = rest.find(self.sign).unwrap_or(rest.len());
+                place + length
+            }
+        };
+        self.found = Some(found);
+        (found < self.text.len()).then_some(found)
+    }
+}
+
+/// Split a List-Unsubscribe header into its URIs. RFC 2369 wraps each URI in
+/// angle brackets; tolerate bare comma-separated values from sloppy senders.
+/// Any nonempty bracketed URI suppresses the bare fallback.
 pub(crate) fn unsubscribe_uris(raw: &str) -> impl Iterator<Item = &str> + Clone {
+    let mut closing = NextSign::new(raw, '>');
+    // The last closing bracket, and where the text before it ends.
+    let mut last = (0, 0);
     let mut bracketed = raw
         .match_indices('<')
-        .filter_map(|(start, _)| {
-            let rest = &raw[start + 1..];
-            let end = rest.find('>')?;
-            let uri = rest[..end].trim();
+        .filter_map(move |(open, _)| {
+            let start = open + 1;
+            let close = closing.at_or_after(start)?;
+            // Brackets opened inside others share the closing one. The space
+            // before it ends at the last of them at the latest.
+            if last.0 != close {
+                let end = start + raw[start..close].trim_end().len();
+                last = (close, end);
+            }
+            let uri = raw[start..last.1].trim_start();
             (!uri.is_empty()).then_some(uri)
         })
         .peekable();
@@ -4014,10 +4103,11 @@ pub fn one_click_signed(raw: &[u8]) -> bool {
     read.results
         .iter()
         .filter(|result| result.passed("dkim"))
-        .any(|result| {
+        .filter_map(ReportedSignature::of)
+        .any(|passed| {
             let mut reported = signatures
                 .iter()
-                .filter(|signature| signature.reported_by(result))
+                .filter(|signature| passed.is(signature))
                 .peekable();
             reported.peek().is_some() && reported.all(DkimSignature::covers_one_click)
         })
@@ -4026,6 +4116,7 @@ pub fn one_click_signed(raw: &[u8]) -> bool {
 /// The DKIM-Signature tags that say who signed which fields (RFC 6376
 /// section 3.5).
 struct DkimSignature {
+    /// The signing domain, without a dot at its end.
     domain: String,
     /// Signed field names, lowercase.
     signed: Vec<String>,
@@ -4056,37 +4147,11 @@ impl DkimSignature {
                 _ => {}
             }
         }
+        let domain = domain.filter(|domain| !domain.is_empty())?;
         Some(Self {
-            domain: domain.filter(|domain| !domain.is_empty())?,
+            domain: domain.trim_end_matches('.').to_owned(),
             signed: signed?,
             signature: signature.filter(|signature| !signature.is_empty())?,
-        })
-    }
-
-    /// Whether the receiver's result is about this signature: by the start of
-    /// its b= value (matched case-sensitively, RFC 6008), else by the domain
-    /// it reports. An i= identity names the signing domain or a subdomain.
-    fn reported_by(&self, result: &AuthenticationResult<'_>) -> bool {
-        if let Some(signature) = result.property("header.b") {
-            return !signature.is_empty() && self.signature.starts_with(signature);
-        }
-        if let Some(domain) = result.property("header.d") {
-            return self
-                .domain
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(domain.trim_end_matches('.'));
-        }
-        result.property("header.i").is_some_and(|identity| {
-            let identity = domain_of(identity).trim_end_matches('.');
-            let domain = self.domain.trim_end_matches('.');
-            identity.eq_ignore_ascii_case(domain)
-                || identity
-                    .len()
-                    .checked_sub(domain.len() + 1)
-                    .is_some_and(|dot| {
-                        identity.as_bytes()[dot] == b'.'
-                            && identity[dot + 1..].eq_ignore_ascii_case(domain)
-                    })
         })
     }
 
@@ -4097,11 +4162,56 @@ impl DkimSignature {
     }
 }
 
+/// What the receiver's result says of the signature it is about: the start of
+/// its b= value (matched case-sensitively, RFC 6008), else the domain it
+/// reports. An i= identity names the signing domain or a subdomain. The
+/// domains are without a dot at their end.
+enum ReportedSignature<'a> {
+    Start(&'a str),
+    Domain(&'a str),
+    Identity(&'a str),
+}
+
+impl<'a> ReportedSignature<'a> {
+    /// Read from the result once, as a message can have many signatures to
+    /// compare it with.
+    fn of(result: &'a AuthenticationResult<'_>) -> Option<Self> {
+        let without_dot = |domain: &'a str| domain.trim_end_matches('.');
+        if let Some(start) = result.property("header.b") {
+            return Some(Self::Start(start));
+        }
+        if let Some(domain) = result.property("header.d") {
+            return Some(Self::Domain(without_dot(domain)));
+        }
+        let identity = result.property("header.i")?;
+        Some(Self::Identity(without_dot(domain_of(identity))))
+    }
+
+    fn is(&self, signature: &DkimSignature) -> bool {
+        let domain = signature.domain.as_str();
+        match *self {
+            Self::Start(start) => !start.is_empty() && signature.signature.starts_with(start),
+            Self::Domain(reported) => domain.eq_ignore_ascii_case(reported),
+            Self::Identity(identity) => {
+                identity.eq_ignore_ascii_case(domain)
+                    || identity
+                        .len()
+                        .checked_sub(domain.len() + 1)
+                        .is_some_and(|dot| {
+                            identity.as_bytes()[dot] == b'.'
+                                && identity[dot + 1..].eq_ignore_ascii_case(domain)
+                        })
+            }
+        }
+    }
+}
+
 /// The Message-IDs of `fields` in order, each once.
 fn message_ids(fields: [&[std::borrow::Cow<'_, str>]; 2]) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::<&str>::new();
+    let mut ids = Vec::new();
     for id in fields.into_iter().flatten() {
-        if !ids.iter().any(|known| known == id.as_ref()) {
+        if seen.insert(id.as_ref()) {
             ids.push(id.to_string());
         }
     }
@@ -4252,16 +4362,15 @@ fn receipt_request(msg: &mail_parser::Message) -> (Vec<Address>, bool) {
         return (Vec::new(), false);
     }
     let mut to = Vec::<Address>::new();
+    let mut seen = std::collections::HashSet::new();
     for value in msg.header_as(
         "Disposition-Notification-To",
         mail_parser::HeaderForm::Addresses,
     ) {
         if let mail_parser::HeaderValue::Address(addresses) = value {
             for address in collect_addrs(Some(&addresses)) {
-                if !to
-                    .iter()
-                    .any(|seen| same_receipt_address(&seen.email, &address.email))
-                {
+                // One without a domain equals none, itself included.
+                if receipt_address_parts(&address.email).is_none_or(|parts| seen.insert(parts)) {
                     to.push(address);
                 }
             }
@@ -4287,9 +4396,11 @@ fn receipt_request(msg: &mail_parser::Message) -> (Vec<Address>, bool) {
     // Several Return-Path fields that disagree count as a mismatch.
     let confirm = to.len() > 1
         || return_paths.is_empty()
-        || return_paths
-            .iter()
-            .any(|path| !same_receipt_address(path, &first.email));
+        || receipt_address_parts(&first.email).is_none_or(|first| {
+            return_paths
+                .iter()
+                .any(|path| receipt_address_parts(path).as_ref() != Some(&first))
+        });
     (to, confirm)
 }
 
@@ -4304,26 +4415,21 @@ fn requires_unknown_option(options: &str) -> bool {
     })
 }
 
-/// RFC 8098 section 2.1 compares only the address: the local part exactly,
-/// once quoting is undone, and the domain without regard to case.
-fn same_receipt_address(left: &str, right: &str) -> bool {
-    fn parts(address: &str) -> Option<(String, String)> {
-        let (local, domain) = address.trim().rsplit_once('@')?;
-        let mut unquoted = String::with_capacity(local.len());
-        let mut chars = local.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => {}
-                '\\' => unquoted.extend(chars.next()),
-                c => unquoted.push(c),
-            }
+/// What RFC 8098 section 2.1 compares of an address: the local part exactly,
+/// once quoting is undone, and the domain without regard to case. None for
+/// one without a domain, which equals no address.
+fn receipt_address_parts(address: &str) -> Option<(String, String)> {
+    let (local, domain) = address.trim().rsplit_once('@')?;
+    let mut unquoted = String::with_capacity(local.len());
+    let mut chars = local.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {}
+            '\\' => unquoted.extend(chars.next()),
+            c => unquoted.push(c),
         }
-        Some((unquoted, domain.to_ascii_lowercase()))
     }
-    match (parts(left), parts(right)) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    }
+    Some((unquoted, domain.to_ascii_lowercase()))
 }
 
 /// A read receipt that came back (RFC 8098 section 3): the message it's
@@ -4420,28 +4526,29 @@ fn report_address(value: &str) -> Option<String> {
 /// Undo RFC 6533's `\x{HEX}` escapes; anything else stays as it is.
 fn unescape_utf8_xtext(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(start) = rest.find("\\x{") {
-        output.push_str(&rest[..start]);
-        let escaped = &rest[start + 3..];
-        let decoded = escaped.split_once('}').and_then(|(hex, after)| {
-            u32::from_str_radix(hex, 16)
+    let mut closing = NextSign::new(value, '}');
+    let mut at = 0;
+    while let Some(length) = value[at..].find("\\x{") {
+        output.push_str(&value[at..at + length]);
+        let digits = at + length + 3;
+        let decoded = closing.at_or_after(digits).and_then(|close| {
+            u32::from_str_radix(&value[digits..close], 16)
                 .ok()
                 .and_then(char::from_u32)
-                .map(|ch| (ch, after))
+                .map(|ch| (ch, close + 1))
         });
         match decoded {
             Some((ch, after)) => {
                 output.push(ch);
-                rest = after;
+                at = after;
             }
             None => {
                 output.push_str("\\x{");
-                rest = escaped;
+                at = digits;
             }
         }
     }
-    output.push_str(rest);
+    output.push_str(&value[at..]);
     output
 }
 
@@ -6123,6 +6230,71 @@ mod tests {
     }
 
     #[test]
+    fn repeated_references_match_exactly_and_broken_ones_stay() {
+        let ids = |raw: &str| {
+            let headers = parse_message(raw.as_bytes()).unwrap().headers;
+            (headers.references, headers.reference_chain)
+        };
+        // Case and spelling count, across both fields too.
+        let (references, chain) = ids(
+            "From: a@example.com\r\nIn-Reply-To: <B@example.com> <b@example.com>\r\nReferences: <a@example.com> <A@example.com> <b@example.com>\r\n <a@example.com> <b@example.com>\r\n\r\nbody",
+        );
+        assert_eq!(
+            references,
+            [
+                "B@example.com",
+                "b@example.com",
+                "a@example.com",
+                "A@example.com"
+            ]
+        );
+        assert_eq!(
+            chain,
+            [
+                "a@example.com",
+                "A@example.com",
+                "b@example.com",
+                "B@example.com"
+            ]
+        );
+        // An entry that isn't a Message-ID is kept as it is, once.
+        let fields = |ids: &[&'static str]| ids.iter().map(|id| (*id).into()).collect::<Vec<_>>();
+        assert_eq!(
+            message_ids([
+                &fields(&["no-at", "", "a b", "no-at"]),
+                &fields(&["", "a b ", "a b", "é", "e\u{301}"]),
+            ]),
+            ["no-at", "", "a b", "a b ", "é", "e\u{301}"]
+        );
+        // Empty fields name nothing.
+        let empty = "From: a@example.com\r\nIn-Reply-To: \r\nReferences:\r\n\r\nbody";
+        assert_eq!(ids(empty), (Vec::new(), Vec::new()));
+        assert!(message_ids([&[], &[]]).is_empty());
+    }
+
+    #[test]
+    fn a_long_references_field_is_read_quickly() {
+        let expected = (0..80_000)
+            .map(|n| format!("{n}@example.com"))
+            .collect::<Vec<_>>();
+        let field = expected
+            .iter()
+            .map(|id| format!("<{id}>"))
+            .collect::<Vec<_>>()
+            .join("\r\n ");
+        let raw = format!(
+            "From: a@example.com\r\nIn-Reply-To: <79999@example.com>\r\nReferences: {field}\r\n <0@example.com>\r\n\r\nbody"
+        );
+        let started = std::time::Instant::now();
+        let headers = parse_header_block(raw.as_bytes()).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(headers.reference_chain == expected);
+        assert_eq!(headers.references.len(), expected.len());
+        assert_eq!(headers.references[0], "79999@example.com");
+        assert!(headers.references[1..] == expected[..79_999]);
+    }
+
+    #[test]
     fn html_signature_recognizes_bom_case_and_xml_without_decoding() {
         assert!(decoded_looks_like_html(
             b"\xef\xbb\xbf \r\n<HTML><body>mail"
@@ -6633,6 +6805,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unsubscribe_links_end_at_the_next_closing_bracket() {
+        for (field, links) in [
+            (
+                "<https://a.example>, < mailto:b@a.example\t>",
+                &["https://a.example", "mailto:b@a.example"][..],
+            ),
+            // A bracket opened inside another starts a link too.
+            ("<a < b > <c>", &["a < b", "b", "c"]),
+            ("<<<a  > >", &["<<a", "<a", "a"]),
+            ("<é <日 >", &["é <日", "日"]),
+            // Without a closing bracket, or anything in them, they hold none.
+            ("<a> <b", &["a"]),
+            ("<> < > <a>", &["a"]),
+            ("> <a>", &["a"]),
+            // Then the field is a list of bare links.
+            ("<a, b", &["<a", "b"]),
+            (" a ,, b ", &["a", "b"]),
+            ("< >", &["< >"]),
+            ("", &[]),
+        ] {
+            let found: Vec<_> = unsubscribe_uris(field).collect();
+            assert_eq!(found, links, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_unsubscribe_field_is_read_quickly() {
+        let open = "<".repeat(700_000);
+        let spaces = "<".repeat(30_000) + &" ".repeat(30_000) + ">";
+        let started = std::time::Instant::now();
+        assert_eq!(unsubscribe_uris(&format!("{open}>")).count(), 699_999);
+        assert_eq!(unsubscribe_uris(&open).count(), 1);
+        assert_eq!(unsubscribe_uris(&spaces).count(), 29_999);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn escapes_in_a_report_address_are_undone_one_by_one() {
+        for (escaped, address) in [
+            (r"j\x{F6}rg@b\x{fc}cher.example", "jörg@bücher.example"),
+            (r"\x{1F600}\x{41}", "😀A"),
+            // What isn't a character's number stays, and the next still counts.
+            (r"\x{\x{41}}", r"\x{A}"),
+            (r"\x{}\x{zz}\x{D800}\x{41}", r"\x{}\x{zz}\x{D800}A"),
+            (r"é\x{41", r"é\x{41"),
+            (r"}\x{41}}", "}A}"),
+            ("", ""),
+        ] {
+            assert_eq!(unescape_utf8_xtext(escaped), address, "{escaped}");
+        }
+    }
+
+    #[test]
+    fn a_long_report_address_is_read_quickly() {
+        let open = r"\x{".repeat(400_000);
+        let closed = format!("{open}}}");
+        let started = std::time::Instant::now();
+        assert!(unescape_utf8_xtext(&open) == open);
+        assert!(unescape_utf8_xtext(&closed) == closed);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
     fn one_click_message(authentication: &str, signatures: &[&str]) -> String {
         let mut raw = format!("Authentication-Results: {authentication}\r\n");
         for signature in signatures {
@@ -6700,6 +6935,40 @@ mod tests {
         assert!(!one_click_signed(
             one_click_message(lookalike, &[COVERING]).as_bytes()
         ));
+    }
+
+    #[test]
+    fn one_click_leaves_out_the_dot_at_the_end_of_a_domain() {
+        let dotted = COVERING.replace("d=news.example;", "d=news.example.;");
+        for reported in [
+            "header.d=News.Example",
+            "header.d=news.example..",
+            "header.i=@mail.news.example.",
+        ] {
+            let field = format!("mx.example; dkim=pass {reported}");
+            for signature in [COVERING, &dotted] {
+                let message = one_click_message(&field, &[signature]);
+                assert!(one_click_signed(message.as_bytes()), "{reported}");
+            }
+        }
+        for reported in ["header.d=.", "header.i=@.", "header.b=\"\"", "header.s=s1"] {
+            let field = format!("mx.example; dkim=pass {reported}");
+            let message = one_click_message(&field, &[COVERING]);
+            assert!(!one_click_signed(message.as_bytes()), "{reported}");
+        }
+    }
+
+    #[test]
+    fn one_click_compares_many_signatures_quickly() {
+        let dots = ".".repeat(60_000);
+        let signatures = vec![COVERING; 15_000];
+        let started = std::time::Instant::now();
+        for reported in ["header.d=news.example", "header.i=@news.example"] {
+            let field = format!("mx.example; dkim=pass {reported}{dots}");
+            let message = one_click_message(&field, &signatures);
+            assert!(one_click_signed(message.as_bytes()), "{reported}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
