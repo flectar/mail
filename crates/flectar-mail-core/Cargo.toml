@@ -155,7 +155,7 @@ rustls-platform-verifier = "0.7"
 
 # Cargo cannot evaluate build.rs aliases; this is `rename_noreplace`.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "time"] }
 
 # This is `desktop`. Mobile hosts inject their storage paths and a
 # platform-owned credential store instead.

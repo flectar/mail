@@ -88,6 +88,7 @@ pub mod translate;
 pub mod unsubscribe;
 pub mod verification_code;
 mod waiting;
+pub mod wall_clock;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
