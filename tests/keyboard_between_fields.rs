@@ -4,6 +4,9 @@
 //!
 //! A word that an input method hasn't finished, as every Korean text has at its end, stays in the
 //! field the cursor leaves.
+//!
+//! Android's long press selects the word at the cursor, so a text says when a press took the
+//! cursor there.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
@@ -11,7 +14,7 @@ use i_slint_core::window::{InputMethodRequest, WindowAdapterInternal};
 use slint::platform::software_renderer::SoftwareRenderer;
 use slint::platform::{Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent};
 use slint::{LogicalPosition, PhysicalSize, PlatformError, Window};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 #[path = "../src/input_method.rs"]
@@ -60,6 +63,7 @@ struct Noting {
     window: Window,
     renderer: SoftwareRenderer,
     asked: RefCell<Vec<&'static str>>,
+    pressed: Cell<usize>,
 }
 
 impl WindowAdapter for Noting {
@@ -85,6 +89,9 @@ impl WindowAdapterInternal for Noting {
             _ => {}
         }
     }
+    fn text_pressed(&self) {
+        self.pressed.set(self.pressed.get() + 1);
+    }
 }
 
 struct Headless(Rc<Noting>);
@@ -101,6 +108,7 @@ fn fields() -> (Rc<Noting>, Fields) {
         window: Window::new(me.clone() as Weak<dyn WindowAdapter>),
         renderer: SoftwareRenderer::new(),
         asked: RefCell::default(),
+        pressed: Cell::default(),
     });
     slint::platform::set_platform(Box::new(Headless(noting.clone()))).unwrap();
     let ui = Fields::new().unwrap();
@@ -119,6 +127,14 @@ fn tap(ui: &Fields, y: f32) {
         .dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
+fn key(ui: &Fields, key: Key) {
+    let text = slint::SharedString::from(key);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
 /// Show a word that an input method is still at, as it does.
 fn compose(ui: &Fields, word: &str) {
     let event = InternalKeyEvent {
@@ -135,13 +151,7 @@ fn the_keyboard_only_goes_when_no_field_takes_the_cursor() {
     let (noting, ui) = fields();
     let asked = || std::mem::take(&mut *noting.asked.borrow_mut());
     let tap = |y| tap(&ui, y);
-    let key = |key: Key| {
-        let text = slint::SharedString::from(key);
-        ui.window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        ui.window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-    };
+    let key = |by| key(&ui, by);
 
     tap(20.);
     assert_eq!(asked(), ["on"], "the first field");
@@ -263,4 +273,34 @@ fn a_command_finishes_the_word_the_cursor_is_at() {
 
     tap(&ui, 140.);
     assert!(!finish(), "no field has the cursor");
+}
+
+/// Typing and a focus that moves don't count, as a thumb can rest on the page meanwhile.
+#[test]
+fn a_text_says_that_it_was_pressed() {
+    let (noting, ui) = fields();
+    let pressed = || noting.pressed.take();
+
+    tap(&ui, 20.);
+    assert_eq!(pressed(), 1, "a field without the cursor");
+    tap(&ui, 20.);
+    assert_eq!(pressed(), 1, "one with it");
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
+    compose(&ui, "하");
+    key(&ui, Key::Tab);
+    assert!(ui.get_second_focused());
+    assert_eq!(pressed(), 0, "a word is typed, and a key goes on");
+    tap(&ui, 100.);
+    assert_eq!(pressed(), 1, "a text that can only be read");
+    tap(&ui, 140.);
+    assert_eq!(pressed(), 0, "something that takes no text");
+
+    tap(&ui, 180.);
+    assert!(ui.get_drawn_focused());
+    assert_eq!(pressed(), 0, "a text the app draws itself");
+    let window = ui.as_weak();
+    ui.on_lifted(move || input_method::text_pressed(window.unwrap().window()));
+    tap(&ui, 180.);
+    assert_eq!(pressed(), 1, "for which the app says so");
 }

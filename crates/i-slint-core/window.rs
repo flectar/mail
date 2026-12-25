@@ -267,6 +267,10 @@ pub trait WindowAdapterInternal: core::any::Any {
     /// This method allow editable input field to communicate with the platform about input methods
     fn input_method_request(&self, _: InputMethodRequest) {}
 
+    /// This function is called when the focused text input has taken a press, once its cursor is
+    /// where that was. A long press can then select the word at the cursor.
+    fn text_pressed(&self) {}
+
     /// Handle focus change
     // used for accessibility
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}

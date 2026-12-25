@@ -92,10 +92,14 @@ held sideways about 100 pixels are left above the keyboard, so the description
 of an event was typed out of sight. As the keyboard goes, Slint scrolls to the
 input again, also when someone had scrolled on to read.
 
+Android's long press selects the word at the cursor, so it has to know that the
+finger has moved the cursor there. Slint 1.19 only tells the backend where a text
+input is, which says little about a text that Flectar Mail draws itself.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-five patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-six patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -299,6 +303,11 @@ for a
 is the line of the cursor, and a
 [`ScrollView`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/widget/ScrollView.java)
 whose room changes goes back to a field only if it was in view.
+
+`0026-tell-when-a-text-is-pressed.patch` tells the backend that a press has moved
+the cursor of the focused text input to where it was. An application that draws a
+text itself can say the same. The Android backend's
+`0012-touches-before-timers.patch` goes together with it.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
