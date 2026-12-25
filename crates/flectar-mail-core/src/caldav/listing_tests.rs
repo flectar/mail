@@ -300,7 +300,10 @@ pub(crate) fn later(known: &mut Known, ms: i64) {
     if let Some(last) = &mut known.last {
         last.at -= ms;
     }
-    if let Some((at, _)) = &mut known.last_of_all {
+    if let Some(last) = &mut known.last_of_all {
+        last.at -= ms;
+    }
+    if let Some((at, _)) = &mut known.unnamed {
         *at -= ms;
     }
 }
@@ -1039,13 +1042,110 @@ async fn a_list_that_fails_leaves_the_calendars_syncing() {
     let mut device = Device::synced(&server).await;
     server.answer_instead(HOME, 500, "");
     let asked = ["PROPFIND /home/work/", "PROPFIND /home/family/"];
-    device.check(&server).await;
-    assert_eq!(server.seen()[1..], asked);
+    for _ in 0..2 {
+        device.check(&server).await;
+        assert_eq!(server.seen()[1..], asked);
+    }
     device.check(&server).await;
     assert_eq!(server.seen(), asked);
     server.answer_again();
-    device.check_later(&server, 61).await;
+    device.check_later(&server, 1).await;
     assert_eq!(server.seen(), ["PROPFIND /home/"]);
+}
+
+/// A server that is busy for some minutes has its list read again soon
+/// after: a calendar that is new, one with another name and one that is
+/// gone show without a restart.
+#[tokio::test]
+async fn a_list_that_failed_for_some_checks_is_read_again_soon() {
+    for (status, checks) in [(503, 1), (503, 3), (0, 1)] {
+        let server = Server::with(&["work", "family", "trips"]);
+        let mut device = Device::synced(&server).await;
+        server.answer_instead(HOME, status, "");
+        for _ in 0..checks {
+            device.check_later(&server, 1).await;
+        }
+        server.answer_again();
+        server.add("club");
+        server.remove("trips");
+        server.calendars.lock().unwrap()[1].1 = "relatives".to_owned();
+        for _ in 0..2 {
+            device.check_later(&server, 1).await;
+        }
+        assert_eq!(
+            device.names().await,
+            ["work", "relatives", "trips", "club"],
+            "{status} for {checks}"
+        );
+        device.check_later(&server, 11).await;
+        assert_eq!(
+            device.names().await,
+            ["work", "relatives", "club"],
+            "{status} for {checks}"
+        );
+        // The next failure is the first again.
+        server.answer_instead(HOME, status, "");
+        device.check_later(&server, 1).await;
+        server.answer_again();
+        server.seen();
+        device.check(&server).await;
+        assert_eq!(server.seen(), ["PROPFIND /home/"], "{status}");
+    }
+}
+
+/// A calendar that isn't found has the failing list asked for no more often.
+#[tokio::test]
+async fn a_list_that_always_fails_is_asked_for_once_an_hour_in_the_end() {
+    for gone in [false, true] {
+        let server = Server::with(&["work", "family"]);
+        let mut device = Device::synced(&server).await;
+        server.answer_instead(HOME, 403, "");
+        if gone {
+            server.remove("family");
+        }
+        let mut hours = Vec::new();
+        for _ in 0..5 {
+            for _ in 0..60 {
+                device.check_later(&server, 1).await;
+            }
+            let seen = server.seen();
+            hours.push(seen.iter().filter(|one| *one == "PROPFIND /home/").count());
+        }
+        assert!((3..=8).contains(&hours[0]), "{hours:?}");
+        assert!(hours[1..].iter().all(|asked| *asked <= 1), "{hours:?}");
+        assert!(hours[1..].iter().sum::<usize>() >= 3, "{hours:?}");
+    }
+}
+
+/// One error of the server neither hides the calendars others share until
+/// the next refresh nor keeps one that is gone.
+#[tokio::test]
+async fn home_sets_that_failed_once_are_read_again_soon() {
+    let server = Server::with(&["work", "family"]);
+    server.names_homes(&[HOME, "/kim/"]);
+    server.add_in("/kim/", "plans");
+    let mut device = Device::synced(&server).await;
+    server.answer_instead(PRINCIPAL, 503, "");
+    device.further = true;
+    device.check(&server).await;
+    device.further = false;
+    assert_eq!(device.names().await, ["work", "family"]);
+    server.answer_again();
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["work", "family", "plans"]);
+
+    // Nothing shown is in Kim's home set, so only a calendar that is missing
+    // has it read.
+    device
+        .run("UPDATE calendars SET enabled = 0 WHERE display_name = 'plans'")
+        .await;
+    server.remove("family");
+    server.answer_instead("/kim/", 503, "");
+    device.check(&server).await;
+    server.answer_again();
+    device.check(&server).await;
+    device.check_later(&server, 11).await;
+    assert_eq!(device.names().await, ["work", "plans"]);
 }
 
 #[tokio::test]
