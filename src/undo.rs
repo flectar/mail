@@ -30,6 +30,8 @@ const ANSWER_NOTICE_FOR: Duration = Duration::from_secs(4);
 struct Pending {
     action_id: i64,
     draft_id: i64,
+    /// What discarding the message takes back, once its sending is undone.
+    own: Option<composer::OwnSave>,
     /// Taken back: how it ended is no news.
     undone: bool,
     /// Waits for the user to let the app send for this account.
@@ -188,9 +190,9 @@ pub(super) fn holds(queued: &QueueSendResult) -> bool {
 }
 
 /// A message left its composer and waits out its delay.
-pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
+pub(super) fn sending(app: &AppWindow, queued: QueueSendResult, own: Option<composer::OwnSave>) {
     with_undo(|undo| {
-        if !undo.watch(queued.action_id, queued.draft_id) {
+        if !undo.watch(queued.action_id, queued.draft_id, own) {
             return;
         }
         undo.show(
@@ -473,7 +475,7 @@ fn give_keys_back(app: &AppWindow) {
 impl Undo {
     /// Follow the send `action_id` of draft `draft_id` to its end. False
     /// without a mail store.
-    fn watch(&self, action_id: i64, draft_id: i64) -> bool {
+    fn watch(&self, action_id: i64, draft_id: i64, own: Option<composer::OwnSave>) -> bool {
         let Some(core) = self.state.borrow().core.clone() else {
             return false;
         };
@@ -483,6 +485,7 @@ impl Undo {
         self.pending.borrow_mut().push(Pending {
             action_id,
             draft_id,
+            own,
             undone: false,
             needs_permission: None,
             awake: awake.clone(),
@@ -646,6 +649,7 @@ impl Undo {
         };
         match self.runtime.block_on(core.cancel_send(action_id)) {
             Ok(true) => {
+                let mut own = None;
                 if let Some(pending) = self
                     .pending
                     .borrow_mut()
@@ -653,9 +657,10 @@ impl Undo {
                     .find(|pending| pending.action_id == action_id)
                 {
                     pending.undone = true;
+                    own = pending.own.take();
                 }
                 self.hide_notice();
-                composer::reopen_draft(draft_id);
+                composer::reopen_unsent(draft_id, own);
             }
             // Already on its way: its end comes as usual.
             Ok(false) => self.show(

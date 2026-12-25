@@ -28,7 +28,7 @@ mod placeholders;
 mod plain_text;
 mod signature_search;
 mod suggestions;
-pub(crate) use kept::tell_what_came_back;
+pub(crate) use kept::{OwnSave, tell_what_came_back};
 #[cfg(mobile)]
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
 pub(crate) use message_spelling::spelling_changed;
@@ -642,6 +642,21 @@ pub(super) fn reopen_draft(draft_id: i64) {
             }
         }
     });
+}
+
+/// Open the draft `draft_id` again, whose sending the user took back.
+/// Discarding it takes back `own`, as it would have before it was sent.
+pub(super) fn reopen_unsent(draft_id: i64, own: Option<OwnSave>) {
+    let holding = || with_composers(|composers| composers.holding_draft(draft_id)).flatten();
+    let open = holding().is_some();
+    reopen_draft(draft_id);
+    // One that was opened from Drafts meanwhile stays as it is.
+    if !open
+        && let Some(own) = own
+        && let Some(session) = holding()
+    {
+        session.not_sent(own);
+    }
 }
 
 /// Open a new message already written, for the user to look over and send,
@@ -4786,7 +4801,9 @@ impl ComposeSession {
                     }
                     Ok((queued, held))
                 });
-            if queued.is_ok() {
+            let mut own = None;
+            if let Ok((queued, _)) = &queued {
+                own = self.own_save(queued.draft_id);
                 self.kept_as_draft();
             }
             match queued {
@@ -4794,7 +4811,7 @@ impl ComposeSession {
                 // main window can take the message back until it leaves.
                 Ok((queued, true)) => {
                     self.dispose();
-                    crate::undo::sending(&app, queued);
+                    crate::undo::sending(&app, queued, own);
                     mailto_links::open_pending_soon(&app);
                 }
                 Ok((queued, false)) => {

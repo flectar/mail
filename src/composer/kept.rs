@@ -109,7 +109,7 @@ enum SavedAs {
 }
 
 /// A draft saved without being asked.
-enum OwnSave {
+pub(crate) enum OwnSave {
     /// It is new.
     New(i64),
     /// It was there, as it was before.
@@ -645,16 +645,29 @@ impl ComposeSession {
     /// The message went into draft `draft_id` to be sent, which then couldn't be queued. The
     /// next try goes into the same one, and discarding the message takes it back.
     pub(super) fn not_queued(&self, core: &CoreMailSource, draft_id: i64) {
-        let taken_back = lock(&self.kept.shared).draft.take();
-        let new = self.intent.borrow().draft_id != Some(draft_id);
+        let own = self.own_save(draft_id);
         self.kept_as_draft();
         self.intent.borrow_mut().draft_id = Some(draft_id);
         *self.draft_hold.borrow_mut() = Some(core.file_core().hold_draft(draft_id));
-        lock(&self.kept.shared).draft = match taken_back {
+        lock(&self.kept.shared).draft = own;
+    }
+
+    /// What discarding the message takes back, now that sending it saved it to draft
+    /// `draft_id`.
+    pub(super) fn own_save(&self, draft_id: i64) -> Option<OwnSave> {
+        let new = self.intent.borrow().draft_id != Some(draft_id);
+        match lock(&self.kept.shared).draft.take() {
             Some(OwnSave::Changed(_, before)) => Some(OwnSave::Changed(draft_id, before)),
             Some(OwnSave::New(_)) => Some(OwnSave::New(draft_id)),
             None => new.then_some(OwnSave::New(draft_id)),
-        };
+        }
+    }
+
+    /// The message is back from being sent, as if it had never been: it is still to be saved
+    /// or sent, and discarding it takes back `own`. How it opened is no longer of interest.
+    pub(super) fn not_sent(&self, own: OwnSave) {
+        *self.kept.opened.borrow_mut() = None;
+        lock(&self.kept.shared).draft = Some(own);
     }
 
     /// The composer closes. A message neither saved nor sent leaves nothing behind, and a

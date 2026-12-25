@@ -365,6 +365,75 @@ fn a_message_that_could_not_be_queued_stays_one_draft() {
     assert!(drafts(&setup, &core).is_empty());
 }
 
+/// Undo opens the message again as it was before it was sent: discarding it leaves nothing
+/// behind, unless it came from Drafts or goes there now (#1607).
+#[test]
+fn a_message_whose_sending_is_undone_can_be_discarded() {
+    let (setup, core) = setup_with_core();
+    crate::undo::install(
+        &setup.app,
+        &setup.composers.state,
+        setup._runtime.handle(),
+        crate::ExternalUrlOpener::default(),
+    );
+    setup
+        ._runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute(
+                "INSERT INTO sender_identities (account_id, email, is_primary, is_provider_default)
+                 VALUES (1, 'me@example.test', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let send_and_undo = |session: Rc<ComposeSession>| {
+        let host = session.host().unwrap();
+        let preferences = host.preferences();
+        preferences.set_composer_preferences_ready(true);
+        preferences.set_composer_sender_email("me@example.test".into());
+        let body = host.ui().get_body();
+        session.save(1, "ben@example.test", "", "", "Plans", &body, true);
+        assert!(session.disposed.get(), "{}", host.ui().get_message().key);
+        setup.app.global::<Notice>().invoke_act();
+        setup.composers.in_app().unwrap()
+    };
+    let new = || {
+        setup.app.invoke_open_compose("ben@example.test".into());
+        let session = setup.composers.in_app().unwrap();
+        write(&session, "Never mind");
+        session
+    };
+
+    let session = send_and_undo(new());
+    assert_eq!(session.host().unwrap().ui().get_body(), "Never mind");
+    // Nobody discarded it yet, so it is safe in Drafts.
+    pause(&session);
+    assert_eq!(drafts(&setup, &core).len(), 1);
+    session.close();
+    assert!(drafts(&setup, &core).is_empty());
+    assert_eq!(kept(&setup, &core), 0);
+
+    // Sent and taken back once more, it is still that message.
+    let session = send_and_undo(send_and_undo(new()));
+    session.close();
+    assert!(drafts(&setup, &core).is_empty());
+
+    let session = send_and_undo(new());
+    session.save_to_drafts();
+    let saved = drafts(&setup, &core);
+    assert_eq!(saved.len(), 1);
+
+    let (draft, _hold) = setup
+        ._runtime
+        .block_on(core.draft_to_edit(saved[0]))
+        .unwrap();
+    setup.composers.show_draft(&setup.app, draft);
+    let session = send_and_undo(setup.composers.in_app().unwrap());
+    session.close();
+    assert_eq!(drafts(&setup, &core), saved);
+}
+
 #[test]
 fn a_signature_being_written_is_not_kept() {
     let (setup, core) = setup_with_core();
