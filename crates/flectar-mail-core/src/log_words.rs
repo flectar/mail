@@ -67,6 +67,8 @@ const PHRASES: &[&str] = &[
     "connection closed",
     "closed the connection",
     "connection closed before message completed",
+    "closed before the IMAP greeting",
+    "connection lost",
     "broken pipe",
     "not connected",
     "early eof",
@@ -113,6 +115,11 @@ const PHRASES: &[&str] = &[
     "received corrupt message",
     "close_notify",
     "STARTTLS",
+    // TLS, in the core's own words. An error about any older server says "offers
+    // only older encryption" as well, so the last phrase goes on to the reason.
+    "certificate is issued for",
+    "certificate changed since you trusted it",
+    "offers only older encryption (DHE key exchange)",
     // Sign-in, in the words of mail servers.
     "invalid credentials",
     "invalid login",
@@ -138,6 +145,8 @@ const PHRASES: &[&str] = &[
     "IMAP access is disabled",
     "IMAP is disabled",
     "sign-in was refused",
+    "sign-in cancelled",
+    "sign-in was cancelled",
     // Limits and refusals.
     "too many simultaneous connections",
     "too many connections",
@@ -595,6 +604,15 @@ mod tests {
             ),
             ("smtp error: 550-5.7.1 Blocked", "smtp, 5.7.1"),
             ("offline", "offline"),
+            (
+                "imap error: Server closed before the IMAP greeting.",
+                "imap, closed before the IMAP greeting",
+            ),
+            ("auth failed: sign-in cancelled", "auth, sign-in cancelled"),
+            (
+                "auth failed: sign-in was cancelled",
+                "auth, sign-in was cancelled",
+            ),
             ("imap error: Hallo Welt", "imap, other"),
             ("Ana's holiday plans", "other"),
             ("", "other"),
@@ -610,6 +628,57 @@ mod tests {
             )),
             "io, no such file or directory, os error 2 NotFound",
         );
+    }
+
+    /// The refusals of the core's own TLS checks, in the words it uses today.
+    #[test]
+    fn refused_certificates_and_older_encryption_are_told_apart() {
+        let certificate = |changed| {
+            CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
+                protocol: "IMAP",
+                host: "mail.lopez.example".into(),
+                port: 993,
+                certificate: PresentedCertificate {
+                    sha256: "0".repeat(64),
+                    names: vec!["host.example.net".into()],
+                    organization: None,
+                    issuer: "Example CA".into(),
+                    not_before: None,
+                    not_after: None,
+                    path: Vec::new(),
+                    anchor: PathAnchor::NotFound,
+                },
+                changed,
+            }))
+        };
+        let encryption = |failure| {
+            CoreError::KeyExchange(Box::new(KeyExchangeMismatch {
+                protocol: "IMAP",
+                host: "mail.lopez.example".into(),
+                port: 993,
+                failure,
+                detail: "received fatal alert: HandshakeFailure".into(),
+                asked: false,
+            }))
+        };
+        let cases = [
+            (certificate(false), "tls, certificate is issued for"),
+            (
+                certificate(true),
+                "tls, certificate changed since you trusted it",
+            ),
+            (
+                encryption(KeyExchangeFailure::DheAvailable),
+                "tls, offers only older encryption (DHE key exchange)",
+            ),
+            (
+                encryption(KeyExchangeFailure::NoneInCommon),
+                "tls, received fatal alert, HandshakeFailure",
+            ),
+        ];
+        for (error, said) in cases {
+            assert_eq!(known(&error.to_string()), said, "{error}");
+        }
     }
 
     /// Numbers can name someone, too: a telephone, a code to sign in with, an

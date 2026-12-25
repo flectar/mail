@@ -29,6 +29,8 @@ pub(crate) struct Server {
     /// Properties it doesn't have at all.
     unknown: Mutex<Vec<&'static str>>,
     seen: Mutex<Vec<String>>,
+    /// The wait its answers name.
+    wait: Mutex<Option<Duration>>,
     /// What was PUT.
     pub(crate) puts: Mutex<Vec<String>>,
 }
@@ -208,6 +210,10 @@ fn homes(paths: &[&str]) -> String {
 
 #[async_trait::async_trait]
 impl Transport for Server {
+    fn named_wait(&self) -> Option<Duration> {
+        *self.wait.lock().unwrap()
+    }
+
     async fn request(
         &self,
         method: &str,
@@ -893,13 +899,106 @@ async fn a_list_that_fails_leaves_the_calendars_syncing() {
     let mut device = Device::synced(&server).await;
     server.answer_instead(HOME, 500, "");
     let asked = ["PROPFIND /home/work/", "PROPFIND /home/family/"];
-    device.check(&server).await;
-    assert_eq!(server.seen()[1..], asked);
+    for _ in 0..2 {
+        device.check(&server).await;
+        assert_eq!(server.seen()[1..], asked);
+    }
     device.check(&server).await;
     assert_eq!(server.seen(), asked);
     server.answer_again();
-    device.check_later(&server, 61).await;
+    device.check_later(&server, 1).await;
     assert_eq!(server.seen(), ["PROPFIND /home/"]);
+}
+
+/// A server that is busy for some minutes has its list read again soon
+/// after: a calendar that is new, one with another name and one that is
+/// gone show without a restart.
+#[tokio::test]
+async fn a_list_that_failed_for_some_checks_is_read_again_soon() {
+    for (status, checks) in [(503, 1), (503, 3), (0, 1)] {
+        let server = Server::with(&["work", "family", "trips"]);
+        let mut device = Device::synced(&server).await;
+        server.answer_instead(HOME, status, "");
+        for _ in 0..checks {
+            device.check_later(&server, 1).await;
+        }
+        server.answer_again();
+        server.add("club");
+        server.remove("trips");
+        server.calendars.lock().unwrap()[1].1 = "relatives".to_owned();
+        for _ in 0..2 {
+            device.check_later(&server, 1).await;
+        }
+        assert_eq!(
+            device.names().await,
+            ["work", "relatives", "trips", "club"],
+            "{status} for {checks}"
+        );
+        device.check_later(&server, 11).await;
+        assert_eq!(
+            device.names().await,
+            ["work", "relatives", "club"],
+            "{status} for {checks}"
+        );
+        // The next failure is the first again.
+        server.answer_instead(HOME, status, "");
+        device.check_later(&server, 1).await;
+        server.answer_again();
+        server.seen();
+        device.check(&server).await;
+        assert_eq!(server.seen(), ["PROPFIND /home/"], "{status}");
+    }
+}
+
+/// A calendar that isn't found has the failing list asked for no more often.
+#[tokio::test]
+async fn a_list_that_always_fails_is_asked_for_once_an_hour_in_the_end() {
+    for gone in [false, true] {
+        let server = Server::with(&["work", "family"]);
+        let mut device = Device::synced(&server).await;
+        server.answer_instead(HOME, 403, "");
+        if gone {
+            server.remove("family");
+        }
+        let mut hours = Vec::new();
+        for _ in 0..5 {
+            for _ in 0..60 {
+                device.check_later(&server, 1).await;
+            }
+            let seen = server.seen();
+            hours.push(seen.iter().filter(|one| *one == "PROPFIND /home/").count());
+        }
+        assert!((3..=8).contains(&hours[0]), "{hours:?}");
+        assert!(hours[1..].iter().all(|asked| *asked <= 1), "{hours:?}");
+        assert!(hours[1..].iter().sum::<usize>() >= 3, "{hours:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_list_is_not_asked_for_before_the_time_its_server_named() {
+    let server = Server::with(&["work"]);
+    let mut device = Device::synced(&server).await;
+    server.answer_instead(HOME, 503, "");
+    *server.wait.lock().unwrap() = Some(Duration::from_secs(20 * 60));
+    device.check(&server).await;
+    server.answer_again();
+    *server.wait.lock().unwrap() = None;
+    server.seen();
+    device.check_later(&server, 19).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/work/"]);
+    device.check_later(&server, 1).await;
+    assert_eq!(server.seen(), ["PROPFIND /home/"]);
+
+    let server = Arc::new(server);
+    let base = serve(server.clone()).await;
+    let auth = crate::caldav::http::DavAuth::Basic("me".into(), "secret".into());
+    let owner = crate::net::proxy::Owner::Account(1);
+    let transport = crate::caldav::http::HttpTransport::new(owner, auth, &base).unwrap();
+    for wait in [Some(Duration::from_secs(30)), None] {
+        *server.wait.lock().unwrap() = wait;
+        ask(&transport, &format!("{base}{HOME}")).await.unwrap();
+        assert_eq!(transport.named_wait(), wait);
+    }
 }
 
 #[tokio::test]
@@ -1081,8 +1180,15 @@ pub(crate) async fn serve(server: Arc<Server>) -> String {
             let (method, path) = (words.next().unwrap(), words.next().unwrap());
             let sent = String::from_utf8_lossy(&request[body..]);
             let (status, body) = server.answer(method, path, &sent);
+            let wait = server
+                .wait
+                .lock()
+                .unwrap()
+                .map_or_else(String::new, |wait| {
+                    format!("Retry-After: {}\r\n", wait.as_secs())
+                });
             let answer = format!(
-                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\n{wait}Connection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(answer.as_bytes()).await.unwrap();
