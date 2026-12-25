@@ -503,6 +503,7 @@ impl LayoutPassState<'_> {
                         .as_ref()
                         .filter(|data| data.status == crate::node::Status::Ok)
                         .map(|data| &data.image);
+                    let shows_content_image = content_image.is_some();
 
                     // Get the element's intrinsic dimensions and default object size
                     let (intrinsic_sizes, default_object_size) = match (
@@ -627,6 +628,18 @@ impl LayoutPassState<'_> {
                             )
                         }
                         _ => unreachable!(),
+                    };
+
+                    // The denser image of an `image-set()` shows as large as the others.
+                    let density = shows_content_image
+                        .then(|| node.primary_styles())
+                        .flatten()
+                        .and_then(|style| Some(crate::stylo::content_image(&style)?.1))
+                        .unwrap_or(1.0);
+                    let intrinsic_sizes = IntrinsicSizes {
+                        width: intrinsic_sizes.width.map(|width| width / density),
+                        height: intrinsic_sizes.height.map(|height| height / density),
+                        ratio: intrinsic_sizes.ratio,
                     };
 
                     #[cfg(feature = "writing-mode")]

@@ -670,6 +670,7 @@ impl BaseDocument {
             };
             style.clone()
         };
+        self.content_image_sets |= crate::stylo::is_content_image_set(&style);
         let desired_url = match crate::stylo::content_image_url(&style) {
             Some(ComputedUrl::Valid(url)) => Some(url.clone()),
             _ => None,

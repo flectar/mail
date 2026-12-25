@@ -438,6 +438,9 @@ pub struct BaseDocument {
     /// dedicated storage on the node because their style changed (populated by
     /// the style traversal and by pseudo-element box construction).
     pub(crate) pending_style_image_nodes: Vec<NodeId>,
+    /// Whether an `image-set()` in `content` picked its image for the screen's
+    /// density, so another density needs the styles again.
+    pub(crate) content_image_sets: bool,
 
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
@@ -587,6 +590,7 @@ impl BaseDocument {
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
+            content_image_sets: false,
             pending_critical_resources: HashSet::new(),
             controls_to_form: HashMap::new(),
             net_provider,
@@ -1393,13 +1397,7 @@ impl BaseDocument {
                                 .and_then(|url| self.pending_images.get(url))
                             {
                                 for &(id, kind) in waiting {
-                                    if matches!(kind, ImageType::Image | ImageType::Content)
-                                        && self
-                                            .get_node(id)
-                                            .is_some_and(|node| !image_has_fixed_size(self, node))
-                                    {
-                                        updates.layout = true;
-                                    }
+                                    updates.layout |= self.image_changes_layout(id, kind);
                                     updates.paint_nodes.push(id);
                                 }
                             }
@@ -1591,17 +1589,20 @@ impl BaseDocument {
         self.mark_images_unavailable(&waiting);
         self.resource_updates.changed = true;
         for &(id, kind) in &waiting {
-            let needs_layout = match kind {
-                ImageType::Content => true,
-                ImageType::Image => self
-                    .get_node(id)
-                    .is_some_and(|node| !image_has_fixed_size(self, node)),
-                ImageType::Background(_) | ImageType::Mask(_) => false,
-            };
-            if needs_layout {
-                self.resource_updates.layout = true;
-            }
+            self.resource_updates.layout |= self.image_changes_layout(id, kind);
             self.resource_updates.paint_nodes.push(id);
+        }
+    }
+
+    /// Whether a node needs a new layout once its image has loaded or failed.
+    fn image_changes_layout(&self, id: NodeId, kind: ImageType) -> bool {
+        match kind {
+            // It takes the place of the element's children, whatever the size.
+            ImageType::Content => true,
+            ImageType::Image => self
+                .get_node(id)
+                .is_some_and(|node| !image_has_fixed_size(self, node)),
+            ImageType::Background(_) | ImageType::Mask(_) => false,
         }
     }
 
@@ -2403,7 +2404,10 @@ impl BaseDocument {
         // Color-scheme changes affect values that are resolved at cascade time
         // (`light-dark()`, system colors) without necessarily flipping any
         // media query result, so conservatively recascade the whole tree.
-        if changes.contains(DeviceChanges::COLOR_SCHEME) {
+        // `image-set()` picks its image then too, by the scale.
+        if changes.contains(DeviceChanges::COLOR_SCHEME)
+            || (self.content_image_sets && changes.contains(DeviceChanges::SCALE))
+        {
             if let Some(root_id) = self.try_root_element().map(|el| el.id) {
                 self.nodes[root_id].set_restyle_hint(RestyleHint::recascade_subtree());
             }
@@ -3747,7 +3751,7 @@ mod hover_invalidation_tests {
             ..Default::default()
         });
         let sheet = UserAgentStylesheet::parse(
-            "@media (min-device-pixel-ratio: 2) { \
+            "@media (-webkit-min-device-pixel-ratio: 2) { \
              .logo { content: url(\"https://a.example/logo-2x.png\"); } }",
         );
         doc.add_user_agent_stylesheet(sheet);
@@ -3783,7 +3787,7 @@ mod hover_invalidation_tests {
                 .unwrap()
                 .content_image
                 .is_none(),
-            "1x viewport should not activate min-device-pixel-ratio: 2 content URL"
+            "1x viewport should not activate -webkit-min-device-pixel-ratio: 2 content URL"
         );
 
         doc.set_viewport(Viewport::new(400, 300, 2.0, ColorScheme::Light));
