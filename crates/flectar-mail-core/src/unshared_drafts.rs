@@ -202,7 +202,7 @@ fn move_draft(
 /// Move the unsent messages of `mailbox` to `owner`, and note that the mailbox
 /// is to go, in the caller's transaction: a stop of the app between the two
 /// neither loses one nor moves it twice. How many moved.
-fn move_unsent(
+pub(crate) fn move_unsent(
     conn: &Connection,
     mailbox: &AccountConfig,
     owner: &AccountConfig,
@@ -241,6 +241,14 @@ fn move_unsent(
                 message_json = json_set(message_json, '$.draft.accountId', ?2)
          WHERE account_id = ?1",
         params![mailbox.id, owner.id],
+    )?;
+    // What the user's other devices scheduled in it is theirs to keep. The
+    // mailbox syncs no more from here on, so a run until it is gone doesn't
+    // take those on again.
+    device_sync::forget_sends_of_others(conn, mailbox.id)?;
+    conn.execute(
+        "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
+        [mailbox.id],
     )?;
     repo::accounts::note_removal(conn, mailbox.id)?;
     Ok(drafts.len())

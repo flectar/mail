@@ -1686,6 +1686,14 @@ fn apply_delete(
                 )
                 .optional()?
             {
+                // One that the server no longer shares goes here as well.
+                // Until then nothing of it syncs, and what another device
+                // scheduled in it stays that device's.
+                if repo::accounts::get_config(conn, local_id)?
+                    .is_some_and(|config| config.jmap_shared_mailbox())
+                {
+                    super::store::forget_sends_of_others(conn, local_id)?;
+                }
                 conn.execute(
                     "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
                     params![local_id],
@@ -3092,6 +3100,85 @@ mod tests {
         assert_eq!(change(failed.clone()), [send]);
         repo::actions::told_of_uncertain_send(&phone, send).unwrap();
         assert!(change(failed).is_empty());
+    }
+
+    /// A shared mailbox that its server no longer shares goes from one device
+    /// after the other. What a device scheduled in it is that device's to end,
+    /// so no other one deletes it (#1494).
+    #[test]
+    fn a_send_another_device_scheduled_stays_when_its_mailbox_goes_here() {
+        const OWN: RecordId = [1; 16];
+        for heard_from_another in [false, true] {
+            let conn = testutil::conn();
+            let owner = account(&conn, "me@example.com", &"ab".repeat(16));
+            let shared = "cd".repeat(16);
+            let mailbox = account(&conn, "team@example.com", &shared);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1',
+                        settings_json = json_set(settings_json,
+                            '$.connection.oauthLoginEmail', 'me@example.com')
+                 WHERE id = ?1",
+                [mailbox],
+            )
+            .unwrap();
+            let config = |id| repo::accounts::get_config(&conn, id).unwrap().unwrap();
+            assert!(config(mailbox).jmap_shared_mailbox());
+            let (theirs, ours) = ([5u8; 16], [6u8; 16]);
+            for (id, origin) in [(theirs, [9; 16]), (ours, OWN)] {
+                let send = repo::synced_sends::Shared {
+                    account_id: mailbox,
+                    message_id: "plans@example.com",
+                    send_at: 4_000_000_000_000,
+                    origin: &sync_id_hex(&origin),
+                    draft_ref: Some("E1"),
+                    state: "scheduled",
+                    error: None,
+                    claimed_by: None,
+                    claim_until: None,
+                    sending: None,
+                };
+                repo::synced_sends::put_shared(&conn, &sync_id_hex(&id), &send, 0).unwrap();
+            }
+            let local = || {
+                let mirror = super::super::store::load_mirror(&conn).unwrap();
+                snapshot(&conn, &Names::default(), &mirror, (OWN, json!({}))).unwrap()
+            };
+            let clock = Clock::new(OWN, None);
+            let track = || super::super::store::track(&conn, &local(), &clock).unwrap();
+            // The server has all of it.
+            track();
+            for (id, entry) in &local() {
+                mirror_row(&conn, id, entry);
+            }
+            conn.execute("DELETE FROM device_sync_outbox", []).unwrap();
+            assert_eq!(track(), 0);
+
+            if heard_from_another {
+                let id = sync_id_bytes(&shared).unwrap();
+                let previous = local().remove(&id);
+                let next = None;
+                apply_incoming(&conn, id, Incoming { previous, next });
+            } else {
+                let group = super::super::GroupView {
+                    me: Some(sync_id_hex(&OWN)),
+                    reach: super::super::scheduled::Reach::Usable,
+                    others: true,
+                };
+                let (mailbox, owner) = (config(mailbox), config(owner));
+                crate::unshared_drafts::move_unsent(&conn, &mailbox, &owner, &group).unwrap();
+                // A run before the mailbox is gone doesn't take it on again.
+                let server_has = super::super::store::mirrored_entry(&conn, &theirs).unwrap();
+                let waiting = BTreeMap::from([(theirs, server_has.unwrap())]);
+                let now = local();
+                apply(&conn, &BTreeMap::new(), &waiting, &now, &now).unwrap();
+                repo::accounts::delete(&conn, mailbox.id).unwrap();
+            }
+            track();
+            let outbox = super::super::store::load_outbox(&conn).unwrap();
+            assert!(!outbox.contains_key(&theirs), "{heard_from_another}");
+            // This device's own goes from the others with its mailbox.
+            assert!(outbox[&ours].content.entry().is_none());
+        }
     }
 
     #[test]
