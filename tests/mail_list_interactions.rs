@@ -1,6 +1,8 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
-use i_slint_core::items::{AccessibleRole, BasicBorderRectangle, BorderRectangle, Rectangle};
+use i_slint_core::items::{
+    AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Rectangle, SimpleText,
+};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -31,10 +33,12 @@ slint::slint! {
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
+        in-out property <int> preview-lines: 1;
+        in-out property <length> text-size: 12px;
+        default-font-size: root.text-size;
         in-out property <bool> show-avatars: true;
         in-out property <bool> spans-accounts: true;
         in-out property <int> selection-count: 0;
-        in-out property <bool> trash-view: false;
         in-out property <string> scope: "Unified Inbox";
         out property <length> offset: -pane.scroll-y;
         callback selected(int);
@@ -50,10 +54,10 @@ slint::slint! {
             list_entries: root.entries;
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
+            preview-lines: root.preview-lines;
             show-avatars: root.show-avatars;
             spans-accounts: root.spans-accounts;
             selection-count: root.selection-count;
-            trash_view: root.trash-view;
             surface: #18191a;
             heading: white;
             body-text: white;
@@ -621,6 +625,25 @@ fn labelled(window: &slint::Window, label: &str, role: Option<AccessibleRole>) -
     })
 }
 
+/// The shown text `text`, which has no role of its own.
+fn shown_text(window: &slint::Window, text: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let shows = if let Some(simple) = item.downcast::<SimpleText>() {
+            simple.as_pin_ref().text() == text
+        } else if let Some(complex) = item.downcast::<ComplexText>() {
+            complex.as_pin_ref().text() == text
+        } else {
+            false
+        };
+        if shows && item.is_visible() {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
 /// The shown element with this accessible id.
 fn with_id(window: &slint::Window, id: &str) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(window);
@@ -825,6 +848,145 @@ fn a_preview_too_narrow_for_a_word_is_left_out() {
     assert!(labelled(ui.window(), preview, None).is_none());
 }
 
+/// A name that is cut beside a preview.
+const LONG_LABEL: &str = "Quarterly reports for the whole board";
+
+/// A row with one label and a preview.
+fn labelled_row(name: &str, preview: &str) -> EmailRow {
+    EmailRow {
+        id: 1,
+        sender: "Cloudflare".into(),
+        subject: "Your weekly traffic report".into(),
+        preview: preview.into(),
+        labels: ModelRc::new(VecModel::from(vec![label(1, name)])),
+        ..Default::default()
+    }
+}
+
+/// How much of its name's width the label `name` has.
+fn share_shown(window: &slint::Window, name: &str) -> f32 {
+    share_of(window, &labelled(window, name, None).expect("the label"))
+}
+
+/// How much of the width it asks for `item` has.
+fn share_of(window: &slint::Window, item: &ItemRc) -> f32 {
+    let whole = item
+        .borrow()
+        .as_ref()
+        .layout_info(
+            i_slint_core::layout::Orientation::Horizontal,
+            -1.0,
+            &WindowInner::from_pub(window).window_adapter(),
+            item,
+        )
+        .preferred;
+    bounds(item).2 / whole
+}
+
+#[test]
+fn a_label_beside_a_preview_shows_as_much_of_its_name_at_every_text_size() {
+    let preview = "Requests were up 18% across flectar.com";
+    let DesktopList { ui, window, .. } = desktop_list(labelled_row(LONG_LABEL, preview));
+    let mut shares = Vec::new();
+    // The list is as wide as its text, so that the preview shows.
+    for (size, width) in [(12.0, 520), (18.0, 780)] {
+        ui.set_text_size(size);
+        ui.window().set_size(slint::PhysicalSize::new(width, 260));
+        settle(&window, Duration::ZERO);
+        assert!(labelled(ui.window(), preview, None).is_some());
+        shares.push(share_shown(ui.window(), LONG_LABEL));
+    }
+    assert!(shares[0] < 0.9, "the name isn't cut: {shares:?}");
+    assert!((shares[0] - shares[1]).abs() < 0.05, "{shares:?}");
+}
+
+#[test]
+fn a_label_takes_the_room_of_a_missing_preview() {
+    let DesktopList { ui, window, .. } = desktop_list(labelled_row(LONG_LABEL, "Up 18%"));
+    let beside = share_shown(ui.window(), LONG_LABEL);
+    show_row(&ui, labelled_row(LONG_LABEL, ""));
+    settle(&window, Duration::ZERO);
+    let alone = share_shown(ui.window(), LONG_LABEL);
+    assert!(alone > beside + 0.05, "{alone} after {beside}");
+}
+
+#[test]
+fn a_wider_list_never_shows_less_of_a_label() {
+    let preview = "Requests were up 18% across flectar.com";
+    let names = [
+        &["Team reports", "Travel plans"][..],
+        &["VIP", LONG_LABEL],
+        &[LONG_LABEL],
+    ];
+    let DesktopList { ui, window, .. } = desktop_list(labelled_row("VIP", preview));
+    for names in names {
+        let mut email = labelled_row("", preview);
+        email.labels = ModelRc::new(VecModel::from(
+            (1..)
+                .zip(names)
+                .map(|(id, name)| label(id, name))
+                .collect::<Vec<_>>(),
+        ));
+        show_row(&ui, email);
+        let mut before = vec![0.0; names.len()];
+        let mut previews = 0;
+        for width in (350..=900).step_by(10) {
+            ui.window().set_size(slint::PhysicalSize::new(width, 260));
+            settle(&window, Duration::ZERO);
+            let shown = labelled(ui.window(), preview, None).is_some();
+            // Once the preview is there, it stays.
+            assert!(shown || previews == 0, "{names:?}, {width}px");
+            previews += usize::from(shown);
+            for (name, before) in names.iter().zip(&mut before) {
+                let now = share_shown(ui.window(), name);
+                assert!(
+                    now > *before - 0.005,
+                    "{name}: {now} after {before} at {width}px"
+                );
+                *before = now;
+            }
+        }
+        assert!((10..56).contains(&previews), "{names:?}: {previews}");
+        for (name, share) in names.iter().zip(before) {
+            assert_eq!(share > 0.99, *name != LONG_LABEL, "{name}: {share}");
+        }
+    }
+}
+
+#[test]
+fn the_longer_of_two_names_shortens_first() {
+    let DesktopList { ui, window, .. } = desktop_list(labelled_row("VIP", ""));
+    ui.set_text_size(18.0);
+    for names in [["Reports", "Marketing team"], ["Marketing team", "Reports"]] {
+        let mut email = labelled_row("", "Requests were up 18%");
+        // As wide as the room for it, which leaves the labels the least.
+        email.account = "anna@heidelberg-choir.example".into();
+        email.labels = ModelRc::new(VecModel::from(vec![label(1, names[0]), label(2, names[1])]));
+        show_row(&ui, email);
+        let mut cut = 0;
+        let mut least = f32::MAX;
+        for width in (350..=560).step_by(10) {
+            ui.window().set_size(slint::PhysicalSize::new(width, 260));
+            settle(&window, Duration::ZERO);
+            let longer = labelled(ui.window(), "Marketing team", None);
+            if labelled(ui.window(), "Reports", None).is_none() || longer.is_none() {
+                continue;
+            }
+            let longer = bounds(&longer.unwrap()).2;
+            least = least.min(longer);
+            let (short, long) = (
+                share_shown(ui.window(), "Reports"),
+                share_shown(ui.window(), "Marketing team"),
+            );
+            if long < 0.99 && longer > least + 1.0 {
+                cut += 1;
+                assert!(short > 0.99, "{names:?}, {width}px: {short} and {long}");
+            }
+        }
+        assert!(cut > 2, "{names:?}: {cut}");
+    }
+}
+
 /// A desktop list showing a receipt that carries `attachment`.
 fn receipt_list(
     attachment: ListAttachment,
@@ -957,6 +1119,196 @@ fn labels_beside_a_long_file_name_are_only_counted() {
 }
 
 #[test]
+fn a_file_chip_grows_with_the_text_and_into_the_room_of_a_missing_preview() {
+    let file = ListAttachment {
+        stem: "Traffic report for every zone".into(),
+        ..receipt(true)
+    };
+    let name = "Preview Traffic report for every zone.pdf";
+    let preview = "Payment received for your monthly plan";
+    let DesktopList { ui, window, .. } = receipt_list(file.clone(), 1, Vec::new());
+    let mut widths = Vec::new();
+    for (size, width) in [(12.0, 440), (18.0, 660)] {
+        ui.set_text_size(size);
+        ui.window().set_size(slint::PhysicalSize::new(width, 260));
+        settle(&window, Duration::ZERO);
+        assert!(labelled(ui.window(), preview, None).is_some());
+        widths.push(bounds(&labelled(ui.window(), name, None).expect("the file chip")).2);
+    }
+    // The icon and the padding keep their size, the name has room for as
+    // many letters.
+    let growth = (widths[1] - 27.0) / (widths[0] - 27.0);
+    assert!((growth - 1.5).abs() < 0.05, "{widths:?}");
+
+    show_row(
+        &ui,
+        EmailRow {
+            id: 9,
+            subject: "Your August receipt is ready".into(),
+            attachment: file,
+            attachment_total: 1,
+            ..Default::default()
+        },
+    );
+    settle(&window, Duration::ZERO);
+    let alone = bounds(&labelled(ui.window(), name, None).expect("the file chip")).2;
+    assert!(alone > widths[1] + 20.0, "{alone}px after {widths:?}");
+}
+
+#[test]
+fn labels_leave_room_for_the_note_that_nobody_replied() {
+    let mut email = labelled_row("Reports", "");
+    email.time = "9:41 AM".into();
+    email.reply_due = true;
+    email.labels = ModelRc::new(VecModel::from(vec![
+        label(1, "Reports"),
+        label(2, "Marketing"),
+    ]));
+    let DesktopList { ui, window, .. } = desktop_list(email.clone());
+    // One label beside the note, and the other is counted.
+    assert!(share_shown(ui.window(), "Reports") > 0.99);
+    assert!(labelled(ui.window(), "Marketing", None).is_none());
+    assert!(labelled(ui.window(), "+1", None).is_some());
+
+    // A wide list has room for both.
+    ui.window().set_size(slint::PhysicalSize::new(900, 260));
+    settle(&window, Duration::ZERO);
+    assert!(share_shown(ui.window(), "Reports") > 0.99);
+    assert!(share_shown(ui.window(), "Marketing") > 0.99);
+
+    // With a file as well, the count stays inside the line at every width.
+    email.attachment = receipt(true);
+    email.attachment_total = 1;
+    show_row(&ui, email);
+    let mut counted = 0;
+    let widths = |size: f32| (240..=420).step_by(6).map(move |width| (size, width));
+    for (size, width) in widths(12.0).chain(widths(18.0).map(|(size, width)| (size, width * 3 / 2)))
+    {
+        ui.set_text_size(size);
+        ui.window().set_size(slint::PhysicalSize::new(width, 260));
+        settle(&window, Duration::ZERO);
+        let (time_x, _, time_width, _) =
+            bounds(&labelled(ui.window(), "9:41 AM", None).expect("the time"));
+        for count in ["+1", "+2"] {
+            if let Some(count) = labelled(ui.window(), count, None) {
+                let (x, _, count_width, _) = bounds(&count);
+                counted += 1;
+                assert!(
+                    x + count_width <= time_x + time_width + 0.5,
+                    "the count is cut in a list {width}px wide, with text of {size}px"
+                );
+            }
+        }
+    }
+    assert!(counted > 10, "the count showed {counted} times");
+}
+
+#[test]
+fn the_note_that_nobody_replied_shortens_before_it_hides() {
+    let mut email = labelled_row("Reports", "");
+    email.time = "9:41 AM".into();
+    let DesktopList { ui, window, .. } = desktop_list(email.clone());
+    // Large text, where the words are as wide as longer ones in other languages.
+    ui.set_text_size(24.0);
+    settle(&window, Duration::ZERO);
+    let height = bounds(&with_id(ui.window(), "mail-row-1").expect("the row")).3;
+
+    email.reply_due = true;
+    show_row(&ui, email);
+    let (mut shortened, mut whole) = (0, 0);
+    for width in (260..=560).step_by(10) {
+        ui.window().set_size(slint::PhysicalSize::new(width, 260));
+        settle(&window, Duration::ZERO);
+        let Some(note) = shown_text(ui.window(), "No reply") else {
+            assert_eq!(shortened + whole, 0, "hidden in a list {width}px wide");
+            continue;
+        };
+        if share_of(ui.window(), &note) > 0.99 {
+            whole += 1;
+        } else {
+            shortened += 1;
+        }
+        // The account's name has the last 98px of the line.
+        let (time_x, _, time_width, _) =
+            bounds(&labelled(ui.window(), "9:41 AM", None).expect("the time"));
+        let (x, _, note_width, _) = bounds(&note);
+        assert!(
+            x + note_width <= time_x + time_width - 98.0,
+            "the note is cut in a list {width}px wide"
+        );
+        let row = with_id(ui.window(), "mail-row-1").expect("the row");
+        assert!((bounds(&row).3 - height).abs() < 0.5);
+    }
+    assert!(shortened > 0 && whole > 0, "{shortened} and {whole}");
+}
+
+#[test]
+fn a_label_alone_in_a_wide_list_shows_its_whole_name() {
+    let name = LONG_LABEL;
+    let DesktopList { ui, window, .. } = desktop_list(labelled_row(name, ""));
+    ui.window().set_size(slint::PhysicalSize::new(900, 260));
+    settle(&window, Duration::ZERO);
+    assert!(share_shown(ui.window(), name) > 0.99);
+    let width = bounds(&labelled(ui.window(), name, None).unwrap()).2;
+    assert!(width > 180.0, "{width}px");
+}
+
+#[test]
+fn the_count_of_labels_grows_with_the_text() {
+    let mut email = labelled_row("Reports", "");
+    email.labels = ModelRc::new(VecModel::from(
+        (1..=14)
+            .map(|id| label(id, &format!("Label {id}")))
+            .collect::<Vec<_>>(),
+    ));
+    let DesktopList { ui, window, .. } = desktop_list(email);
+    let mut widths = Vec::new();
+    for (size, width) in [(12.0, 397), (18.0, 596)] {
+        ui.set_text_size(size);
+        ui.window().set_size(slint::PhysicalSize::new(width, 260));
+        settle(&window, Duration::ZERO);
+        widths.push(bounds(&labelled(ui.window(), "+12", None).expect("the count")).2);
+    }
+    assert!(widths[1] > widths[0] * 1.2, "{widths:?}");
+}
+
+#[test]
+fn a_subject_reaches_to_the_label_beside_it() {
+    let DesktopList { ui, window, .. } = desktop_list(labelled_row(LONG_LABEL, ""));
+    ui.set_preview_lines(0);
+    ui.set_text_size(18.0);
+    for width in [350, 400, 600] {
+        ui.window().set_size(slint::PhysicalSize::new(width, 260));
+        settle(&window, Duration::ZERO);
+        let subject = shown_text(ui.window(), "Your weekly traffic report").expect("the subject");
+        let (x, _, subject_width, _) = bounds(&subject);
+        let label = bounds(&labelled(ui.window(), LONG_LABEL, None).expect("the label")).0;
+        // The label's own icon stands in between.
+        let gap = label - x - subject_width;
+        assert!(
+            (0.0..34.0).contains(&gap),
+            "{gap}px in a list {width}px wide"
+        );
+    }
+}
+
+#[test]
+fn a_label_has_the_same_room_in_a_dense_row() {
+    let name = LONG_LABEL;
+    let preview = "Requests were up 18%";
+    let DesktopList { ui, window, .. } = desktop_list(labelled_row(name, preview));
+    let mut widths = Vec::new();
+    for dense in [false, true] {
+        ui.set_dense_rows(dense);
+        ui.window().set_size(slint::PhysicalSize::new(1100, 260));
+        settle(&window, Duration::ZERO);
+        assert!(labelled(ui.window(), preview, None).is_some());
+        widths.push(bounds(&labelled(ui.window(), name, None).expect("the label")).2);
+    }
+    assert!((widths[0] - widths[1]).abs() < 0.5, "{widths:?}");
+}
+
+#[test]
 fn selection_checkbox_sits_on_the_avatar_in_every_density() {
     let list = desktop_list(EmailRow {
         id: 1,
@@ -1086,18 +1438,21 @@ fn hover_actions_take_the_place_of_the_time() {
     );
     assert_eq!(list.opened.get(), -1, "an action doesn't open the message");
 
-    // A starred message that was read offers the opposite actions, and
-    // the trash deletes for good.
+    // A starred message that was read offers the opposite actions, and one
+    // in Trash, which a search in the Inbox finds, is deleted for good.
     list.row_actions.borrow_mut().clear();
     show_row(
         &list.ui,
         EmailRow {
             starred: true,
             unread: false,
+            limits: MailLimits {
+                deletes_for_good: true,
+                ..Default::default()
+            },
             ..email
         },
     );
-    list.ui.set_trash_view(true);
     settle(&list.window, Duration::ZERO);
     let row = with_id(window, "mail-row-7").expect("the row");
     let (_, row_y, _, row_height) = bounds(&row);

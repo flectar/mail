@@ -918,6 +918,21 @@ pub(crate) fn pressed<'a>(press: &Press, actions: &[&'a str]) -> Option<&'a str>
     })
 }
 
+/// Whether a press runs `action` as its key bindings would: a key that types
+/// a character waits for the Single-key switch, `single_keys`.
+#[cfg(desktop)]
+pub(crate) fn runs(press: &Press, action: &str, single_keys: bool) -> bool {
+    STATE.with_borrow(|state| {
+        let keys = state.as_ref().zip(index_of(action));
+        keys.is_some_and(|(state, index)| {
+            state.keys[index]
+                .iter()
+                .map(Chord::of)
+                .any(|chord| chord.matches(press) && (single_keys || !chord.types_character()))
+        })
+    })
+}
+
 /// A winit key press as Slint gives it to key bindings: the named keys'
 /// text from its key codes, and Command as `control` on macOS.
 #[cfg(desktop)]

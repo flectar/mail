@@ -326,3 +326,33 @@ async fn emptying_trash_keeps_its_place_among_the_changes() {
     assert_eq!(left.collect::<Vec<_>>(), ["Plan 2"]);
     assert!(fixture.unfinished().await.is_empty());
 }
+
+/// Outlook deletes drafts that were written on here. They stay as drafts of
+/// this device alone, but what was thrown away goes.
+#[tokio::test]
+async fn a_draft_written_on_here_outlives_its_copy() {
+    let mailbox = Mailbox::new();
+    for (id, folder) in [("d-1", "f-drafts"), ("d-2", "f-deleted")] {
+        mailbox.add_item(Mail {
+            is_draft: true,
+            ..Mail::message(id, folder, "Plans", &ago(1))
+        });
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let draft = fixture.message_id("d-1").await.unwrap();
+    let thrown_away = fixture.message_id("d-2").await.unwrap();
+    fixture.write_draft(draft, "Local").await;
+    fixture.write_draft(thrown_away, "Local").await;
+    // Its own subject here isn't a change on the server.
+    fixture.pass().await;
+    assert_eq!(fixture.message_id("d-1").await, Some(draft));
+    mailbox.delete_item("d-1");
+    mailbox.delete_item("d-2");
+    fixture.pass().await;
+    assert_eq!(
+        fixture.messages().await,
+        [kept("Drafts", "Local", false, false)]
+    );
+    assert_eq!(fixture.message_id("d-1").await, None);
+}

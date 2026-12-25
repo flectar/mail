@@ -39,6 +39,48 @@ pub(crate) fn with_messages<R>(
     }
 }
 
+/// What the core changed of the mail that readers show.
+pub(crate) struct ChangedMail<'a> {
+    pub(crate) threads: &'a HashSet<i64>,
+    pub(crate) all: bool,
+    /// A send was tried, so a draft that waits to go out may tell more.
+    pub(crate) send_tried: bool,
+}
+
+impl ChangedMail<'_> {
+    /// Whether it reaches the conversation of `row`, of which a reader has
+    /// loaded `messages`.
+    pub(crate) fn reaches(&self, row: &MailMessage, messages: &[MailMessage]) -> bool {
+        let waits = |message: &MailMessage| message.send_at.is_some();
+        self.all
+            || row
+                .thread_id
+                .is_some_and(|thread| self.threads.contains(&thread))
+            || (self.send_tried && (waits(row) || messages.iter().any(waits)))
+    }
+}
+
+/// The core changed mail: conversation windows it reaches read theirs again,
+/// whichever view the main window shows. Returns the thread of the main
+/// window's open conversation, and whether that is to be read again too.
+pub(crate) fn mail_changed(
+    state: &RefCell<InboxState>,
+    changed: &ChangedMail<'_>,
+) -> (Option<i64>, bool) {
+    #[cfg(desktop)]
+    crate::reader_window::mail_changed(changed);
+    let Some(row) = row(state, ReaderKey::Main) else {
+        return (None, changed.all);
+    };
+    let state = state.borrow();
+    let messages = if state.conversation_owner_id == Some(row.id) {
+        state.conversation_messages.as_slice()
+    } else {
+        &[]
+    };
+    (row.thread_id, changed.reaches(&row, messages))
+}
+
 /// The list row of the conversation a reader shows, which names the thread
 /// or message that actions act on.
 pub(crate) fn row(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMessage> {
@@ -112,6 +154,17 @@ pub(crate) fn shown_conversation_message(
         #[cfg(desktop)]
         ReaderKey::Window(id) => crate::reader_window::shown_conversation_message(id),
     }
+}
+
+/// The draft a reader shows, as a row that names it alone, so that what the
+/// user does with it reaches it and no other draft of its conversation. While
+/// the conversation loads, that is the list's row.
+pub(crate) fn shown_draft(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMessage> {
+    let mut draft = shown_message(state, key)?;
+    if let Some(id) = shown_conversation_message(state, key) {
+        draft.message_id = Some(id);
+    }
+    Some(draft)
 }
 
 /// Every message of the conversations the readers keep, to change what they
