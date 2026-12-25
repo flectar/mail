@@ -8,9 +8,9 @@ the system's own wallpaper behind it and nothing in between. Afterwards the
 window is cut out along its own edge. No color is changed and nothing is scaled.
 
 OUT gets `pictures`, laid out as resources/screenshots, and `screens`, the uncut
-photographs. Run it on a machine that is thrown away, such as GitHub's: the
-app's data, the passwords, the clock, the theme and the screen are changed.
-.github/workflows/photographs.yml does.
+photographs. It runs only on GitHub's machines, which are thrown away: it deletes
+the app's data and changes the passwords, the clock, the theme and the screen.
+.github/workflows/photographs.yml starts it.
 
 The app fetches the README's demo mailbox itself, from a small mail server on
 this machine (demo_mailbox.py and demo_server.py).
@@ -163,6 +163,9 @@ def photograph(system, look, theme, out):
 
 
 def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        sys.exit("This would delete Flectar Mail's data on this computer, with all accounts and mail in it, and change"
+                 " the clock, the theme and the screen. It runs only on GitHub's machines (.github/workflows/photographs.yml).")
     name = sys.argv[3] if len(sys.argv) == 4 else SYSTEMS.get(sys.platform)
     if len(sys.argv) not in (3, 4) or not name:
         sys.exit(__doc__.split("\n\n")[1].strip() + f"\non one of: {', '.join(SYSTEMS)}")

@@ -1205,7 +1205,8 @@ the window is cut away. No color is changed and nothing is scaled.
 
 `scripts/photographs/photograph.py` takes Windows' four. It starts a small mail
 server with the demo mailbox on the same machine, and the app fetches its mail
-from there. The Photographs workflow does it for a release when asked to, with
+from there. It deletes the app's data on the machine first, so it runs only on
+GitHub's. The Photographs workflow starts it for a release when asked to, with
 the release's tag:
 
 1. Run it once the release is out: `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`.
