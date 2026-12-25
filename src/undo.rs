@@ -71,6 +71,8 @@ enum Shown {
         address: String,
         action_ids: Vec<i64>,
     },
+    /// Conversations, or the replies to a message, that are ignored now.
+    Ignore(flectar_mail_core::ignored_mail::Ignoring),
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
     /// An action on a lot of mail still runs.
@@ -238,6 +240,18 @@ pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
             "undo",
             Some(GESTURE_NOTICE_FOR),
         );
+    });
+}
+
+/// The user just ignored mail: tell of it, with Undo.
+pub(super) fn ignored(
+    app: &AppWindow,
+    message: UiMessage,
+    done: flectar_mail_core::ignored_mail::Ignoring,
+) {
+    with_undo(|undo| {
+        let hide_after = Some(GESTURE_NOTICE_FOR);
+        undo.show(app, Shown::Ignore(done), message, "undo", hide_after);
     });
 }
 
@@ -601,6 +615,7 @@ impl Undo {
                     action_ids,
                 },
             ) => self.undo_block(&app, address, action_ids),
+            ("undo", Shown::Ignore(done)) => self.undo_ignore(&app, done),
             ("open-draft", Shown::Send { draft_id, .. }) => {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
@@ -669,6 +684,22 @@ impl Undo {
         crate::block_sender::unblocked(&address);
         self.take_back(app, async move {
             Ok(action_ids.is_empty() || core.undo_actions(action_ids).await?)
+        });
+    }
+
+    fn undo_ignore(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        done: flectar_mail_core::ignored_mail::Ignoring,
+    ) {
+        let Some(core) = self.state.borrow().core.clone() else {
+            return;
+        };
+        // The marks in the list follow the core's update of its mail.
+        let core = core.file_core();
+        self.take_back(app, async move {
+            let undone = core.undo_ignore(done).await;
+            undone.map(|()| true).map_err(|error| error.to_string())
         });
     }
 

@@ -3354,6 +3354,16 @@ msgid "Could not save the choice: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Conversation ignored."
+msgid_plural "{0} conversations ignored."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "Replies to this message are ignored."
+msgstr ""
+
+#: ui/app.slint
 msgid "You can allow up to {} senders and domains."
 msgstr ""
 
@@ -16988,6 +16998,16 @@ msgstr ""
 msgid "Open in new tab"
 msgstr ""
 
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Stop ignoring conversation"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Ignore conversation"
+msgstr ""
+
 #. Read out first for an unread message, as its dot comes first in the row.
 #: ui/views/mail-list-pane.slint
 msgctxt "state of one message"
@@ -17051,16 +17071,6 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "No mail on this device matches."
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Stop ignoring conversation"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Ignore conversation"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

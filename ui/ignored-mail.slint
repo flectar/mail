@@ -8,6 +8,12 @@ export global IgnoreMail {
     in property <bool> one-message;
     callback ignore-conversation(ignored: bool);
     callback ignore-replies(ignored: bool);
-    // A conversation of the mail list, by its row's id.
+    // Of the conversations checked in the mail list, whether any can be ignored
+    // and all of those are.
+    in property <bool> can-ignore-checked;
+    in property <bool> checked-ignored;
+    callback ignore-checked(ignored: bool);
+    // A conversation of the mail list, by its row's id, and those checked with
+    // it.
     callback ignore-row(row-id: int, ignored: bool);
 }

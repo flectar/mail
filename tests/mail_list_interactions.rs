@@ -1174,6 +1174,73 @@ fn the_note_that_nobody_replied_shortens_before_it_hides() {
     assert!(shortened > 0 && whole > 0, "{shortened} and {whole}");
 }
 
+/// The mark of an ignored conversation has a place in the line's sum: what
+/// follows it moves over or is counted, and nothing runs out of the line.
+#[test]
+fn the_mark_of_an_ignored_conversation_shares_the_line() {
+    let mut email = labelled_row("Reports", "");
+    email.time = "9:41 AM".into();
+    email.ignored = true;
+    let DesktopList { ui, window, .. } = desktop_list(email.clone());
+    let mark = shown_text(ui.window(), "Ignored").expect("the mark");
+    let (mark_x, _, mark_width, _) = bounds(&mark);
+    let label_x = bounds(&labelled(ui.window(), "Reports", None).expect("the label")).0;
+    assert!(share_of(ui.window(), &mark) > 0.99);
+    assert!(label_x > mark_x + mark_width);
+
+    // With all that the line can hold, in every width and text size.
+    email.reply_due = true;
+    email.verification_code = "482913".into();
+    email.attachment = receipt(true);
+    email.attachment_total = 1;
+    email.labels = ModelRc::new(VecModel::from(two_labels()));
+    show_row(&ui, email.clone());
+    let widths = |size: f32| (240..=900).step_by(20).map(move |width| (size, width));
+    let (mut marked, mut counted) = (0, 0);
+    for (size, width) in widths(12.0).chain(widths(18.0)).chain(widths(24.0)) {
+        ui.set_text_size(size);
+        ui.window().set_size(slint::PhysicalSize::new(width, 260));
+        settle(&window, Duration::ZERO);
+        let (time_x, _, time_width, _) =
+            bounds(&labelled(ui.window(), "9:41 AM", None).expect("the time"));
+        let line_end = time_x + time_width + 0.5;
+        let mut end = 0.0;
+        // In the order of the line, each after the one before it.
+        for text in ["Ignored", "No reply", "482913"] {
+            let Some(item) = shown_text(ui.window(), text) else {
+                continue;
+            };
+            let (x, _, width_shown, _) = bounds(&item);
+            if width_shown < 1.0 {
+                continue;
+            }
+            marked += i32::from(text == "Ignored");
+            assert!(
+                x >= end,
+                "{text} overlaps in {width}px with text of {size}px"
+            );
+            end = x + width_shown;
+            assert!(
+                end <= line_end,
+                "{text} is cut in a list {width}px wide, with text of {size}px"
+            );
+        }
+        for count in ["+1", "+2"] {
+            if let Some(count) = labelled(ui.window(), count, None) {
+                let (x, _, count_width, _) = bounds(&count);
+                counted += 1;
+                assert!(x >= end);
+                assert!(
+                    x + count_width <= line_end,
+                    "the count is cut in a list {width}px wide, with text of {size}px"
+                );
+            }
+        }
+    }
+    assert!(marked > 50, "the mark showed {marked} times");
+    assert!(counted > 10, "the count showed {counted} times");
+}
+
 #[test]
 fn a_label_alone_in_a_wide_list_shows_its_whole_name() {
     let name = "Quarterly reports for the whole board";

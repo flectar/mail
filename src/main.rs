@@ -5355,6 +5355,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if pending.all_mail_changed || !pending.changed_threads.is_empty() {
             mail_list_refresh_requested_for_core.set(true);
             mail_metadata_refresh_requested_for_core.set(true);
+            if let Some(app) = mail_update_app.upgrade() {
+                ignored_mail::mail_changed(&app);
+            }
         }
         // The Scheduled view says when each draft goes out, or why it
         // hasn't, so a send tried there reads the list again.
