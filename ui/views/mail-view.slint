@@ -46,7 +46,10 @@ export component MailView inherits FocusScope {
     callback select_mail_profile(string);
     callback create_mail_profile();
     in-out property <string> folder_filter_query: "";
-    private property <length> sidebar-scroll-y: 0px;
+    in-out property <length> sidebar-scroll-y: 0px;
+    // Another mail view would show the same: nothing is typed, marked or
+    // turned on in the reader or the search that only this one knows.
+    out property <bool> at-rest: reading-pane.at-rest && !list-pane.search-focused;
     in property <string> active_view: "mail";
     in property <string> selected_scope: "Unified Inbox";
     in property <string> selected_scope_title: "Unified Inbox";

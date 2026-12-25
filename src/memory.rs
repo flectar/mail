@@ -64,6 +64,15 @@ pub(crate) fn on_memory_pressure(release: impl Fn(MemoryPressure) + 'static) {
     RELEASE.with_borrow_mut(|current| *current = Some(Box::new(release)));
 }
 
+/// The window stays hidden: free, on the UI thread, what pressure would.
+pub(crate) fn release_while_hidden() {
+    RELEASE.with_borrow(|release| {
+        if let Some(release) = release {
+            release(MemoryPressure::Moderate);
+        }
+    });
+}
+
 /// Report memory pressure from the operating system. Callable from any
 /// thread; the work runs on the UI thread and the runtime, so platform
 /// callbacks return at once.

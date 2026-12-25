@@ -19,6 +19,9 @@ const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Let Slint destroy the native surface and process pending property changes
 /// that may still own image references before returning memory.
 pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
+/// How long the window must stay hidden before it lets go of its mail view. A
+/// window shown again sooner still has it.
+const VIEW_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
@@ -30,6 +33,7 @@ thread_local! {
 struct Lifecycle {
     minimized_release: Timer,
     hidden_trim: Timer,
+    view_release: Timer,
     /// The last minimized state reported by the platform.
     minimized: Cell<bool>,
     /// Rendering was suspended because the window stayed minimized.
@@ -308,6 +312,51 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     crate::gpu_start::abandoned();
     app.invoke_suspend_rendering(true);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
+    let app = app.as_weak();
+    LIFECYCLE.with(|lifecycle| {
+        lifecycle.view_release.start(
+            slint::TimerMode::SingleShot,
+            VIEW_RELEASE_DELAY,
+            move || {
+                if let Some(app) = app.upgrade() {
+                    release_view(&app);
+                }
+            },
+        );
+    });
+}
+
+/// Let go of what the hidden window shows, as far as it can be built again:
+/// the mail view, as when another view takes its place, and the caches.
+fn release_view(app: &AppWindow) {
+    if app.window().is_visible() {
+        return;
+    }
+    if app.get_view_releasable() {
+        app.set_view_released(true);
+        instantiate(app);
+        app.invoke_product_changed("".into());
+    }
+    crate::memory::release_while_hidden();
+}
+
+/// Bring back the view `release_view` let go of.
+fn restore_view(app: &AppWindow) {
+    LIFECYCLE.with(|lifecycle| lifecycle.view_release.stop());
+    if !app.get_view_released() {
+        return;
+    }
+    app.set_view_released(false);
+    instantiate(app);
+    if app.get_active_view() == "mail" {
+        app.invoke_product_changed("mail".into());
+    }
+}
+
+/// Slint creates and drops conditional elements at the next layout, which a
+/// hidden window doesn't get.
+fn instantiate(app: &AppWindow) {
+    i_slint_core::window::WindowInner::from_pub(app.window()).ensure_tree_instantiated();
 }
 
 /// The windows of the app's other than the main one: composers' and
@@ -362,6 +411,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     });
     restore_window_state(app, maximized, fullscreen);
     crate::composer::tell_what_came_back(app);
+    restore_view(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {

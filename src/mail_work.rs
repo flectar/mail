@@ -953,7 +953,7 @@ fn load_from(
 
 /// What the list that is about to load opens in the reader beside it.
 fn opens(app: &AppWindow, state: &InboxState) -> Opens {
-    if app.get_active_view() != "mail"
+    if !mail_view_model::mail_shows(app)
         || !mail_view_model::shows_message_beside_list(app)
         // It opens the message its tab had open.
         || state.restore_thread_message.is_some()
@@ -1133,7 +1133,7 @@ fn land(
     until: Instant,
 ) -> bool {
     stop_keeping(&state.borrow());
-    if app.get_active_view() != "mail" {
+    if !mail_view_model::mail_shows(app) {
         return false;
     }
     let wanted = generation(&state.borrow());
@@ -1183,7 +1183,7 @@ fn keep_shown(
         };
         // The next letter doesn't start the wait over.
         if !work.keeping.running() {
-            if app.get_active_view() != "mail" || state_now.mail_list_entries.row_count() == 0 {
+            if !mail_view_model::mail_shows(app) || state_now.mail_list_entries.row_count() == 0 {
                 return false;
             }
             let app = app.as_weak();

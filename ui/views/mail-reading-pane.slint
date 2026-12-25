@@ -1561,6 +1561,10 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> label-editor-open: false;
     // The rendering info and the label editor cover this pane.
     out property <bool> dialog-open: root.rendering_info_open || root.label-editor-open;
+    // The message shows as it opens, with nothing over it, marked in it or
+    // open beside it that goes when this pane does.
+    out property <bool> at-rest: !root.dialog-open && !root.alternate-body-active && !root.has_selection
+        && !EmailReader.find-open && !EmailReader.caret-mode && root.kept-open-total <= 0px;
     private property <int> back-presses: DialogBack.view-presses;
     changed back-presses => {
         root.rendering_info_open = false;

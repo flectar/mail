@@ -1653,6 +1653,16 @@ export component AppWindow inherits Window {
     private property <int> compose-back-request: 0;
     in property <bool> render-suspended: false;
     callback suspend-rendering(bool);
+    // The window is hidden and has let go of its mail view, which is built
+    // again when the window shows (src/window_controller.rs).
+    in property <bool> view-released: false;
+    // Mail shows with nothing in it that a new mail view couldn't bring back:
+    // no dialog or message being written, and the reader and the list as they
+    // open.
+    private property <bool> mail-at-rest;
+    out property <bool> view-releasable: root.has-mail && root.startup_ready && root.active_view == "mail"
+        && root.mail-at-rest && !root.dialog-open && !ComposerUi.open && !root.calendar_editor_open
+        && !TabsUi.overview-open && !root.mail-folders-open;
     in property <bool> startup_ready: false;
     in property <bool> startup_failed: false;
     // A damaged database stopped the launch, which no retry opens (#869).
@@ -1769,6 +1779,7 @@ export component AppWindow inherits Window {
     out property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
     in property <bool> trash_view: false;
     in-out property <bool> mail_sidebar_collapsed: false;
+    private property <length> mail-sidebar-scroll-y: 0px;
     in-out property <bool> contacts_sidebar_collapsed: false;
     in-out property <bool> files_sidebar_collapsed: false;
     in property <string> unified_count: "";
@@ -2834,7 +2845,7 @@ export component AppWindow inherits Window {
 
         // The phone's navigation goes over the mail list, which keeps clear
         // of it, so that it can slide away while the list scrolls.
-        if root.active_view == "mail" : WorkspaceFrame {
+        if root.active_view == "mail" && !root.view-released : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2849,7 +2860,9 @@ export component AppWindow inherits Window {
                 ReaderUi.email-banner-height = self.email-banner-height;
                 root.mail-dialog = self.dialog-area;
                 root.view-bars-hidden("mail", self.list-bars-hidden);
+                root.mail-at-rest = self.at-rest;
             }
+            changed at-rest => { root.mail-at-rest = self.at-rest; }
             changed dialog-area => { root.mail-dialog = self.dialog-area; }
             changed list-bars-hidden => { root.view-bars-hidden("mail", self.list-bars-hidden); }
             navigation-height: root.compact-nav-room;
@@ -2888,6 +2901,7 @@ export component AppWindow inherits Window {
                 root.new_profile_requested = true;
             }
             folder_filter_query <=> root.folder_filter_query;
+            sidebar-scroll-y <=> root.mail-sidebar-scroll-y;
             active_view: root.active_view;
             selected_scope: root.selected_scope;
             selected_scope_title: root.display_scope_title;

@@ -648,6 +648,12 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     (previous_id, next_id)
 }
 
+/// Whether there is a mail view: another view can show, and a hidden window
+/// lets go of its own.
+pub(crate) fn mail_shows(app: &AppWindow) -> bool {
+    app.get_active_view() == "mail" && !app.get_view_released()
+}
+
 /// Mail gives way to another view. Its reader lets go of the message, thus
 /// the next one shows together with the list.
 pub(super) fn leave_mail(app: &AppWindow, state: &mut InboxState) {
@@ -667,7 +673,7 @@ pub(super) fn render_current(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) -> Result<(), String> {
-    if app.get_active_view() != "mail" {
+    if !mail_shows(app) {
         crate::body_prefetch::clear();
         next_reader_generation();
         OPENING.set(None);
@@ -675,6 +681,15 @@ pub(super) fn render_current(
         mail_work::stop_keeping(&state);
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
+        // The window comes back to the message of the conversation it left.
+        if app.get_view_released()
+            && let Some(owner) = state.conversation_owner_id
+            && let Some(message) = state
+                .conversation_messages
+                .get(state.conversation_selected_index)
+        {
+            state.restore_thread_message = Some((owner, message.id));
+        }
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;

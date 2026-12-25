@@ -802,6 +802,8 @@ pub(crate) fn register(app: &AppWindow, context: TabContext) {
     let owner = Rc::clone(&tabs);
     global.on_mail_shown(move || owner.mail_shown());
     let owner = Rc::clone(&tabs);
+    global.on_mail_released(move || owner.mail_released());
+    let owner = Rc::clone(&tabs);
     global.on_restore_active(move || {
         owner.restored.set(true);
         let active = owner.strip.borrow().active;
@@ -1142,7 +1144,7 @@ impl Tabs {
                 place.settings = settings;
                 // A hidden mail view has no positions of its own; it returns
                 // to where it was.
-                if shown != "mail"
+                if !mail_view_model::mail_shows(app)
                     && let Some(saved) = self.mail_return.borrow().as_ref()
                     && saved.location == place.location
                 {
@@ -1509,6 +1511,13 @@ impl Tabs {
         self.reader_restore.set(None);
     }
 
+    /// The hidden window lets go of the mail view. No tab was shown meanwhile,
+    /// so mail returns to where it is now.
+    fn mail_released(&self) {
+        self.restored_view.take();
+        self.mail_hidden();
+    }
+
     /// Mail shows again: return to where it was, unless it was sent
     /// somewhere else meanwhile.
     fn mail_shown(&self) {
@@ -1566,7 +1575,7 @@ impl Tabs {
         let (Some(app), Some(mut restore)) = (self.app(), self.reader_restore.get()) else {
             return false;
         };
-        if restore.started.elapsed() > READER_DEADLINE || app.get_active_view() != "mail" {
+        if restore.started.elapsed() > READER_DEADLINE || !mail_view_model::mail_shows(&app) {
             return false;
         }
         {

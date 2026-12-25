@@ -675,6 +675,7 @@ export component MailListPane inherits FocusScope {
     }
 
     public function focus-search() { search-toolbar.focus-search(); }
+    out property <bool> search-focused: search-toolbar.search-focused;
 
     // Shortcuts act on the checked rows, else the row under the focused
     // cursor, else the open conversation; never on a row nothing points at.
