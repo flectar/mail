@@ -516,7 +516,10 @@ pub(super) fn put(
                     Some("failed") => {
                         conn.execute(
                             "UPDATE pending_actions SET state = 'pending', not_before = ?2,
-                                    attempts = 0, last_error = NULL, finished_at = NULL
+                                    attempts = 0, last_error = NULL, finished_at = NULL,
+                                    payload = json_remove(payload, '$.uncertain',
+                                                          '$.uncertainTold',
+                                                          '$.unanswered')
                              WHERE id = ?1",
                             params![action, HELD],
                         )?;
@@ -2157,6 +2160,17 @@ mod tests {
         put(&conn, &sync_id, &failed, 1).unwrap();
         assert_eq!(action_state(&conn, action), "failed");
         assert_eq!(payload_of(&conn, action)["uncertain"], json!(true));
+
+        // Scheduled again there: what this send came to is open again, and a
+        // plain failure now is no more than that.
+        repo::actions::told_of_uncertain_send(&conn, action).unwrap();
+        repo::actions::note_send_unanswered(&conn, action).unwrap();
+        put(&conn, &sync_id, &shared(Some("E1"), None), 1).unwrap();
+        assert_eq!(action_state(&conn, action), "pending");
+        for key in ["uncertain", "uncertainTold", "unanswered"] {
+            assert!(payload_of(&conn, action).get(key).is_none(), "{key}");
+        }
+        put(&conn, &sync_id, &failed, 1).unwrap();
 
         // Sent again by the user, who checked: no device holds it up.
         let failed = Shared {
