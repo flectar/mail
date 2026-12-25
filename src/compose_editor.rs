@@ -120,6 +120,10 @@ pub struct CosmicComposeEditor {
     pointer_down: bool,
     last_pointer_down: Option<(Instant, f32, f32)>,
     click_count: u8,
+    /// The word or line selection a double or triple click made, which the drag that may
+    /// follow goes on from. The app keeps only a selection's ends, which would make it a
+    /// selection of letters from the start of the word.
+    unit_selection: Option<Selection>,
     /// The images and layout blocks the layout shows, by the slot their space's metadata names.
     layout_objects: Vec<LaidOutObject>,
     /// Images decoded at the size they're shown, premultiplied RGBA, by image and size: only
@@ -221,6 +225,7 @@ impl CosmicComposeEditor {
             pointer_down: false,
             last_pointer_down: None,
             click_count: 0,
+            unit_selection: None,
             layout_objects: Vec::new(),
             image_pixels: HashMap::new(),
             layout_pictures: HashMap::new(),
@@ -241,6 +246,7 @@ impl CosmicComposeEditor {
         self.pointer_down = false;
         self.last_pointer_down = None;
         self.click_count = 0;
+        self.unit_selection = None;
         // Layout blocks' pictures are as large as the window is wide.
         self.layout_objects.clear();
         self.layout_pictures.clear();
@@ -509,6 +515,7 @@ impl CosmicComposeEditor {
         match kind {
             "down" => {
                 self.pointer_down = true;
+                self.unit_selection = None;
                 self.click_count = self.next_click_count(x, y);
                 let action = if shift {
                     Action::Drag {
@@ -544,8 +551,16 @@ impl CosmicComposeEditor {
                 }
                 self.paragraphs
                     .pointer(&mut self.editor, &mut self.font_system, action);
+                let selection = self.editor.selection();
+                self.unit_selection = matches!(selection, Selection::Word(_) | Selection::Line(_))
+                    .then_some(selection);
             }
             "move" if self.pointer_down => {
+                // Even a mouse that stays still can send moves while its button is down.
+                // They extend the word or line by whole ones, as a drag does.
+                if let Some(selection) = self.unit_selection {
+                    self.editor.set_selection(selection);
+                }
                 self.paragraphs.pointer(
                     &mut self.editor,
                     &mut self.font_system,
@@ -557,6 +572,7 @@ impl CosmicComposeEditor {
             }
             "up" | "cancel" => {
                 self.pointer_down = false;
+                self.unit_selection = None;
                 return None;
             }
             _ => return None,
@@ -3163,6 +3179,190 @@ mod tests {
             fixed_width: false,
             layout_colors: EmailAppearance::default(),
         }
+    }
+
+    /// One line of text under a mouse, drawn again after every event as the app does.
+    struct PointerOnText {
+        editor: CosmicComposeEditor,
+        document: RichComposeDocument,
+    }
+
+    impl PointerOnText {
+        fn new(text: &str) -> Self {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            let mut pointer = Self {
+                editor: CosmicComposeEditor::default(),
+                document,
+            };
+            pointer.draw();
+            pointer
+        }
+
+        fn draw(&mut self) {
+            let document = &self.document;
+            self.editor.render(
+                document,
+                document.selection(),
+                320.0,
+                200.0,
+                0.0,
+                1.0,
+                spelling_style(),
+                "",
+            );
+        }
+
+        /// Where `fraction` of the way across the letter at `byte` is, from its left.
+        fn x(&self, byte: usize, fraction: f32) -> f32 {
+            self.editor.editor.with_buffer(|buffer| {
+                buffer
+                    .layout_runs()
+                    .flat_map(|run| run.glyphs.iter())
+                    .find(|glyph| glyph.start == byte)
+                    .map(|glyph| glyph.x + glyph.w * fraction)
+                    .expect("a letter at the byte")
+            })
+        }
+
+        /// Sends one event at `x` on the line and returns the selected text after it.
+        fn event(&mut self, kind: &str, x: f32) -> String {
+            let y = self.editor.editor.with_buffer(|buffer| {
+                let run = buffer.layout_runs().next().expect("a line of text");
+                run.line_top + run.line_height / 2.0
+            });
+            let document = &self.document;
+            if let Some(selection) = self.editor.handle_pointer(
+                document,
+                document.selection(),
+                320.0,
+                1.0,
+                spelling_style(),
+                "",
+                x,
+                y,
+                kind,
+                false,
+            ) {
+                self.document
+                    .update_selection(selection.start, selection.end);
+                self.draw();
+            }
+            let selection = self.document.selection();
+            let (start, end) = (
+                selection.start.min(selection.end) as usize,
+                selection.start.max(selection.end) as usize,
+            );
+            self.document.text()[start..end].to_owned()
+        }
+
+        /// Clicks once at `x` and presses again there, returning what the second press selects.
+        fn double_press(&mut self, x: f32) -> String {
+            self.event("down", x);
+            self.event("up", x);
+            self.event("down", x)
+        }
+    }
+
+    /// Double-clicking takes the word, the space or the mark the pointer is on,
+    /// at either half of a letter, and never the word beside it (#1523).
+    #[test]
+    fn a_double_click_selects_only_what_is_under_the_pointer() {
+        for (text, byte, half, expected) in [
+            ("alpha beta", 0, 0.25, "alpha"),
+            ("alpha beta", 2, 0.25, "alpha"),
+            ("alpha beta", 2, 0.75, "alpha"),
+            ("alpha beta", 4, 0.75, "alpha"),
+            ("alpha beta", 5, 0.25, " "),
+            ("alpha beta", 5, 0.75, " "),
+            ("alpha beta", 6, 0.25, "beta"),
+            ("alpha beta", 6, 0.75, "beta"),
+            ("alpha beta", 9, 0.75, "beta"),
+            ("alpha, beta", 5, 0.75, ","),
+            ("alpha  beta", 6, 0.75, "  "),
+        ] {
+            let mut pointer = PointerOnText::new(text);
+            let x = pointer.x(byte, half);
+            assert_eq!(
+                pointer.double_press(x),
+                expected,
+                "a double-click {half} of the way across byte {byte} of {text:?}"
+            );
+            assert_eq!(pointer.event("up", x), expected);
+        }
+    }
+
+    /// A double-click's word stays selected through the moves a still or barely moving
+    /// mouse sends before its button comes up, and a drag goes on from it by whole words.
+    #[test]
+    fn a_drag_after_a_double_click_goes_by_whole_words() {
+        // The places of the report, with a still mouse, and a pixel either way from the
+        // middle of a letter, which stays on it.
+        for (byte, half, word, moves) in [
+            (2, 0.75, "alpha", &[0.0][..]),
+            (5, 0.25, " ", &[0.0]),
+            (5, 0.75, " ", &[0.0]),
+            (6, 0.25, "beta", &[0.0]),
+            (2, 0.5, "alpha", &[1.0, -1.0, 0.0]),
+            (5, 0.5, " ", &[1.0, -1.0, 0.0]),
+            (7, 0.5, "beta", &[1.0, -1.0, 0.0]),
+        ] {
+            let mut pointer = PointerOnText::new("alpha beta");
+            let x = pointer.x(byte, half);
+            assert_eq!(pointer.double_press(x), word);
+            for dx in moves {
+                let at = format!("a move by {dx} from {half} of byte {byte}");
+                assert_eq!(pointer.event("move", x + dx), word, "{at}");
+            }
+            assert_eq!(pointer.event("up", x), word);
+        }
+
+        // Rightward from "alpha", then back into it.
+        let mut pointer = PointerOnText::new("alpha beta gamma");
+        let x = pointer.x(2, 0.5);
+        pointer.double_press(x);
+        for (byte, expected) in [(7, "alpha beta"), (5, "alpha "), (13, "alpha beta gamma")] {
+            let to = pointer.x(byte, 0.5);
+            assert_eq!(pointer.event("move", to), expected, "a drag to byte {byte}");
+        }
+        assert_eq!(pointer.event("move", pointer.x(1, 0.5)), "alpha");
+        assert_eq!(pointer.event("up", pointer.x(1, 0.5)), "alpha");
+
+        // Leftward from "gamma", keeping its end.
+        let mut pointer = PointerOnText::new("alpha beta gamma");
+        let x = pointer.x(13, 0.5);
+        pointer.double_press(x);
+        for (byte, expected) in [(7, "beta gamma"), (10, " gamma"), (0, "alpha beta gamma")] {
+            let to = pointer.x(byte, 0.5);
+            assert_eq!(pointer.event("move", to), expected, "a drag to byte {byte}");
+        }
+        assert_eq!(pointer.event("up", pointer.x(0, 0.5)), "alpha beta gamma");
+
+        // A triple click's line stays whole as well.
+        let mut pointer = PointerOnText::new("alpha beta");
+        let x = pointer.x(2, 0.5);
+        pointer.double_press(x);
+        pointer.event("up", x);
+        assert_eq!(pointer.event("down", x), "alpha beta");
+        assert_eq!(pointer.event("move", x + 1.0), "alpha beta");
+    }
+
+    /// A drag that starts with one click still selects letter by letter, in either direction.
+    #[test]
+    fn a_drag_after_one_click_selects_letters() {
+        let mut pointer = PointerOnText::new("alpha beta");
+        let x = pointer.x(1, 0.25);
+        assert_eq!(pointer.event("down", x), "");
+        assert_eq!(pointer.event("move", x), "");
+        assert_eq!(pointer.event("move", pointer.x(3, 0.75)), "lph");
+        assert_eq!(pointer.event("move", pointer.x(7, 0.25)), "lpha b");
+        assert_eq!(pointer.event("up", pointer.x(7, 0.25)), "lpha b");
+
+        let mut pointer = PointerOnText::new("alpha beta");
+        let x = pointer.x(8, 0.75);
+        pointer.event("down", x);
+        assert_eq!(pointer.event("move", pointer.x(4, 0.25)), "a bet");
+        assert_eq!(pointer.event("up", pointer.x(4, 0.25)), "a bet");
     }
 
     fn underlined(editor: &mut CosmicComposeEditor, document: &RichComposeDocument) -> Vec<String> {

@@ -80,6 +80,23 @@ the left of the ones before it. Upstream has this as
 when `a_change_of_style_inside_a_word_changes_only_its_own_letters` passes
 without it.
 
+## Words chosen by a double-click
+
+Patch 0007 makes a double-click choose what the pointer is on. Upstream
+looks for the last word start before the cursor and the first word end
+after it, both strictly. A cursor on the edge of a word, such as a click on
+the space in `alpha beta` or on the first half of its `b`, takes in both
+words. Each end of a word selection now takes the Unicode word segment of
+the letter on its side of the cursor, as the cursor's affinity tells: the
+letter before it after a hit on a letter's second half, the letter after it
+otherwise. A space or a punctuation mark is a segment of its own, as in
+other text fields. Dragging after a double-click still extends the selection
+word by word from both ends.
+
+Upstream still has the strict search on `main`. Drop the patch when
+`a_double_click_selects_only_what_is_under_the_pointer` in
+[compose_editor.rs](../../src/compose_editor.rs) passes without it.
+
 ## Verification
 
 `python3 scripts/verify-cosmic-text.py` checks the published archive,
