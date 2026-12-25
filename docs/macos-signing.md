@@ -3,18 +3,21 @@
 From 0.1.0-beta.2 on, release builds of the macOS app are signed with Flectar's
 Developer ID and notarized by Apple. Forks and runs dispatched on other
 branches can't see the credentials below, so their app keeps the ad-hoc
-signature that `scripts/package-macos.sh` gives it. Pull requests and nightly
-runs build no macOS app.
+signature that `scripts/package-macos.sh` gives it. Pull requests build no macOS
+app, and of the nightly runs only Sunday's does, without signing it.
 
 ## How a release is signed
 
 In `.github/workflows/native-platforms.yml`, the `macos-build` jobs build the
 app for Apple silicon and for Intel, both on Intel Macs. The `macos` job
-packages each with an ad-hoc signature and runs it, on the kind of Mac the app
-is for. It then signs that app again with a throwaway self-signed identity,
-using the same scripts as a release, so every packaging run checks the signing
-path. Apple rejects such an identity, so only notarization and the Gatekeeper
-checks are left out there.
+packages each with an ad-hoc signature, on an Intel Mac too. It then signs that
+app again with a throwaway self-signed identity, using the same scripts as a
+release, so every packaging run checks the signing path. Apple rejects such an
+identity, so only notarization and the Gatekeeper checks are left out there.
+The job runs the Intel app before and after that. It can't run the Apple
+silicon app, so nothing has run that one when the signing asks for its
+approval: `macos-release-check` is its first test, before anything is
+published. Waiting for an Apple silicon Mac here would hold up the approval.
 
 The `macos-release` job runs for release tags and for runs dispatched on
 `main` with macOS included. It uses the `macos-release` environment, which
@@ -51,10 +54,35 @@ is zipped. The two notarizations usually take a few minutes each.
 
 Then the `macos-release-check` job, which can't see any secret, unpacks each
 ZIP as people get it, checks the ticket and asks Gatekeeper again on the kind
-of Mac the app is for, and runs the PDF preview test on the app inside. No job
-that holds the secrets runs the app. A release publishes only when both
+of Mac the app is for, and runs the PDF preview and look tests on the app
+inside. In a run that signs nothing it runs them on the ad-hoc app. No job that
+holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
+
+### Which Mac jobs go first
+
+GitHub gives the organization five Macs at once
+([Actions limits](https://docs.github.com/en/actions/reference/limits#job-concurrency-limits-for-github-hosted-runners))
+and promises no order for the jobs that wait. A release starts the four Mac
+builds and the iPhone app first. The `first-macs` job holds back the iPhone
+app's Apple-style look and the Apple lints until each of those five has a Mac
+or is over (`scripts/wait-for-first-macs.py`). It also lets them go once two of
+the five are over, because the three that are left and these two then have a Mac
+each. As a last resort it gives up after three hours. If it fails, only the
+order is lost. Runs without a tag have no such job.
+
+The lints don't run at all when they have passed on the tagged commit on
+`main`, in the push's own run or in an **Apple lints** run started by hand on
+`main` (`scripts/apple-lints-passed.py`). A release asks that when `first-macs`
+is done.
+
+So before tagging, let the lints of the commit's own run on `main` finish. If
+that run was cancelled, start **Actions › Apple lints › Run workflow** on `main`
+while the commit is still its newest, and tag when it has passed. A tag without
+them still works and has its Mac apps as early, but it lints after the first
+builds, where a warning costs the release. Don't tag while other runs hold Macs,
+Sunday's packaging run included.
 
 ### The Intel Macs
 
@@ -72,6 +100,8 @@ Before then:
   builds for either kind of Mac on both, so that takes a change of `runs-on`,
   and for the lints one compiler at a time again, since GitHub's Apple silicon
   Macs have half the memory.
+- The `macos` job has to package the Apple silicon app on Apple silicon again,
+  and can then test it as well.
 - The jobs that run the Intel app, `macos` and `macos-release-check`, need
   another way to test it, because GitHub will have no Intel Mac left.
 
