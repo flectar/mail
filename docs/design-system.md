@@ -327,7 +327,9 @@ control that had the focus goes away. A question over a form gives the focus
 back to the control that had it when it is called off. This follows the
 [WAI-ARIA dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
 Each window connects `FormFocus` (`src/form_focus.rs`) for it. A form of Settings
-gives the focus back to the control that opened it.
+gives the focus back to the control that opened it, and so do the import and the
+company directory, which the app's window has (`shared-form-open` in
+`ui/app.slint`).
 
 Add a new form to `FORMS` in `tests/form_keyboard.rs`, which opens each and goes
 round it with Tab. `scripts/check-looks.py` asks for a `FormSurface` where it sees

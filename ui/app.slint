@@ -1801,6 +1801,19 @@ export component AppWindow inherits Window {
     // so a screen kept from the last run holds its place until the store is
     // open.
     private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
+    // These open from Settings and from elsewhere, and the focus goes back to
+    // the control that opened them. Settings takes it where that is gone.
+    private property <bool> shared-form-open: AccountImport.open || CompanyDirectory.account-id > 0;
+    private property <int> forms-closed-over-settings: 0;
+    changed shared-form-open => {
+        if !root.shared-form-open {
+            if root.settings-pages-shown {
+                root.forms-closed-over-settings += 1;
+            } else {
+                FormFocus.page-returned(true);
+            }
+        }
+    }
     // Set once a start has taken long enough for the held screen to say what
     // it is waiting for.
     private property <bool> startup-slow;
@@ -3262,6 +3275,7 @@ export component AppWindow inherits Window {
             changed dialog-area => { root.settings-dialog = self.dialog-area; }
             changed overlay-shown => { root.settings-overlay-report = self.overlay-shown; }
             back-presses: root.settings-back-presses;
+            forms-closed: root.forms-closed-over-settings;
             compact: root.compact-layout;
             compact-nav-open <=> root.settings-nav-open;
             x: 0px;

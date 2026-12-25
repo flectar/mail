@@ -1914,10 +1914,18 @@ export component SettingsDialog inherits Rectangle {
         if root.overlay-open {
             root.shortcut-return = "";
         } else {
-            let returned = FormFocus.page-returned(root.shortcut-return == "");
-            if !returned && root.shortcut-return == "" { settings-keys.focus(); }
-            returned-check.running = true;
+            root.return-focus(root.shortcut-return == "");
         }
+    }
+    // Counts the forms of the app's window that closed over Settings, such as
+    // the import.
+    in property <int> forms-closed;
+    changed forms-closed => {
+        if !root.overlay-open { root.return-focus(true); }
+    }
+    function return-focus(to-opener: bool) {
+        if !FormFocus.page-returned(to-opener) && to-opener { settings-keys.focus(); }
+        returned-check.running = true;
     }
     // What the form saved can replace the control that opened it, along with
     // the rest of the page. That is seen once the page is laid out again.

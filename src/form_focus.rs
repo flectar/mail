@@ -42,6 +42,36 @@ fn focused(window: &slint::Window) -> Option<ItemRc> {
     WindowInner::from_pub(window).focus_item.borrow().upgrade()
 }
 
+/// The forms and questions that took the focus, by the part of each that has
+/// it as they open. All they hold is inside that part.
+#[derive(Default)]
+struct Opened(Vec<ItemWeak>);
+
+impl Opened {
+    fn add(&mut self, item: &ItemRc) {
+        self.0.retain(|form| form.upgrade().is_some());
+        if !self.hold(item) {
+            self.0.push(item.downgrade());
+        }
+    }
+
+    /// Whether the control is in one of them.
+    fn hold(&self, item: &ItemRc) -> bool {
+        let mut around = Some(item.clone());
+        while let Some(item) = around {
+            if self
+                .0
+                .iter()
+                .any(|form| form.upgrade().as_ref() == Some(&item))
+            {
+                return true;
+            }
+            around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        false
+    }
+}
+
 /// Serves the forms of one window. Each window has a `FormFocus` of its own.
 pub fn connect<Window>(window: &Window)
 where
@@ -61,13 +91,33 @@ where
         weak.upgrade()
             .is_some_and(|window| crate::input_method::finish_word(window.window()))
     });
+    let opened = Rc::new(RefCell::new(Opened::default()));
+    let weak = window.as_weak();
+    forms.on_took_focus({
+        let opened = opened.clone();
+        move || {
+            if let Some(item) = weak.upgrade().and_then(|window| focused(window.window())) {
+                opened.borrow_mut().add(&item);
+            }
+        }
+    });
+    // The control that opened the form over the page.
+    let opener = Rc::new(RefCell::new(ItemWeak::default()));
     // One question can open over another.
     let left = Rc::new(RefCell::new(Vec::<ItemWeak>::new()));
     let weak = window.as_weak();
     forms.on_question_opened({
-        let left = left.clone();
+        let (left, opened, opener) = (left.clone(), opened.clone(), opener.clone());
         move || {
             let item = weak.upgrade().and_then(|window| focused(window.window()));
+            // It is over the page itself, so no form is open whose opener
+            // still counts.
+            if item
+                .as_ref()
+                .is_some_and(|item| !opened.borrow().hold(item))
+            {
+                opener.take();
+            }
             let mut left = left.borrow_mut();
             // Those at the end whose control is gone are left from questions
             // that were taken away without closing.
@@ -103,16 +153,14 @@ where
             }
         }
     });
-    let opener = Rc::new(RefCell::new(ItemWeak::default()));
     let weak = window.as_weak();
     forms.on_form_opened({
-        let opener = opener.clone();
+        let (opened, opener) = (opened.clone(), opener.clone());
         move || {
-            let mut opener = opener.borrow_mut();
-            if opener.upgrade().is_none_or(|item| !shown(&item))
-                && let Some(item) = weak.upgrade().and_then(|window| focused(window.window()))
+            if let Some(item) = weak.upgrade().and_then(|window| focused(window.window()))
+                && !opened.borrow().hold(&item)
             {
-                *opener = item.downgrade();
+                opener.replace(item.downgrade());
             }
         }
     });
@@ -124,6 +172,13 @@ where
         };
         let phone = window.global::<crate::FormFocus>().get_on_screen_keyboard();
         let window = window.window();
+        // A question over the page gave the focus back by itself. One over a
+        // form gave it to a field that goes with the form.
+        if back.upgrade().is_some_and(|item| {
+            shown(&item) && !opened.borrow().hold(&item) && focused(window) == Some(item)
+        }) {
+            return true;
+        }
         // A form that goes away is still there with its focus until the window
         // is laid out again, so the focus alone doesn't say that it came back.
         if let Some(item) = opener.upgrade().filter(shown) {
@@ -135,8 +190,7 @@ where
             return_to(window, &item);
             return true;
         }
-        back.upgrade()
-            .is_some_and(|item| shown(&item) && focused(window) == Some(item))
+        false
     });
     let weak = window.as_weak();
     forms.on_page_has_focus(move || {

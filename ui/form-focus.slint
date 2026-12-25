@@ -16,6 +16,9 @@ export global FormFocus {
     // A form opens. The control that has the focus is the one that opened it,
     // unless the form is over another.
     callback form-opened();
+    // The form or question that opened has the focus now, so what is inside
+    // the part that has it belongs to it.
+    callback took-focus();
     // The last form or question over a page closed. With `to-opener` it gives
     // the focus back to the control that opened the form, as a question does
     // by itself. Says whether a control on the page got it back.

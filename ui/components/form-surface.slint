@@ -40,6 +40,7 @@ export component FormSurface inherits DialogSurface {
             FormFocus.form-opened();
             if root.gives-back && root.taken < 0 { root.taken = FormFocus.question-opened(); }
             scope.focus();
+            FormFocus.took-focus();
             if root.typing || !FormFocus.on-screen-keyboard { root.enter(); }
         } else if root.taken >= 0 {
             FormFocus.question-closed(root.taken, true);

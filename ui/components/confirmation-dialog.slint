@@ -183,6 +183,7 @@ export component ConfirmationDialog inherits SystemAlert {
             // Without it, keys would go to whatever opened it behind the
             // scrim.
             dialog-focus.focus();
+            FormFocus.took-focus();
         } else if !root.open {
             root.return-focus(true);
         }

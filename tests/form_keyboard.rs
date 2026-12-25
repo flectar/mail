@@ -79,6 +79,7 @@ impl App {
                 mail_protocol: "jmap".into(),
                 jmap_contacts: true,
                 jmap_contacts_enabled: true,
+                directory_available: true,
                 calendar_connections: model(vec![CalendarConnectionRow {
                     id: 1,
                     kind: "jmap".into(),
@@ -1274,6 +1275,74 @@ fn settings_gives_the_focus_back() {
     // It goes as the form closes.
     app.account(2);
     app.tab_to("Address books");
+    app.key(Key::Return);
+    app.send(Key::Escape);
+    app.app.set_settings_open_account(-1);
+    app.settle();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    app.settle();
+    app.key(Key::Escape);
+    assert_ne!(app.app.get_active_view(), "settings", "Escape still works");
+    app.app.hide().unwrap();
+}
+
+/// Each form and question gives the focus back to what opened that one, and
+/// not to what opened an earlier one that still shows.
+#[test]
+fn an_earlier_form_leaves_nothing_behind() {
+    let app = App::new();
+    let weak = app.app.as_weak();
+    app.app.on_import_accounts(move || {
+        let app = weak.unwrap();
+        let import = app.global::<AccountImport>();
+        import.set_stage("choose".into());
+        import.set_open(true);
+    });
+    let weak = app.app.as_weak();
+    app.app.global::<CompanyDirectory>().on_open_for(move |id| {
+        let app = weak.unwrap();
+        let directory = app.global::<CompanyDirectory>();
+        directory.set_connected(true);
+        directory.set_account_id(id);
+    });
+    let opens_and_closes = |button: &str, form: &str| {
+        app.tab_to(button);
+        let opener = app.focused();
+        app.key(Key::Return);
+        assert!(app.shows_form(form), "{form}");
+        app.key(Key::Escape);
+        assert!(!app.shows_form(form), "{form}");
+        assert!(app.focused() == opener, "{form} gives it back to {button}");
+    };
+
+    // A control that shows in Settings too opened a form over mail.
+    app.tab_to("Calendar");
+    let search = app.app.global::<SavedSearchUi>();
+    search.set_stage("save".into());
+    app.settle();
+    assert_eq!(app.focused_form().as_deref(), Some("Save search"));
+    app.key(Key::Escape);
+
+    app.settings("Data");
+    opens_and_closes("Delete everything", "Delete all local data?");
+    opens_and_closes("Import", "Import accounts and mail");
+    opens_and_closes("Delete everything", "Delete all local data?");
+    // What is confirmed doesn't go back to an earlier one either.
+    opens_and_closes("Import", "Import accounts and mail");
+    app.tab_to("Delete everything");
+    app.key(Key::Return);
+    app.key(Key::Tab);
+    app.key(Key::Return);
+    assert!(!app.shows_form("Delete all local data?"));
+    assert_ne!(app.focused_label(), "Import");
+
+    app.account(2);
+    opens_and_closes("Manage company directory", "Company directory");
+    opens_and_closes("Address books", "Address books of sam@example.net");
+    opens_and_closes("Manage company directory", "Company directory");
+
+    // The button that opened it goes as it closes.
+    app.tab_to("Manage company directory");
     app.key(Key::Return);
     app.send(Key::Escape);
     app.app.set_settings_open_account(-1);
