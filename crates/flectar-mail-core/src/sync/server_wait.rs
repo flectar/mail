@@ -2,10 +2,11 @@
 //! asks its server again. One that wasn't reached is tried again soon, as
 //! mail is (see [`super::pacing`]), rather than at the next check. One whose
 //! server asked to wait isn't asked before, not even by a check someone asks
-//! for when the server named the wait. One that refused the sign-in is asked
-//! again as seldom as mail signs in then, unless someone asks: servers block
-//! an address for a password that fails too often. Where the system wakes the
-//! app in the background, nothing is tried again until the app is in front.
+//! for when the server named the wait, of which a day counts at most. One
+//! that refused the sign-in is asked again as seldom as mail signs in then,
+//! unless someone asks: servers block an address for a password that fails
+//! too often. Where the system wakes the app in the background, nothing is
+//! tried again until the app is in front.
 
 use std::time::Duration;
 
@@ -140,6 +141,31 @@ impl ServerWait {
     }
 }
 
+/// How many times in a row a server that answers otherwise didn't say which
+/// calendars or address books it has.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ListFailures(u32);
+
+impl ListFailures {
+    /// It wasn't reached, so it is asked with the next check.
+    pub const NONE: Self = Self(0);
+    const AGAIN_FIRST: Duration = Duration::from_secs(60);
+    const AGAIN_MOST: Duration = Duration::from_secs(60 * 60);
+
+    /// One more after those `before`.
+    pub fn after(before: Option<Self>) -> Self {
+        Self(before.map_or(1, |failures| failures.0.saturating_add(1)))
+    }
+
+    /// How long it isn't asked again: one failure may be over by the next
+    /// check, and a server that never says is asked once an hour in the end.
+    pub fn wait(self) -> Duration {
+        self.0.checked_sub(2).map_or(Duration::ZERO, |times| {
+            doubled(Self::AGAIN_FIRST, Self::AGAIN_MOST, times)
+        })
+    }
+}
+
 /// Whether the server wasn't reached, or the connection to it broke.
 fn unreached(error: &CoreError) -> bool {
     error.never_connected() || matches!(error, CoreError::Network(_))
@@ -271,6 +297,28 @@ mod tests {
         for check in [Check::Asked, Check::Woken, Check::Due, Check::Again] {
             assert!(!wait.sits_out(check), "{check:?}");
         }
+    }
+
+    /// It is the longer of the server's wait and the app's own, and no more
+    /// than about a day.
+    #[tokio::test(start_paused = true)]
+    async fn a_named_wait_is_no_shorter_than_the_apps_own() {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let mut wait = ServerWait::default();
+        wait.tried(&limited(Some(day * 30)));
+        let named = wait.again_at().unwrap() - Instant::now();
+        assert!(
+            named >= day && named < day + Duration::from_secs(60 * 60),
+            "{named:?}"
+        );
+
+        let mut wait = ServerWait::default();
+        for _ in 0..6 {
+            wait.tried(&limited(None));
+            tokio::time::sleep_until(wait.again_at().unwrap()).await;
+        }
+        wait.tried(&limited(Some(Duration::from_secs(1))));
+        assert!(wait.again_at().unwrap() - Instant::now() >= Duration::from_secs(60));
     }
 
     /// Without a named wait someone may ask again, and the answer to that

@@ -12,13 +12,58 @@ use crate::{
     models::{CardDavKind, Provider},
     net::proxy::Owner,
     oauth::tokens::TokenProvider,
-    sync::server_wait::{Check, ServerWait, next_check},
+    sync::server_wait::{Check, ListFailures, ServerWait, next_check},
     waiting::large_step,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 const COLLECTION_REFRESH: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// The looks at which address books there are.
+#[derive(Debug, Default)]
+struct Looks {
+    last: Option<Instant>,
+    /// The last didn't say what every home set has.
+    failed: Option<ListFailures>,
+    /// What the user reads of that until the next look, as the address books
+    /// known sync all the same.
+    said: Option<String>,
+}
+
+impl Looks {
+    fn due(&self) -> bool {
+        let wait = self.failed.map_or(COLLECTION_REFRESH, ListFailures::wait);
+        self.last.is_none_or(|last| last.elapsed() >= wait)
+    }
+
+    /// Keep how a look went, and whether it was whole. One that ended the
+    /// cycle is repeated with the next.
+    fn went(&mut self, look: &Result<bool>) {
+        let (failed, said) = match look {
+            Ok(true) => (None, None),
+            Ok(false) => (Some(ListFailures::after(self.failed)), None),
+            Err(error) if ends_cycle(error) => return,
+            Err(error) => (
+                Some(ListFailures::after(self.failed)),
+                Some(error.to_string()),
+            ),
+        };
+        *self = Self {
+            last: Some(Instant::now()),
+            failed,
+            said,
+        };
+    }
+}
+
+/// Whether nothing else would go through either.
+fn ends_cycle(error: &CoreError) -> bool {
+    matches!(
+        error,
+        CoreError::NeedsReauth | CoreError::Offline | CoreError::RateLimited { .. }
+    )
+}
 
 #[derive(Clone)]
 pub struct CardDavTaskHandle {
@@ -68,7 +113,7 @@ pub fn spawn(
     let task = tokio::spawn(async move {
         // The first cycle refreshes them: the app may not run for as long as
         // a refresh takes to come due.
-        let mut collections_refreshed: Option<Instant> = None;
+        let mut looks = Looks::default();
         let mut last = Instant::now();
         let mut wait = ServerWait::default();
         let mut front = crate::foreground::watch();
@@ -92,22 +137,15 @@ pub fn spawn(
                 cycles.send_modify(|cycles| cycles.finished += 1);
                 continue;
             }
-            let refresh_collections =
-                collections_refreshed.is_none_or(|at| at.elapsed() >= COLLECTION_REFRESH);
-            let mut refreshed = false;
             let result = large_step(run_cycle(
                 &db,
                 &bus,
                 credentials.clone(),
                 &tokens,
                 account_id,
-                refresh_collections,
-                &mut refreshed,
+                &mut looks,
             ))
             .await;
-            if refreshed {
-                collections_refreshed = Some(Instant::now());
-            }
             wait.tried(&result);
             let error = result.err().map(|error| match error {
                 CoreError::NeedsReauth => "needs_reauth".into(),
@@ -116,6 +154,7 @@ pub fn spawn(
                     other.to_string()
                 }
             });
+            let error = error.or_else(|| looks.said.clone());
             let updated = db
                 .write(move |conn| {
                     let Some(config) = repo::carddav::get_config(conn, account_id)? else {
@@ -187,8 +226,7 @@ async fn run_cycle(
     credentials: CredentialStoreHandle,
     tokens: &TokenProvider,
     account_id: i64,
-    refresh_collections: bool,
-    refreshed: &mut bool,
+    looks: &mut Looks,
 ) -> Result<()> {
     let config = db
         .read(move |conn| repo::carddav::get_config(conn, account_id))
@@ -200,58 +238,46 @@ async fn run_cycle(
         return crate::graph::contacts::sync(db, bus, tokens, account_id).await;
     }
     let transport = sign_in(&config, credentials, tokens).await?;
-    sync_books(
-        db,
-        bus,
-        transport.as_ref(),
-        config,
-        refresh_collections,
-        refreshed,
-    )
-    .await
+    sync_books(db, bus, transport.as_ref(), config, looks).await
 }
 
-/// Sync the address books, after a look at which there are when `refresh`.
-/// Without an answer to that, those known sync all the same. Notes in `done`
-/// that the look succeeded.
+/// Sync the address books, after a look at which there are when that is due.
+/// Without an answer to that, those known sync all the same.
 async fn sync_books(
     db: &Db,
     bus: &EventBus,
     transport: &dyn Transport,
     config: repo::carddav::CardDavConfig,
-    refresh: bool,
-    done: &mut bool,
+    looks: &mut Looks,
 ) -> Result<()> {
     let account_id = config.account_id;
-    let refreshed = if refresh {
-        refresh_books(db, bus, transport, config).await
-    } else {
-        Ok(())
-    };
-    if let Err(CoreError::NeedsReauth | CoreError::Offline | CoreError::RateLimited { .. }) =
-        refreshed
-    {
-        return refreshed;
+    let mut look = Ok(true);
+    if looks.due() {
+        look = refresh_books(db, bus, transport, config).await;
+        looks.went(&look);
+        if look.as_ref().is_err_and(ends_cycle) {
+            return look.map(|_| ());
+        }
     }
-    *done = refresh && refreshed.is_ok();
     sync_account(db, bus, transport, account_id).await?;
-    refreshed
+    look.map(|_| ())
 }
 
 /// Take up the address books the server has now. One it no longer lists
-/// becomes unavailable, and keeps its contacts for when it is back.
+/// becomes unavailable, and keeps its contacts for when it is back. Whether
+/// every home set said what it has.
 async fn refresh_books(
     db: &Db,
     bus: &EventBus,
     transport: &dyn Transport,
     config: repo::carddav::CardDavConfig,
-) -> Result<()> {
+) -> Result<bool> {
     let account_id = config.account_id;
     let kept = Some(config.home_set_url.as_str());
     let discovered =
         super::discovery::discover_for(config.kind, transport, &config.base_url, kept).await?;
     let (books, unread) = (discovered.addressbooks, discovered.unread);
-    // Another home set that fails is read at the next refresh.
+    let whole = unread.is_empty();
     let is_own = discovered.is_own;
     let own_failed = unread.contains(&discovered.home_set_url);
     let refreshed = repo::carddav::CardDavConfig {
@@ -276,7 +302,7 @@ async fn refresh_books(
     if own_failed {
         return Err(super::err("the home set did not list its address books"));
     }
-    Ok(())
+    Ok(whole)
 }
 
 #[cfg(test)]
@@ -464,6 +490,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
+        let mut looks = Looks::default();
         // Without the list, the books known are looked at all the same.
         let t = MockTransport::new(vec![
             answer(500, &[]),
@@ -472,8 +499,12 @@ mod tests {
             unchanged(),
             unchanged(),
         ]);
-        let failed = sync_books(&db, &bus, &t, config.clone(), true, &mut false).await;
-        assert!(failed.unwrap_err().to_string().contains("principal"));
+        let failed = sync_books(&db, &bus, &t, config.clone(), &mut looks).await;
+        let failed = failed.unwrap_err().to_string();
+        assert!(failed.contains("principal"));
+        // It shows until the next look, which is with the next check.
+        assert_eq!(looks.said, Some(failed));
+        assert!(looks.due());
         assert!(t.responses.lock().unwrap().is_empty());
         assert_eq!(books().await.len(), 2);
         assert!(told.try_recv().is_err());
@@ -489,12 +520,12 @@ mod tests {
             answer(207, &[("/books/work/", book)]),
             unchanged(),
         ]);
-        sync_books(&db, &bus, &t, config, true, &mut false)
-            .await
-            .unwrap();
+        sync_books(&db, &bus, &t, config, &mut looks).await.unwrap();
         assert!(t.responses.lock().unwrap().is_empty());
         assert_eq!(books().await, ["https://dav.test/books/work/"]);
         assert!(told.try_recv().is_ok(), "open windows hear of it");
+        assert_eq!(looks.said, None);
+        assert!(!looks.due());
     }
 
     /// A server may name one home set for each person who shares with the
@@ -706,7 +737,7 @@ mod tests {
             .read(|conn| repo::carddav::get_config(conn, 1))
             .await?
             .unwrap();
-        sync_books(db, &EventBus::new(), server, config, true, &mut false).await
+        sync_books(db, &EventBus::new(), server, config, &mut Looks::default()).await
     }
 
     /// The default book and the one a new contact goes to, by path.
@@ -754,6 +785,64 @@ mod tests {
         refreshed(&db, &server).await.unwrap();
         let team = Some("kim/team/".to_owned());
         assert_eq!(defaults(&db).await, (team.clone(), team));
+    }
+
+    /// One error hides a further home set only until the next check.
+    #[tokio::test]
+    async fn a_further_home_set_that_failed_once_is_looked_at_again_soon() {
+        let (db, _dir) = contacts_in("/card/me/").await;
+        let server = Homes::new();
+        let kims = server.0.lock().unwrap()["/card/kim/"].clone();
+        server.answers("/card/kim/", 503, &[]);
+        let mut looks = Looks::default();
+        for (count, due) in [(1, true), (2, false)] {
+            let config = db
+                .read(|conn| repo::carddav::get_config(conn, 1))
+                .await
+                .unwrap()
+                .unwrap();
+            sync_books(&db, &EventBus::new(), &server, config, &mut looks)
+                .await
+                .unwrap();
+            let books = db
+                .read(|conn| repo::carddav::list_addressbooks(conn, Some(1)))
+                .await
+                .unwrap();
+            assert_eq!((books.len(), looks.due()), (count, due));
+            server.0.lock().unwrap().insert("/card/kim/", kims.clone());
+        }
+    }
+
+    /// A server that never says which address books it has is asked no more
+    /// than once an hour in the end.
+    #[tokio::test(start_paused = true)]
+    async fn looks_that_fail_come_less_and_less_often() {
+        let refused: fn() -> Result<bool> = || Err(super::super::err("HTTP 403"));
+        for look in [refused, || Ok(false)] {
+            let mut looks = Looks::default();
+            let mut hours = Vec::new();
+            for _ in 0..5 {
+                let mut asked = 0;
+                for _ in 0..60 {
+                    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+                    if looks.due() {
+                        asked += 1;
+                        looks.went(&look());
+                    }
+                }
+                hours.push(asked);
+            }
+            assert!((3..=8).contains(&hours[0]), "{hours:?}");
+            assert!(hours[1..].iter().all(|asked| *asked <= 1), "{hours:?}");
+            assert!(hours[1..].iter().sum::<i32>() >= 3, "{hours:?}");
+        }
+        let mut looks = Looks::default();
+        looks.went(&Err(CoreError::Offline));
+        assert!(looks.due(), "the server wasn't reached");
+        looks.went(&Ok(true));
+        assert!(!looks.due());
+        tokio::time::advance(COLLECTION_REFRESH).await;
+        assert!(looks.due());
     }
 
     /// The user's own home set lists nothing for a moment.

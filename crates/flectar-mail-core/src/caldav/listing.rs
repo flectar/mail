@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::db::Db;
 use crate::db::repo;
@@ -35,7 +35,7 @@ use crate::db::repo::caldav::ConnectionConfig;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
 use crate::models::Calendar;
-use crate::sync::pacing::doubled;
+use crate::sync::server_wait::ListFailures;
 
 use super::discovery::{self, DiscoveredCalendar, Listing, Patience};
 use super::{Transport, collection_identity, lies_in, xml};
@@ -44,9 +44,6 @@ use super::{Transport, collection_identity, lies_in, xml};
 const GONE_AFTER_MS: i64 = 10 * 60_000;
 /// How often a list is read that costs more than it saves.
 const COSTLY_LIST_EVERY_MS: i64 = 60 * 60_000;
-/// How long after a list failed twice in a row it is asked for again. The
-/// wait doubles with each failure, up to [`COSTLY_LIST_EVERY_MS`].
-const FAILED_LIST_AGAIN: Duration = Duration::from_secs(60);
 /// The largest list, in bytes, that every check reads.
 const LARGE_LIST: usize = 100_000;
 
@@ -54,6 +51,11 @@ const LARGE_LIST: usize = 100_000;
 pub(super) fn clock() -> i64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     START.elapsed().as_millis() as i64
+}
+
+/// How long what failed isn't asked for again, for [`clock`].
+fn in_ms(failed: ListFailures) -> i64 {
+    failed.wait().as_millis() as i64
 }
 
 /// What the checks of one connection remember of its calendars.
@@ -69,7 +71,7 @@ pub struct Known {
     last_of_all: Option<LastOfAll>,
     /// When the principal last failed to name the home sets, and how often in
     /// a row.
-    unnamed: Option<(i64, Failed)>,
+    unnamed: Option<(i64, ListFailures)>,
     /// Calendars found missing, and when that was first, by [`clock`].
     missing: HashMap<i64, i64>,
     /// Calendars not found at their own address, on the list or not.
@@ -96,7 +98,7 @@ impl Known {
 struct LastList {
     at: i64,
     size: usize,
-    failed: Option<Failed>,
+    failed: Option<ListFailures>,
     /// How many requests it took.
     requests: usize,
     /// How many requests of its check it made needless.
@@ -109,33 +111,13 @@ struct LastOfAll {
     at: i64,
     /// They had every calendar there is.
     whole: bool,
-    failed: Option<Failed>,
+    failed: Option<ListFailures>,
 }
 
 impl LastOfAll {
     /// How long it is no help to look again.
     fn wait_ms(self) -> i64 {
-        self.failed.map_or(COSTLY_LIST_EVERY_MS, Failed::wait_ms)
-    }
-}
-
-/// How many lists in a row failed.
-#[derive(Debug, Clone, Copy)]
-struct Failed(u32);
-
-impl Failed {
-    fn after(before: Option<Self>) -> Self {
-        Self(before.map_or(1, |failed| failed.0.saturating_add(1)))
-    }
-
-    /// How long the list isn't asked for. One failure may be over by the
-    /// next check.
-    fn wait_ms(self) -> i64 {
-        let Some(times) = self.0.checked_sub(2) else {
-            return 0;
-        };
-        let most = Duration::from_millis(COSTLY_LIST_EVERY_MS as u64);
-        doubled(FAILED_LIST_AGAIN, most, times).as_millis() as i64
+        self.failed.map_or(COSTLY_LIST_EVERY_MS, in_ms)
     }
 }
 
@@ -145,7 +127,7 @@ impl LastList {
         Self {
             at,
             size: 0,
-            failed: Some(Failed::after(before.and_then(|last| last.failed))),
+            failed: Some(ListFailures::after(before.and_then(|last| last.failed))),
             requests: 1,
             replaced: 0,
         }
@@ -220,6 +202,8 @@ pub(super) struct Calendars<'a> {
     /// sign-in rather than weren't reached.
     away: Vec<(String, bool)>,
     patience: Patience,
+    /// The principal didn't name the home sets.
+    unnamed: bool,
     /// The server answered something in this check.
     answered: bool,
     /// It is time to read the list.
@@ -277,7 +261,7 @@ impl<'a> Calendars<'a> {
         check.further |= check
             .known
             .unnamed
-            .is_some_and(|(at, failed)| now - at >= failed.wait_ms());
+            .is_some_and(|(at, failed)| now - at >= in_ms(failed));
         // In the background it is enough to know which are in use.
         check.further &= !check.background || check.known.homes.is_empty();
         let before = check.known.last;
@@ -305,6 +289,7 @@ impl<'a> Calendars<'a> {
             kept_failed: None,
             away: Vec::new(),
             patience: Patience::default(),
+            unnamed: false,
             answered: false,
             due: false,
             others_read: false,
@@ -358,10 +343,19 @@ impl<'a> Calendars<'a> {
             return Ok(false);
         }
         self.others_read = true;
+        // A server that wasn't reached has nothing to say of them either.
+        if self.timed_out && !self.answered {
+            return Ok(false);
+        }
         // The second look at a calendar that was missing needs them all.
         let confirms = |&since: &i64| self.now - since >= GONE_AFTER_MS;
         let missing = self.check.known.missing.values().any(confirms);
-        if !self.check.further && !missing {
+        // Those that failed, while the check went on without them.
+        let again = self.before_of_all.is_some_and(|last| {
+            last.failed
+                .is_some_and(|failed| self.now - last.at >= in_ms(failed))
+        });
+        if !self.check.further && !missing && !again {
             return Ok(false);
         }
         let before = self.tried.len();
@@ -374,7 +368,7 @@ impl<'a> Calendars<'a> {
             return true;
         };
         if let Some(failed) = last.failed {
-            return self.now - last.at >= failed.wait_ms();
+            return self.now - last.at >= in_ms(failed);
         }
         self.now - last.at >= COSTLY_LIST_EVERY_MS
             || (last.size <= LARGE_LIST && (!self.check.metered || last.replaced > last.requests))
@@ -399,8 +393,8 @@ impl<'a> Calendars<'a> {
                     %error,
                     "a calendar connection's principal named no home sets"
                 );
-                let before = self.check.known.unnamed.map(|(_, failed)| failed);
-                self.check.known.unnamed = Some((self.now, Failed::after(before)));
+                self.unnamed = true;
+                self.answered |= !matches!(error, CoreError::Offline);
                 return Ok(());
             }
         };
@@ -597,6 +591,7 @@ impl<'a> Calendars<'a> {
         homes.retain(|home| {
             !self.tried.contains(home) && (which == Homes::All || in_use.contains(home))
         });
+        let mut kept_says = true;
         let mut slow = self.last.is_some_and(|last| last.failed.is_some());
         let mut last = self.last.unwrap_or_else(|| LastList {
             requests: 0,
@@ -647,6 +642,7 @@ impl<'a> Calendars<'a> {
                     );
                     self.failed = true;
                     if is_kept {
+                        kept_says = false;
                         if hangs || refused {
                             self.kept_failed = Some(error);
                             return Ok(());
@@ -667,7 +663,10 @@ impl<'a> Calendars<'a> {
         self.last = Some(last);
         self.check.known.last = Some(last);
         if self.failed {
-            self.check.known.last_of_all = Some(self.failed_of_all());
+            // One in use that fails says nothing of the others.
+            if which == Homes::All || self.asked_all() || !kept_says {
+                self.check.known.last_of_all = Some(self.failed_of_all());
+            }
         } else if self.asked_all() {
             let own_filled = kept.is_some_and(|kept| self.filled.contains(&kept));
             self.check.known.last_of_all = Some(LastOfAll {
@@ -708,7 +707,7 @@ impl<'a> Calendars<'a> {
         LastOfAll {
             at: self.now,
             whole: false,
-            failed: Some(Failed::after(before)),
+            failed: Some(ListFailures::after(before)),
         }
     }
 
@@ -920,7 +919,17 @@ impl<'a> Calendars<'a> {
                 }
             }
         }
-        if self.timed_out {
+        // Without any answer it wasn't the list or the principal that failed.
+        if self.unnamed {
+            let unnamed = &mut self.check.known.unnamed;
+            if self.answered {
+                let before = unnamed.map(|(_, failed)| failed);
+                *unnamed = Some((self.now, ListFailures::after(before)));
+            } else {
+                unnamed.get_or_insert((self.now, ListFailures::NONE));
+            }
+        }
+        if self.timed_out && self.answered {
             self.check.known.last = Some(LastList::failed(self.now, self.before));
             self.check.known.last_of_all = Some(self.failed_of_all());
         }
