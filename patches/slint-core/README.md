@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -353,6 +353,12 @@ that dragged it. In an input's own text it reports each end beside the letter
 that is selected there, as Android's own handles hang. With an Arabic word in an
 English line both hung on the same side of it. The Android backend's
 `0014-handles-at-the-text-that-shows.patch` goes together with it.
+
+`0031-a-late-swipe.patch` goes by the times at which a finger pressed and moved,
+where the backend knows them, as the Android backend does. A `Flickable` takes a
+drag back from what was pressed in it only in the first half second, and it
+counted that by the application's clock. One that was busy in between got to the
+swipe too late, and the content stayed where it was.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
