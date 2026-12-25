@@ -129,6 +129,7 @@ msgstr ""
 #: ui/dialogs/compose-dialog.slint
 #: ui/dialogs/import-dialog.slint
 #: ui/dialogs/move-dialog.slint
+#: ui/dialogs/opened-mail-dialog.slint
 #: ui/dialogs/rendering-info-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
@@ -990,6 +991,7 @@ msgid "New message"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/opened-mail-dialog.slint
 #: ui/reader-window.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -3540,6 +3542,28 @@ msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
 #: ui/app.slint
+#: ui/shortcuts.slint
+msgid "Open message file"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Message files"
+msgstr ""
+
+#: ui/app.slint
+msgid "This file isn't a message."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is larger than 25 MB."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not open the message file: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not discard the draft: {}"
 msgstr ""
 
@@ -3603,6 +3627,7 @@ msgid "Couldn't save the search: {}"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/opened-mail-dialog.slint
 msgctxt "forwarded message header"
 msgid "From: {}"
 msgstr ""
@@ -3618,6 +3643,7 @@ msgid "Subject: {}"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/opened-mail-dialog.slint
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr ""
@@ -11438,6 +11464,14 @@ msgstr ""
 msgid "Save settings"
 msgstr ""
 
+#: ui/dialogs/opened-mail-dialog.slint
+msgid "Attachments: {}"
+msgstr ""
+
+#: ui/dialogs/opened-mail-dialog.slint
+msgid "This message has no text to show."
+msgstr ""
+
 #: ui/dialogs/rendering-info-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "About email rendering"
@@ -13594,6 +13628,19 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Export"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Read a message saved as an .eml file."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "The message shows as text and isn't added to your mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/menu-bar.slint
+msgid "Open message file…"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

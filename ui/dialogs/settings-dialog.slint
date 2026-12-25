@@ -21,6 +21,7 @@ import { AgentAccess } from "../agent-access.slint";
 import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
 import { MessageColors } from "../message-colors.slint";
+import { OpenedMail } from "../opened-mail.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
@@ -4892,6 +4893,15 @@ export component SettingsDialog inherits Rectangle {
                             }
 
                             Rectangle {
+                                height: file-note.y + file-note.height + (root.compact ? 74px : 22px);
+                                vertical-stretch: 0;
+                                file-card := SettingsCard { title: @tr("Message files"); description: @tr("Read a message saved as an .eml file."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
+                                Image { x: 20px; y: file-note.y + (file-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: Icons.mail-open; colorize: root.accent; image-fit: contain; accessible-role: none; }
+                                file-note := Text { x: 48px; y: file-card.content-y + 14px; width: root.compact ? parent.width - 68px : file-button.x - 70px; height: max(42px, self.preferred-height); text: @tr("The message shows as text and isn't added to your mail."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                                file-button := Button { x: root.compact ? 20px : parent.width - self.width - 20px; y: root.compact ? file-note.y + file-note.height + 25px : file-note.y + (file-note.height - self.height) / 2; width: root.compact ? parent.width - 40px : max(170px, self.content-width); text: @tr("Open message file…"); clicked => { OpenedMail.choose(); } }
+                            }
+
+                            Rectangle {
                                 height: delete-note.y + delete-note.height + (root.compact ? 74px : 22px);
                                 vertical-stretch: 0;
                                 delete-card := SettingsCard { title: @tr("Delete all local data"); description: @tr("Remove accounts, downloaded mail, calendars, contacts, preferences, and credentials from this device."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
@@ -5108,7 +5118,7 @@ export component SettingsDialog inherits Rectangle {
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 for action in ["compose", "reply", "reply-all", "forward", "edit-as-new", "message-source", "undo",
-                                    "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                    "check-mail", "check-all-mail", "open-message-file", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                     "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;

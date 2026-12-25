@@ -2207,6 +2207,11 @@ Settings → Storage can export or delete. It can also go into a POP3 account's
 folders, or up to the server of an IMAP, JMAP or Gmail account, into a folder
 of its own there.
 
+To read one `.eml` file without importing it, choose **Open message file…** in
+Settings → Storage or in the Mac's File menu, or press **Ctrl+O**
+(**Command-O**) in mail. The message shows as plain text, with who wrote it,
+when, and the names of its attachments, and nothing of it is kept.
+
 ## HTML rendering
 
 To keep the client fully native and its memory use low, Flectar Mail renders
