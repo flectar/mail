@@ -311,6 +311,10 @@ impl Menus {
                     }),
                 }
             }
+            "open-message-file" => when(app.get_has_mail() && free(&app), move || {
+                window_controller::activate(&app, None);
+                app.global::<OpenedMail>().invoke_choose();
+            }),
             "new-tab" | "close-tab" | "reopen-tab" | "previous-tab" | "next-tab" => {
                 let app = front?.main()?;
                 let tabs = app.global::<TabsUi>();
@@ -710,6 +714,7 @@ const CHOSEN_KEYS: &[&str] = &[
     "zoom-out",
     "zoom-reset",
     "check-all-mail",
+    "open-message-file",
     "reply",
     "reply-all",
     "forward",

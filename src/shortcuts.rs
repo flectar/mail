@@ -49,6 +49,7 @@ actions! {
     "undo" => get_undo set_undo,
     "check-mail" => get_check_mail set_check_mail,
     "check-all-mail" => get_check_all_mail set_check_all_mail,
+    "open-message-file" => get_open_message_file set_open_message_file,
     "search" => get_search set_search,
     "toggle-read" => get_toggle_read set_toggle_read,
     "mark-read" => get_mark_read set_mark_read,

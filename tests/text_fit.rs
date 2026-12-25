@@ -20,9 +20,9 @@ use flectar_mail::{
     ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
     ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
     MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow,
+    MotionSettings, OpenedMail, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -794,6 +794,7 @@ fn reset(app: &AppWindow) {
     app.set_settings_tab("General".into());
     app.set_settings_general_tab(0);
     app.global::<ComposerUi>().set_open(false);
+    app.global::<OpenedMail>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
     app.global::<SyncUi>().set_state("off".into());
@@ -1035,6 +1036,16 @@ fn states() -> Vec<State> {
                 })
                 .collect(),
             ))
+        }),
+        state("opened message file", |app| {
+            let opened = app.global::<OpenedMail>();
+            opened.set_subject("Offer for the garden house".into());
+            opened.set_from("Anna Example <anna@example.com>".into());
+            opened.set_to("ben@example.com, jamie.rivera@example.com".into());
+            opened.set_sent("2 March 2026, 10:00".into());
+            opened.set_attachments("Offer.pdf, Plan.png".into());
+            opened.set_text("Hello Ben,\n\nhere is the offer we talked about.\n\nAnna".into());
+            opened.set_open(true);
         }),
         state("message details", |app| {
             // The phone shows the message on a page of its own.

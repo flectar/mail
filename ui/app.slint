@@ -17,6 +17,9 @@ export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
 import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
+import { OpenedMail } from "opened-mail.slint";
+export { OpenedMail }
+import { OpenedMailDialog } from "dialogs/opened-mail-dialog.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
 export { CalendarsUi, CalendarRow } from "calendars.slint";
@@ -1049,6 +1052,11 @@ export global I18n {
         if (key == "This message couldn't be downloaded.") { return @tr("This message couldn't be downloaded."); }
         if (key == "This message couldn't be downloaded. Check the connection and try again.") { return @tr("This message couldn't be downloaded. Check the connection and try again."); }
         if (key == "Sign in again on this device to keep getting mail.") { return @tr("Sign in again on this device to keep getting mail."); }
+        if (key == "Open message file") { return @tr("Open message file"); }
+        if (key == "Message files") { return @tr("Message files"); }
+        if (key == "This file isn't a message.") { return @tr("This file isn't a message."); }
+        if (key == "This file is larger than 25 MB.") { return @tr("This file is larger than 25 MB."); }
+        if (key == "Could not open the message file: {}") { return @tr("Could not open the message file: {}", argument); }
         if (key == "Could not discard the draft: {}") { return @tr("Could not discard the draft: {}", argument); }
         if (key == "Could not open draft: invalid account identifier") { return @tr("Could not open draft: invalid account identifier"); }
         if (key == "Connected account") { return @tr("Connected account"); }
@@ -2215,6 +2223,7 @@ export component AppWindow inherits Window {
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
+        || OpenedMail.open
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
@@ -3773,6 +3782,15 @@ export component AppWindow inherits Window {
         width: root.content-width;
         height: root.content-height;
         z: 16000;
+    }
+
+    if OpenedMail.open : OpenedMailDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        compact: root.compact-layout;
     }
 
     if RemoteImages.choosing : RemoteImageDialog {

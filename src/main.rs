@@ -132,6 +132,7 @@ mod privacy_consent;
 pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
 mod older_encryption;
+mod open_eml;
 mod open_messages;
 pub mod pdf_preview;
 mod photo_shrink;
@@ -8120,6 +8121,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.external_urls.clone(),
     );
     message_source::install(&app, &state, &runtime, platform.documents.clone());
+    open_eml::install(&app, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     address_books::install(&app, &state, &runtime);
     calendars::install(&app, &state, &runtime);
