@@ -92,6 +92,8 @@ where
     pub type_: SetErrorType,
     description: Option<String>,
     properties: Option<Vec<U>>,
+    #[serde(rename = "existingId")]
+    existing_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq)]
@@ -373,6 +375,12 @@ impl<U: Display> SetError<U> {
         self.properties.as_deref()
     }
 
+    /// The Email that is there already, of an `alreadyExists` error (RFC 8621
+    /// sections 4.7 and 4.8).
+    pub fn existing_id(&self) -> Option<&str> {
+        self.existing_id.as_deref()
+    }
+
     pub fn to_string_error(&self) -> SetError<String> {
         SetError {
             type_: self.type_.clone(),
@@ -381,6 +389,7 @@ impl<U: Display> SetError<U> {
                 .properties
                 .as_ref()
                 .map(|s| s.iter().map(|s| s.to_string()).collect()),
+            existing_id: self.existing_id.clone(),
         }
     }
 }

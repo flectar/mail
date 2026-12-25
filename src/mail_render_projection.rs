@@ -110,14 +110,14 @@ pub(super) fn update_email_selection(
     ui.set_has_selection(renderer.has_selection());
 }
 
-pub(super) fn email_viewport_size(host: &ReaderRef) -> (u32, u32) {
+pub(super) fn email_viewport_size(host: &ReaderRef) -> (f32, f32) {
     let ui = host.ui();
-    let width = ui.get_email_viewport_width().max(1.0).ceil() as u32;
-    let height = ui.get_email_viewport_height().max(1.0).ceil() as u32;
+    let width = ui.get_email_viewport_width();
+    let height = ui.get_email_viewport_height();
     // Before Slint's first layout pass these output properties can still be
     // zero. Use the fallback canvas only for that initial frame.
-    if width <= 1 || height <= 1 {
-        (520, 900)
+    if width <= 1.0 || height <= 1.0 {
+        (520.0, 900.0)
     } else {
         (width, height)
     }
@@ -203,7 +203,7 @@ pub(super) fn mailbox_text(name: &str, address: &str) -> String {
     }
 }
 
-/// In the Scheduled view: when the open draft goes out, or why it hasn't.
+/// When the open draft goes out, or why it hasn't.
 pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
     let send_later = host.send_later();
     send_later.set_open_send_time(
@@ -395,15 +395,6 @@ pub(super) fn apply_email(
     email_renderer
         .borrow_mut()
         .prepare_for(viewport_width, viewport_height, scale);
-    // The GPU lays messages out for the reader's size to the fraction.
-    #[cfg(feature = "gpu-renderer")]
-    if use_wgpu && ui.get_email_viewport_width() > 1.0 {
-        email_renderer.borrow_mut().prepare_for_gpu(
-            ui.get_email_viewport_width(),
-            ui.get_email_viewport_height(),
-            scale,
-        );
-    }
     // An earlier message can arrive while this one is read. What shows by then
     // stays where it is.
     let loaded = email.html.is_some() && !email.body_pending;
@@ -481,7 +472,7 @@ pub(super) fn apply_email(
                 }
             };
         reader.set_zoom(renderer.zoom);
-        reader.set_width_ratio((renderer.layout_width / width.max(1) as f32).max(1.0));
+        reader.set_width_ratio((renderer.layout_width / width).max(1.0));
         // Fitting it to the reader can bring in the sender's styles for
         // another width, which may hide or show text.
         if renderer.layout_count != layouts {
@@ -661,7 +652,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     // viewport the window hasn't reported yet would scale them up by
     // hundreds, showing only their first pixel.
     let (width, _) = email_viewport_size(host);
-    reader.set_width_ratio((renderer.layout_width / width as f32).max(1.0));
+    reader.set_width_ratio((renderer.layout_width / width).max(1.0));
     let (start, end) = renderer.selection_carets();
     reader.set_selection_start(start);
     reader.set_selection_end(end);

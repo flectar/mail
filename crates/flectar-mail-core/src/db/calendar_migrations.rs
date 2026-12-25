@@ -218,7 +218,7 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
                 tx.commit()?;
             }
         }
-        tracing::info!("applied calendar db migration {target}");
+        tracing::info!(version = target, "applied calendar db migration");
     }
     Ok(())
 }

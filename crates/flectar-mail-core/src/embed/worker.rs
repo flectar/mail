@@ -38,7 +38,7 @@ async fn run(db: Db, state: Arc<EmbedState>, paths: Arc<Paths>) {
             }
             Ok(false) => tokio::time::sleep(IDLE).await,
             Err(e) => {
-                tracing::warn!("embed worker: {e}");
+                tracing::warn!(error = %e, "embed worker failed");
                 tokio::time::sleep(ERR_BACKOFF).await;
             }
         }
@@ -169,13 +169,17 @@ async fn ensure_ready(
     state.clear_query_cache().await;
 
     if is_switch {
-        tracing::info!("embed model switched {prev} -> {model_id}; requeuing corpus");
+        tracing::info!(
+            previous = %prev,
+            model = %model_id,
+            "embed model switched; requeuing corpus"
+        );
         db.write(|conn| repo::embeddings::mark_all_pending(conn).map(|_| ()))
             .await?;
         let m = model_id.clone();
         db.write(move |conn| repo::embeddings::prune_other_models(conn, &m))
             .await?;
     }
-    tracing::info!("embed ready: model={model_id}");
+    tracing::info!(model = %model_id, "embed ready");
     Ok(())
 }

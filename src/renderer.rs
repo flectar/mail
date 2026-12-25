@@ -298,7 +298,7 @@ pub struct GpuEmailRenderer {
     pub repeated_end: Option<flectar_mail_core::repeated_text::RepeatedEnd>,
     pub zoom: f32,
     pub auto_fit: bool,
-    fit_viewport: Option<(u32, u32)>,
+    fit_viewport: Option<(f32, f32)>,
     pub layout_width: f32,
     pub notice: Option<String>,
     pub metadata_revision: u64,
@@ -385,7 +385,7 @@ impl GpuEmailRenderer {
             dirty: false,
             paint_dirty: false,
             painted_marks: PaintedMarks::default(),
-            preparation_size: cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
+            preparation_size: initial_layout_size(),
             appearance: EmailAppearance::default(),
             loaded_key: None,
             repeated_end: None,
@@ -515,14 +515,8 @@ impl GpuEmailRenderer {
 
     /// Say how large the reader is, in logical pixels, and its display scale,
     /// so that a message is prepared with the layout it shows with.
-    pub fn prepare_for(&mut self, width: u32, height: u32, scale: f32) {
-        self.preparation_size = cpu_layout_size(width, height, scale, self.opening_zoom());
-    }
-
-    /// `prepare_for` for a message the GPU paints.
-    #[cfg(feature = "gpu-renderer")]
-    pub fn prepare_for_gpu(&mut self, width: f32, height: f32, scale: f32) {
-        self.preparation_size = gpu_layout_size(width, height, scale, self.opening_zoom());
+    pub fn prepare_for(&mut self, width: f32, height: f32, scale: f32) {
+        self.preparation_size = layout_size(width, height, scale, self.opening_zoom());
     }
 
     /// The zoom a message opens at. One fitted to the reader is measured at
@@ -1204,7 +1198,7 @@ impl GpuEmailRenderer {
     /// measuring is left of laying it out.
     fn fit_to_viewport(
         &mut self,
-        fit: (u32, u32),
+        fit: (f32, f32),
         full: (u32, u32, u32, u32, u32),
     ) -> Option<(u32, u32, u32, u32, u32)> {
         let _runtime = self
@@ -1269,7 +1263,7 @@ impl GpuEmailRenderer {
     fn follow_height(
         &mut self,
         size: (u32, u32, u32, u32, u32),
-        fit: (u32, u32),
+        fit: (f32, f32),
     ) -> Option<(u32, u32, u32, u32, u32)> {
         let _runtime = self
             .resource_runtime
@@ -1344,14 +1338,16 @@ impl GpuEmailRenderer {
         None
     }
 
-    /// Paint the tiles in view and the ones around it.
+    /// Paint the tiles in view and the ones around it, in a reader of whole
+    /// logical pixels.
+    #[cfg(test)]
     pub fn render_cpu_if_needed(
         &mut self,
         width: u32,
         height: u32,
         scale: f32,
     ) -> Result<Option<RenderedEmail>, String> {
-        self.render_cpu(width, height, scale, PaintExtent::Everything)
+        self.render_cpu(width as f32, height as f32, scale, PaintExtent::Everything)
     }
 
     /// Paint what shows of a message scaled down whole to `width`, as a quote
@@ -1360,17 +1356,17 @@ impl GpuEmailRenderer {
     pub fn render_scaled_to_width(
         &mut self,
         top: f32,
-        width: u32,
-        height: u32,
+        width: f32,
+        height: f32,
         scale: f32,
     ) -> Result<Option<RenderedEmail>, String> {
         let mut rendered = None;
         for _ in 0..2 {
             let layout = (self.zoom, self.layout_width);
-            let fit = width as f32 / self.layout_width.max(width as f32);
-            self.set_visible_region(top / fit, height as f32 / fit);
+            let fit = width / self.layout_width.max(width);
+            self.set_visible_region(top / fit, height / fit);
             rendered = self
-                .render_cpu_if_needed(width, height, scale)?
+                .render_cpu(width, height, scale, PaintExtent::Everything)?
                 .or(rendered);
             if (self.zoom, self.layout_width) == layout {
                 break;
@@ -1383,8 +1379,8 @@ impl GpuEmailRenderer {
     /// far as `extent`. Returns the frame when it changed.
     pub(crate) fn render_cpu(
         &mut self,
-        width: u32,
-        height: u32,
+        width: f32,
+        height: f32,
         scale: f32,
         extent: PaintExtent,
     ) -> Result<Option<RenderedEmail>, String> {
@@ -1397,8 +1393,8 @@ impl GpuEmailRenderer {
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let fit = (width, height);
-            let size = cpu_layout_size(width, height, scale, self.zoom);
-            let full = cpu_layout_size(width, height, scale, 1.0);
+            let size = layout_size(width, height, scale, self.zoom);
+            let full = layout_size(width, height, scale, 1.0);
             let measured = self
                 .follow_height(size, fit)
                 .or_else(|| self.fit_to_viewport(fit, full));
@@ -1440,8 +1436,8 @@ impl GpuEmailRenderer {
 
     fn render_cpu_inner(
         &mut self,
-        logical_width: u32,
-        logical_height: u32,
+        logical_width: f32,
+        logical_height: f32,
         scale_factor: f32,
         measured: Option<(u32, u32, u32, u32, u32)>,
         extent: PaintExtent,
@@ -1465,9 +1461,9 @@ impl GpuEmailRenderer {
             self.tile_height,
         );
 
-        let size = cpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
+        let size = layout_size(logical_width, logical_height, scale_factor, self.zoom);
         let scale_factor = f32::from_bits(size.2);
-        let logical_width = f32::from_bits(size.3) as u32;
+        let logical_width = f32::from_bits(size.3);
         set_tile_height(
             &mut self.tile_height,
             &mut self.tiles,
@@ -1522,8 +1518,8 @@ impl GpuEmailRenderer {
             }
         }
 
-        let canvas_width = (self.layout_width / self.zoom).max(logical_width as f32);
-        let physical_width = (canvas_width * scale_factor).ceil() as u32;
+        let canvas_width = (self.layout_width / self.zoom).max(logical_width);
+        let physical_width = device_pixels(canvas_width * scale_factor);
         let physical_height = (self.content_height * scale_factor).ceil().max(1.0) as u32;
         let range = |overscan| {
             desired_tile_range(
@@ -1619,9 +1615,9 @@ impl GpuEmailRenderer {
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.initialize_gpu(device, queue)?;
-            let size = gpu_layout_size(width, height, scale, self.zoom);
-            let full = gpu_layout_size(width, height, scale, 1.0);
-            let fit = (width.max(1.0) as u32, height.max(1.0) as u32);
+            let size = layout_size(width, height, scale, self.zoom);
+            let full = layout_size(width, height, scale, 1.0);
+            let fit = (width, height);
             let measured = self
                 .follow_height(size, fit)
                 .or_else(|| self.fit_to_viewport(fit, full));
@@ -1674,7 +1670,7 @@ impl GpuEmailRenderer {
             return Ok(None);
         };
 
-        let size = gpu_layout_size(logical_width, logical_height, scale_factor, self.zoom);
+        let size = layout_size(logical_width, logical_height, scale_factor, self.zoom);
         let scale_factor = f32::from_bits(size.2);
         let logical_width = f32::from_bits(size.3);
         set_tile_height(
@@ -1727,7 +1723,7 @@ impl GpuEmailRenderer {
         }
 
         let canvas_width = (self.layout_width / self.zoom).max(logical_width);
-        let physical_width = (canvas_width * scale_factor).ceil() as u32;
+        let physical_width = device_pixels(canvas_width * scale_factor);
         let physical_height = (self.content_height * scale_factor).ceil().max(1.0) as u32;
 
         let wanted = desired_tile_range(
@@ -2270,36 +2266,38 @@ struct LaidOut {
     limited: bool,
 }
 
-/// The size the CPU path lays a message out at for a reader `width` by
-/// `height` logical pixels at `scale`: its physical width and height, the
-/// scale with the zoom, and its logical width and height, as bits.
-fn cpu_layout_size(width: u32, height: u32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
-    let logical_width = ((width as f32 / zoom).max(1.0)).ceil() as u32;
-    let logical_height = ((height as f32 / zoom).max(1.0)).ceil() as u32;
-    let scale = scale.clamp(0.5, 4.0) * zoom;
-    (
-        ((logical_width.max(1) as f32) * scale).ceil() as u32,
-        ((logical_height.max(1) as f32) * scale).ceil() as u32,
-        scale.to_bits(),
-        (logical_width as f32).to_bits(),
-        (logical_height as f32).to_bits(),
-    )
-}
-
-/// The size the GPU path lays a message out at, as `cpu_layout_size` gives
-/// it, from a reader size in fractional pixels.
-#[cfg(feature = "gpu-renderer")]
-fn gpu_layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
+/// The size a message is laid out at for a reader `width` by `height` logical
+/// pixels at `scale`: its physical width and height, the scale with the zoom,
+/// and its logical width and height, as bits. A reader's size and a zoom may
+/// both leave a fraction of a pixel. Rounding it here would paint the message
+/// at another size than it shows at, and rows of its pixels would go missing.
+fn layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
     let logical_width = (width / zoom).max(1.0);
     let logical_height = (height / zoom).max(1.0);
     let scale = scale.clamp(0.5, 4.0) * zoom;
     (
-        (logical_width * scale).ceil() as u32,
-        (logical_height * scale).ceil() as u32,
+        device_pixels(logical_width * scale),
+        device_pixels(logical_height * scale),
         scale.to_bits(),
         logical_width.to_bits(),
         logical_height.to_bits(),
     )
+}
+
+/// `layout_size` for a reader that hasn't said how large it is.
+fn initial_layout_size() -> (u32, u32, u32, u32, u32) {
+    layout_size(INITIAL_WIDTH as f32, INITIAL_HEIGHT as f32, 1.0, 1.0)
+}
+
+/// The whole pixels that hold `length`. Dividing by a zoom and multiplying by
+/// it again can end a hair above a whole number, which isn't one pixel more.
+fn device_pixels(length: f32) -> u32 {
+    let whole = length.round();
+    if (length - whole).abs() < 0.01 {
+        whole as u32
+    } else {
+        length.ceil() as u32
+    }
 }
 
 /// Lay a message out again at `size`, the renderer's `last_size`, after the
@@ -2765,7 +2763,12 @@ pub(crate) fn render_screenshot_email(
     let mut email = prepare_email_html_at_with_font_ctx(
         &ScannedHtml::new(html),
         Some(Arc::new(layout_block::EmbeddedPictures)),
-        cpu_layout_size(logical_width, INITIAL_HEIGHT, scale_factor, 1.0),
+        layout_size(
+            logical_width as f32,
+            INITIAL_HEIGHT as f32,
+            scale_factor,
+            1.0,
+        ),
         create_email_font_ctx_with_system_fonts(false),
         appearance,
         &Repeated::default(),
@@ -2783,11 +2786,11 @@ fn prepare_email_html_with_provider(
     prepare_email_html_at(
         &ScannedHtml::new(html),
         net_provider,
-        cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
+        initial_layout_size(),
         EmailAppearance::default(),
     )
 }
-/// Read a message and lay it out at `size`, as `cpu_layout_size` gives it.
+/// Read a message and lay it out at `size`, as `layout_size` gives it.
 #[cfg(test)]
 fn prepare_email_html_at(
     html: &ScannedHtml<'_>,
@@ -2813,7 +2816,7 @@ fn prepare_email_html_with_font_ctx(
     prepare_email_html_at_with_font_ctx(
         &ScannedHtml::new(html),
         None,
-        cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
+        initial_layout_size(),
         font_ctx,
         EmailAppearance::default(),
         &Repeated::default(),

@@ -29,6 +29,7 @@ enum MailGrant {
     GraphShared,
     GraphContacts,
     GraphDirectory,
+    GraphFiles,
     GraphSubmission(crate::SendPermission),
 }
 
@@ -504,6 +505,22 @@ impl TokenProvider {
             .remove(&(account_id, MailGrant::GraphDirectory));
     }
 
+    /// The token for the account's OneDrive in Files, which asks for it with
+    /// every request while the view is open.
+    pub(crate) async fn graph_files_token(&self, account_id: i64) -> Result<String> {
+        self.cached_mail_token(account_id, MailGrant::GraphFiles, Provider::Microsoft, None)
+            .await
+    }
+
+    pub(crate) async fn forget_graph_files(&self, account_id: i64) {
+        let lock = self.refresh_lock(account_id).await;
+        let _guard = lock.lock().await;
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphFiles));
+    }
+
     pub(crate) async fn shared_graph_token(&self, owner: i64) -> Result<String> {
         self.cached_mail_token(
             owner,
@@ -560,6 +577,10 @@ impl TokenProvider {
             }
             MailGrant::GraphContacts => {
                 self.refresh_scoped(account_id, provider, providers::MS_CONTACTS_SCOPE)
+                    .await?
+            }
+            MailGrant::GraphFiles => {
+                self.refresh_scoped(account_id, provider, providers::MS_FILES_SCOPE)
                     .await?
             }
             MailGrant::GraphSubmission(permission) => {

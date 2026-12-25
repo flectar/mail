@@ -64,10 +64,9 @@ pub fn spawn(
     let (tx, mut rx) = mpsc::channel(1);
     let (cycles, seen) = watch::channel(Cycles::default());
     let task = tokio::spawn(async move {
-        // Connection setup has just discovered collections, and persisted
-        // startup configurations are immediately usable. Refresh later
-        // without delaying the first contact sync behind another discovery.
-        let mut last_collection_refresh_ms = crate::models::now_ms();
+        // The first cycle refreshes them: the app may not run for as long as
+        // a refresh takes to come due.
+        let mut last_collection_refresh_ms = 0;
         loop {
             let delay = crate::sync::engine::configured_sync_interval(&db).await;
             let alive = tokio::select! { message = rx.recv() => message.is_some(), _ = tokio::time::sleep(delay) => true };
@@ -190,34 +189,72 @@ async fn run_cycle(
         return crate::graph::contacts::sync(db, bus, tokens, account_id).await;
     }
     let transport = sign_in(&config, credentials, tokens).await?;
-    if refresh_collections {
-        let discovered =
-            super::discovery::discover_for(config.kind, transport.as_ref(), &config.base_url)
-                .await?;
-        let books = discovered.addressbooks;
-        let refreshed = repo::carddav::CardDavConfig {
-            principal_url: discovered.principal_url,
-            home_set_url: discovered.home_set_url,
-            last_error: None,
-            ..config
-        };
-        db.write(move |conn| {
+    sync_books(db, bus, transport.as_ref(), config, refresh_collections).await
+}
+
+/// Sync the address books, after a look at which there are when `refresh`.
+/// Without an answer to that, those known sync all the same.
+async fn sync_books(
+    db: &Db,
+    bus: &EventBus,
+    transport: &dyn Transport,
+    config: repo::carddav::CardDavConfig,
+    refresh: bool,
+) -> Result<()> {
+    let account_id = config.account_id;
+    let refreshed = if refresh {
+        refresh_books(db, bus, transport, config).await
+    } else {
+        Ok(())
+    };
+    if let Err(CoreError::NeedsReauth | CoreError::Offline | CoreError::RateLimited { .. }) =
+        refreshed
+    {
+        return refreshed;
+    }
+    sync_account(db, bus, transport, account_id).await?;
+    refreshed
+}
+
+/// Take up the address books the server has now. One it no longer lists
+/// becomes unavailable, and keeps its contacts for when it is back.
+async fn refresh_books(
+    db: &Db,
+    bus: &EventBus,
+    transport: &dyn Transport,
+    config: repo::carddav::CardDavConfig,
+) -> Result<()> {
+    let account_id = config.account_id;
+    let discovered =
+        super::discovery::discover_for(config.kind, transport, &config.base_url).await?;
+    let books = discovered.addressbooks;
+    let refreshed = repo::carddav::CardDavConfig {
+        principal_url: discovered.principal_url,
+        home_set_url: discovered.home_set_url,
+        last_error: None,
+        ..config
+    };
+    let changed = db
+        .write(move |conn| {
             let tx = conn.transaction()?;
+            let before = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
             repo::carddav::save_discovery(&tx, &refreshed, &books)?;
+            let changed = before != repo::carddav::list_addressbooks(&tx, Some(account_id))?;
             tx.commit()?;
-            Ok(())
+            Ok(changed)
         })
         .await?;
+    if changed {
+        bus.emit(crate::events::CoreEvent::ContactsUpdated { account_id });
     }
-    sync_account(db, bus, transport.as_ref(), account_id)
-        .await
-        .map(|_| ())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::accounts::credentials::UnavailableCredentialStore;
+    use crate::carddav::http::{DavResponse, MockTransport};
 
     #[test]
     fn a_saved_connection_reaches_its_server_and_home_set() {
@@ -244,6 +281,100 @@ mod tests {
         let elsewhere = "https://contacts.example.com/123/carddavhome/";
         assert!(!transport(CardDavKind::Generic, elsewhere).reaches(elsewhere));
         assert!(!transport(CardDavKind::Google, home_set).reaches(book));
+    }
+
+    #[tokio::test]
+    async fn a_refresh_follows_the_address_books_and_is_not_needed_to_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let config = repo::carddav::CardDavConfig {
+            account_id: 1,
+            kind: CardDavKind::Generic,
+            base_url: "https://dav.test/".into(),
+            username: "me".into(),
+            principal_url: None,
+            home_set_url: "https://dav.test/books/".into(),
+            enabled: true,
+            last_error: None,
+        };
+        let stored = config.clone();
+        db.write(move |conn| {
+            crate::db::testutil::seed_account(conn);
+            repo::carddav::upsert_config(conn, &stored)?;
+            for name in ["work", "family"] {
+                let url = format!("https://dav.test/books/{name}/");
+                let id = repo::carddav::upsert_addressbook(conn, 1, &url, Some(name), false)?;
+                conn.execute(
+                    "UPDATE carddav_addressbooks SET ctag = '1' WHERE id = ?1",
+                    [id],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let answer = |status, items: &[(&str, &str)]| {
+            let items: String = items
+                .iter()
+                .map(|(path, props)| {
+                    format!(
+                        "<d:response><d:href>{path}</d:href><d:propstat><d:prop>{props}</d:prop>\
+                         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                    )
+                })
+                .collect();
+            DavResponse {
+                status,
+                body: format!(
+                    "<d:multistatus xmlns:d=\"DAV:\" xmlns:s=\"http://calendarserver.org/ns/\" \
+                     xmlns:c=\"urn:ietf:params:xml:ns:carddav\">{items}</d:multistatus>"
+                ),
+                etag: None,
+                location: None,
+            }
+        };
+        let unchanged = || answer(207, &[("/books/work/", "<s:getctag>1</s:getctag>")]);
+        let bus = EventBus::new();
+        let mut told = bus.subscribe();
+        let books = || async {
+            db.read(|conn| repo::carddav::list_addressbooks(conn, Some(1)))
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|book| book.enabled)
+                .map(|book| book.url)
+                .collect::<Vec<_>>()
+        };
+
+        // Without the list, the books known are looked at all the same.
+        let t = MockTransport::new(vec![
+            answer(500, &[]),
+            answer(500, &[]),
+            answer(500, &[]),
+            unchanged(),
+            unchanged(),
+        ]);
+        let failed = sync_books(&db, &bus, &t, config.clone(), true).await;
+        assert!(failed.unwrap_err().to_string().contains("principal"));
+        assert!(t.responses.lock().unwrap().is_empty());
+        assert_eq!(books().await.len(), 2);
+        assert!(told.try_recv().is_err());
+
+        let principal =
+            "<d:current-user-principal><d:href>/me/</d:href></d:current-user-principal>";
+        let home = "<c:addressbook-home-set><d:href>/books/</d:href></c:addressbook-home-set>";
+        let book = "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>";
+        let t = MockTransport::new(vec![
+            answer(207, &[("/", "")]),
+            answer(207, &[("/", principal)]),
+            answer(207, &[("/me/", home)]),
+            answer(207, &[("/books/work/", book)]),
+            unchanged(),
+        ]);
+        sync_books(&db, &bus, &t, config, true).await.unwrap();
+        assert!(t.responses.lock().unwrap().is_empty());
+        assert_eq!(books().await, ["https://dav.test/books/work/"]);
+        assert!(told.try_recv().is_ok(), "open windows hear of it");
     }
 
     fn handle() -> (CardDavTaskHandle, mpsc::Receiver<()>, watch::Sender<Cycles>) {

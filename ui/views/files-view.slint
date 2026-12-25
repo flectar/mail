@@ -6,6 +6,7 @@ import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Numbers } from "../numbers.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -24,6 +25,7 @@ import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint"
 import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
+import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 
 export struct FileRow {
     identity: string, name: string, size: string, directory: bool,
@@ -41,6 +43,8 @@ export struct FileRow {
     iso-date: string,
     attachment: bool, readable: bool, writable: bool, renameable: bool,
     deletable: bool, shareable: bool, locked: bool, owns-lock: bool,
+    // It leads to something in someone else's OneDrive, or is in it.
+    shortcut: bool, foreign: bool,
     created: string, modified: string, accessed: string, executable: bool, subscribed: bool,
 }
 // A change to stored files, as Transfers lists it. `action` and `state` are
@@ -80,6 +84,15 @@ export global FilesUi {
     in-out property <bool> can-more: false;
     in-out property <bool> can-up: false;
     in-out property <bool> webdav: false;
+    // The user connected the account's OneDrive.
+    in-out property <bool> onedrive: false;
+    // The account has a OneDrive to connect.
+    in-out property <bool> account-is-microsoft: false;
+    // Connecting it, which may take a sign-in in the browser.
+    in-out property <bool> signing-in: false;
+    // A new link to a file, which goes on the clipboard as the number rises.
+    in-out property <string> link;
+    in-out property <int> link-revision: 0;
     in-out property <string> endpoint;
     in-out property <string> path: @tr("Email attachments");
     in-out property <string> query;
@@ -102,6 +115,9 @@ export global FilesUi {
     in-out property <bool> preview-open: false;
     in-out property <bool> activity-open: false;
     in-out property <string> dialog;
+    // How many waiting changes disconnecting OneDrive would drop, which the
+    // "disconnect" dialog asks about.
+    in-out property <int> waiting;
     callback command(string, string, string);
 }
 
@@ -187,7 +203,8 @@ component FilesNavigation inherits Rectangle {
                                 }
                                 if self.expanded : FilesSidebarItem {
                                     row-height: root.touch-row;
-                                    label: @tr("Server storage");
+                                    // A mailbox shared with the account has no OneDrive.
+                                    label: account.provider == "microsoft" && account.opened-with == "" ? "OneDrive" : @tr("Server storage");
                                     icon: SidebarMetrics.plain-icons ? Icons.files : Icons.files-filled;
                                     own-color: SettingsIconPalette.storage;
                                     selected: parent.storage-shown && FilesUi.storage-accounts.length == 0;
@@ -215,7 +232,7 @@ component FilesNavigation inherits Rectangle {
                     spacing: SidebarStyle.row-gap;
                     Rectangle { height: 1px; background: AppTheme.border; }
                     Rectangle { height: 6px; }
-                    if FilesUi.connected && !FilesUi.webdav : FilesSidebarItem {
+                    if FilesUi.connected && !FilesUi.webdav && !FilesUi.onedrive : FilesSidebarItem {
                         row-height: root.touch-row;
                         label: @tr("Sharing activity");
                         icon: SidebarMetrics.plain-icons ? Icons.bell : Icons.bell-filled;
@@ -264,7 +281,37 @@ component FilesNavigation inherits Rectangle {
             }
 }
 
+// What a OneDrive that is being connected asks for, in the page and in the
+// dialog that connect it.
+component OneDriveSignIn inherits VerticalBox {
+    in property <string> authorization-url;
+    in property <bool> browser-error;
+    callback retry;
+    callback copy-link;
+    callback submit-redirect(string);
+    padding: 0px;
+    spacing: 8px;
+    // No browser opens when the account allowed it before.
+    if root.authorization-url != "" : Text {
+        text: @tr("Finish signing in in your browser.");
+        color: AppTheme.body;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    if root.authorization-url != "" : OAuthBrowserHelp {
+        launch-failed: root.browser-error;
+        retry => { root.retry(); }
+        copy-link => { root.copy-link(); }
+        submit-redirect(address) => { root.submit-redirect(address); }
+    }
+}
+
 export component FilesView inherits Rectangle {
+    in property <string> oauth-authorization-url;
+    in property <bool> oauth-browser-error;
+    callback retry-oauth-browser;
+    callback copy-oauth-link;
+    callback submit-oauth-redirect(string);
     in property <bool> compact: false;
     in property <bool> active: true;
     in property <length> available-width: 0px;
@@ -403,12 +450,24 @@ export component FilesView inherits Rectangle {
     private property <length> dialogs-height: root.height - max(root.navigation-cover, WindowChrome.keyboard-inset);
     out property <DialogArea> dialog-area: {
         open: FilesUi.dialog != "" || root.setup,
-        form: root.setup || FilesUi.dialog != "delete",
+        form: FilesUi.dialog != "disconnect" && (root.setup || FilesUi.dialog != "delete"),
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
         height: root.dialogs-height,
     };
+    private property <int> link-revision: FilesUi.link-revision;
+    changed link-revision => {
+        link-clipboard.text = FilesUi.link;
+        link-clipboard.select-all();
+        link-clipboard.copy();
+    }
+    // Slint's native text input is the cross-platform clipboard bridge.
+    link-clipboard := TextInput {
+        x: -10000px; y: -10000px; width: 1px; height: 1px;
+        visible: false; enabled: false; read-only: true;
+        accessible-role: none;
+    }
     private property <bool> connection-attempted: false;
     changed setup => { root.connection-attempted = false; }
     private property <int> connection-revision: FilesUi.connection-revision;
@@ -619,9 +678,23 @@ export component FilesView inherits Rectangle {
                     y: root.bars-room;
                     height: max(0px, parent.height - root.bars-room - root.list-bottom-room);
                     alignment: center; padding: 24px; spacing: 12px;
-                    Image { source: Icons.files; width: 40px; height: 40px; colorize: AppTheme.muted; horizontal-stretch: 0; }
+                    Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
                     Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
-                    Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                    Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                    if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        text: @tr("Connect OneDrive");
+                        primary: true;
+                        enabled: !FilesUi.busy;
+                        clicked => { FilesUi.command("connect", "", "onedrive"); }
+                    }
+                    if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
+                        authorization-url: root.oauth-authorization-url;
+                        browser-error: root.oauth-browser-error;
+                        retry => { root.retry-oauth-browser(); }
+                        copy-link => { root.copy-oauth-link(); }
+                        submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                    }
                 }
                 file-list := ListView {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -681,10 +754,19 @@ export component FilesView inherits Rectangle {
                                 return reject;
                             }
                         hit := TouchArea {
-                            enabled: !FilesUi.busy; mouse-cursor: ControlMetrics.press-cursor; accessible-role: button; accessible-label: row.name + ", " + root.row-detail(row); accessible-checked: FilesUi.selected == index;
-                            clicked => { row-focus.focus(); FilesUi.selected = index; root.show(row.directory ? "details" : "preview", "" + index); }
-                            double-clicked => { FilesUi.selected = index; if row.directory { FilesUi.command("enter", "" + index, ""); } else { root.show("preview", "" + index); } }
-                            accessible-action-default => { row-focus.focus(); FilesUi.selected = index; root.show(row.directory ? "details" : "preview", "" + index); }
+                            mouse-cursor: ControlMetrics.press-cursor; accessible-role: button; accessible-label: row.name + ", " + root.row-detail(row); accessible-checked: FilesUi.selected == index;
+                            // It stays enabled while busy, since a double click's first click shows
+                            // the folder's details, which its second one leaves for the folder.
+                            clicked => { hit.choose(); }
+                            double-clicked => { if row.directory { FilesUi.command("enter", "" + index, ""); } else { hit.choose(); } }
+                            accessible-action-default => { hit.choose(); }
+                            function choose() {
+                                if !FilesUi.busy {
+                                    row-focus.focus();
+                                    FilesUi.selected = index;
+                                    root.show(row.directory ? "details" : "preview", "" + index);
+                                }
+                            }
                         }
                         }
                     }
@@ -759,7 +841,7 @@ export component FilesView inherits Rectangle {
                 y: 0px;
                 height: self.preferred-height;
                 padding: 12px;
-                Text { text: FilesUi.busy ? (FilesUi.transfer-status!="" ? FilesUi.transfer-status : @tr("Working…")) : FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; horizontal-stretch: 1; }
+                Text { text: FilesUi.busy ? (FilesUi.transfer-status!="" ? FilesUi.transfer-status : @tr("Working…")) : FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; horizontal-stretch: 1; vertical-alignment: center; }
                 if FilesUi.busy : Button { text: @tr("Cancel"); clicked => { FilesUi.command("cancel", "", ""); } }
                 if FilesUi.can-more && !FilesUi.busy && FilesUi.pagination-failed : Button { text: @tr("Load more"); clicked => { pagination.user-scrolled(); } }
             }
@@ -871,10 +953,14 @@ export component FilesView inherits Rectangle {
         y: 0px;
         height: root.dialogs-height;
         open: true;
-        title: @tr("Delete permanently?");
-        description: @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-row.name);
+        // OneDrive keeps what is deleted in its recycle bin.
+        title: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently?");
+        description: root.selected-row.shortcut ? @tr("This deletes the shortcut “{}”. What it leads to stays.", root.selected-row.name)
+            : root.selected-row.foreign ? @tr("This deletes “{}” from a folder shared with you. Only its owner may be able to restore it.", root.selected-row.name)
+            : FilesUi.onedrive ? @tr("“{}” moves to the OneDrive recycle bin.", root.selected-row.name)
+            : @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-row.name);
         detail: "";
-        confirm-label: @tr("Delete permanently");
+        confirm-label: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently");
         can-confirm: !FilesUi.busy;
         icon: Icons.trash;
         dialog-border-color: AppTheme.border;
@@ -887,7 +973,7 @@ export component FilesView inherits Rectangle {
         }
         cancelled => { FilesUi.dialog = ""; }
     }
-    if FilesUi.dialog != "" && FilesUi.dialog != "delete" : Rectangle {
+    if FilesUi.dialog != "" && FilesUi.dialog != "delete" && FilesUi.dialog != "disconnect" : Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim;
         InputShield { }
@@ -920,7 +1006,7 @@ export component FilesView inherits Rectangle {
                     Button { text: @tr("Move…"); enabled: root.selected-row.renameable; clicked => { root.value = root.selected-row.name; root.destination = ""; FilesUi.collision = 0; FilesUi.case-insensitive = false; FilesUi.dialog = "move"; } }
                     Button { text: @tr("Copy…"); enabled: root.selected-row.readable; clicked => { root.value = root.selected-row.name; root.destination = ""; root.copy-space = FilesUi.storage-account; FilesUi.collision = 0; FilesUi.case-insensitive = false; FilesUi.dialog = "copy"; } }
                     if !root.selected-row.directory : Button { text: @tr("Replace content…"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("replace", "" + FilesUi.selected, ""); } }
-                    Button { text: @tr("Properties…"); enabled: root.selected-row.writable; clicked => { root.created = root.selected-row.created; root.modified = root.selected-row.modified; root.accessed = root.selected-row.accessed; root.executable = root.selected-row.executable; root.subscribed = root.selected-row.subscribed; root.value = ""; FilesUi.dialog = "metadata"; } }
+                    if !FilesUi.onedrive : Button { text: @tr("Properties…"); enabled: root.selected-row.writable; clicked => { root.created = root.selected-row.created; root.modified = root.selected-row.modified; root.accessed = root.selected-row.accessed; root.executable = root.selected-row.executable; root.subscribed = root.selected-row.subscribed; root.value = ""; FilesUi.dialog = "metadata"; } }
                     Button { text: @tr("Sharing…"); has-icon: true; icon: Icons.share; enabled: root.selected-row.shareable; clicked => { root.value = ""; root.allow-write = false; root.allow-properties=false; root.allow-add = false; root.allow-rename = false; root.allow-delete = false; root.allow-share = false; FilesUi.dialog = "share"; } }
                     if FilesUi.can-lock : Button { text: root.selected-row.owns-lock ? @tr("Release lock") : @tr("Lock…"); enabled: root.selected-row.writable; clicked => { if root.selected-row.owns-lock {FilesUi.dialog="";FilesUi.command("unlock","","");}else{FilesUi.dialog="lock";} } }
                     if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
@@ -929,16 +1015,16 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
-                    if FilesUi.dialog == "copy" && !FilesUi.webdav : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
+                    if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
                     Text { text: @tr("Destination folder path (for example /Documents). Leave empty for the current folder, or the root of another storage space."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
                     LineEdit { text <=> root.destination; input-label: @tr("Destination folder"); placeholder-text: "/Documents"; }
                 }
                 if FilesUi.dialog == "share" : VerticalBox {
                     padding: 0px; spacing: 8px;
-                    Text { text: FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
+                    Text { text: FilesUi.onedrive ? @tr("Enter an email address to invite someone. Without one, you get a link that anyone can open without signing in until you remove it.") : FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
                     LineEdit { text <=> root.value; input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
-                    CheckBox { text: FilesUi.webdav ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
-                    VerticalBox {
+                    CheckBox { text: FilesUi.webdav || FilesUi.onedrive ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
+                    if !FilesUi.onedrive : VerticalBox {
                         padding: 0px; spacing: 4px;
                         if FilesUi.webdav : CheckBox {text:@tr("Modify properties");checked <=> root.allow-properties;}
                         CheckBox { text: @tr("Add children"); checked <=> root.allow-add; }
@@ -946,7 +1032,7 @@ export component FilesView inherits Rectangle {
                         CheckBox { text: @tr("Delete"); checked <=> root.allow-delete; }
                         CheckBox { text: @tr("Manage sharing"); checked <=> root.allow-share; }
                     }
-                    Button { text: @tr("Remove recipient’s access"); enabled: root.value != ""; clicked => { FilesUi.command("unshare", root.value, ""); FilesUi.dialog = ""; } }
+                    Button { text: FilesUi.onedrive && root.value == "" ? @tr("Remove link") : @tr("Remove recipient’s access"); enabled: root.value != "" || FilesUi.onedrive; clicked => { FilesUi.command("unshare", root.value, ""); FilesUi.dialog = ""; } }
                 }
                 if FilesUi.dialog == "lock" : VerticalBox {
                     padding:0px;spacing:8px;
@@ -957,9 +1043,9 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog=="copy" || FilesUi.dialog=="move" || FilesUi.dialog=="rename" || (FilesUi.dialog=="folder" && !FilesUi.webdav) : VerticalBox {
                     padding:0px;spacing:8px;
                     Text {text:@tr("If a name already exists");color:AppTheme.secondary;}
-                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("If a name already exists");model:[@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
+                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("If a name already exists");model:FilesUi.onedrive ? [@tr("Stop and report conflict"),@tr("Keep both with a new name")] : [@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
                     if FilesUi.collision>=2 : Text {text:@tr("This can replace existing content at the destination.");color:AppTheme.secondary;wrap:word-wrap;}
-                    if !FilesUi.webdav : CheckBox {text:@tr("Compare names without case");checked <=> FilesUi.case-insensitive;}
+                    if !FilesUi.webdav && !FilesUi.onedrive : CheckBox {text:@tr("Compare names without case");checked <=> FilesUi.case-insensitive;}
                 }
                 if FilesUi.dialog == "metadata" : VerticalBox {
                     padding: 0px; spacing: 8px;
@@ -986,8 +1072,8 @@ export component FilesView inherits Rectangle {
                     fills: true;
                     even: true;
                     cancel-label: @tr("Cancel");
-                    confirm-label: FilesUi.dialog == "manage" ? "" : @tr("Save");
-                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || root.value != "");
+                    confirm-label: FilesUi.dialog == "manage" ? "" : FilesUi.dialog == "share" && FilesUi.onedrive && root.value == "" ? @tr("Create link") : @tr("Save");
+                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || (FilesUi.dialog == "share" && FilesUi.onedrive) || root.value != "");
                     cancelled => { FilesUi.dialog = ""; }
                     confirmed => {
                         if FilesUi.dialog == "metadata" && !FilesUi.webdav {
@@ -998,7 +1084,7 @@ export component FilesView inherits Rectangle {
                             FilesUi.command("lock","300",(root.shared-lock?"s":"")+(root.recursive-lock?"r":""));
                         } else if FilesUi.dialog=="metadata" && FilesUi.webdav {
                             FilesUi.command("metadata",root.value,root.property-namespace+"|"+root.property-name);
-                        } else if FilesUi.dialog == "copy" && !FilesUi.webdav {
+                        } else if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive {
                             FilesUi.command("copy-space", root.value, "" + root.copy-space + "|" + root.destination);
                         } else {
                             FilesUi.command(FilesUi.dialog, root.value, FilesUi.dialog == "share" ? (root.allow-write ? "w" : "") + (root.allow-add ? "a" : "") + (root.allow-rename ? "r" : "") + (root.allow-delete ? "d" : "") + (root.allow-share ? "s" : "") + (root.allow-properties ? "p" : "") : root.destination);
@@ -1040,8 +1126,19 @@ export component FilesView inherits Rectangle {
                     label: account.email; selected: FilesUi.selected-account-id == account.id;
                     clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
                 }
-                Text { text: @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; }
-                VerticalBox {
+                if !FilesUi.onedrive : Text { text: FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
+                if FilesUi.account-is-microsoft : VerticalBox {
+                    alignment: start; padding: 0px; spacing: 8px;
+                    if FilesUi.signing-in : OneDriveSignIn {
+                        authorization-url: root.oauth-authorization-url;
+                        browser-error: root.oauth-browser-error;
+                        retry => { root.retry-oauth-browser(); }
+                        copy-link => { root.copy-oauth-link(); }
+                        submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                    }
+                    if FilesUi.onedrive && !FilesUi.signing-in : Button { height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Disconnect"); enabled: !FilesUi.busy; clicked => { FilesUi.command("disconnect", "", ""); } }
+                }
+                if !FilesUi.account-is-microsoft : VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
                     Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Server storage"); model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
                     LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
@@ -1053,13 +1150,47 @@ export component FilesView inherits Rectangle {
                     above: 12px;
                     below: 16px;
                     fills: true;
-                    confirm-label: @tr("Connect");
+                    confirm-label: FilesUi.onedrive ? @tr("Sign in again") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive") : @tr("Connect");
                     can-confirm: FilesUi.account > 0 && !FilesUi.busy;
-                    confirmed => { root.connection-attempted = true; FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap"); }
+                    cancel-label: FilesUi.signing-in ? @tr("Cancel") : "";
+                    cancelled => { FilesUi.command("cancel", "", ""); }
+                    confirmed => {
+                        root.connection-attempted = true;
+                        if FilesUi.account-is-microsoft {
+                            FilesUi.command("connect", "", "onedrive");
+                        } else {
+                            FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap");
+                        }
+                    }
                 }
             }
         }
     }
+    }
+    // It comes up over the dialog above, which has the button.
+    if FilesUi.dialog == "disconnect" : ConfirmationDialog {
+        y: 0px; z: 101;
+        height: root.dialogs-height;
+        open: true;
+        title: @tr("Disconnect OneDrive?");
+        description: @tr("One waiting change will be dropped. Nothing changes in OneDrive." | "{} waiting changes will be dropped. Nothing changes in OneDrive." % FilesUi.waiting, Numbers.count(FilesUi.waiting));
+        detail: "";
+        confirm-label: @tr("Disconnect");
+        can-confirm: !FilesUi.busy;
+        icon: Icons.alert;
+        dialog-border-color: AppTheme.border;
+        title-color: AppTheme.title;
+        body-color: AppTheme.body;
+        muted-color: AppTheme.muted;
+        confirmed => {
+            FilesUi.command("disconnect", "anyway", "");
+            FilesUi.dialog = "";
+            files-focus.focus();
+        }
+        cancelled => {
+            FilesUi.dialog = "";
+            files-focus.focus();
+        }
     }
     if FilesUi.transfers-open : Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
