@@ -890,11 +890,20 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> menu-draft: root.selected_is_draft;
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
+    // Wide enough in a pointer layout for a mailing list's address and its key.
+    private property <length> menu-width: root.compact ? 360px : 560px;
+    // The room for that address, as `email-within` counts it, 0.22 of the
+    // text's size at most for each. The rest of the row has its icon and
+    // padding, the longest translation of "Reply to" at 7.9 times the text's
+    // size, and the key with the space before it at 5.4 times.
+    private property <length> menu-text: TypeScale.body;
+    private property <int> reply-list-room: max(0, floor((root.menu-width - (root.compact ? 60px : 76px)) / root.menu-text / 0.22)
+        - (root.compact ? 36 : 61));
     private property <[PopupMenuEntry]> message-menu-entries: [
         { id: "edit_draft", title: @tr("Continue editing"), icon: Icons.compose, hidden: !root.menu-draft },
         { id: "reply", title: @tr("Reply"), icon: Icons.reply, shortcut: Shortcuts.menu-text(Shortcuts.reply), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "reply_all", title: @tr("Reply all"), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-all), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "reply_list", title: EmailReader.reply-list-title, icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || EmailReader.reply-list == "", disabled: root.menu-send-off },
+        { id: "reply_list", title: EmailReader.reply-list-title(root.reply-list-room), icon: Icons.reply-all, shortcut: Shortcuts.menu-text(Shortcuts.reply-list), hidden: root.menu-draft || EmailReader.reply-list == "", disabled: root.menu-send-off },
         { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
@@ -1611,8 +1620,7 @@ export component MailReadingPane inherits FocusScope {
                             align-end: true;
                             compact: root.compact;
                             label: @tr("More message actions");
-                            // Room for a mailing list's address beside its key.
-                            max-menu-width: root.compact ? 360px : 480px;
+                            max-menu-width: root.menu-width;
                             max-menu-height: max(160px, root.height - (root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height) - 12px);
                             entries: root.message-menu-entries;
                             activated(action, index) => {

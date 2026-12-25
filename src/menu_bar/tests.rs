@@ -228,8 +228,16 @@ fn reply_to_list_names_the_address() {
     };
     assert_eq!(title(), None);
     let email = app.global::<EmailReader>();
+    email.on_email_within(|address, room| {
+        crate::mail_render_projection::email_within(&address, room).into()
+    });
     email.set_reply_list("users@lists.example".into());
     assert_eq!(title().as_deref(), Some("Reply to users@lists.example"));
+    let long = format!("{}@lists.example", "discussion-".repeat(9));
+    email.set_reply_list(long.into());
+    let shown = title().unwrap();
+    assert!(shown.starts_with("Reply to discussion-"), "{shown}");
+    assert!(shown.ends_with("…@lists.example"), "{shown}");
     app.global::<ReaderUi>().set_selected_is_draft(true);
     assert_eq!(title(), None);
 }

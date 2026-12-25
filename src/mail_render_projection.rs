@@ -182,6 +182,12 @@ pub(super) fn retry_body(
     runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
 }
 
+/// `address` shortened for a menu (flectar_mail_core::link_safety).
+pub(super) fn email_within(address: &str, room: i32) -> String {
+    let room = usize::try_from(room).unwrap_or_default();
+    flectar_mail_core::link_safety::shown_email_within(address, room)
+}
+
 /// A name and address as one mailbox for the clipboard, as a header writes it
 /// (RFC 5322 section 3.4): a name that isn't plain words is quoted, so it
 /// pastes back as one recipient. Non-ASCII names stay as they are (RFC 6532).

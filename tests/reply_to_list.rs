@@ -8,7 +8,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use std::{ops::ControlFlow, rc::Rc};
+use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -21,6 +21,8 @@ slint::slint! {
     export component ReplyToListHarness inherits Window {
         preferred-width: 1200px;
         preferred-height: 800px;
+        in property <length> text-size: 12px;
+        default-font-size: root.text-size;
         out property <string> composed;
 
         MailView {
@@ -151,11 +153,33 @@ fn the_more_menu_names_the_lists_address() {
     slint::platform::update_timers_and_animations();
 
     assert!(in_menu(window, TO_LIST).is_none());
-    ui.global::<EmailReader>()
-        .set_reply_list("users@lists.example".into());
+    let email = ui.global::<EmailReader>();
+    let room = Rc::new(Cell::new(0));
+    let given = Rc::clone(&room);
+    email.on_email_within(move |address, room| {
+        given.set(room);
+        let room = usize::try_from(room).unwrap();
+        flectar_mail_core::link_safety::shown_email_within(&address, room).into()
+    });
+    email.set_reply_list("users@lists.example".into());
     ui.global::<ReaderUi>().set_selected_is_draft(true);
     assert!(in_menu(window, TO_LIST).is_none());
     ui.global::<ReaderUi>().set_selected_is_draft(false);
+
+    // A long address keeps its domain, and has less room in larger text.
+    let list = format!("{}@lists.example", "discussion-".repeat(9));
+    email.set_reply_list(list.into());
+    for (size, takes, title) in [
+        (12.0, 95, "Reply to discussion-discus…@lists.example"),
+        (18.0, 43, "Reply to …@lists.example"),
+    ] {
+        ui.set_text_size(size);
+        assert!(in_menu(window, TO_LIST).is_none());
+        assert_eq!(room.get(), takes);
+        assert_eq!(email.invoke_reply_list_title(takes), title);
+    }
+    ui.set_text_size(12.0);
+    email.set_reply_list("users@lists.example".into());
 
     let entry = in_menu(window, TO_LIST).expect("the menu names the list");
     entry.accessible_action(&AccessibilityAction::Default);

@@ -509,7 +509,7 @@ impl Menus {
                 let can = !reader.ui().get_selected_is_draft()
                     && !reader.email().get_reply_list().is_empty()
                     && reader.global::<LocalMailUi>().get_can_send();
-                let title = reader.email().get_reply_list_title();
+                let title = reader.email().invoke_reply_list_title(LIST_ROOM);
                 when(can, move || {
                     reader.compose_message_action("reply_list".into())
                 })
@@ -656,6 +656,10 @@ fn format(composer: HostRef, tool: &str) -> Option<Command> {
     let tool = tool.to_owned();
     when(can, move || ask(&composer.global(), "format", &tool)).map(|command| command.checked(on))
 }
+
+/// The room for a mailing list's address in Reply to list, as wide as the More
+/// menu of a message has it (ui/views/mail-reading-pane.slint).
+const LIST_ROOM: i32 = 95;
 
 /// The items the app's icon in the Dock has too. Apple's guidelines give a
 /// mail app these two
