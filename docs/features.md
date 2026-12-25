@@ -1893,10 +1893,16 @@ link, shows its own title, place and link in its details and its reminder, and
 ## Translation
 
 Flectar Mail translates messages in other languages through a service you
-choose in Settings → Translation. DeepL works with your own API key,
-LibreTranslate with your own server or libretranslate.com, and a model with the
-AI server you set up in Settings → AI. Nothing is sent anywhere until you
-translate a message, or ask for a language to be translated always.
+choose in Settings → Translation. DeepL works with your own API key, Microsoft
+Translator with the key of your own Azure Translator resource, LibreTranslate
+with your own server or libretranslate.com, and a model with the AI server you
+set up in Settings → AI. None of your mail is sent anywhere until you translate
+a message, or ask for a language to be translated always.
+
+For Microsoft Translator, create a Translator resource in the Azure portal and
+copy one of its keys. Azure has a free tier. Enter the resource's region too,
+such as `eastus`, unless the resource is global. **Save** checks both with the
+word "hello", which Microsoft doesn't count toward your characters.
 
 When a message is in a language you don't read, a bar above it offers to
 translate it. Flectar Mail finds the language on your device, and counts the
@@ -1917,9 +1923,12 @@ composer's writing tools menu instead.
 With a free DeepL key, DeepL's terms let it keep the text it translates, and
 don't allow personal data, which mail usually holds. With a paid key, DeepL
 keeps the text only as long as it needs to translate it, and doesn't use it to
-improve its services. A
-LibreTranslate server or the AI server receives the text of what you
-translate.
+improve its services.
+
+Microsoft Translator receives the text you translate, but not the message's
+subject, at the closest Azure data center that is available. Microsoft doesn't
+store the text or use it for training. A LibreTranslate server or the AI server
+receives the text of what you translate.
 
 ## AI
 
