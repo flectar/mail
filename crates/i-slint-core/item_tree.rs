@@ -591,6 +591,23 @@ impl ItemRc {
         (clip, geometry)
     }
 
+    /// The part of the window where this item can show, as far as its ancestors leave it
+    /// unclipped and no virtual keyboard covers it, in the coordinates of
+    /// [`Self::map_to_native_window`].
+    pub(crate) fn clip_rect_in_native_window(&self) -> LogicalRect {
+        let origin = LogicalPoint::default();
+        let popup_location = self.map_to_native_window(origin) - self.map_to_window(origin);
+        let mut clip = self.absolute_clip_rect_and_geometry().0.translate(popup_location);
+        if let Some((keyboard, _)) = self
+            .window_adapter()
+            .and_then(|adapter| adapter.window().virtual_keyboard(crate::InternalToken))
+        {
+            let room = keyboard.y as crate::Coord - clip.min_y();
+            clip.size.height = clip.size.height.min(room).max(0 as crate::Coord);
+        }
+        clip
+    }
+
     pub fn is_accessible(&self) -> bool {
         let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
         let item_tree = crate::item_tree::ItemTreeNodeArray::new(&comp_ref_pin);
