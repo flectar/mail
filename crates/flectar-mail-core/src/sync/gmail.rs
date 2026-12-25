@@ -3298,6 +3298,7 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
         };
         let charset = spec.charset.as_deref();
         let text = || {
+            // Gmail converts inline text to UTF-8, whatever its header names.
             if inline && let Ok(text) = std::str::from_utf8(&bytes) {
                 return text.to_owned();
             }
@@ -3383,18 +3384,6 @@ fn returned_receipt(resource: &Value, report: &[u8]) -> Option<crate::mime::Disp
         headers.from.as_ref(),
         headers.date_ms,
     )
-}
-
-/// Text a part carries inline. Gmail's `format=full` converts it to UTF-8
-/// but leaves the part's header naming the charset the sender used, so
-/// decoding it again as, say, ISO-8859-1 turns "ç" into "Ã§". The named
-/// charset only applies to bytes that aren't UTF-8.
-#[cfg(test)]
-fn decode_inline_text(bytes: &[u8], charset: Option<&str>) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => decode_text_part(bytes, charset),
-    }
 }
 
 /// Text in the charset its part names, as a part downloaded on its own
@@ -6285,23 +6274,40 @@ async fn fetch_attachment(ctx: &SyncCtx, api: &GmailApi, attachment_id: i64) -> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn text_part_gmail_already_converted_is_not_decoded_twice() {
-        // Gmail sends a part declared ISO-8859-1 as UTF-8 bytes.
-        let bytes = "Atualizações está 🤩".as_bytes();
-        assert_eq!(
-            decode_inline_text(bytes, Some("iso-8859-1")),
-            "Atualizações está 🤩"
-        );
-        assert_eq!(
-            decode_inline_text("こんにちは".as_bytes(), Some("iso-2022-jp")),
-            "こんにちは"
-        );
-        // Bytes that are not UTF-8 still use the declared charset.
-        assert_eq!(
-            decode_inline_text(b"Atualiza\xe7\xf5es", Some("iso-8859-1")),
-            "Atualizações"
-        );
+    /// Gmail's `format=full` converts text to UTF-8 but leaves the part's
+    /// header naming the charset the sender used.
+    #[tokio::test]
+    async fn text_part_gmail_already_converted_is_not_decoded_twice() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        for (charset, bytes, text) in [
+            (
+                "iso-8859-1",
+                "Atualizações está 🤩".as_bytes(),
+                "Atualizações está 🤩",
+            ),
+            ("iso-2022-jp", "こんにちは".as_bytes(), "こんにちは"),
+            // Bytes that are not UTF-8 still use the declared charset.
+            (
+                "iso-8859-1",
+                b"Atualiza\xe7\xf5es".as_slice(),
+                "Atualizações",
+            ),
+        ] {
+            let resource = json!({
+                "id": "converted",
+                "payload": {
+                    "partId": "", "mimeType": "text/plain", "filename": "",
+                    "headers": [{
+                        "name": "Content-Type",
+                        "value": format!("text/plain; charset={charset}"),
+                    }],
+                    "body": {"size": bytes.len(), "data": URL_SAFE_NO_PAD.encode(bytes)},
+                }
+            });
+            let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+            assert_eq!(body.text.as_deref(), Some(text), "{charset}");
+        }
     }
 
     #[tokio::test]
