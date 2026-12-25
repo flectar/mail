@@ -85,6 +85,11 @@ def prepare(app):
     run("defaults", "write", "-g", "AppleShowScrollBars", "WhenScrolling")
     run("killall", "universalaccessd", "cfprefsd", "Dock", "Finder", "ControlCenter", "SystemUIServer", "WindowManager", must=False)
     time.sleep(4)
+    transparency, motion, allowed = desk("settings").split()
+    if (transparency, motion) != ("0", "0"):
+        sys.exit(f"macOS still reduces transparency ({transparency}) or motion ({motion})")
+    if allowed != "1":
+        sys.exit("macOS doesn't let this script photograph the screen")
     State.display = keep("screen", *SCREEN)
     time.sleep(3)
     State.bare = not own_wallpaper()
@@ -102,7 +107,9 @@ def own_wallpaper():
         time.sleep(3)
         # Between the menu bar and the Dock, which are bright on black too.
         middle = screen().crop((0, 200, SCREEN[0] * 2, SCREEN[1] * 2 - 300))
-        if middle.convert("L").resize((40, 20)).getextrema()[1] > 25:
+        darkest, brightest = middle.convert("L").resize((40, 20)).getextrema()
+        # One plain color is no wallpaper of macOS's.
+        if brightest > 25 and brightest - darkest > 10:
             return True
     return False
 
@@ -219,7 +226,15 @@ def focus():
 
 
 def active():
-    return desk("front") == pid()
+    if desk("front") != pid():
+        return False
+    for line in desk("above", State.number).splitlines():
+        *place, owner = line.split(maxsplit=5)[1:]
+        # The Dock has a window as large as the screen, which shows nothing.
+        if owner != "Dock" or tuple(map(float, place[2:])) != SCREEN:
+            print("over the window:", line, flush=True)
+            return False
+    return True
 
 
 def photograph(*how):

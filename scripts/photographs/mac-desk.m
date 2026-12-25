@@ -5,6 +5,10 @@
 //   desk backdrop FILE        shows a wallpaper at the desktop's level, under every
 //                             window, in the version for the system's appearance
 //   desk windows PID          each window's number, layer, place and size
+//   desk above NUMBER         every window that lies over that one: its layer,
+//                             place, size and owner
+//   desk settings             whether transparency is reduced, whether motion is,
+//                             and whether photographs of the screen are allowed
 //   desk front                the process whose app is the active one
 //   desk pointer X Y          moves the pointer
 #import <Cocoa/Cocoa.h>
@@ -127,6 +131,7 @@ static int backdrop(NSString *file) {
         if (which) break;
     }
     if (which[dark ? @"d" : @"l"]) chosen = [which[dark ? @"d" : @"l"] unsignedIntegerValue];
+    else if (versions > 1) return fail(@"the picture doesn't say which version is for which appearance");
     if (chosen >= versions) return fail(@"the picture has no such version");
     CGImageRef picture = CGImageSourceCreateImageAtIndex(source, chosen, NULL);
     if (!picture) return fail(@"the picture can't be read");
@@ -162,6 +167,20 @@ static int windows(int pid) {
     return 0;
 }
 
+static int above(CGWindowID number) {
+    CGRect mine = CGRectNull, place;
+    for (NSDictionary *one in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, number)))
+        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)one[(id)kCGWindowBounds], &mine);
+    if (CGRectIsNull(mine)) return fail(@"no such window");
+    for (NSDictionary *one in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenAboveWindow, number))) {
+        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)one[(id)kCGWindowBounds], &place);
+        if ([one[(id)kCGWindowAlpha] doubleValue] == 0 || !CGRectIntersectsRect(mine, place)) continue;
+        printf("%d %g %g %g %g %s\n", [one[(id)kCGWindowLayer] intValue], place.origin.x, place.origin.y,
+               place.size.width, place.size.height, [one[(id)kCGWindowOwnerName] UTF8String]);
+    }
+    return 0;
+}
+
 int main(int count, char **words) {
     @autoreleasepool {
         if (count == 4 && !strcmp(words[1], "screen")) {
@@ -188,10 +207,17 @@ int main(int count, char **words) {
             return 0;
         }
         if (count == 3 && !strcmp(words[1], "windows")) return windows(atoi(words[2]));
+        if (count == 3 && !strcmp(words[1], "above")) return above(atoi(words[2]));
+        if (count == 2 && !strcmp(words[1], "settings")) {
+            NSWorkspace *all = NSWorkspace.sharedWorkspace;
+            printf("%d %d %d\n", all.accessibilityDisplayShouldReduceTransparency, all.accessibilityDisplayShouldReduceMotion,
+                   CGPreflightScreenCaptureAccess());
+            return 0;
+        }
         if (count == 2 && !strcmp(words[1], "front")) {
             printf("%d\n", NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
             return 0;
         }
-        return fail(@"usage: desk screen WIDTH HEIGHT | backdrop FILE | windows PID | front | pointer X Y");
+        return fail(@"usage: desk screen WIDTH HEIGHT | backdrop FILE | windows PID | above NUMBER | settings | front | pointer X Y");
     }
 }
