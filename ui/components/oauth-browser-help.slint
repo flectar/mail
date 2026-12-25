@@ -95,6 +95,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
             input-label: @tr("Final browser address");
             placeholder-text: @tr("Final localhost address");
             text <=> root.redirect-address;
+            text-kind: verbatim;
             accepted(value) => {
                 if value != "" {
                     root.redirect-address = "";

@@ -14,7 +14,7 @@
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use i_slint_core::items::{DrawnText, TextInput};
+use i_slint_core::items::{DrawnText, TextCursorAffinity, TextInput};
 use i_slint_core::lengths::{LogicalPoint, LogicalRect};
 use i_slint_core::window::{
     InputMethodProperties, InputMethodRequest, WindowAdapterInternal, WindowInner,
@@ -361,6 +361,18 @@ impl DrawnText for Shown {
         let on_line = |x, y| LogicalRect::new(LogicalPoint::new(x, y), (0., 36.).into());
         Some((on_line(0., 0.), on_line(-30., -36.)))
     }
+    fn cursor_rect_for_byte_offset(
+        &self,
+        byte_offset: usize,
+        affinity: TextCursorAffinity,
+    ) -> Option<LogicalRect> {
+        let x = if affinity == TextCursorAffinity::NextCharacter {
+            10.
+        } else {
+            20.
+        };
+        (byte_offset == 1).then(|| LogicalRect::new(LogicalPoint::new(x, 0.), (0., 36.).into()))
+    }
     fn byte_offset_for_position(&self, position: LogicalPoint) -> Option<usize> {
         Some(if position.y < 0. { 0 } else { 2 })
     }
@@ -417,6 +429,29 @@ fn handles_hang_where_the_app_shows_the_text() {
     };
     assert_eq!(letter_at(-5.), 0, "on the line above");
     assert_eq!(letter_at(5.), 3, "and never within a letter");
+
+    // An input method can ask for a place other than the cursor's.
+    let place_of = |byte_offset, affinity| {
+        let place = field.as_pin_ref().shown_cursor_rect(
+            byte_offset,
+            affinity,
+            &window.window_adapter(),
+            &item,
+        );
+        (place.origin.x, place.origin.y, place.size.height)
+    };
+    let top = cursor.y - 160.;
+    for (affinity, x) in [
+        (TextCursorAffinity::NextCharacter, 10.),
+        (TextCursorAffinity::PreviousCharacter, 20.),
+    ] {
+        assert_eq!(place_of(1, affinity), (cursor.x + x, top, 36.));
+    }
+    assert_eq!(
+        place_of(0, TextCursorAffinity::NextCharacter),
+        (0., 0., line.height),
+        "one the app doesn't know is the field's own"
+    );
 }
 
 /// A line that runs in both directions goes on elsewhere where they meet, so each end of a

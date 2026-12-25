@@ -1,0 +1,40 @@
+name: Typing
+options:
+  bundleIdPrefix: test.host
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_REQUIRED: NO
+    DEVELOPMENT_TEAM: ""
+targets:
+  # Apple's own text fields, for the gestures. Ours are in an app that the tests start by its name.
+  Theirs:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [Theirs.swift]
+    info:
+      path: Theirs.plist
+      properties:
+        UILaunchScreen: {}
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+  TypingTests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [Typing.swift, Menus.swift, Keyboards.swift, Fingers.m, Fingers.h]
+    dependencies:
+      - target: Theirs
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Fingers.h
+schemes:
+  Typing:
+    build:
+      targets: { Theirs: all, TypingTests: [test] }
+    test:
+      targets: [TypingTests]
+      gatherCoverageData: false

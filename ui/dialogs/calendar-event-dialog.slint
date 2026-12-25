@@ -512,6 +512,7 @@ export component CalendarEventDialog inherits FocusScope {
                             LineEdit {
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 text <=> root.calendar_event_location;
+                                text-kind: name;
                                 placeholder-text: @tr("Add a location");
                                 input-label: @tr("Location");
                             }

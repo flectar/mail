@@ -142,15 +142,37 @@ pub(crate) fn lists_installed_fonts() -> bool {
     false
 }
 
-/// The host does not read the clipboard's HTML yet, so pastes are plain text.
-pub(crate) fn clipboard_html() -> Option<String> {
-    None
+/// What the host does with the clipboard beside the plain text that Slint
+/// copies and pastes.
+pub struct FormattedClipboard {
+    /// The clipboard's text as HTML, unless it has no formatting.
+    pub html: fn() -> Option<String>,
+    /// The picture on the clipboard as a file.
+    pub picture: fn() -> Option<Vec<u8>>,
+    /// Copies HTML, and the plain text for apps that take no other. False when
+    /// Android didn't take it.
+    pub set_html: fn(&str, &str) -> bool,
 }
 
-/// The host does not read a picture from the clipboard; pictures paste as
-/// files picked through the document picker.
-pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
-    None
+static FORMATTED_CLIPBOARD: OnceLock<FormattedClipboard> = OnceLock::new();
+
+/// Supply the host's clipboard, once and before the application starts.
+pub fn configure_formatted_clipboard(clipboard: FormattedClipboard) {
+    let _ = FORMATTED_CLIPBOARD.set(clipboard);
+}
+
+pub(crate) fn clipboard_html() -> Option<String> {
+    (FORMATTED_CLIPBOARD.get()?.html)()
+}
+
+pub(crate) fn clipboard_picture() -> Option<Vec<u8>> {
+    (FORMATTED_CLIPBOARD.get()?.picture)()
+}
+
+pub(crate) fn set_clipboard_html(html: &str, text: &str) -> bool {
+    FORMATTED_CLIPBOARD
+        .get()
+        .is_some_and(|clipboard| (clipboard.set_html)(html, text))
 }
 
 static SELLS_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);

@@ -6,6 +6,8 @@ enum TextFinger {
     // It held still, and may go on to select.
     holds,
     selects,
+    // It held still, and takes the cursor along.
+    carries,
     // It scrolls, or goes nowhere.
     moves,
 }
@@ -16,16 +18,19 @@ enum TextFinger {
 // As in a phone's own text fields, a tap places the cursor as the finger lifts,
 // and a scroll leaves the cursor and the keyboard alone. A finger that holds
 // still presses the text where it is and selects from there once it moves on.
-// So does the second tap of a double tap, as soon as it goes down.
+// So does the second tap of a double tap, as soon as it goes down. In iOS's
+// texts a finger that held still takes the cursor along instead.
 export component TextPressArea inherits TouchArea {
+    in property <bool> as-ios: Platform.os == OperatingSystemType.ios;
     // What an input method is still at.
     in property <string> preedit-text;
     // Puts that into the text, where it stands, as a press does in the system's
     // own text fields.
     callback commit-preedit();
     callback take-focus();
-    // `kind` is "down", "move", "up" or "cancel". A finger that didn't press the
-    // text after all only says "cancel".
+    // `kind` is "down", "move", "up" or "cancel", and by a finger on iOS also
+    // "touch" for "down" and "carry" for the cursor that it takes along. A
+    // finger that didn't press the text after all only says "cancel".
     callback pointed(kind: string, at: Point, event: PointerEvent);
     // A finger was lifted where it went down.
     callback tapped(at: Point);
@@ -53,7 +58,7 @@ export component TextPressArea inherits TouchArea {
             root.commit-preedit();
         }
         // The focus shows the line with the cursor, so the cursor goes first.
-        root.pointed("down", root.finger-start, root.finger-press);
+        root.pointed(root.as-ios ? "touch" : "down", root.finger-start, root.finger-press);
         root.take-focus();
     }
 
@@ -66,7 +71,7 @@ export component TextPressArea inherits TouchArea {
         interval: Platform.os == OperatingSystemType.android ? 300ms : 400ms;
         running: root.finger == TextFinger.rests;
         triggered => {
-            root.finger = TextFinger.holds;
+            root.finger = root.as-ios ? TextFinger.carries : TextFinger.holds;
             root.press-with-finger();
         }
     }
@@ -105,6 +110,8 @@ export component TextPressArea inherits TouchArea {
             if event.kind == PointerEventKind.move {
                 if root.finger == TextFinger.selects {
                     root.pointed("move", at, event);
+                } else if root.finger == TextFinger.carries {
+                    root.pointed("carry", at, event);
                 }
                 return;
             }

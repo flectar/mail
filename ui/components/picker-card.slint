@@ -257,6 +257,7 @@ export component PickerCard inherits Rectangle {
                         colspan: root.short ? 1 : 2;
                         height: root.compact ? LayoutMetrics.touch-target : 36px;
                         text <=> root.query;
+                        text-kind: verbatim;
                         placeholder-text: root.search-label;
                         input-label: root.search-label;
                         show-leading-icon: true;
