@@ -13,6 +13,7 @@ use encoding_rs::Encoding;
 use mail_parser::decoders::charsets::map::charset_decoder;
 use mail_parser::{Encoding as Transfer, HeaderName, Message, MessagePart, MimeHeaders, PartType};
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// How much of an HTML text is searched for the encoding it names, as the
@@ -95,12 +96,11 @@ pub(super) fn parsed<T>(
             header_reread: false,
         });
     }
+    let starts: HashSet<usize> = edits.iter().map(|edit| edit.at.start).collect();
     let header_reread = message.parts.first().is_some_and(|root| {
         root.headers.iter().any(|header| {
             header.name != HeaderName::ContentType
-                && edits
-                    .iter()
-                    .any(|edit| edit.at.start == header.offset_start as usize)
+                && starts.contains(&(header.offset_start as usize))
         })
     });
     drop(message);
@@ -837,9 +837,11 @@ fn encoded_words(value: &[u8]) -> Vec<EncodedWord> {
     words
 }
 
+/// The encoded word at `start`. It ends before a space or a line end, which
+/// it can't hold (RFC 2047, section 2), and before the next one begins.
 fn encoded_word(value: &[u8], start: usize) -> Option<EncodedWord> {
     let name = start + 2;
-    let name_end = name + value[name..].iter().position(|byte| *byte == b'?')?;
+    let name_end = name + word_end(&value[name..], |rest| rest.starts_with(b"?"))?;
     let base64 = match value.get(name_end + 1)? {
         b'b' | b'B' => true,
         b'q' | b'Q' => false,
@@ -849,14 +851,28 @@ fn encoded_word(value: &[u8], start: usize) -> Option<EncodedWord> {
         return None;
     }
     let text = name_end + 3;
-    let text_end = text + find(&value[text..], b"?=")?;
-    let written = &value[start..text_end];
-    (name_end > name && !written.contains(&b'\n')).then_some(EncodedWord {
+    let text_end = text + word_end(&value[text..], |rest| rest.starts_with(b"?="))?;
+    (name_end > name).then_some(EncodedWord {
         at: start..text_end + 2,
         name: name..name_end,
         base64,
         text: text..text_end,
     })
+}
+
+/// Where in `word`, the rest of an encoded word, `ends` holds first.
+fn word_end(word: &[u8], ends: impl Fn(&[u8]) -> bool) -> Option<usize> {
+    for at in 0..word.len() {
+        let rest = &word[at..];
+        if ends(rest) {
+            return Some(at);
+        }
+        let begins = rest.starts_with(b"=?") && !rest.starts_with(b"=?=");
+        if begins || rest[0].is_ascii_whitespace() {
+            return None;
+        }
+    }
+    None
 }
 
 #[cfg(test)]

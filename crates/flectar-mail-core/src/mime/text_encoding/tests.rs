@@ -416,6 +416,64 @@ fn only_fields_that_show_text_are_read_again() {
 }
 
 #[test]
+fn an_encoded_word_ends_before_a_space() {
+    let words = |value: &str| -> Vec<String> {
+        let words = encoded_words(value.as_bytes());
+        words
+            .iter()
+            .map(|word| value[word.at.clone()].into())
+            .collect()
+    };
+    let word = "=?iso-8859-2?Q?Za=B6?=";
+    for value in [
+        format!("=?iso-8859-2?Q?Za {word}"),
+        format!("=?iso-8859-2?Q?Za\r\n {word}"),
+        format!("=?iso-8859-2 {word}"),
+        format!("=?iso-8859-2?Q?Za{word}"),
+        format!("=?{word}"),
+        format!("{word} and more?="),
+    ] {
+        assert_eq!(words(&value), [word], "{value}");
+    }
+    let padded = "=?iso-8859-2?B?WmG2IQ==?=";
+    assert_eq!(words(&format!("{padded}{word}")), [padded, word]);
+}
+
+/// Sixteen times as much takes about sixteen times as long, and not the
+/// square of that. Only the two times of the same machine are compared.
+#[test]
+fn a_large_header_takes_as_long_as_it_is_large() {
+    let sample = encoded("windows-1250", "Zażółć");
+    let subject = [b"Subject: ".as_slice(), &sample, b"\r\n"].concat();
+    let build = |times: usize| -> [Vec<u8>; 3] {
+        let words = "=?a?q?".repeat(times);
+        let names = "=?a".repeat(times);
+        [
+            [b"Subject: ".as_slice(), words.as_bytes(), b"\r\n\r\n"].concat(),
+            [b"Subject: ".as_slice(), names.as_bytes(), b"\r\n\r\n"].concat(),
+            [b"X-Topic: a\r\n".repeat(times), subject.repeat(times)].concat(),
+        ]
+    };
+    let time = |raw: &[u8]| {
+        let spent = (0..3).map(|_| {
+            let start = std::time::Instant::now();
+            std::hint::black_box(parsed(
+                raw,
+                Reading::AsNamed,
+                ReadPart::Header(None),
+                |message| message.parts.len(),
+            ));
+            start.elapsed()
+        });
+        spent.min().unwrap()
+    };
+    for (small, large) in build(2_000).iter().zip(&build(32_000)) {
+        let (small, large) = (time(small), time(large));
+        assert!(large < small * 64, "{small:?} and {large:?}");
+    }
+}
+
+#[test]
 fn each_text_of_a_message_is_read_on_its_own() {
     let (polish, russian) = (&SAMPLES[0], &SAMPLES[1]);
     let raw = [
