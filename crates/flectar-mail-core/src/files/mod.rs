@@ -149,6 +149,20 @@ pub struct FileNode {
     /// The folder or file that a OneDrive shortcut leads to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// What tells whether something in a OneDrive folder has changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_contents: Option<DriveContents>,
+}
+
+/// What Graph says of all that is in a folder, along with the folder's
+/// `modified`, which moves on with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveContents {
+    /// The cTag, which only a personal OneDrive gives a folder.
+    pub tag: Option<String>,
+    pub size: Option<u64>,
+    /// How many files and folders are right in it.
+    pub children: Option<u64>,
 }
 fn nullable_bool<'de, D: serde::Deserializer<'de>>(
     deserializer: D,

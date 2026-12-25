@@ -1,9 +1,11 @@
 //! OneDrive in Files against a small server that keeps to what Microsoft
 //! documents for driveItem, upload sessions, delta and sharing.
 
-use super::onedrive::{Access, OneDriveClient};
+use super::onedrive::{Access, OneDriveClient, same_contents};
 use super::service::{Entry, FilesService, Output, Status};
-use super::{CollisionPolicy, ConnectionSettings, FileClient, FileNode, store, sync};
+use super::{
+    CollisionPolicy, ConnectionSettings, DriveContents, FileClient, FileNode, store, sync,
+};
 use crate::Core;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
 use crate::config::Paths;
@@ -121,6 +123,8 @@ struct Drive {
     token: Option<&'static str>,
     made: u32,
     left: u64,
+    /// Gives folders a cTag, as a personal OneDrive does.
+    folder_tags: bool,
     /// The file somebody else saves once the next upload has started.
     saved_meanwhile: Option<&'static str>,
 }
@@ -187,6 +191,18 @@ impl Drive {
         self.items[&self.find(parent, name)?].content.clone()
     }
 
+    /// The size, the number and the versions of all that is in a folder.
+    fn within(&self, id: &str) -> (usize, usize, u32) {
+        let mut sum = (0, 0, 0);
+        for (id, item) in self.items.iter().filter(|(_, item)| item.parent == id) {
+            let deeper = self.within(id);
+            sum.0 += item.content.as_ref().map_or(deeper.0, Vec::len);
+            sum.1 += 1;
+            sum.2 += item.version + deeper.2;
+        }
+        sum
+    }
+
     fn json(&self, id: &str) -> Value {
         let item = &self.items[id];
         let mut value = json!({
@@ -203,7 +219,15 @@ impl Drive {
                 value["size"] = json!(content.len());
                 value["cTag"] = json!(format!("c{}", item.content_version));
             }
-            None => value["folder"] = json!({"childCount": 0}),
+            None => {
+                let (size, count, versions) = self.within(id);
+                value["folder"] = json!({"childCount": count});
+                value["size"] = json!(size);
+                value["lastModifiedDateTime"] = json!(format!("2026-10-02T12:00:{versions:02}Z"));
+                if self.folder_tags {
+                    value["cTag"] = json!(format!("c{versions}"));
+                }
+            }
         }
         for (key, extra) in item.extra.as_object().unwrap() {
             if key == "remoteItem" {
@@ -2260,5 +2284,70 @@ async fn a_waiting_deletion_of_what_is_gone_is_done() {
         } else {
             profile.assert_refused(&mut files, waited).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_deletion_of_a_folder_never_takes_what_came_later() {
+    let later: [(&str, bool, fn(&mut Drive)); 5] = [
+        ("nothing", true, |_| {}),
+        ("a tag of its own", true, |drive| {
+            drive.items.get_mut("reports").unwrap().version += 1;
+        }),
+        ("a file", false, |drive| {
+            drive.add("later", "reports", "later.txt", Some(b"mine"));
+        }),
+        ("a file further down", false, |drive| {
+            drive.add("later", "old", "later.txt", Some(b""));
+        }),
+        ("another content", false, |drive| {
+            drive.put("old", "sum.txt", b"2".to_vec(), None);
+        }),
+    ];
+    for folder_tags in [true, false] {
+        for (what, goes, change) in later {
+            let drive = drive(|drive| {
+                drive.folder_tags = folder_tags;
+                drive.add("reports", "root", "Reports", None);
+                drive.add("old", "reports", "Old", None);
+                drive.add("sum", "old", "sum.txt", Some(b"1"));
+            })
+            .await;
+            let profile = profile(&drive).await;
+            let mut files = profile.connected().await;
+            let waited = profile
+                .queue(&mut files, "delete", "Reports", ("", ""))
+                .await;
+            change(&mut drive.lock().unwrap());
+            if goes {
+                profile.resume(&mut files, waited).await.unwrap();
+            } else {
+                profile.assert_refused(&mut files, waited).await;
+            }
+            let there = drive.lock().unwrap().items.contains_key("reports");
+            assert_eq!(there, !goes, "{what}, {folder_tags}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_nobody_can_tell_of_counts_as_changed() {
+    let whole = FileNode {
+        modified: Some("2026-10-02T12:00:00Z".into()),
+        drive_contents: Some(DriveContents {
+            tag: None,
+            size: Some(1),
+            children: Some(1),
+        }),
+        ..Default::default()
+    };
+    assert!(same_contents(&whole, &whole));
+    let mut unclear = [whole.clone(), whole.clone(), whole.clone(), whole.clone()];
+    unclear[0].modified = None;
+    unclear[1].drive_contents = None;
+    unclear[2].drive_contents.as_mut().unwrap().size = None;
+    unclear[3].drive_contents.as_mut().unwrap().children = None;
+    for node in unclear {
+        assert!(!same_contents(&node, &node));
     }
 }
