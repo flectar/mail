@@ -2517,7 +2517,7 @@ export component MailReadingPane inherits FocusScope {
                                                     padding-right: root.card-notice-padding;
                                                     Text {
                                                         height: self.preferred-height;
-                                                        text: @tr("Some images are too large to show."); wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.secondary;
+                                                        text: @tr("Some images can't be shown here because of their size or number."); wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.secondary;
                                                         accessible-role: text;
                                                     }
                                                 }
@@ -2688,7 +2688,7 @@ export component MailReadingPane inherits FocusScope {
                                                         }
                                                         Text {
                                                             x: 4px; y: 2px; width: max(0px,parent.width - 8px); height: max(0px,parent.height - 4px);
-                                                            text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image exceeds limits") : @tr("Image unavailable");
+                                                            text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image can't be shown here") : @tr("Image unavailable");
                                                             wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.caption;
                                                         }
                                                     }
