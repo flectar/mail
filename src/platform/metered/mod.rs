@@ -39,8 +39,8 @@ pub(crate) fn watch(
     }
     #[cfg(target_vendor = "apple")]
     {
-        let _ = (woke, runtime);
-        apple::watch(metered_alone(reported));
+        let _ = runtime;
+        apple::watch(reported, woke);
         true
     }
     #[cfg(any(target_os = "android", target_env = "ohos"))]
