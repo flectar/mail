@@ -1759,6 +1759,10 @@ Loading an image from the web can tell a sender when you read their mail.
 Flectar Mail blocks these images by default. Choose **Load images** to see
 them just while that message stays open.
 
+Images that a message shows through its styles follow the same rules, such as
+a sharper logo for a high-resolution screen. Until one loads, or if it can't,
+you see what the message has in its place.
+
 **Always load…** adds the sender to your allowed senders across all your
 accounts, as the one address or as everyone at its exact domain. Allowing
 `shop.example` leaves `news.shop.example` blocked. At shared domains that
