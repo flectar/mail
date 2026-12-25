@@ -5465,6 +5465,8 @@ async fn drain_missing_bodies(
     let mut exhausted = HashSet::new();
     let mut pass_persisted = 0u64;
     let mut pass_had_chunks = false;
+    // Held from the first body to download until this returns.
+    let mut under_way = None;
 
     // Most ticks find nothing to download, which one read tells.
     let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
@@ -5576,6 +5578,7 @@ async fn drain_missing_bodies(
             return Ok(());
         }
         did_work = true;
+        under_way.get_or_insert_with(|| ctx.pace.start_body_download());
         pass_had_chunks = true;
         tracing::debug!(
             account_id,

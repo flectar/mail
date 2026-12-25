@@ -2025,7 +2025,12 @@ impl Core {
             // expose mailbox sync should not pay the memory cost of a local
             // BERT model they cannot use.
             core.provision_bundled_model().await;
-            embed::worker::spawn(core.db.clone(), core.embed.clone(), core.paths.clone());
+            embed::worker::spawn(
+                core.db.clone(),
+                core.embed.clone(),
+                core.paths.clone(),
+                core.pace.clone(),
+            );
         }
         #[cfg(not(feature = "local-embeddings"))]
         let _ = enable_embeddings;
