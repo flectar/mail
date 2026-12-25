@@ -1114,6 +1114,7 @@ async fn store(
                             headers: header_fields,
                             text: parsed.text.clone(),
                             attachments_known: true,
+                            keywords: Vec::new(),
                         },
                     )?
                 } else {

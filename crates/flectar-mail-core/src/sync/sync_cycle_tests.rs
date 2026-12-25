@@ -6099,6 +6099,16 @@ async fn muted_on_the_server_is_ignored_here_until_it_is_taken_off() {
     account.check().await.unwrap();
     check_all(&mut account).await;
     assert!(is_quiet(&mut account, "Lists", "plans").await);
+
+    // New mail that has it already.
+    for path in ["INBOX", "Lists"] {
+        let name = format!("muted in {path}");
+        account.server().put(path, &name, "$Muted");
+        account.check().await.unwrap();
+        let row = account.row(&name).await;
+        assert!(row.is_read, "{path}");
+        assert!(!notified_messages(&account.ctx).await.contains(&row.id));
+    }
 }
 
 /// A rule that waits for the body announces the mail later, unless it is

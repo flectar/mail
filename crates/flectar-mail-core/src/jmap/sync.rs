@@ -2453,7 +2453,6 @@ async fn persist_emails(
                 repo::gmail::set_message_folders(&tx, local_id, &folder_ids)?;
                 if !pending_keywords {
                     repo::labels::reconcile_keywords(&tx, local_id, &keywords)?;
-                    crate::ignored_mail::note_keywords(&tx, local_id, &keywords, !full_sync)?;
                 }
                 repo::search::index_message(&tx, local_id)?;
                 // Mail from a blocked sender goes to Spam as it arrives, once
@@ -2476,9 +2475,13 @@ async fn persist_emails(
                             )),
                             text: None,
                             attachments_known: true,
+                            keywords,
                         },
                     )?
                 } else {
+                    if !pending_keywords {
+                        crate::ignored_mail::note_keywords(&tx, local_id, &keywords, !full_sync)?;
+                    }
                     if inserted {
                         crate::ignored_mail::found(&tx, local_id)?;
                     }

@@ -57,10 +57,16 @@ async fn an_ignored_conversation_is_muted_on_the_server_and_its_new_mail_read() 
     assert_eq!(keywords("E1"), json!({"$muted": true}));
 
     // The first is in a conversation of its own there, as its subject is new.
-    for (id, thread) in [("E2", "thread-E2"), ("E3", "thread-E1")] {
+    // The last one has the keyword from the server when it arrives.
+    for (id, thread, has) in [
+        ("E2", "thread-E2", json!({})),
+        ("E3", "thread-E1", json!({})),
+        ("E4", "thread-E1", json!({"$muted": true})),
+    ] {
         let mut answer = in_mailboxes(email(id, thread), &[ARCHIVE]);
         answer["references"] = json!(["E1@mail.example"]);
-        let place = json!({"mailboxIds": answer["mailboxIds"], "keywords": {}});
+        answer["keywords"] = has.clone();
+        let place = json!({"mailboxIds": answer["mailboxIds"], "keywords": has});
         mock.places.lock().unwrap().insert(id.to_owned(), place);
         late.lock().unwrap().push(answer);
         let log = mock.mail_log.as_ref().unwrap();
@@ -71,6 +77,7 @@ async fn an_ignored_conversation_is_muted_on_the_server_and_its_new_mail_read() 
     assert_eq!(keywords("E2"), json!({"$muted": true, "$seen": true}));
     // This one's conversation has the keyword already.
     assert_eq!(keywords("E3"), json!({"$seen": true}));
+    assert_eq!(keywords("E4"), json!({"$muted": true, "$seen": true}));
     mock.task.abort();
 }
 

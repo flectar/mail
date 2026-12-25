@@ -1546,6 +1546,7 @@ async fn apply_page(
                                     text: None,
                                     // The server says whether it has files.
                                     attachments_known: true,
+                                    keywords: Vec::new(),
                                 },
                             )?,
                             None => {

@@ -2715,6 +2715,7 @@ async fn store_resources(
                             text: None,
                             // Metadata lists no parts; the body tells.
                             attachments_known: false,
+                            keywords: Vec::new(),
                         },
                     )?,
                     _ => {

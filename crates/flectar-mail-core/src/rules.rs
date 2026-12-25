@@ -408,6 +408,8 @@ pub(crate) struct Arrival {
     /// Whether the row's attachment flag is known yet. IMAP and Gmail learn
     /// it with the body.
     pub attachments_known: bool,
+    /// The keywords the server has on it (IMAP and JMAP).
+    pub keywords: Vec<String>,
 }
 
 /// Where rules stopped for a message's body, kept on the message.
@@ -580,7 +582,7 @@ impl Sorter {
         message_id: i64,
         arrival: Arrival,
     ) -> Result<Sorted> {
-        let ignored = crate::ignored_mail::arrived(tx, message_id)?;
+        let ignored = crate::ignored_mail::arrived(tx, message_id, &arrival.keywords)?;
         let mut sorted = self.sort(tx, message_id, arrival)?;
         sorted.ignored = ignored;
         Ok(sorted)

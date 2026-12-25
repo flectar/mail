@@ -4342,7 +4342,6 @@ async fn store_headers(
                 let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
                 inserted += 1;
                 repo::labels::reconcile_keywords(&tx, msg_id, &fh.flags.keywords)?;
-                crate::ignored_mail::note_keywords(&tx, msg_id, &fh.flags.keywords, true)?;
                 repo::threads::recompute(&tx, imported.thread_id)?;
                 repo::search::index_message(&tx, msg_id)?;
                 // Mail from a blocked sender goes to Spam as it arrives.
@@ -4360,15 +4359,18 @@ async fn store_headers(
                             text: None,
                             // The attachments are known with the body.
                             attachments_known: false,
+                            keywords: fh.flags.keywords.clone(),
                         },
                     )?,
                     // A filter on the server can put it straight into another
                     // folder.
                     None if new_headers == NewHeaders::Arrived => crate::rules::Sorted {
-                        ignored: crate::ignored_mail::arrived(&tx, msg_id)?,
+                        ignored: crate::ignored_mail::arrived(&tx, msg_id, &fh.flags.keywords)?,
                         ..Default::default()
                     },
                     None => {
+                        let keywords = &fh.flags.keywords;
+                        crate::ignored_mail::note_keywords(&tx, msg_id, keywords, true)?;
                         crate::ignored_mail::found(&tx, msg_id)?;
                         Default::default()
                     }
