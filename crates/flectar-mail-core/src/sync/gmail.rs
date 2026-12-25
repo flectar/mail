@@ -6615,6 +6615,51 @@ mod tests {
         (dir, ctx, config)
     }
 
+    /// The mailing list's address is asked for and kept, for mail already
+    /// here too once it is read again.
+    #[tokio::test]
+    async fn the_lists_address_is_kept() {
+        assert!(METADATA_HEADERS.contains(&"List-Post"));
+        let (_dir, ctx, config) = gmail_account().await;
+        let message = |headers: Value| {
+            json!({
+                "id": "listed", "threadId": "thread-1",
+                "labelIds": ["INBOX"], "internalDate": "1788265800000",
+                "sizeEstimate": 100, "snippet": "Hi",
+                "payload": {"headers": headers}
+            })
+        };
+        let from = json!({"name": "From", "value": "ana@example.org"});
+        let list = json!({"name": "List-Post", "value": "<mailto:users@lists.example>"});
+        for (headers, address) in [
+            (json!([from]), None),
+            (json!([from, list]), Some("users@lists.example")),
+        ] {
+            let resource = message(headers);
+            store_resources(
+                &ctx,
+                &config,
+                std::slice::from_ref(&resource),
+                None,
+                false,
+                false,
+                None,
+                Arrivals::None,
+            )
+            .await
+            .unwrap();
+            let detail = ctx
+                .db
+                .read(|conn| {
+                    let row = repo::messages::by_gm_msgid(conn, 1, "listed")?.unwrap();
+                    repo::messages::detail(conn, row.id)
+                })
+                .await
+                .unwrap();
+            assert_eq!(detail.list_post.as_deref(), address);
+        }
+    }
+
     /// A draft whose save waits keeps its newest subject and recipients
     /// through a sync of its previous upload, so they go out with its newest
     /// text. Once no save waits, sync takes what Gmail has.

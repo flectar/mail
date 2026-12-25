@@ -189,6 +189,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                     format!("{tag} OK fetched\r\n")
                 }
                 "UID" if fields[2] == "FETCH" => {
+                    assert!(command.contains(" LIST-POST "), "{command:?}");
                     let (uid, message_id, subject) = if selected == "INBOX" {
                         assert_eq!(fields[3], "1000042", "unexpected fetch: {command:?}");
                         (1_000_042, "new-1000042@example.test", "Sparse arrival")
@@ -202,6 +203,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                          To: reader@example.test\r\n\
                          Subject: {subject}\r\n\
                          Date: Tue, 22 Sep 2026 12:00:00 +0000\r\n\
+                         List-Post: <mailto:users@lists.example>\r\n\
                          Content-Type: text/plain; charset=utf-8\r\n\r\n"
                     );
                     format!(
@@ -388,7 +390,9 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
     ctx.db
         .read(move |conn| {
             assert_eq!(repo::actions::get(conn, action_id)?.unwrap().state, "done");
-            assert!(repo::messages::by_folder_uid(conn, inbox_id, 1_000_042)?.is_some());
+            let arrived = repo::messages::by_folder_uid(conn, inbox_id, 1_000_042)?.unwrap();
+            let arrived = repo::messages::detail(conn, arrived.id)?;
+            assert_eq!(arrived.list_post.as_deref(), Some("users@lists.example"));
             let archived = repo::messages::get_row(conn, archived_message_id)?.unwrap();
             assert_eq!(archived.uid, Some(88));
             Ok(())
