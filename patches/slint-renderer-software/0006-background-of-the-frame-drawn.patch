@@ -1,0 +1,125 @@
+diff --git a/crates/i-slint-renderer-software/api.rs b/crates/i-slint-renderer-software/api.rs
+index 84f54d391..a58417fd4 100644
+--- a/crates/i-slint-renderer-software/api.rs
++++ b/crates/i-slint-renderer-software/api.rs
+@@ -374,13 +374,7 @@ impl SoftwareRenderer {
+             let factor = ScaleFactor::new(window_inner.scale_factor());
+             let size = LogicalSize::from_lengths(window_item.width(), window_item.height()).cast()
+                 * factor;
+-            render_window_frame_by_line(
+-                window_inner,
+-                window_item.background(),
+-                size.cast(),
+-                self,
+-                line_buffer,
+-            )
++            render_window_frame_by_line(window_inner, size.cast(), self, line_buffer)
+         } else {
+             PhysicalRegion { ..Default::default() }
+         }
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index 47b39514f..f3eed7191 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -551,19 +551,15 @@ impl SoftwareRenderer {
+         let window_inner = WindowInner::from_pub(window.window());
+         let factor = ScaleFactor::new(window_inner.scale_factor());
+         let rotation = self.rotation.get();
+-        let (size, background) = if let Some(window_item) =
++        let size: PhysicalSize = if let Some(window_item) =
+             window_inner.window_item().as_ref().map(|item| item.as_pin_ref())
+         {
+-            (
+-                (LogicalSize::from_lengths(window_item.width(), window_item.height()).cast()
+-                    * factor)
+-                    .cast(),
+-                window_item.background(),
+-            )
++            (LogicalSize::from_lengths(window_item.width(), window_item.height()).cast() * factor)
++                .cast()
+         } else if rotation.is_transpose() {
+-            (euclid::size2(num_lines as _, pixels_per_line as _), Brush::default())
++            euclid::size2(num_lines as _, pixels_per_line as _)
+         } else {
+-            (euclid::size2(pixels_per_line as _, num_lines as _), Brush::default())
++            euclid::size2(pixels_per_line as _, num_lines as _)
+         };
+         if size.is_empty() {
+             return Default::default();
+@@ -603,6 +599,7 @@ impl SoftwareRenderer {
+ 
+         window_inner
+             .draw_contents(|components, post_render| {
++                let background = window_background(window_inner);
+                 let logical_size = (size.cast() / factor).cast();
+ 
+                 let dirty_region = self.compute_frame_dirty_region(
+@@ -1328,13 +1325,12 @@ where
+ 
+ fn render_window_frame_by_line(
+     window: &WindowInner,
+-    background: Brush,
+     size: PhysicalSize,
+     renderer: &SoftwareRenderer,
+     mut line_buffer: impl LineBufferProvider,
+ ) -> PhysicalRegion {
++    let (mut scene, background) = prepare_scene(window, size, renderer);
+     let gradient_background = gradient_background(&background);
+-    let mut scene = prepare_scene(window, size, gradient_background, renderer);
+ 
+     let to_draw_tr = scene.dirty_region.bounding_rect();
+ 
+@@ -1451,6 +1447,12 @@ fn render_window_frame_by_line(
+     scene.dirty_region
+ }
+ 
++/// The background of the window that is drawn. The parts of the window that a frame creates can
++/// change it, so read it only once `draw_contents()` has created them.
++fn window_background(window: &WindowInner) -> Brush {
++    window.window_item().map(|item| item.as_pin_ref().background()).unwrap_or_default()
++}
++
+ fn gradient_background(background: &Brush) -> Option<&Brush> {
+     (!matches!(background, Brush::SolidColor(_))).then_some(background)
+ }
+@@ -1458,9 +1460,8 @@ fn gradient_background(background: &Brush) -> Option<&Brush> {
+ fn prepare_scene(
+     window: &WindowInner,
+     size: PhysicalSize,
+-    gradient_background: Option<&Brush>,
+     software_renderer: &SoftwareRenderer,
+-) -> Scene {
++) -> (Scene, Brush) {
+     let factor = ScaleFactor::new(window.scale_factor());
+     let prepare_scene = SceneBuilder::new(
+         size,
+@@ -1476,7 +1477,9 @@ fn prepare_scene(
+     let window_adapter = renderer.window_adapter.clone();
+ 
+     let mut dirty_region = PhysicalRegion::default();
++    let mut background = Brush::default();
+     window.draw_contents(|components, post_render| {
++        background = window_background(window);
+         let logical_size = (size.cast() / factor).cast();
+ 
+         dirty_region = software_renderer.compute_frame_dirty_region(
+@@ -1487,7 +1490,7 @@ fn prepare_scene(
+             size,
+         );
+ 
+-        if let Some(gradient) = gradient_background {
++        if let Some(gradient) = gradient_background(&background) {
+             renderer.actual_renderer.draw_window_background_gradient(gradient);
+         }
+ 
+@@ -1529,7 +1532,9 @@ fn prepare_scene(
+         )
+     } // */
+ 
+-    Scene::new(prepare_scene.processor.items, prepare_scene.processor.vectors, dirty_region)
++    let scene =
++        Scene::new(prepare_scene.processor.items, prepare_scene.processor.vectors, dirty_region);
++    (scene, background)
+ }
+ 
+ /// Receives the commands of a frame.
