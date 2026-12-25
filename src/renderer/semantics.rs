@@ -1,6 +1,9 @@
 use super::*;
 use crate::email_document::append_escaped;
+use crate::remote::{ResourceState, resource_key};
+use std::collections::HashMap;
 use style::computed_values::{unicode_bidi::T as UnicodeBidi, visibility::T as Visibility};
+use style::values::generics::length::Size;
 
 fn reads_rtl(node: &blitz_dom::Node) -> bool {
     if let Some(inline) = node
@@ -372,83 +375,107 @@ impl GpuEmailRenderer {
     }
 }
 
+/// The images of a message that don't show and that its reader would miss.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MissingImageCounts {
+    /// Loading went wrong, and may work another time.
     pub failed: i32,
+    /// Over a limit of size or number, which no retry changes.
     pub limited: i32,
 }
 
+/// The smallest side of an image anyone looks at. Smaller ones are trackers
+/// and spacers.
+const SMALLEST_IMAGE: f32 = 4.0;
+
+/// Whether the message itself asks for an image smaller than
+/// [`SMALLEST_IMAGE`]. One that names no size isn't tiny, though it takes no
+/// room until it loads.
+fn tiny(node: &blitz_dom::Node) -> bool {
+    let Some(style) = node.primary_styles() else {
+        return false;
+    };
+    let position = style.get_position();
+    [
+        (&position.width, local_name!("width")),
+        (&position.height, local_name!("height")),
+    ]
+    .into_iter()
+    .any(|(size, attribute)| {
+        let length = match size {
+            Size::LengthPercentage(length) => length.0.to_length().map(|length| length.px()),
+            Size::Auto => node
+                .data
+                .attr(attribute)
+                .and_then(|value| value.trim().trim_end_matches("px").parse().ok()),
+            _ => None,
+        };
+        length.is_some_and(|length| length < SMALLEST_IMAGE)
+    })
+}
+
+/// What became of loading an image, or `None` if it was never asked for.
+fn image_state(
+    ledger: &HashMap<(usize, u64), ResourceState>,
+    document: &HtmlDocument,
+    node: &blitz_dom::Node,
+) -> Option<ResourceState> {
+    let source = node.data.attr(local_name!("src"))?;
+    let state = |url: &str| ledger.get(&resource_key(document.id(), url)).copied();
+    // The provider knows an address as the URL parser writes it.
+    state(source).or_else(|| state(url::Url::parse(source.trim()).ok()?.as_str()))
+}
+
 impl GpuEmailRenderer {
-    pub fn missing_image_counts(&self) -> MissingImageCounts {
+    /// Calls `each` with every image that should show and doesn't, and with
+    /// what became of loading it.
+    fn missing_images(&self, mut each: impl FnMut(&blitz_dom::Node, Option<ResourceState>)) {
         let Some(email) = &self.email else {
-            return MissingImageCounts::default();
+            return;
         };
         let ledger = self
             .resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut counts = MissingImageCounts::default();
         email.document.visit(|id, node| {
-            let Some(element) = node.element_data() else {
-                return;
-            };
-            if element.name.local.as_str() != "img"
-                || element.raster_image_data().is_some()
-                || email
+            if node.data.is_element_with_tag_name(&local_name!("img"))
+                && node
+                    .element_data()
+                    .is_some_and(|element| element.raster_image_data().is_none())
+                && !email
                     .document
                     .node_chain(id)
                     .iter()
                     .any(|id| email.document.get_node(*id).is_some_and(excluded))
             {
-                return;
+                each(node, image_state(&ledger, &email.document, node));
             }
-            let source = node.data.attr(local_name!("src")).unwrap_or("");
-            match ledger.get(&crate::remote::resource_key(email.document.id(), source)) {
-                Some(
-                    crate::remote::ResourceState::Loading | crate::remote::ResourceState::Blocked,
-                ) => {}
-                Some(crate::remote::ResourceState::Limited) => counts.limited += 1,
-                _ => counts.failed += 1,
-            }
+        });
+    }
+
+    pub fn missing_image_counts(&self) -> MissingImageCounts {
+        let mut counts = MissingImageCounts::default();
+        self.missing_images(|node, state| match state {
+            Some(ResourceState::Loading | ResourceState::Blocked) => {}
+            _ if tiny(node) => {}
+            Some(ResourceState::Limited) => counts.limited += 1,
+            _ => counts.failed += 1,
         });
         counts
     }
+
     pub fn image_placeholders(&self) -> Vec<crate::ReaderImage> {
-        let Some(email) = &self.email else {
-            return vec![];
-        };
-        let ledger = self
-            .resources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items = Vec::new();
-        email.document.visit(|id, node| {
-            if !visible(node)
-                || email
-                    .document
-                    .node_chain(id)
-                    .iter()
-                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
-            {
-                return;
-            }
-            let Some(element) = node.element_data() else {
-                return;
-            };
-            if element.name.local.as_str() != "img" || element.raster_image_data().is_some() {
-                return;
-            }
+        self.missing_images(|node, state| {
             let pos = node.absolute_position(0.0, 0.0);
             let size = node.final_layout().size;
-            if size.width < 4.0 || size.height < 4.0 {
+            if size.width < SMALLEST_IMAGE || size.height < SMALLEST_IMAGE {
                 return;
             }
-            let source = node.data.attr(local_name!("src")).unwrap_or("");
-            let state = match ledger.get(&crate::remote::resource_key(email.document.id(), source))
-            {
-                Some(crate::remote::ResourceState::Loading) => "loading",
-                Some(crate::remote::ResourceState::Blocked) => "blocked",
-                Some(crate::remote::ResourceState::Limited) => "limited",
+            let state = match state {
+                Some(ResourceState::Loading) => "loading",
+                Some(ResourceState::Blocked) => "blocked",
+                Some(ResourceState::Limited) => "limited",
                 _ => "failed",
             };
             items.push(crate::ReaderImage {

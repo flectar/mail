@@ -1674,6 +1674,131 @@ fn limited_images_are_counted_separately_from_failed_images() {
 }
 
 #[test]
+fn tiny_images_and_hidden_ones_are_not_missed() {
+    use crate::remote::{ResourceState, resource_key};
+    let mut r = renderer(
+        "<body style='margin:0'>\
+         <img src='https://a.example/pixel.gif' width='1' height='1'>\
+         <img src='https://a.example/zero.gif' width='0' height='0'>\
+         <img src='https://a.example/styled.gif' style='width:1px;height:1px'>\
+         <img src='https://a.example/line.gif' width='600' height='1'>\
+         <div style='display:none'><img src='https://a.example/phone.png' width='300'></div>\
+         <img src='https://a.example/unsized.png'>\
+         <img src='https://a.example/wide.png' width='100%'>\
+         </body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let all = [
+        "pixel.gif",
+        "zero.gif",
+        "styled.gif",
+        "line.gif",
+        "phone.png",
+        "unsized.png",
+        "wide.png",
+    ];
+    for state in [ResourceState::Limited, ResourceState::Failed] {
+        let id = r.email.as_ref().unwrap().document.id();
+        for name in all {
+            let url = format!("https://a.example/{name}");
+            r.resources
+                .lock()
+                .unwrap()
+                .insert(resource_key(id, &url), state);
+        }
+        let counts = r.missing_image_counts();
+        // The one without a size and the wide one, which someone would miss.
+        assert_eq!(counts.limited + counts.failed, 2, "{state:?}");
+        assert_eq!(counts.limited == 2, state == ResourceState::Limited);
+    }
+}
+
+#[test]
+fn an_image_is_known_by_its_address_as_loaded() {
+    use crate::remote::{ResourceState, resource_key};
+    let mut r = renderer(
+        "<body style='margin:0'><img src='HTTPS://A.example/tall chart.png' width='100' height='100'></body>",
+    );
+    r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+    let id = r.email.as_ref().unwrap().document.id();
+    r.resources.lock().unwrap().insert(
+        resource_key(id, "https://a.example/tall%20chart.png"),
+        ResourceState::Limited,
+    );
+    assert_eq!(r.missing_image_counts().limited, 1);
+    assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
+}
+
+/// What is missing of a message with `count` embedded images, each `side`
+/// pixels wide and high. `last` says how the message shows the last one.
+fn limited_after(count: u32, side: u32, last: &str) -> MissingImageCounts {
+    use base64::Engine as _;
+    let picture = |index: u32| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let color = image::Rgba([index as u8, (index >> 8) as u8, 9, 255]);
+        image::RgbaImage::from_pixel(side, side, color)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        format!("data:image/png;base64,{data}")
+    };
+    let mut html = String::from("<body style='margin:0'>");
+    for index in 1..count {
+        html += &format!("<img src='{}' width='20' height='20'>", picture(index));
+    }
+    html += &format!("<img src='{}' {last}></body>", picture(count));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    r.set_email(prepare_email_html_with_provider(&html, Some(provider)).unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        r.set_zoom(if r.zoom == 1.0 { 1.01 } else { 1.0 });
+        r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+        let waiting = r
+            .resources
+            .lock()
+            .unwrap()
+            .values()
+            .any(|state| *state == crate::remote::ResourceState::Loading);
+        if !waiting {
+            r.set_zoom(1.02);
+            r.render_cpu_if_needed(400, 300, 1.0).unwrap();
+            return r.missing_image_counts();
+        }
+        assert!(std::time::Instant::now() < deadline, "images still load");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_65th_image_is_over_the_limit_unless_nobody_sees_it() {
+    let over = MissingImageCounts {
+        failed: 0,
+        limited: 1,
+    };
+    let none = MissingImageCounts::default();
+    assert_eq!(limited_after(64, 2, "width='20' height='20'"), none);
+    assert_eq!(limited_after(65, 2, "width='20' height='20'"), over);
+    assert_eq!(limited_after(65, 2, "width='1' height='1'"), none);
+}
+
+#[test]
+fn images_too_large_together_are_over_the_limit() {
+    // Each is fine alone, and four fill the message's total of pixels.
+    let counts = limited_after(5, 2_048, "width='20' height='20'");
+    assert_eq!((counts.failed, counts.limited), (0, 1));
+}
+
+#[test]
 fn xhtml_mail_parses_as_html() {
     // Browsers parse mail as HTML whatever its doctype, so a `<br>` or an
     // `<img>` without a closing slash doesn't swallow the text after it, as
