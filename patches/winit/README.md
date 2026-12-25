@@ -1,7 +1,8 @@
 # The vendored winit
 
-The vendored winit differs from the published one in nine things. On macOS
-these are the accent menu of a held key, where the window buttons sit, what
+The vendored winit differs from the published one in ten things. On macOS
+these are the accent menu of a held key, the text an input method gives without
+marking it first, where the window buttons sit, what
 the application learns when a window leaves full screen and what becomes of a
 word an input method hasn't finished, on Windows that word too and how winit
 learns whether apps are light or dark, on Linux when it loads the compose
@@ -37,6 +38,19 @@ Upstream has these changes for it:
   ranges of `insertText` and `setMarkedText` as `Ime::DeleteSurrounding`.
 - [winit#4903](https://github.com/rust-windowing/winit/pull/4903), stacked on
   #4748 and #4785, keeps the menu's keys from the application.
+
+## Text an input method doesn't mark first
+
+An input method can insert text at a key press without marking it first. winit
+dropped such text and sent the key's own letter, so a Chinese input method that
+inserts `，` or `“` typed `,` and `"`
+([winit#4576](https://github.com/rust-windowing/winit/pull/4576)).
+
+Apple's Korean input method inserts the first letter this way, asks where the
+cursor is, and later replaces the letter with the syllable, or marks it if the
+answers don't fit. It got the place from before the letter, so 한글 came out as
+ㅎㅏㄴ글 ([winit#4759](https://github.com/rust-windowing/winit/pull/4759)), and
+a full stop after a syllable got lost.
 
 ## The window buttons
 
@@ -140,7 +154,7 @@ with text start the composition again, and an empty one end it.
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
-`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus eleven patches.
+`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus thirteen patches.
 
 `0001-dependency-scanner.patch` lists four dependencies that `cargo machete`
 can't see used: `cfg_aliases`, which only the build script imports, and `ndk`,
@@ -211,6 +225,17 @@ more places reach the input method in the middle of an answer.
 for 0.30. A wheel that arrives as presses of a mouse button, as from tools that
 send input, scrolled at the press and again at the release.
 
+`0013-macos-text-that-was-not-marked-first.patch` holds text inserted during a
+key press until AppKit is done with the key. If it is the key's own text and
+nothing else came of the key, the key carries it as before, so shortcuts and key
+handlers see the same keys. Anything else is committed and the key isn't sent.
+Qt tells the two apart the same way (`QNSView`'s `insertText:replacementRange:`).
+The held text already counts in the answers about the text and the cursor.
+Those are worked out in `src/platform_impl/macos/surrounding_text.rs`, for the
+whole text now, and `tests/surrounding_text.rs` covers them.
+`characterIndexForPoint` answers `NSNotFound` instead of the first letter.
+Upstream has open pull requests for parts of this, and no change yet.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -250,6 +275,11 @@ once winit ends a composition itself when an input method is no longer allowed,
 and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar
 Mail runs on has
 [libX11!313](https://gitlab.freedesktop.org/xorg/lib/libx11/-/merge_requests/313).
+
+Patch 0013 stays until such a release commits text that wasn't marked first and
+counts it at once. After a change to it, type on a Mac with Apple's Korean input
+method, right after switching to it, 한글 and a full stop, and with Pinyin a
+comma and quotation marks, in the subject and in a long message.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and
