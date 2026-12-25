@@ -1524,3 +1524,47 @@ async fn a_copy_with_another_bcc_or_file_is_not_downloaded() {
         mock.task.abort();
     }
 }
+
+/// A star or a move that was queued before the draft's save finds the version
+/// it was meant for gone from the server. The text here stays, while its save
+/// waits and after that failed (#1639). A draft that is as the server had it
+/// goes, and so does one that is to be deleted for good.
+#[tokio::test]
+async fn a_change_whose_email_is_gone_leaves_the_text_that_is_only_here() {
+    for kind in ["star", "move", "delete_permanently"] {
+        for saved in ["done", "pending", "failed"] {
+            let case = format!("{kind}, save {saved}");
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                places: draft_e1(),
+                ..MockJmap::default()
+            })
+            .await;
+            let changed = ctx.db.write(move |conn| {
+                repo::messages::store_body(conn, draft, Some("Lunch?"), None, None, false, None)?;
+                conn.execute("UPDATE messages SET internal_date = date", [])?;
+                if saved != "done" {
+                    conn.execute("UPDATE messages SET subject = 'Newer plans', date = 2", [])?;
+                }
+                let inbox = repo::folders::by_role(conn, 1, roles::INBOX)?.unwrap().id;
+                let payload = json!({ "targetFolderId": inbox });
+                repo::actions::enqueue(conn, 1, kind, Some(draft), None, &payload, None)
+            });
+            let change = changed.await.unwrap();
+            let save = save(&ctx, draft).await;
+            let stands = ctx
+                .db
+                .write(move |conn| repo::actions::set_state(conn, save, saved, None));
+            stands.await.unwrap();
+            put(&mock, "E1", Value::Null);
+            run_due(&ctx, &config, &mock).await;
+            assert_eq!(action(&ctx, change).await.0, "done", "{case}");
+            let left = match (kind, saved) {
+                ("delete_permanently", _) | (_, "done") => vec![],
+                (_, "pending") => vec![Some("E-uploaded-1".to_owned())],
+                _ => vec![None],
+            };
+            assert_eq!(here(&ctx).await, left, "{case}");
+            mock.task.abort();
+        }
+    }
+}
