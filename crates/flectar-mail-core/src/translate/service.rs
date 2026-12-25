@@ -17,18 +17,20 @@
 //! splits sentences at every link.
 //!
 //! A model behind the OpenAI chat API: a fixed instruction, the pieces as
-//! JSON with ids, and a JSON answer whose ids are checked here. Batches that
-//! come back incomplete are tried again in halves and then one by one.
+//! JSON with ids, and a JSON answer whose ids are checked here. What an
+//! answer leaves out is asked for again in halves and then one by one.
 //!
 //! A piece longer than a service takes at once goes out in parts (see
 //! `translate/parts.rs`).
 
 use super::parts::{self, Measure, Part};
 use super::{Piece, TranslationError};
+use crate::error::CoreError;
 use crate::http_body;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// DeepL takes at most 50 texts and 128 KiB in one request. Some room is
 /// left for the rest of the request.
@@ -46,10 +48,24 @@ const LIBRE_TEXTS: usize = 25;
 /// text better than characters do: a Chinese character takes three bytes and
 /// about one token, and as many English letters make about one word.
 const MODEL_BYTES: usize = 3_000;
+/// A model too slow for a request gets half as much on the next try, down to
+/// this.
+const MODEL_BYTES_LEAST: usize = MODEL_BYTES / 8;
 const MODEL_TEXTS: usize = 40;
+/// How long one request to a model may take. A server on the user's device
+/// may load the model first, which Ollama gives up on only when it stalls for
+/// 5 minutes, and then writes the whole answer before it sends any of it.
+/// OpenAI's own clients wait as long.
+const MODEL_REQUEST: Duration = Duration::from_secs(600);
+/// How long a model may answer without a new translation before it isn't
+/// asked again. Only this ends a translation early, not the length of the
+/// message: a slow model that gets on may take as long as it needs.
+const MODEL_STALLED: Duration = Duration::from_secs(300);
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const RETRIES: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// What a gateway answers when the server behind it took too long.
+const GAVE_UP: [u16; 2] = [504, 524];
 
 #[derive(Clone, Debug)]
 pub(crate) enum Service {
@@ -93,7 +109,84 @@ pub(crate) struct Target {
 #[derive(Debug, Default)]
 pub(crate) struct Translated {
     pub(crate) texts: Vec<String>,
+    /// For each piece, whether the service left out words of it.
+    pub(crate) left_out: Vec<bool>,
     pub(crate) source: Option<String>,
+}
+
+/// What a translation has so far. One that ends early leaves it to the next
+/// try, which asks only for the rest.
+#[derive(Debug)]
+pub(crate) struct Progress {
+    so_far: Mutex<SoFar>,
+    /// Held while a service is asked, so that nobody asks for the same text
+    /// meanwhile.
+    asking: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug)]
+struct SoFar {
+    /// The translation of each text sent.
+    done: HashMap<String, String>,
+    /// The languages the service found the texts in.
+    found: Found,
+    /// The model is asked without JSON mode: its server has none, or it wrote
+    /// damaged JSON in it.
+    plain: bool,
+    /// The bytes of text in one request to the model.
+    model_bytes: usize,
+    /// When this try began, or a new translation last came in.
+    since: Instant,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        let so_far = SoFar {
+            done: HashMap::new(),
+            found: Found::new(),
+            plain: false,
+            model_bytes: MODEL_BYTES,
+            since: Instant::now(),
+        };
+        Self {
+            so_far: Mutex::new(so_far),
+            asking: tokio::sync::Mutex::default(),
+        }
+    }
+}
+
+impl Progress {
+    fn so_far(&self) -> MutexGuard<'_, SoFar> {
+        self.so_far.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new try begins.
+    pub(crate) fn begin(&self) {
+        self.so_far().since = Instant::now();
+    }
+
+    /// The model was too slow for a request of this size.
+    fn ask_for_less(&self) {
+        let mut so_far = self.so_far();
+        so_far.model_bytes = (so_far.model_bytes / 2).max(MODEL_BYTES_LEAST);
+    }
+
+    /// As if the model had brought nothing new for too long.
+    #[cfg(test)]
+    pub(crate) fn wait_out(&self) {
+        self.so_far().since -= MODEL_STALLED;
+    }
+
+    fn keep(&self, text: &str, translation: &str) {
+        if translation.trim().is_empty() {
+            return;
+        }
+        let mut so_far = self.so_far();
+        let before = so_far.done.insert(text.to_owned(), translation.to_owned());
+        if before.is_none() {
+            so_far.since = Instant::now();
+        }
+    }
 }
 
 impl Service {
@@ -163,14 +256,17 @@ impl Service {
     }
 
     /// Translates `pieces` into `target`. `context` is the subject, which
-    /// helps DeepL and a model with short pieces.
-    pub(crate) async fn translate(
+    /// helps DeepL and a model with short pieces. What `progress` has isn't
+    /// asked for again, and what comes in is kept there at once.
+    pub(crate) async fn translate_rest(
         &self,
         pieces: &[Piece],
         target: &str,
         target_name: &str,
         context: &str,
+        progress: &Progress,
     ) -> Result<Translated, TranslationError> {
+        let _asking = progress.asking.lock().await;
         let (most, limit, measure) = match self {
             Service::DeepL { .. } => (DEEPL_TEXTS, DEEPL_BYTES, Measure::Bytes),
             Service::Microsoft { .. } => {
@@ -181,16 +277,30 @@ impl Service {
                 let limit = libre_char_limit(url).await.unwrap_or(usize::MAX);
                 (LIBRE_TEXTS, limit, Measure::Characters)
             }
-            Service::Model { .. } => (MODEL_TEXTS, MODEL_BYTES, Measure::Bytes),
+            Service::Model { .. } => {
+                let limit = progress.so_far().model_bytes;
+                (MODEL_TEXTS, limit, Measure::Bytes)
+            }
         };
         let parts = parts::split(pieces, limit, measure);
         let request = match self {
             Service::LibreTranslate { .. } => usize::MAX,
             _ => limit,
         };
-        let mut texts = Vec::with_capacity(parts.len());
-        let mut found = Found::new();
-        for batch in batches(&parts, most, request, measure) {
+        let rest: Vec<&Part> = {
+            let so_far = progress.so_far();
+            let missing = |part: &&Part| !so_far.done.contains_key(&part.text);
+            parts.iter().filter(missing).collect()
+        };
+        // The model brings nothing new any more. What there is shows, with
+        // the rest left out.
+        let gives_up = |error: &TranslationError| {
+            let so_far = progress.so_far();
+            *error == TranslationError::TooMany
+                && !so_far.done.is_empty()
+                && so_far.since.elapsed() >= MODEL_STALLED
+        };
+        for batch in batches(&rest, most, request, measure) {
             let batch: Vec<&str> = batch.iter().map(|part| part.text.as_str()).collect();
             let (translated, languages) = match self {
                 Service::DeepL { key, base } => {
@@ -205,24 +315,37 @@ impl Service {
                 Service::LibreTranslate { url, key } => {
                     libre_translate(url, key, &batch, target).await?
                 }
-                Service::Model { url, model, key } => (
-                    model_translate(url, model, key, &batch, target_name, context).await?,
-                    Found::new(),
-                ),
+                Service::Model { url, model, key } => {
+                    let translated =
+                        model_translate(url, model, key, &batch, target_name, context, progress);
+                    match translated.await {
+                        Err(error) if gives_up(&error) => break,
+                        translated => (translated?, Found::new()),
+                    }
+                }
             };
             if translated.len() != batch.len() {
                 return Err(TranslationError::Service(
                     "The service returned a different number of texts.".into(),
                 ));
             }
-            texts.extend(translated);
+            for (text, translation) in batch.iter().zip(&translated) {
+                progress.keep(text, translation);
+            }
+            let mut so_far = progress.so_far();
             for (language, characters) in languages {
-                *found.entry(language).or_default() += characters;
+                *so_far.found.entry(language).or_default() += characters;
             }
         }
+        let so_far = progress.so_far();
+        let texts: Vec<String> = parts
+            .iter()
+            .map(|part| so_far.done.get(&part.text).cloned().unwrap_or_default())
+            .collect();
         Ok(Translated {
             texts: parts::join(pieces.len(), &parts, &texts),
-            source: most_of(&found),
+            left_out: parts::left_out(pieces.len(), &parts, &texts),
+            source: most_of(&so_far.found),
         })
     }
 
@@ -273,7 +396,12 @@ fn most_of(found: &Found) -> Option<String> {
 }
 
 /// The parts in requests of at most `texts` of them and `limit` of text.
-fn batches(parts: &[Part], texts: usize, limit: usize, measure: Measure) -> Vec<&[Part]> {
+fn batches<'a, 'b>(
+    parts: &'a [&'b Part],
+    texts: usize,
+    limit: usize,
+    measure: Measure,
+) -> Vec<&'a [&'b Part]> {
     let mut batches = Vec::new();
     let (mut start, mut size) = (0, 0usize);
     for (at, part) in parts.iter().enumerate() {
@@ -335,7 +463,10 @@ enum Auth<'a> {
 }
 
 /// Sends a request, waiting and trying again on 429 and server errors as
-/// DeepL asks, honouring `Retry-After`.
+/// DeepL asks, honouring `Retry-After`. A service that names a wait longer
+/// than the app's longest is busy. A gateway that gave up on a slow model
+/// (504, or Cloudflare's 524) isn't asked again, as the model may have done
+/// the work and would only do it once more.
 async fn send(
     url: url::Url,
     auth: Auth<'_>,
@@ -369,29 +500,34 @@ async fn send(
             Auth::Bearer(key) => request.bearer_auth(key.trim()),
         };
         let response = request.send().await.map_err(|error| {
-            if error.is_connect() || error.is_timeout() {
+            if error.is_connect() {
                 TranslationError::Unreachable
+            } else if error.is_timeout() {
+                // It took the request, so it is there, only too slow.
+                TranslationError::TooMany
             } else {
                 TranslationError::Service(error.to_string())
             }
         })?;
         let status = response.status().as_u16();
-        let wait = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let wait = crate::net::retry_after::of(response.headers());
         let text = http_body::text(response, RESPONSE_BYTES, "translation response")
             .await
-            .map_err(|error| TranslationError::Service(error.to_string()))?;
+            .map_err(|error| match error {
+                CoreError::Offline => TranslationError::TooMany,
+                error => TranslationError::Service(error.to_string()),
+            })?;
         let busy = status == 429 || status == 529 || (500..600).contains(&status);
-        if !busy || attempt >= RETRIES {
+        let model = matches!(auth, Auth::Bearer(_));
+        if !busy || attempt >= RETRIES || (model && GAVE_UP.contains(&status)) {
             return Ok((status, text));
+        }
+        if wait.is_some_and(|wait| wait > LONGEST_WAIT) {
+            return Ok((429, text));
         }
         attempt += 1;
         let backoff = Duration::from_millis(1000 * 2u64.pow(attempt - 1) + jitter());
-        tokio::time::sleep(wait.unwrap_or(backoff).min(LONGEST_WAIT)).await;
+        tokio::time::sleep(wait.unwrap_or(backoff)).await;
     }
 }
 
@@ -785,7 +921,154 @@ fn answer_object(content: &str) -> Option<Value> {
     serde_json::from_str(content.get(start..=end)?).ok()
 }
 
-/// The translation of each of `texts`, empty where the model gave none.
+/// The answer's `{"id": N, "text": "..."}` entries, wherever a small or
+/// broken model put them: inside `texts` as asked, or outside the array
+/// because it closed the array too early or wrote an extra `}` after every
+/// entry. IndexTranslate-2B on index-translate.bilibili.com does the latter.
+/// An id outside 1 to `count` means that the model counted in its own way,
+/// so none of its ids can be trusted. An id with two different texts, such
+/// as the question and its answer, has neither.
+fn answer_entries(content: &str, count: usize) -> Vec<(usize, String)> {
+    let content = crate::ai::strip_reasoning(content);
+    let mut found: Vec<(usize, String)> = Vec::new();
+    if let Some(answer) = answer_object(&content) {
+        // The `texts` array of the answer object, and an object written
+        // beside it, where a model that closed the array too early puts its
+        // next item.
+        let items = answer["texts"].as_array().into_iter().flatten();
+        for item in items.chain([&answer]) {
+            if let (Some(id), Some(text)) = (item_id(item), item["text"].as_str()) {
+                found.push((id, text.to_owned()));
+            }
+        }
+    }
+    // Whatever is left outside any valid object: each "id": N, "text": "..."
+    // pair in the content. An entry that can't be read leaves the ones after
+    // it alone. In a text the quotes around "id" are escaped, so a pair
+    // written in a translation is never taken for an entry.
+    for (at, id) in content.match_indices("\"id\"") {
+        if !content[..at].trim_end().ends_with(['{', ',']) {
+            continue;
+        }
+        let rest = &content[at + id.len()..];
+        if let Some((id, after_id)) = json_digits_after(rest, ':')
+            && let Some((key, after_key)) = json_string_after(&rest[after_id..], ',')
+            && key == "text"
+            && let Some((text, after_text)) = json_string_after(&rest[after_id + after_key..], ':')
+            && ends_entry(&rest[after_id + after_key + after_text..])
+            && let Ok(id) = id.parse()
+        {
+            found.push((id, text));
+        }
+    }
+    if found.iter().any(|(id, _)| !(1..=count).contains(id)) {
+        return Vec::new();
+    }
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    for (id, text) in &found {
+        let same = |(other, _): &&(usize, String)| other == id;
+        if !entries.iter().any(|entry| same(&entry))
+            && found.iter().filter(same).all(|(_, other)| other == text)
+        {
+            entries.push((*id, text.clone()));
+        }
+    }
+    entries
+}
+
+/// Whether an entry ends before `rest`. A quote that a model forgot to
+/// escape ends the text too early, and words of it follow.
+fn ends_entry(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    if let Some(after) = rest.strip_prefix('}') {
+        return !after.trim_start().starts_with('"');
+    }
+    rest.strip_prefix(',')
+        .is_some_and(|after| after.trim_start().starts_with("\"id\""))
+}
+
+/// The id of an answer item: a number, or a number written as a string.
+fn item_id(item: &Value) -> Option<usize> {
+    item["id"]
+        .as_u64()
+        .or_else(|| item["id"].as_str().and_then(|id| id.parse().ok()))
+        .and_then(|id| usize::try_from(id).ok())
+}
+
+/// The JSON string literal at `start` (a quote), decoded and the byte
+/// after its closing quote. Line breaks and tabs in it may be as they are,
+/// which JSON doesn't allow and small models write.
+fn json_literal(text: &str, start: usize) -> Option<(String, usize)> {
+    let inside = text.get(start..)?.strip_prefix('"')?;
+    let mut literal = String::from('"');
+    let mut escaped = false;
+    for (at, c) in inside.char_indices() {
+        if c.is_ascii_control() {
+            if escaped {
+                return None;
+            }
+            literal.push_str(&format!("\\u{:04x}", u32::from(c)));
+            continue;
+        }
+        literal.push(c);
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            let decoded = serde_json::from_str(&literal).ok()?;
+            return Some((decoded, start + 1 + at + 1));
+        }
+    }
+    None
+}
+
+/// Digits after `lead`, skipping spaces. Returns the digits and the bytes
+/// used after them.
+fn json_digits_after(text: &str, lead: char) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&(lead as u8)) {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    let rest = &text[at..];
+    let len = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if len == 0 {
+        return None;
+    }
+    Some((rest[..len].to_owned(), at + len))
+}
+
+/// The JSON string literal after `lead` (a colon before a value, a comma
+/// between keys), with the bytes used after it.
+fn json_string_after(text: &str, lead: char) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&(lead as u8)) {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    let (decoded, end) = json_literal(text, at)?;
+    Some((decoded, end))
+}
+
+/// The translation of each of `texts`, empty where the model gave none. Each
+/// is kept in `progress` as it comes in.
 async fn model_translate(
     url: &str,
     model: &str,
@@ -793,13 +1076,22 @@ async fn model_translate(
     texts: &[&str],
     target_name: &str,
     context: &str,
+    progress: &Progress,
 ) -> Result<Vec<String>, TranslationError> {
     let mut out = vec![String::new(); texts.len()];
-    // Batches that come back short are tried again smaller: halves, then
-    // one piece at a time, which a model rarely gets wrong.
+    // Batches that come back short are tried again smaller. What a batch
+    // formatted wrongly lacks is asked for once more without JSON mode, as
+    // small models (IndexTranslate-2B, for one) do fill in more ids without
+    // it, and so is the rest of the message.
     let mut queue = vec![(0..texts.len()).collect::<Vec<_>>()];
-    let mut json_mode = true;
     while let Some(group) = queue.pop() {
+        let json_mode = {
+            let so_far = progress.so_far();
+            if so_far.since.elapsed() >= MODEL_STALLED {
+                return Err(TranslationError::TooMany);
+            }
+            !so_far.plain
+        };
         let asked: Vec<Value> = group
             .iter()
             .enumerate()
@@ -829,12 +1121,20 @@ async fn model_translate(
             join(url, "chat/completions")?,
             Auth::Bearer(key),
             Some(&body),
-            Duration::from_secs(300),
+            MODEL_REQUEST,
         )
-        .await?;
+        .await
+        .inspect_err(|error| {
+            if *error == TranslationError::TooMany {
+                progress.ask_for_less();
+            }
+        })?;
+        if GAVE_UP.contains(&status) {
+            progress.ask_for_less();
+        }
         if status == 400 && json_mode && text.contains("response_format") {
             // A server without JSON mode: ask again without it.
-            json_mode = false;
+            progress.so_far().plain = true;
             queue.push(group);
             continue;
         }
@@ -845,40 +1145,59 @@ async fn model_translate(
         let content = value["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default();
+        let entries = answer_entries(content, group.len());
         let mut found = vec![None; group.len()];
-        if let Some(answer) = answer_object(content) {
-            for item in answer["texts"].as_array().into_iter().flatten() {
-                let id = item["id"]
-                    .as_u64()
-                    .or_else(|| item["id"].as_str().and_then(|id| id.parse().ok()));
-                if let (Some(id), Some(text)) = (id, item["text"].as_str())
-                    && let Some(slot) = usize::try_from(id)
-                        .ok()
-                        .and_then(|id| id.checked_sub(1))
-                        .and_then(|index| found.get_mut(index))
-                    && slot.is_none()
-                {
-                    *slot = Some(text.to_owned());
-                }
-            }
+        for (id, text) in entries {
+            // An empty one is no translation.
+            found[id - 1] = Some(text).filter(|text| !text.trim().is_empty());
         }
+        // Did the model put its entries outside the texts array, or fail to
+        // write a JSON object at all? A model in JSON mode that does so may
+        // write all the entries in plain mode, so try once without it.
+        let malformed = json_mode && {
+            let proper = answer_object(content)
+                .and_then(|answer| answer["texts"].as_array().map(Vec::len))
+                .unwrap_or(0);
+            let counted = found.iter().filter(|slot| slot.is_some()).count();
+            proper == 0 || proper < counted
+        };
         let mut missing = Vec::new();
         for (&index, text) in group.iter().zip(found) {
             match text {
-                Some(text) => out[index] = text,
+                Some(text) => {
+                    progress.keep(texts[index], &text);
+                    out[index] = text;
+                }
                 None => missing.push(index),
             }
+        }
+        if malformed {
+            progress.so_far().plain = true;
+            // What a malformed answer lacks is asked for once more without
+            // JSON mode, rather than split: the model may write it all then.
+            if !missing.is_empty() {
+                queue.push(missing);
+            }
+            continue;
         }
         if missing.is_empty() || group.len() == 1 {
             continue;
         }
-        if missing.len() < group.len() {
-            queue.push(missing);
+        // Unsolved pieces are tried again in halves, whether the model
+        // answered the rest or not, so a short or partial answer makes the
+        // requests smaller rather than repeating the same one.
+        let retry = if missing.len() == group.len() {
+            group
         } else {
-            let (first, second) = group.split_at(group.len() / 2);
-            queue.push(second.to_vec());
-            queue.push(first.to_vec());
+            missing
+        };
+        if retry.len() == 1 {
+            queue.push(retry);
+            continue;
         }
+        let (first, second) = retry.split_at(retry.len() / 2);
+        queue.push(second.to_vec());
+        queue.push(first.to_vec());
     }
     Ok(out)
 }

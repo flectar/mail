@@ -4983,6 +4983,7 @@ msgstr ""
 #: ui/older-encryption.slint
 #: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
+#: ui/translation.slint
 #: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 #: ui/views/mail-reading-pane.slint
@@ -15981,6 +15982,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "This message is already in {}."
+msgstr ""
+
+#: ui/translation.slint
+msgid "Parts of this message weren't translated."
 msgstr ""
 
 #: ui/translation.slint

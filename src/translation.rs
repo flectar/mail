@@ -37,6 +37,8 @@ struct Shown {
     html: String,
     source: Option<String>,
     target: String,
+    /// The service left out parts, which are in the original.
+    partial: bool,
 }
 
 struct Env {
@@ -49,6 +51,10 @@ thread_local! {
     static ENV: RefCell<Option<Env>> = const { RefCell::new(None) };
     /// What each reader's bar knows of the message it shows.
     static OPEN: PerReader<Open> = const { PerReader::new() };
+    /// The translations under way, by message. They go on while their message
+    /// isn't open.
+    static RUNNING: RefCell<HashMap<i64, tokio::task::AbortHandle>> =
+        RefCell::new(HashMap::new());
     /// Messages shown translated in this session.
     static SHOWN: RefCell<HashMap<i64, Shown>> = RefCell::new(HashMap::new());
     /// The app's language, as `apply_language` chose it, and whether the user
@@ -106,6 +112,7 @@ pub(super) fn failure(error: &CoreError) -> (&'static str, String) {
             TranslationError::BadAddress => ("address", String::new()),
             TranslationError::TooLong => ("long", String::new()),
             TranslationError::SameLanguage => ("same", String::new()),
+            TranslationError::Partial => ("partial", String::new()),
             TranslationError::Service(message) => ("service", message.clone()),
         },
         CoreError::Offline => ("offline", String::new()),
@@ -183,13 +190,21 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
     let ui = reader.global::<Translation>();
     ui.set_language_name("".into());
     ui.set_always(false);
-    match SHOWN.with_borrow(|shown| shown.get(&id).map(|shown| shown.target.clone())) {
-        Some(target) => {
-            ui.set_target_name(names::name(&app_language(), &target, "").into());
-            ui.set_state("shown".into());
-        }
-        None => ui.set_state("".into()),
+    let shown = SHOWN.with_borrow(|shown| {
+        let shown = shown.get(&id)?;
+        Some((shown.target.clone(), shown.partial))
+    });
+    if let Some((target, _)) = &shown {
+        ui.set_target_name(names::name(&app_language(), target, "").into());
     }
+    ui.set_partial(shown.as_ref().is_some_and(|(_, partial)| *partial));
+    let state = match shown {
+        _ if RUNNING.with_borrow(|running| running.contains_key(&id)) => "translating",
+        Some((_, true)) => "partial",
+        Some(_) => "shown",
+        None => "",
+    };
+    ui.set_state(state.into());
     if message.body_pending {
         return;
     }
@@ -199,7 +214,9 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
 /// No message is open.
 pub(super) fn clear(reader: &ReaderRef) {
     OPEN.with(|open| open.remove(reader.key()));
-    reader.global::<Translation>().set_state("".into());
+    let ui = reader.global::<Translation>();
+    ui.set_partial(false);
+    ui.set_state("".into());
 }
 
 /// A reader's window closed.
@@ -215,6 +232,15 @@ fn reader_of(key: ReaderKey) -> Option<ReaderRef> {
             .and_then(|env| key.host(&env.app))
             .and_then(|host| host.upgrade())
     })
+}
+
+/// The readers that have the message open.
+fn readers_of(message_id: i64) -> Vec<ReaderRef> {
+    OPEN.with(PerReader::keys)
+        .into_iter()
+        .filter(|key| open_message(*key) == Some(message_id))
+        .filter_map(reader_of)
+        .collect()
 }
 
 fn ask_offer(key: ReaderKey, message_id: i64) {
@@ -261,7 +287,7 @@ fn ask_offer(key: ReaderKey, message_id: i64) {
                     return;
                 }
                 if offer.automatic {
-                    translate(&reader, message_id, false);
+                    translate(message_id, false);
                 } else if offer.offer {
                     ui.set_state("offer".into());
                 }
@@ -278,14 +304,12 @@ fn render_again(reader: &ReaderRef) {
     });
 }
 
-/// Translates the message, as the user `asked` or by itself.
-fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
-    let ui = reader.global::<Translation>();
-    if ui.get_state() == "translating" {
+/// Translates the message, as the user `asked` or by itself. Every reader
+/// that has it open shows that.
+fn translate(message_id: i64, asked: bool) {
+    if RUNNING.with_borrow(|running| running.contains_key(&message_id)) {
         return;
     }
-    ui.set_state("translating".into());
-    let key = reader.key();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
@@ -294,20 +318,90 @@ fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
         }
         let weak = env.app.clone();
         let languages = reader_languages();
-        env.runtime.spawn(async move {
+        let task = env.runtime.spawn(async move {
             let result = core.translate_message(message_id, languages).await;
-            let _ = weak.upgrade_in_event_loop(move |_| shown(key, message_id, result));
+            let task = tokio::task::id();
+            let _ = weak.upgrade_in_event_loop(move |_| ended(message_id, task, result));
         });
+        RUNNING.with_borrow_mut(|running| running.insert(message_id, task.abort_handle()));
+        for reader in readers_of(message_id) {
+            reader
+                .global::<Translation>()
+                .set_state("translating".into());
+        }
     });
 }
 
-pub(super) fn shown(
-    key: ReaderKey,
+/// What translates the message.
+#[cfg(test)]
+pub(super) fn under_way(message_id: i64) -> Option<tokio::task::AbortHandle> {
+    RUNNING.with_borrow(|running| running.get(&message_id).cloned())
+}
+
+/// `task` translates the message.
+#[cfg(test)]
+pub(super) fn runs(message_id: i64, task: tokio::task::AbortHandle) {
+    RUNNING.with_borrow_mut(|running| running.insert(message_id, task));
+}
+
+/// Stops translating the message. What is translated so far is kept for the
+/// next try.
+fn cancel(message_id: i64) {
+    let Some(task) = RUNNING.with_borrow_mut(|running| running.remove(&message_id)) else {
+        return;
+    };
+    task.abort();
+    for reader in readers_of(message_id) {
+        let known = OPEN.with(|open| {
+            open.with(reader.key(), |open| {
+                open.is_some_and(|open| open.language.is_some())
+            })
+        });
+        let ui = reader.global::<Translation>();
+        // What was translated before stays shown. Otherwise the way to
+        // translate it stays where its language is known, and the message's
+        // menu has it anyway.
+        let state = match (ui.get_partial(), known) {
+            (true, _) => "partial",
+            (false, true) => "offer",
+            (false, false) => "",
+        };
+        ui.set_state(state.into());
+    }
+}
+
+/// `task` came to its end. One that was cancelled may have done so already
+/// and changes nothing any more.
+pub(super) fn ended(
     message_id: i64,
+    task: tokio::task::Id,
     result: Result<MessageTranslation, CoreError>,
 ) {
-    let open = open_message(key) == Some(message_id);
-    let reader = reader_of(key);
+    let ours = RUNNING.with_borrow_mut(|running| {
+        let ours = running
+            .get(&message_id)
+            .is_some_and(|other| other.id() == task);
+        if ours {
+            running.remove(&message_id);
+        }
+        ours
+    });
+    if ours {
+        shown(message_id, result);
+    }
+}
+
+/// Every reader that has the message open shows what became of it.
+pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreError>) {
+    let readers = readers_of(message_id);
+    let failed = |kind: &str, detail: &str| {
+        for reader in &readers {
+            let ui = reader.global::<Translation>();
+            ui.set_failure(kind.into());
+            ui.set_detail(detail.into());
+            ui.set_state("failed".into());
+        }
+    };
     match result {
         Ok(translation) => {
             let html = match (translation.html, translation.text) {
@@ -315,20 +409,11 @@ pub(super) fn shown(
                 (None, Some(text)) => {
                     crate::mail::text_to_html_in(&text, translation.right_to_left)
                 }
-                (None, None) => return,
+                (None, None) => {
+                    failed("service", "");
+                    return;
+                }
             };
-            if let Some(source) = &translation.source {
-                OPEN.with(|open| {
-                    open.with(key, |open| {
-                        if let Some(open) = open
-                            && open.message_id == Some(message_id)
-                            && open.language.is_none()
-                        {
-                            open.language = Some(source.clone());
-                        }
-                    });
-                });
-            }
             SHOWN.with_borrow_mut(|shown| {
                 shown.insert(
                     message_id,
@@ -336,51 +421,59 @@ pub(super) fn shown(
                         html,
                         source: translation.source.clone(),
                         target: translation.target.clone(),
+                        partial: translation.partial,
                     },
                 )
             });
-            let (true, Some(reader)) = (open, reader) else {
-                return;
-            };
-            let ui = reader.global::<Translation>();
             let language = app_language();
-            if let Some(source) = translation.source {
-                ui.set_language_name(names::name(&language, &source, "").into());
+            for reader in &readers {
+                let ui = reader.global::<Translation>();
+                if let Some(source) = &translation.source {
+                    OPEN.with(|open| {
+                        open.with(reader.key(), |open| {
+                            if let Some(open) = open {
+                                open.language.get_or_insert_with(|| source.clone());
+                            }
+                        });
+                    });
+                    ui.set_language_name(names::name(&language, source, "").into());
+                }
+                ui.set_target_name(names::name(&language, &translation.target, "").into());
+                ui.set_partial(translation.partial);
+                let state = if translation.partial {
+                    "partial"
+                } else {
+                    "shown"
+                };
+                ui.set_state(state.into());
+                render_again(reader);
             }
-            ui.set_target_name(names::name(&language, &translation.target, "").into());
-            ui.set_state("shown".into());
-            render_again(&reader);
         }
         Err(error) => {
-            let (true, Some(reader)) = (open, reader) else {
-                return;
-            };
-            let ui = reader.global::<Translation>();
             let (kind, detail) = failure(&error);
-            ui.set_failure(kind.into());
-            ui.set_detail(detail.into());
-            ui.set_state("failed".into());
+            failed(kind, &detail);
         }
     }
 }
 
 fn show_original(reader: &ReaderRef) {
-    let key = reader.key();
-    let Some(message_id) = open_message(key) else {
+    let Some(message_id) = open_message(reader.key()) else {
         return;
     };
+    // The missing parts may be on their way.
+    cancel(message_id);
     let source = SHOWN.with_borrow_mut(|shown| shown.remove(&message_id));
-    let offer = OPEN.with(|open| open.with(key, |open| open.is_some_and(|open| open.offer)));
-    let ui = reader.global::<Translation>();
-    // The way to translate it again stays where the translation was.
-    ui.set_state(
-        if offer || source.is_some_and(|shown| shown.source.is_some()) {
-            "offer".into()
-        } else {
-            "".into()
-        },
-    );
-    render_again(reader);
+    let known = source.is_some_and(|shown| shown.source.is_some());
+    for reader in readers_of(message_id) {
+        let offer =
+            OPEN.with(|open| open.with(reader.key(), |open| open.is_some_and(|open| open.offer)));
+        // The way to translate it again stays where the translation was.
+        let state = if offer || known { "offer" } else { "" };
+        let ui = reader.global::<Translation>();
+        ui.set_partial(false);
+        ui.set_state(state.into());
+        render_again(&reader);
+    }
 }
 
 fn choose(reader: &ReaderRef, choice: &str) {
@@ -401,7 +494,7 @@ fn choose(reader: &ReaderRef, choice: &str) {
     ui.set_always(choice == LanguageChoice::Always);
     match choice {
         // Firefox translates the page as its language goes on the list.
-        LanguageChoice::Always if ui.get_state() == "offer" => translate(reader, message_id, true),
+        LanguageChoice::Always if ui.get_state() == "offer" => translate(message_id, true),
         LanguageChoice::Never if ui.get_state() == "offer" => ui.set_state("".into()),
         _ => {}
     }
@@ -775,7 +868,14 @@ pub(super) fn attach(reader: &ReaderRef) {
     ui.on_translate(move || {
         let Some(reader) = host.upgrade() else { return };
         if let Some(message_id) = open_message(reader.key()) {
-            translate(&reader, message_id, true);
+            translate(message_id, true);
+        }
+    });
+    let host = reader.host();
+    ui.on_cancel(move || {
+        let Some(reader) = host.upgrade() else { return };
+        if let Some(message_id) = open_message(reader.key()) {
+            cancel(message_id);
         }
     });
     let host = reader.host();

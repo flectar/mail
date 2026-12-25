@@ -14,6 +14,20 @@ fn pieces(texts: &[&str]) -> Vec<Piece> {
         .collect()
 }
 
+impl Service {
+    /// A translation nothing is there of yet.
+    async fn translate(
+        &self,
+        pieces: &[Piece],
+        target: &str,
+        target_name: &str,
+        context: &str,
+    ) -> Result<Translated, TranslationError> {
+        self.translate_rest(pieces, target, target_name, context, &Progress::default())
+            .await
+    }
+}
+
 #[test]
 fn free_keys_go_to_the_free_api() {
     let Service::DeepL { base, .. } = Service::deepl("abc:fx".into()) else {
@@ -318,6 +332,483 @@ async fn a_model_server_without_json_mode_is_asked_without_it() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(!requests[1].headers.contains_key("authorization"));
+}
+
+/// Missing pieces are retried in halves instead of the same batch again,
+/// so a model that answers only two entries per request still makes
+/// progress in a bounded number of requests.
+#[tokio::test]
+async fn missing_pieces_are_tried_again_in_halves() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let texts = user["texts"].as_array().unwrap();
+        // Always answer only the first two ids asked for.
+        let answer: Vec<Value> = texts
+            .iter()
+            .take(2)
+            .map(|item| json!({ "id": item["id"], "text": item["text"].as_str().unwrap().to_uppercase() }))
+            .collect();
+        ok(json!({ "choices": [{ "message": { "content": json!({ "texts": answer }).to_string() } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "small".into(),
+        key: String::new(),
+    };
+    let words = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+    ];
+    let out = service
+        .translate(&pieces(&words), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(
+        out.texts,
+        [
+            "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT"
+        ]
+    );
+    // 8 at once, then 4, 2, 1: at most seven requests for eight pieces
+    // (the exact split order is a stack, but no request repeats a whole
+    // group that just came back short).
+    let requests = requests.lock().unwrap();
+    let sizes: Vec<usize> = requests
+        .iter()
+        .map(|request| {
+            let user: Value =
+                serde_json::from_str(request.json()["messages"][1]["content"].as_str().unwrap())
+                    .unwrap();
+            user["texts"].as_array().unwrap().len()
+        })
+        .collect();
+    assert_eq!(sizes[0], 8);
+    assert!(sizes.iter().skip(1).all(|&n| n <= 4), "{sizes:?}");
+    assert!(requests.len() <= 8, "{sizes:?}");
+}
+
+/// A model that closes the texts array after the first entry, as
+/// IndexTranslate-2B on index-translate.bilibili.com does in JSON mode, but
+/// writes every entry when asked without response_format. The answers it
+/// gives are valid JSON only because the remaining entries become top-level
+/// keys; those entries still have to count.
+#[tokio::test]
+async fn a_model_that_puts_entries_outside_the_array_is_read_without_json_mode() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let json_mode = body.get("response_format").is_some();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let upper = |item: &Value| {
+            json!({ "id": item["id"], "text": item["text"].as_str().unwrap().to_uppercase() })
+        };
+        let texts = user["texts"].as_array().unwrap();
+        let content = if json_mode {
+            // {"texts":[one],"id":2,"text":"TWO"}
+            let answer = upper(&texts[0]);
+            format!(
+                "{{\"texts\":[{}],\"id\":{},\"text\":\"{}\"}}",
+                answer,
+                texts[1]["id"],
+                texts[1]["text"].as_str().unwrap().to_uppercase()
+            )
+        } else {
+            // {"texts":[one]},{"id":2,"text":"TWO"}]}: an extra brace per entry.
+            let entries: Vec<String> = texts.iter().map(|item| upper(item).to_string()).collect();
+            format!("{{\"texts\":[{}]}}", entries.join("},"))
+        };
+        ok(json!({ "choices": [{ "message": { "content": content } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "Index-Translate-2B".into(),
+        key: String::new(),
+    };
+    let out = service
+        .translate(
+            &pieces(&["Hallo", "Zwei", "Drei", "Vier"]),
+            "en",
+            "English",
+            "",
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO", "ZWEI", "DREI", "VIER"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "one answer in JSON mode and one without");
+    let first = requests[0].json();
+    assert_eq!(first["response_format"]["type"], "json_object");
+    let second = requests[1].json();
+    assert!(second.get("response_format").is_none());
+    // Only for the two texts the first answer lacks.
+    let again: Value =
+        serde_json::from_str(second["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        again["texts"],
+        json!([{ "id": 1, "text": "Drei" }, { "id": 2, "text": "Vier" }])
+    );
+}
+
+fn small_model(url: String) -> Service {
+    Service::Model {
+        url,
+        model: "small".into(),
+        key: String::new(),
+    }
+}
+
+/// An answer to a model request, with this content.
+fn says(content: &str) -> crate::translate::test_server::Answer {
+    ok(json!({ "choices": [{ "message": { "content": content } }] }))
+}
+
+/// The proper answer to a model request, in upper case.
+fn shouted(asked: &[(u64, String)]) -> Value {
+    let texts: Vec<Value> = asked
+        .iter()
+        .map(|(id, text)| json!({ "id": id, "text": text.to_uppercase() }))
+        .collect();
+    json!({ "texts": texts })
+}
+
+/// Lets `progress` look as it will after `minutes`.
+fn later(progress: &Progress, minutes: u64) {
+    progress.so_far().since -= Duration::from_secs(minutes * 60);
+}
+
+/// 100 texts, which go to a model in three requests.
+fn hundred() -> Vec<Piece> {
+    let texts: Vec<String> = (0..100).map(|n| format!("Satz {n}")).collect();
+    pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A server that has every entry in the wrong place still sent them all.
+#[tokio::test]
+async fn a_damaged_answer_with_every_entry_is_not_paid_for_again() {
+    let (origin, requests) = server(|_, request| {
+        // {"texts":[]} and then every entry after it.
+        let entries = shouted(&model_answers(request))["texts"].to_string();
+        says(&format!("{{\"texts\":[]}} {entries}"))
+    })
+    .await;
+    let out = small_model(origin)
+        .translate(&hundred(), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts[99], "SATZ 99");
+    let requests = requests.lock().unwrap();
+    // Three requests for the message, and only the first in JSON mode: the
+    // rest of the message doesn't take the same detour.
+    let json_mode: Vec<bool> = requests
+        .iter()
+        .map(|request| request.json().get("response_format").is_some())
+        .collect();
+    assert_eq!(json_mode, [true, false, false]);
+}
+
+/// Every answer takes four minutes here and brings something, so the message
+/// is translated however long it takes in all.
+#[tokio::test]
+async fn a_slow_model_that_gets_on_may_take_its_time() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, requests) = server(move |_, request| {
+        later(&clock, 4);
+        let asked = model_answers(request);
+        let half = &asked[..asked.len().div_ceil(2)];
+        says(&shouted(half).to_string())
+    })
+    .await;
+    let out = small_model(origin)
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert!(requests.lock().unwrap().len() > 20);
+}
+
+/// A model that writes nothing useful is left alone after a while, and the
+/// next try asks only for what it didn't get to.
+#[tokio::test]
+async fn a_model_that_gets_nowhere_is_left_alone_and_what_it_did_is_kept() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let works = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let works_now = std::sync::Arc::clone(&works);
+    let (origin, requests) = server(move |n, request| {
+        later(&clock, 4);
+        if n == 0 || works_now.load(std::sync::atomic::Ordering::Relaxed) {
+            says(&shouted(&model_answers(request)).to_string())
+        } else {
+            says("I cannot translate this.")
+        }
+    })
+    .await;
+    let service = small_model(origin);
+    let got = service
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    // What is there shows, and the rest is known to be missing.
+    assert_eq!(got.texts[39], "SATZ 39");
+    assert_eq!(got.texts[40], "");
+    assert_eq!(
+        got.left_out.iter().filter(|left_out| **left_out).count(),
+        60
+    );
+    // One that brought 40 texts, and two that brought nothing in 8 minutes.
+    assert_eq!(requests.lock().unwrap().len(), 3);
+
+    works.store(true, std::sync::atomic::Ordering::Relaxed);
+    progress.begin();
+    let out = service
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    let requests = requests.lock().unwrap();
+    let again: Vec<String> = requests[3..]
+        .iter()
+        .flat_map(model_answers)
+        .map(|(_, text)| text)
+        .collect();
+    let rest: Vec<String> = (40..100).map(|n| format!("Satz {n}")).collect();
+    assert_eq!(again, rest);
+}
+
+/// Nothing at all came: there is nothing to show.
+#[tokio::test]
+async fn a_model_that_brings_nothing_is_busy() {
+    let progress = std::sync::Arc::new(Progress::default());
+    let clock = std::sync::Arc::clone(&progress);
+    let (origin, _) = server(move |_, _| {
+        later(&clock, 4);
+        says("I cannot translate this.")
+    })
+    .await;
+    let got = small_model(origin)
+        .translate_rest(&hundred(), "en", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+}
+
+/// An empty translation is none: it is asked for again.
+#[tokio::test]
+async fn an_empty_translation_is_asked_for_again() {
+    let (origin, requests) = server(|n, request| {
+        let mut answer = shouted(&model_answers(request));
+        if n == 0 {
+            answer["texts"][1]["text"] = json!("");
+        }
+        says(&answer.to_string())
+    })
+    .await;
+    let out = small_model(origin)
+        .translate(&pieces(&["Hallo", "Zwei"]), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO", "ZWEI"]);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+/// It answers the connection but not in time: it is there, only too slow.
+#[tokio::test]
+async fn a_service_that_does_not_answer_in_time_is_busy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let short = Duration::from_millis(50);
+    let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, short).await;
+    assert_eq!(got.unwrap_err(), TranslationError::TooMany);
+
+    // Nobody listens there.
+    drop(listener);
+    let long = Duration::from_secs(30);
+    let got = send(url::Url::parse(&url).unwrap(), Auth::None, None, long).await;
+    assert_eq!(got.unwrap_err(), TranslationError::Unreachable);
+}
+
+/// Asked again sooner than it said, it would only say so again.
+#[tokio::test]
+async fn a_service_that_asks_for_a_long_wait_is_busy_at_once() {
+    for wait in ["31", "Fri, 31 Dec 2100 23:59:59 GMT"] {
+        let (origin, requests) =
+            server(move |_, _| (503, vec![("Retry-After", wait.to_owned())], "{}".to_owned()))
+                .await;
+        let service = Service::DeepL {
+            key: "k".into(),
+            base: origin,
+        };
+        let got = service
+            .translate(&pieces(&["Hallo"]), "en", "English", "")
+            .await;
+        assert_eq!(got.unwrap_err(), TranslationError::TooMany, "{wait}");
+        assert_eq!(requests.lock().unwrap().len(), 1, "{wait}");
+    }
+}
+
+/// A gateway gave up on the model, which may have done the work: it isn't
+/// asked for the same again, and on the next try for less at once.
+#[tokio::test]
+async fn a_model_too_slow_for_its_gateway_gets_smaller_requests() {
+    let (origin, requests) = server(|n, request| {
+        if n == 0 {
+            return (504, Vec::new(), "{}".to_owned());
+        }
+        says(&shouted(&model_answers(request)).to_string())
+    })
+    .await;
+    let service = small_model(origin);
+    let texts: Vec<String> = (0..10)
+        .map(|n| format!("Satz {n} {}", "x".repeat(280)))
+        .collect();
+    let texts = pieces(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    let progress = Progress::default();
+    let got = service
+        .translate_rest(&texts, "en", "English", "", &progress)
+        .await;
+    assert!(got.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let out = service
+        .translate_rest(&texts, "en", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    let sizes: Vec<usize> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| model_answers(request).len())
+        .collect();
+    assert_eq!(sizes, [10, 5, 5]);
+}
+
+/// Two readers may translate the same message at once.
+#[tokio::test]
+async fn two_translations_of_the_same_ask_for_each_text_once() {
+    let (origin, requests) =
+        server(|_, request| says(&shouted(&model_answers(request)).to_string())).await;
+    let service = small_model(origin);
+    let (texts, progress) = (hundred(), Progress::default());
+    let translate = || service.translate_rest(&texts, "en", "English", "", &progress);
+    let (one, other) = tokio::join!(translate(), translate());
+    assert_eq!(one.unwrap().texts, other.unwrap().texts);
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+/// DeepL bills every text it is sent.
+#[tokio::test]
+async fn deepl_is_asked_only_for_the_rest_after_an_error() {
+    let (origin, requests) = server(|n, request| {
+        if n == 1 {
+            return (456, Vec::new(), "{}".to_owned());
+        }
+        let texts = request.json()["text"].as_array().unwrap().clone();
+        ok(json!({ "translations": texts.iter().map(|text| json!({
+            "detected_source_language": if n == 0 { "DE" } else { "NL" },
+            "text": text.as_str().unwrap().to_uppercase(),
+        })).collect::<Vec<_>>() }))
+    })
+    .await;
+    let service = Service::DeepL {
+        key: "k".into(),
+        base: origin,
+    };
+    let progress = Progress::default();
+    let got = service
+        .translate_rest(&hundred(), "en-GB", "English", "", &progress)
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::QuotaUsed);
+    let out = service
+        .translate_rest(&hundred(), "en-GB", "English", "", &progress)
+        .await
+        .unwrap();
+    assert!(out.texts.iter().all(|text| text.starts_with("SATZ")));
+    assert_eq!(out.source.as_deref(), Some("de"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].json()["text"][0], "Satz 50");
+}
+
+#[test]
+fn model_answers_are_found_inside_or_outside_the_array() {
+    let inside = r#"{"texts":[{"id":1,"text":"Hallo"},{"id":2,"text":"Zwei"}]}"#;
+    assert_eq!(
+        answer_entries(inside, 2),
+        [(1, "Hallo".to_owned()), (2, "Zwei".to_owned())]
+    );
+    // The array closes after one item and the next item is at the top. Such
+    // an answer is valid JSON, so the usual parse finds only the first.
+    let outside = r#"{"texts":[{"id":1,"text":"Hallo"}],"id":2,"text":"Zwei \u00e9"}"#;
+    assert_eq!(
+        answer_entries(outside, 2),
+        [(1, "Hallo".to_owned()), (2, "Zwei é".to_owned())]
+    );
+    // An extra brace after every entry makes the answer invalid JSON.
+    let braces = r#"{"texts":[{"id":1,"text":"Hallo"}},{"id":2,"text":"Zwei \"zwei\""}]}"#;
+    assert_eq!(
+        answer_entries(braces, 2),
+        [(1, "Hallo".to_owned()), (2, "Zwei \"zwei\"".to_owned())]
+    );
+    // An escaped quote or backslash before the closing quote, and braces or
+    // an id/text pair told inside the translation, stay part of that text.
+    let tricky = r#"{"texts":[{"id":1,"text":"Use {\"id\": 2, \"text\": \"Ha\"} \\ ok"}]}"#;
+    assert_eq!(
+        answer_entries(tricky, 2),
+        [(1, "Use {\"id\": 2, \"text\": \"Ha\"} \\ ok".to_owned())]
+    );
+    // An entry written twice counts once, and stray JSON outside the answer
+    // is left out; entries in a different order keep their ids.
+    let mixed = r#"{"texts":[{"id":2,"text":"Zwei"}]} {"id":1,"text":"Hallo"} {"id":2,"text":"Zwei"} {"id":"x","text":"No"} {"text":"x","id":1}"#;
+    assert_eq!(
+        answer_entries(mixed, 2),
+        [(2, "Zwei".to_owned()), (1, "Hallo".to_owned())]
+    );
+    assert!(answer_entries("I cannot translate this.", 2).is_empty());
+}
+
+/// A text cut short without a word is worse than one that is asked for
+/// again.
+#[test]
+fn a_model_text_counts_only_when_it_is_whole() {
+    let two = (2, "Zwei".to_owned());
+    let second = r#"{"id":2,"text":"Zwei"}]}"#;
+    for (first, why) in [
+        (
+            r#"{"id":1,"text":"Klick auf "Bezahlen" bis Freitag."}"#,
+            "quotes that aren't escaped",
+        ),
+        (r#"{"id":1,"text":"Taste "}" drücken"}"#, "a quoted brace"),
+        (r#"{"id":1,"text":"Ein 27" Monitor"}"#, "an inch mark"),
+        (r#"{"id":1,"text":"Falsch \d"}"#, "an unknown escape"),
+    ] {
+        let answer = format!("{{\"texts\":[{first},{second}");
+        assert_eq!(answer_entries(&answer, 2), [two.clone()], "{why}");
+    }
+    let cut_off = r#"{"texts":[{"id":2,"text":"Zwei"},{"id":1,"text":"Hal"#;
+    assert_eq!(answer_entries(cut_off, 2), [two.clone()]);
+    // Line breaks as they are, and an entry that ends without its brace.
+    let raw = "{\"texts\":[{\"id\":1,\"text\":\"Eins\n\tzwei\", \"id\":2,\"text\":\"Zwei\"}]}";
+    assert_eq!(
+        answer_entries(raw, 2),
+        [(1, "Eins\n\tzwei".to_owned()), two]
+    );
+}
+
+/// Texts that may stand in the wrong place are not used.
+#[test]
+fn model_answers_with_impossible_numbers_are_not_used() {
+    let from_zero = r#"{"texts":[{"id":0,"text":"Hallo"},{"id":1,"text":"Zwei"}]}"#;
+    assert!(answer_entries(from_zero, 2).is_empty());
+    let too_high = r#"{"texts":[{"id":2,"text":"Hallo"}},{"id":3,"text":"Zwei"}]}"#;
+    assert!(answer_entries(too_high, 2).is_empty());
+    // The question, and then the answer.
+    let repeated = r#"{"texts":[{"id":1,"text":"Hallo"}]} {"texts":[{"id":1,"text":"Hello"},{"id":2,"text":"Two"}]}"#;
+    assert_eq!(answer_entries(repeated, 2), [(2, "Two".to_owned())]);
+    let twice = r#"{"texts":[{"id":1,"text":"Hallo"},{"id":1,"text":"Hello"}]}"#;
+    assert!(answer_entries(twice, 2).is_empty());
 }
 
 #[test]
