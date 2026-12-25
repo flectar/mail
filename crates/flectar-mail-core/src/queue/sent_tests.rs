@@ -1186,6 +1186,17 @@ async fn assert_asks_to_check_sent(
     let action = action(core, send).await;
     assert_eq!(action.state, "failed");
     assert_eq!(action.payload["uncertain"], true);
+    // What it handed over, so that a copy that arrives can prove it went out.
+    let draft = action.message_id.unwrap();
+    let named = core
+        .db
+        .read(move |conn| repo::messages::get_row(conn, draft))
+        .await
+        .unwrap()
+        .unwrap()
+        .message_id;
+    assert_eq!(action.payload["sent"]["id"].as_str(), named.as_deref());
+    assert!(action.payload["sent"]["draft"].is_string());
     let again = tokio::time::timeout(Duration::from_secs(2), seen.recv()).await;
     assert!(again.is_err(), "{again:?}");
 }

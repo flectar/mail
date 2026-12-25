@@ -1391,6 +1391,9 @@ async fn apply_page(
     let folder = folder.clone();
     let places = places.clone();
     let live = !folder.listing;
+    let proves = places
+        .get(&folder.ews_id)
+        .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
     let (thread_ids, notified, paths, waiting) = ctx
         .db
         .write(move |conn| {
@@ -1487,6 +1490,7 @@ async fn apply_page(
                                         )
                                     })?
                         {
+                            repo::sent_drafts::note_arrived(&tx, original)?;
                             repo::ews::set_message_id(&tx, original, &id)?;
                             if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
                                 repo::ews::keep_message(
@@ -1612,6 +1616,10 @@ async fn apply_page(
         })
         .await?;
     publish(ctx, thread_ids, paths).await;
+    // A copy of what may have gone out proves that it did.
+    if proves {
+        crate::queue::arrived::end_sends(ctx, account_id).await;
+    }
     if !notified.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,

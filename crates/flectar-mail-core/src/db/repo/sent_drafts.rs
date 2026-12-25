@@ -1,12 +1,13 @@
 //! What a send handed to the mail server, kept as `sent` in its payload: the
 //! `draft` as it was, the Message-ID (`id`) it goes out under, whether it was
-//! `handed` over under that one, and whether an earlier send of it may be out
-//! already (`before`).
+//! `handed` over under that one, whether an earlier send of it may be out
+//! already (`before`), and whether a copy of it `arrived` meanwhile.
 //!
 //! A Message-ID belongs to one version of a message (RFC 5322 section 3.6.4).
 //! After a send that may be out, a copy with its Message-ID shows that this
 //! version went out, so a draft that was changed since gets another one.
 
+use super::actions;
 use crate::error::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -113,6 +114,7 @@ pub fn note_started(conn: &Connection, action_id: i64) -> Result<()> {
         _ => serde_json::json!({}),
     };
     sent["draft"] = version.into();
+    sent["arrived"] = false.into();
     if let Some(id) = id {
         sent["id"] = id.into();
     }
@@ -134,6 +136,80 @@ pub fn was_handed(conn: &Connection, action_id: i64, message_id: &str) -> Result
         sent["id"].as_str() == Some(bare(message_id))
             && (sent["handed"] == true || sent["before"] == true)
     }))
+}
+
+/// Note that a copy of the message arrived from the server while the draft is
+/// being sent, which proves that it went out.
+pub fn note_arrived(conn: &Connection, draft_id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.sent.arrived', json('true'))
+         WHERE message_id = ?1 AND kind = 'send' AND state = 'inflight'",
+    )?
+    .execute(params![draft_id])?;
+    Ok(())
+}
+
+/// A send that ended as one that may be out, and whose message arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrived {
+    pub action_id: i64,
+    pub draft_id: i64,
+    /// When the send ended.
+    pub ended_at: i64,
+    /// The copy came during the send, so the draft may be linked to it.
+    pub during_send: bool,
+    /// The copy in Sent is a message of its own, besides the draft.
+    pub filed: bool,
+}
+
+/// The account's sends that may be out and whose message arrived in Sent or
+/// the Inbox, with their drafts as they were sent. A draft in Trash is gone
+/// for the user.
+pub fn arrived(conn: &Connection, account_id: i64) -> Result<Vec<Arrived>> {
+    let copy = |roles: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM messages c JOIN folders f ON f.id = c.folder_id
+                     WHERE c.account_id = m.account_id AND c.message_id = m.message_id
+                       AND c.is_draft = 0 AND f.role IN ({roles}))"
+        )
+    };
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT pa.id, m.id, COALESCE(pa.finished_at, m.date),
+                json_extract(pa.payload, '$.sent.arrived') IS 1, {},
+                json_extract(pa.payload, '$.sent.draft')
+         FROM pending_actions pa JOIN messages m ON m.id = pa.message_id
+         WHERE pa.account_id = ?1 AND {} AND m.is_draft = 1 AND NOT {}
+           AND (json_extract(pa.payload, '$.sent.arrived') IS 1 OR {})
+           AND NOT EXISTS (SELECT 1 FROM pending_actions o
+                           WHERE o.message_id = m.id AND o.id != pa.id
+                             AND o.state IN ('pending', 'inflight'))
+         ORDER BY pa.id",
+        copy("'sent'"),
+        actions::MAY_BE_OUT,
+        actions::IN_TRASH,
+        copy("'sent', 'inbox'"),
+    ))?;
+    let found = statement
+        .query_map(params![account_id], |row| {
+            Ok((
+                Arrived {
+                    action_id: row.get(0)?,
+                    draft_id: row.get(1)?,
+                    ended_at: row.get(2)?,
+                    during_send: row.get(3)?,
+                    filed: row.get(4)?,
+                },
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut arrived = Vec::new();
+    for (send, sent) in found {
+        if sent.is_some() && sent == version(conn, send.draft_id)? {
+            arrived.push(send);
+        }
+    }
+    Ok(arrived)
 }
 
 /// What a send that starts over keeps of the one before.
@@ -210,7 +286,6 @@ pub fn renew_if_changed(conn: &Connection, draft_id: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::repo::actions;
     use crate::db::testutil;
 
     /// A draft that is sent as `plans@test.dev`, and its send, under way.

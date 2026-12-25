@@ -785,6 +785,8 @@ async fn run_send_dispatcher(
 ) {
     let account_id = config.id;
     tracing::debug!(account_id, "SMTP dispatcher started");
+    // The app may have stopped between a copy's arrival and the end of its send.
+    queue::arrived::end_sends(&ctx, account_id).await;
     loop {
         match large_step(queue::execute_due_sends(&ctx, &config)).await {
             Ok(result) => {
@@ -4187,7 +4189,8 @@ async fn store_headers(
     let folder_id = folder.id;
     let folder_role = folder.role.clone();
 
-    ctx.db
+    let stored = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut importer = super::ingest::Importer::new(&tx, account_id)?;
@@ -4284,6 +4287,9 @@ async fn store_headers(
                              WHERE a.message_id=?1 AND a.kind='send' AND a.state='inflight' AND m.is_draft=1)",
                             [existing.id], |r| r.get::<_, bool>(0),
                         )?;
+                    if !is_draft {
+                        repo::sent_drafts::note_arrived(&tx, existing.id)?;
+                    }
                     let linked = (existing.uid.is_none() || sending)
                         && !repo::actions::has_active_move_from(&tx, existing.id, folder_id)?;
                     if linked {
@@ -4408,7 +4414,12 @@ async fn store_headers(
             }
             Ok((thread_ids, fresh_ids))
         })
-        .await
+        .await?;
+    // A copy of what may have gone out proves that it did.
+    if matches!(folder.role.as_deref(), Some(roles::SENT | roles::INBOX)) {
+        queue::arrived::end_sends(ctx, account_id).await;
+    }
+    Ok(stored)
 }
 
 /// Reconcile read/star flags for the most recent window of UIDs.
@@ -6922,6 +6933,259 @@ mod sent_identity_tests {
                 .unwrap();
             arrives(7).await;
             assert_eq!(stored().await, [kept, (1, Some(7), false)]);
+        }
+    }
+
+    /// Sent is folder 1, Drafts is folder 2, and the Inbox is folder 3.
+    struct MayBeOut {
+        _temp: tempfile::TempDir,
+        core: crate::Core,
+        config: AccountConfig,
+        send: i64,
+        draft: i64,
+    }
+
+    impl MayBeOut {
+        /// A draft whose message was handed to the server, and whose send is
+        /// still under way.
+        async fn sending(draft_uid: Option<i64>) -> Self {
+            let (_temp, core, config, action) = local_outgoing().await;
+            let (send, draft) = (action.id, action.message_id.unwrap());
+            core.db
+                .write(move |c| {
+                    c.execute(
+                        "INSERT INTO folders(id,account_id,path,role)
+                         VALUES (2,1,'Drafts','drafts'), (3,1,'INBOX','inbox')",
+                        [],
+                    )?;
+                    c.execute(
+                        "UPDATE messages SET is_outgoing=0, is_draft=1, folder_id=2, uid=?2, date=50
+                         WHERE id=?1",
+                        rusqlite::params![draft, draft_uid],
+                    )?;
+                    c.execute(
+                        "UPDATE pending_actions SET kind='send', state='inflight'",
+                        [],
+                    )?;
+                    repo::sent_drafts::note_started(c, send)?;
+                    repo::actions::note_end_of_data(c, send)
+                })
+                .await
+                .unwrap();
+            Self {
+                _temp,
+                core,
+                config,
+                send,
+                draft,
+            }
+        }
+
+        /// The app starts again before the server's reply came.
+        async fn stopped(&self) {
+            self.core
+                .db
+                .write(|c| repo::actions::recover_inflight(c))
+                .await
+                .unwrap();
+        }
+
+        async fn copy_arrives(&self) {
+            self.copy_arrives_in(1).await;
+        }
+
+        async fn copy_arrives_in(&self, folder: i64) {
+            let folder = self
+                .core
+                .db
+                .read(move |c| repo::folders::get(c, folder))
+                .await;
+            let header = FetchedHeader {
+                uid: 99,
+                flags: Default::default(),
+                internal_date_ms: None,
+                size: None,
+                header_bytes: b"Message-ID: <submission@test.dev>\r\nSubject: Status\r\n\r\n"
+                    .to_vec(),
+                has_attachments: false,
+                mime_plan: None,
+            };
+            store_headers(
+                &self.core.sync_ctx(),
+                &self.config,
+                &folder.unwrap().unwrap(),
+                vec![header],
+                None,
+                NewHeaders::Insert,
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn end_sends(&self) -> Vec<i64> {
+            queue::arrived::end_sends(&self.core.sync_ctx(), 1).await
+        }
+
+        /// Every message, as folder, UID and whether it is a draft.
+        async fn stored(&self) -> Vec<(i64, Option<i64>, bool)> {
+            self.core
+                .db
+                .read(|c| {
+                    let mut rows =
+                        c.prepare("SELECT folder_id, uid, is_draft FROM messages ORDER BY id")?;
+                    let rows =
+                        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                })
+                .await
+                .unwrap()
+        }
+
+        /// The state of the send, and how many the user is to be told of.
+        async fn state(&self) -> (String, usize) {
+            let send = self.send;
+            self.core
+                .db
+                .read(move |c| {
+                    Ok((
+                        repo::actions::get(c, send)?.unwrap().state,
+                        repo::actions::untold_uncertain_sends(c)?.len(),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+
+        async fn assert_sent(&self) {
+            assert_eq!(self.stored().await, [(1, Some(99), false)]);
+            assert_eq!(
+                self.actions().await,
+                (vec![("send".into(), "done".into())], 0)
+            );
+        }
+
+        async fn assert_may_be_out(&self) {
+            let kept = [(2, None, true), (1, Some(99), false)];
+            assert_eq!(self.stored().await, kept);
+            assert_eq!(self.state().await, ("failed".into(), 1));
+        }
+    }
+
+    /// A copy in Sent proves that the message went out, so its draft goes as
+    /// after any send, and the send ends (#1621).
+    #[tokio::test]
+    async fn a_copy_in_sent_ends_a_send_that_may_be_out() {
+        for draft_uid in [None, Some(12)] {
+            let mail = MayBeOut::sending(draft_uid).await;
+            mail.stopped().await;
+            assert_eq!(mail.state().await.1, 1);
+            let mut events = mail.core.bus.subscribe();
+            mail.copy_arrives().await;
+            mail.assert_sent().await;
+            let mut told = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if let CoreEvent::ActionState {
+                    action_id, state, ..
+                } = event
+                {
+                    told.push((action_id, state));
+                }
+            }
+            assert_eq!(told, [(mail.send, "done".to_owned())]);
+            assert!(mail.end_sends().await.is_empty());
+        }
+    }
+
+    /// The copy arrives while the send still waits for the server's reply,
+    /// which then never comes. The draft is the copy by then.
+    #[tokio::test]
+    async fn a_copy_that_came_before_its_send_ended_ends_it_too() {
+        let mail = MayBeOut::sending(None).await;
+        mail.copy_arrives().await;
+        assert_eq!(mail.stored().await, [(1, Some(99), true)]);
+        assert!(mail.end_sends().await.is_empty());
+        mail.stopped().await;
+        assert_eq!(mail.end_sends().await, [mail.send]);
+        mail.assert_sent().await;
+        let draft = mail.draft;
+        let sent = mail
+            .core
+            .db
+            .read(move |c| repo::messages::get_row(c, draft))
+            .await;
+        assert!(sent.unwrap().unwrap().is_outgoing);
+    }
+
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_a_draft_that_changed() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        let draft = mail.draft;
+        let changed = mail.core.db.write(move |c| {
+            c.execute("UPDATE messages SET subject = 'New' WHERE id = ?1", [draft])?;
+            Ok(())
+        });
+        changed.await.unwrap();
+        mail.copy_arrives().await;
+        mail.assert_may_be_out().await;
+    }
+
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_a_draft_that_is_open() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        let open = mail.core.hold_draft(mail.draft);
+        mail.copy_arrives().await;
+        mail.assert_may_be_out().await;
+        // Closed as it was, it goes with the next look at Sent.
+        drop(open);
+        assert_eq!(mail.end_sends().await, [mail.send]);
+        mail.assert_sent().await;
+    }
+
+    /// The draft was changed and sent again. The copy is of the version before.
+    #[tokio::test]
+    async fn a_copy_in_sent_leaves_a_draft_sent_in_another_version() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        let (send, draft) = (mail.send, mail.draft);
+        let again = mail.core.db.write(move |c| {
+            c.execute("UPDATE messages SET subject = 'New' WHERE id = ?1", [draft])?;
+            repo::sent_drafts::renew_if_changed(c, draft)?;
+            c.execute(
+                "UPDATE messages SET message_id = 'new@test.dev' WHERE id = ?1",
+                [draft],
+            )?;
+            let payload = serde_json::json!({ "draftId": draft });
+            repo::actions::queue_send_again(c, send, 0, &payload)?;
+            repo::actions::claim(c, send)?.unwrap();
+            repo::actions::note_end_of_data(c, send)
+        });
+        again.await.unwrap();
+        mail.stopped().await;
+        mail.copy_arrives().await;
+        mail.assert_may_be_out().await;
+    }
+
+    /// A message to oneself shows in the Inbox first. Its draft becomes the
+    /// message in Sent.
+    #[tokio::test]
+    async fn a_copy_in_the_inbox_ends_a_send_that_may_be_out() {
+        let mail = MayBeOut::sending(None).await;
+        mail.stopped().await;
+        mail.copy_arrives_in(3).await;
+        let both = [(1, None, false), (3, Some(99), false)];
+        assert_eq!(mail.stored().await, both);
+        assert_eq!(mail.state().await, ("done".into(), 0));
+
+        // During the send, whether the draft is on the server too or not.
+        for draft_uid in [None, Some(12)] {
+            let mail = MayBeOut::sending(draft_uid).await;
+            mail.copy_arrives_in(3).await;
+            mail.stopped().await;
+            assert_eq!(mail.end_sends().await, [mail.send]);
+            assert_eq!(mail.stored().await, [(1, None, false)]);
+            assert_eq!(mail.state().await, ("done".into(), 0));
         }
     }
 }

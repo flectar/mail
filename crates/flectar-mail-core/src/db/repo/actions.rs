@@ -869,12 +869,12 @@ pub fn fail_if_unanswered(conn: &Connection, id: i64, error: &str) -> Result<boo
 /// SQL over `pending_actions` as `pa`: a send that may have gone out (see
 /// [`fail_uncertain`]). One its mail server took (see [`SEND_TAKEN`]) was told
 /// of as sent.
-const MAY_BE_OUT: &str = "(pa.kind = 'send' AND pa.state = 'failed'
+pub(super) const MAY_BE_OUT: &str = "(pa.kind = 'send' AND pa.state = 'failed'
     AND json_extract(pa.payload, '$.uncertain') IS 1
     AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)";
 
 /// SQL over `messages` as `m`: the message is in Trash.
-const IN_TRASH: &str = "(EXISTS (SELECT 1 FROM folders f
+pub(super) const IN_TRASH: &str = "(EXISTS (SELECT 1 FROM folders f
                         WHERE f.id = m.folder_id AND f.role = 'trash')
                 OR EXISTS (SELECT 1 FROM message_folders mf
                            JOIN folders f ON f.id = mf.folder_id
@@ -1186,6 +1186,18 @@ pub fn end_prepared_sends_elsewhere(conn: &Connection, account_id: i64) -> Resul
             row.get(0)
         })?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Take up a send that may have gone out again, only to file its message, as
+/// it did go out. The draft can't be changed or deleted meanwhile, and should
+/// this stop, the send ends as before (see [`recover_inflight`]).
+pub fn claim_to_file(conn: &Connection, id: i64) -> Result<()> {
+    note_end_of_data(conn, id)?;
+    conn.execute(
+        "UPDATE pending_actions SET state = 'inflight' WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
 }
 
 /// Note that the end of a send's message is about to go out: from there
