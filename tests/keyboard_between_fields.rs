@@ -7,13 +7,16 @@
 //!
 //! Android's long press selects the word at the cursor, so a text says when a press took the
 //! cursor there.
+//!
+//! Android hangs a round handle from the cursor, which goes as its line scrolls away. So the
+//! system also has to know where the field shows.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
-use i_slint_core::window::{InputMethodRequest, WindowAdapterInternal};
+use i_slint_core::window::{InputMethodProperties, InputMethodRequest, WindowAdapterInternal};
 use slint::platform::software_renderer::SoftwareRenderer;
 use slint::platform::{Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent};
-use slint::{LogicalPosition, PhysicalSize, PlatformError, Window};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize, PhysicalSize, PlatformError, Window};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -56,14 +59,37 @@ slint::slint! {
             }
         }
     }
+
+    // A field in a page that scrolls.
+    export component Page inherits Window {
+        in property <length> scrolled;
+        in property <length> room: 100px;
+        width: 200px;
+        height: 200px;
+        public function write() { field.focus(); }
+
+        Flickable {
+            y: 20px;
+            height: root.room;
+            content-height: 400px;
+            content-y: -root.scrolled;
+
+            field := TextInput {
+                y: 50px;
+                height: 300px;
+            }
+        }
+    }
 }
 
-/// A window that notes when the input method is switched on and off.
+/// A window that notes when the input method is switched on and off, how often a text was
+/// pressed, and what it last heard about the field.
 struct Noting {
     window: Window,
     renderer: SoftwareRenderer,
     asked: RefCell<Vec<&'static str>>,
     pressed: Cell<usize>,
+    field: RefCell<Option<InputMethodProperties>>,
 }
 
 impl WindowAdapter for Noting {
@@ -84,7 +110,13 @@ impl WindowAdapter for Noting {
 impl WindowAdapterInternal for Noting {
     fn input_method_request(&self, request: InputMethodRequest) {
         match request {
-            InputMethodRequest::Enable(_) => self.asked.borrow_mut().push("on"),
+            InputMethodRequest::Enable(field) => {
+                self.asked.borrow_mut().push("on");
+                self.field.replace(Some(field));
+            }
+            InputMethodRequest::Update(field) => {
+                self.field.replace(Some(field));
+            }
             InputMethodRequest::Disable => self.asked.borrow_mut().push("off"),
             _ => {}
         }
@@ -104,14 +136,19 @@ impl Platform for Headless {
 
 /// The fields in the window in front, which notes what it asks the input method for.
 fn fields() -> (Rc<Noting>, Fields) {
+    in_front(Fields::new)
+}
+
+fn in_front<T: ComponentHandle>(create: fn() -> Result<T, PlatformError>) -> (Rc<Noting>, T) {
     let noting = Rc::new_cyclic(|me: &Weak<Noting>| Noting {
         window: Window::new(me.clone() as Weak<dyn WindowAdapter>),
         renderer: SoftwareRenderer::new(),
         asked: RefCell::default(),
         pressed: Cell::default(),
+        field: RefCell::default(),
     });
     slint::platform::set_platform(Box::new(Headless(noting.clone()))).unwrap();
-    let ui = Fields::new().unwrap();
+    let ui = create().unwrap();
     ui.show().unwrap();
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -303,4 +340,37 @@ fn a_text_says_that_it_was_pressed() {
     ui.on_lifted(move || input_method::text_pressed(window.unwrap().window()));
     tap(&ui, 180.);
     assert_eq!(pressed(), 1, "for which the app says so");
+}
+
+#[test]
+fn a_field_says_where_it_shows() {
+    let (noting, page) = in_front(Page::new);
+    let cursor_and_page = || {
+        slint::platform::update_timers_and_animations();
+        let field = noting.field.borrow();
+        let field = field.as_ref().expect("the field has the cursor");
+        let shown = field.clip_rect.expect("the page clips it");
+        (field.cursor_rect_origin.y, shown.min_y(), shown.max_y())
+    };
+    page.invoke_write();
+    assert_eq!(cursor_and_page(), (70., 20., 120.));
+    let keyboard = |top: f32| {
+        noting.window.set_virtual_keyboard(
+            LogicalPosition::new(0., top),
+            LogicalSize::new(200., 200. - top),
+            InternalToken,
+        );
+    };
+    keyboard(110.);
+    assert_eq!(
+        cursor_and_page(),
+        (70., 20., 110.),
+        "in part behind a keyboard"
+    );
+    keyboard(200.);
+    assert_eq!(cursor_and_page(), (70., 20., 120.), "without the keyboard");
+    page.set_scrolled(60.);
+    assert_eq!(cursor_and_page(), (10., 20., 120.), "scrolled");
+    page.set_room(40.);
+    assert_eq!(cursor_and_page(), (10., 20., 60.), "with less room");
 }

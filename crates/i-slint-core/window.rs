@@ -1939,7 +1939,8 @@ impl WindowInner {
         );
     }
 
-    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes.
+    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes,
+    /// or where it can show there.
     /// The tracking is reset when the item loses focus.
     ///
     /// This is called by the item itself (e.g. TextInput) rather than from `track_focus_item`,
@@ -1954,7 +1955,10 @@ impl WindowInner {
             (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
             |(item, _, _)| {
                 let Some(item) = item.upgrade() else { return Default::default() };
-                Some(item.map_to_native_window(item.geometry().origin))
+                Some((
+                    item.map_to_native_window(item.geometry().origin),
+                    item.clip_rect_in_native_window(),
+                ))
             },
             |(item, window_adapter, on_moved), _| {
                 let (Some(item), Some(window_adapter)) = (item.upgrade(), window_adapter.upgrade())
