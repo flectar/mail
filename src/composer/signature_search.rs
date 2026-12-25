@@ -63,8 +63,17 @@ impl ComposeSession {
                 Some((index, document.signature_before(end, &signature.html)?))
             })
             .min_by_key(|(_, range)| range.start)?;
-        let block = &document.text()[range.clone()];
-        (account_mail_preferences::managed_signature(document.text(), block) == Some(range.start))
+        let text = document.text();
+        let block = &text[range.clone()];
+        // A name typed at the end reads as one, too. Where the account puts the line above its
+        // signatures, one without it was typed, and so was one that is the whole message.
+        let line = crate::rich_compose::has_separator_line(block);
+        let wants_line =
+            self.signature_separator.get() && !self.original_follows(&text[range.start..]);
+        if !line && (wants_line || text.trim() == block.trim()) {
+            return None;
+        }
+        (account_mail_preferences::managed_signature(text, block) == Some(range.start))
             .then(|| (index, block.to_owned()))
     }
 
@@ -294,8 +303,11 @@ mod tests {
         assert_eq!(text(&session), format!("{edited}\n\nAlex"));
         session.close();
 
-        // So is a name at the end of a sentence, or right below one.
+        // So is a name at the end of a sentence, or right below one, and one typed where the
+        // account's signatures have their line.
         for written in [
+            "Hi\n\nAlex",
+            "Alex",
             "Hi Alex",
             "Hi\nAlex",
             "Hi\n\nMy page",
@@ -304,8 +316,14 @@ mod tests {
             let session = new_message(&setup, true, written);
             let session = reopened(&setup, &core, session, true);
             assert_eq!(shown(&session), 0, "{written}");
+            session.choose_signature(LONGER);
+            assert!(text(&session).starts_with(written), "{written}");
             session.close();
         }
+        let session = new_message(&setup, false, "Alex");
+        let session = reopened(&setup, &core, session, false);
+        assert_eq!(shown(&session), 0);
+        session.close();
     }
 
     /// Mail quoted in the text can end with the same signature, which isn't the message's.
