@@ -1938,9 +1938,9 @@ export component MailReadingPane inherits FocusScope {
 
                                 label-popup := PopupWindow {
                                     x: max(8px - label-action.absolute-position.x, parent.width - self.width);
-                                    y: parent.height + 4px;
+                                    y: PopupMenuSpace.clear-y(parent.height + 4px, self.height, label-action.absolute-position.y, 0px);
                                     width: 288px;
-                                    height: 330px;
+                                    height: PopupMenuSpace.clear-height(330px);
                                     close-policy: close-on-click-outside;
                                     forward-focus: label-search-field;
 
