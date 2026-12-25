@@ -17,6 +17,7 @@ use crate::connectivity::Returned;
 use crate::error::{CoreError, LimitKind};
 use crate::models::{AccountSettings, CheckInterval, now_ms};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
@@ -318,6 +319,8 @@ pub struct Pace {
     accounts: Mutex<HashMap<i64, Arc<AccountPace>>>,
     /// When the last account started, and how many started with it.
     starts: Mutex<Option<(Instant, usize)>>,
+    /// How many accounts download message bodies ahead right now.
+    body_downloads: Arc<AtomicUsize>,
     /// Counts the times each account was woken because the network came
     /// back, for its workers that hold a connection. Kept when the account is
     /// forgotten, as those that run go on listening.
@@ -328,6 +331,15 @@ pub struct Pace {
     /// Counts the times the network came back, for what connects only when
     /// asked or has no account.
     network_returns: watch::Sender<u64>,
+}
+
+/// An account downloads message bodies ahead while this is held.
+pub(crate) struct BodyDownload(Arc<AtomicUsize>);
+
+impl Drop for BodyDownload {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for Pace {
@@ -342,6 +354,17 @@ impl Pace {
             .entry(account_id)
             .or_insert_with(|| Arc::new(AccountPace::new()))
             .clone()
+    }
+
+    /// An account starts to download message bodies ahead.
+    pub(crate) fn start_body_download(&self) -> BodyDownload {
+        self.body_downloads.fetch_add(1, Ordering::Relaxed);
+        BodyDownload(Arc::clone(&self.body_downloads))
+    }
+
+    /// Whether an account downloads message bodies ahead right now.
+    pub(crate) fn bodies_download(&self) -> bool {
+        self.body_downloads.load(Ordering::Relaxed) > 0
     }
 
     /// The account was removed, or now uses another server.

@@ -916,7 +916,7 @@ async fn contacts_the_openers_carddav_syncs_stay_there() {
         // Its settings show that the server has them either way.
         assert_eq!(offered_contacts(&ctx).await, [1]);
         ctx.db
-            .write(|conn| repo::carddav::retain_addressbooks(conn, 2, &HashSet::new()))
+            .write(|conn| repo::carddav::retain_addressbooks(conn, 2, &HashSet::new(), &[]))
             .await
             .unwrap();
         assert!(sync_contacts(&ctx, &mock).await);

@@ -544,6 +544,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// The drafts that a composer or an agent's call has open.
+    pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
 }
 
 #[cfg(test)]
@@ -580,6 +582,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            open_drafts: Default::default(),
         }
     }
 }
@@ -4568,7 +4571,9 @@ async fn reconcile_mailbox(
                     if repo::actions::has_pending_for_message(&tx, id)? {
                         continue;
                     }
-                    repo::messages::delete(&tx, id)?;
+                    if !repo::messages::detach_edited_draft(&tx, id)? {
+                        repo::messages::delete(&tx, id)?;
+                    }
                     left.extend(row.message_id);
                     if let Some(tid) = row.thread_id {
                         repo::threads::recompute(&tx, tid)?;
@@ -5523,6 +5528,8 @@ async fn drain_missing_bodies(
     let mut exhausted = HashSet::new();
     let mut pass_persisted = 0u64;
     let mut pass_had_chunks = false;
+    // Held from the first body to download until this returns.
+    let mut under_way = None;
 
     // Most ticks find nothing to download, which one read tells.
     let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
@@ -5634,6 +5641,7 @@ async fn drain_missing_bodies(
             return Ok(());
         }
         did_work = true;
+        under_way.get_or_insert_with(|| ctx.pace.start_body_download());
         pass_had_chunks = true;
         tracing::debug!(
             account_id,

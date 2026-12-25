@@ -576,7 +576,7 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
                 {
                     let sent = tokio::time::timeout(ACT_LIMIT, async {
                         core.start_accounts_now().await;
-                        core.sync_calendars_now().await;
+                        core.check_calendars_now().await;
                     })
                     .await;
                     if sent.is_err() {
