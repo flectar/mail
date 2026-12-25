@@ -627,6 +627,11 @@ export component EmailComposer inherits Rectangle {
     private property <bool> framed: !root.compact && !root.windowed;
     // A phone held sideways with its keyboard open: only what is needed to write shows.
     private property <bool> short: root.compact && root.compact-height < 240px;
+    // The least that the parts around a phone's text take: the rows and the bar with Send,
+    // the tools, the files, and the notice.
+    private property <length> beside-text: 96px + notice-bar.height
+        + (root.short ? 0px : 44px)
+        + (root.short || root.attachments.length + root.links.length == 0 ? 0px : 74px);
     // As the rows or the room for them change, the one with the cursor stays in view,
     // and the last one beside the text while the cursor is in there.
     function scroll-rows(y: length) {
@@ -895,7 +900,7 @@ export component EmailComposer inherits Rectangle {
             vertical-stretch: 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
             // held sideways, so that the bar with Send stays above it.
-            min-height: root.compact ? max(48px, min(96px, root.compact-height - 96px)) : 110px;
+            min-height: root.compact ? max(48px, min(96px, root.compact-height - root.beside-text)) : 110px;
             background: root.background-color;
             clip: true;
 
@@ -1543,8 +1548,9 @@ export component EmailComposer inherits Rectangle {
             toggled(on) => { root.shrink-photos-toggled(on); }
         }
 
-        ComposerNotice {
+        notice-bar := ComposerNotice {
             notice: root.notice;
+            one-line: root.short;
             notice-is-error: root.notice-is-error;
             accent-background: root.accent-background;
             accent-color: root.accent-color;

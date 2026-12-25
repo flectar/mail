@@ -1154,13 +1154,19 @@ export component ComposerAttachments inherits Rectangle {
 export component ComposerNotice inherits Rectangle {
     in property <string> notice: "";
     in property <bool> notice-is-error: false;
+    // Where there is little room, a line has to do.
+    in property <bool> one-line: false;
     in property <color> accent-background;
     in property <color> accent-color;
 
             visible: root.notice != "";
             // One too long for a line, as on a phone, takes up to three.
-            height: root.notice == "" ? 0px : max(24px, min(message.preferred-height, 4 * TypeScale.caption) + 8px);
+            height: root.notice == "" ? 0px
+                : root.one-line ? 24px
+                : max(24px, min(message.preferred-height, 3 * line-probe.preferred-height) + 8px);
             background: root.notice-is-error ? AppTheme.destructive-text.with-alpha(0.125) : root.accent-background;
+
+            line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; font-weight: 600; }
 
             message := Text {
                 x: 14px;
@@ -1171,7 +1177,7 @@ export component ComposerNotice inherits Rectangle {
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
-                wrap: word-wrap;
+                wrap: root.one-line ? no-wrap : word-wrap;
                 overflow: elide;
             }
 }

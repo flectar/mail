@@ -6957,6 +6957,50 @@ mod tests {
         settle(app.window());
     }
 
+    #[test]
+    fn a_long_notice_leaves_room_for_the_bar_with_send() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        on_a_phone(&app, &composers);
+        app.invoke_open_compose("".into());
+        let ui = app.global::<ComposerUi>();
+        let (notice, _) = attachments_notice(1, 1);
+        ui.set_message(notice.clone());
+        let notice = translated(&app, &notice);
+        let item = |label: &str| labelled(app.window(), label).unwrap();
+        // Send is in the middle of its bar.
+        let bar_end = |bar_height: f32| {
+            let geometry = item("Send").geometry();
+            let top = item("Send").map_to_window(geometry.origin).y;
+            top + geometry.height() / 2.0 + bar_height / 2.0
+        };
+        let files = |count: usize| {
+            let file = crate::ComposeAttachment {
+                name: "Plan.pdf".into(),
+                ..Default::default()
+            };
+            ui.set_attachments(ModelRc::new(VecModel::from(vec![file; count])));
+        };
+
+        for (width, height, attached) in [(320, 300, 0), (320, 350, 1), (320, 362, 3)] {
+            files(attached);
+            app.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+            settle(app.window());
+            assert!(item(&notice).geometry().height() > 30.0);
+            assert!(bar_end(54.0) <= height as f32 + 0.5, "{width} × {height}");
+        }
+        // Held sideways with the keyboard open, a line has to do.
+        app.window().set_size(slint::PhysicalSize::new(640, 170));
+        settle(app.window());
+        assert_eq!(item(&notice).geometry().height(), 24.0);
+        assert!(bar_end(54.0) <= 170.5);
+    }
+
     /// Copies of shared files, which the test hands over one request at a time.
     #[derive(Default)]
     struct Shares(std::sync::Mutex<Vec<tokio::sync::oneshot::Sender<Vec<PathBuf>>>>);
