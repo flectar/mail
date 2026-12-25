@@ -6827,7 +6827,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let core = core.file_core();
             runtime_for_unsent
                 .block_on(core.has_unsent(i64::from(account_id)))
-                .unwrap_or_default()
+                // When that can't be read, the question says so too.
+                .unwrap_or(true)
         })
     });
 
