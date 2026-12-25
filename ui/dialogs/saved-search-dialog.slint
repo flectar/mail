@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { LineEdit } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
@@ -5,7 +6,7 @@ import { AppTheme } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 // Saving a search to the sidebar, or changing one. DeleteQuestion
@@ -14,106 +15,97 @@ export component SavedSearchDialog inherits Rectangle {
     private property <string> heading: SavedSearchUi.stage == "save" ? @tr("Save search") : @tr("Edit saved search");
 
     background: AppTheme.scrim;
-    accessible-role: groupbox;
-    accessible-label: root.heading;
     // Android's back and a mouse's back button close it as Escape does.
     private property <int> back-presses: DialogBack.presses;
     changed back-presses => { SavedSearchUi.close(); }
 
     InputShield { }
 
-    FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                SavedSearchUi.close();
-                return accept;
+    FormSurface {
+        name: root.heading;
+        typing: true;
+        enter => { name-field.focus(); }
+        leave => { SavedSearchUi.close(); }
+        width: min(440px, parent.width - 32px);
+        height: card.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        foot: search-answers.foot;
+        flat: true;
+
+        card := VerticalLayout {
+            padding: 22px;
+            padding-top: 20px;
+            spacing: 12px;
+
+            FormTitle {
+                text: root.heading;
+                color: AppTheme.title;
+                wrap: word-wrap;
             }
-            reject
-        }
 
-        DialogSurface {
-            width: min(440px, parent.width - 32px);
-            height: card.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            foot: search-answers.foot;
-            flat: true;
-
-            card := VerticalLayout {
-                padding: 22px;
-                padding-top: 20px;
-                spacing: 12px;
-
-                FormTitle {
-                    text: root.heading;
-                    color: AppTheme.title;
-                    wrap: word-wrap;
-                }
-
-                VerticalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: @tr("Name");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                    }
-                    LineEdit {
-                        text <=> SavedSearchUi.name;
-                        input-label: @tr("Name");
-                        init => { self.focus(); }
-                        accepted => { SavedSearchUi.submit(); }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: @tr("Search for");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                    }
-                    LineEdit {
-                        text <=> SavedSearchUi.query;
-                        input-label: @tr("Search for");
-                        show-leading-icon: true;
-                        leading-icon: Icons.search;
-                        accepted => { SavedSearchUi.submit(); }
-                    }
-                }
-
-                if SavedSearchUi.profiles.length > 0 : VerticalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: @tr("Show in");
-                        color: AppTheme.secondary;
-                        font-size: TypeScale.secondary;
-                    }
-                    SettingsSelect {
-                        accessible-label: @tr("Show in");
-                        choices: SavedSearchUi.profiles;
-                        selected-index <=> SavedSearchUi.profile-index;
-                    }
-                }
-
-                if SavedSearchUi.error != "" : Text {
-                    text: SavedSearchUi.error;
-                    color: AppTheme.destructive-text;
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: @tr("Name");
+                    color: AppTheme.secondary;
                     font-size: TypeScale.secondary;
-                    wrap: word-wrap;
                 }
+                name-field := LineEdit {
+                    text <=> SavedSearchUi.name;
+                    input-label: @tr("Name");
+                    accepted => { SavedSearchUi.submit(); }
+                }
+            }
 
-                search-answers := FormAnswers {
-                    above: 12px;
-                    lead: 8px;
-                    below: 22px;
-                    grows: true;
-                    even: true;
-                    cancel-label: @tr("Cancel");
-                    confirm-label: @tr("Save");
-                    can-confirm: SavedSearchUi.name != "" && SavedSearchUi.query != "";
-                    cancelled => { SavedSearchUi.close(); }
-                    confirmed => { SavedSearchUi.submit(); }
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: @tr("Search for");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
                 }
+                LineEdit {
+                    text <=> SavedSearchUi.query;
+                    input-label: @tr("Search for");
+                    show-leading-icon: true;
+                    leading-icon: Icons.search;
+                    accepted => { SavedSearchUi.submit(); }
+                }
+            }
+
+            if SavedSearchUi.profiles.length > 0 : VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: @tr("Show in");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.secondary;
+                }
+                SettingsSelect {
+                    accessible-label: @tr("Show in");
+                    choices: SavedSearchUi.profiles;
+                    selected-index <=> SavedSearchUi.profile-index;
+                }
+            }
+
+            if SavedSearchUi.error != "" : Text {
+                text: SavedSearchUi.error;
+                color: AppTheme.destructive-text;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+            }
+
+            search-answers := FormAnswers {
+                above: 12px;
+                lead: 8px;
+                below: 22px;
+                grows: true;
+                even: true;
+                cancel-label: @tr("Cancel");
+                confirm-label: @tr("Save");
+                can-confirm: SavedSearchUi.name != "" && SavedSearchUi.query != "";
+                cancelled => { SavedSearchUi.close(); }
+                confirmed => { SavedSearchUi.submit(); }
             }
         }
     }

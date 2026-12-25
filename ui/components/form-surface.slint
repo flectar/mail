@@ -1,0 +1,117 @@
+import { FormFocus } from "../form-focus.slint";
+import { DialogSurface } from "../look.slint";
+
+// The card of a form or any other dialog that is more than a question
+// (docs/design-system.md, Dialogs). It takes the keyboard as it opens, keeps
+// Tab inside, and asks to be left with Escape. A question over it
+// (confirmation-dialog.slint) gives the focus back to the field it was in.
+//
+// The dialog says in `enter` which control starts with the focus. On a phone
+// that would bring the keyboard up over the form before anyone has read it, so
+// there the form itself has the focus, unless it is there to type in.
+export component FormSurface inherits DialogSurface {
+    // What screen readers call it: its title.
+    in property <string> name;
+    // One that `if` creates is open from the start. One that is only hidden
+    // says when it opens.
+    in property <bool> open: true;
+    // It takes the focus to where `enter` says on a phone too: typing is what
+    // it is for, or it doesn't start in a text field.
+    in property <bool> typing: false;
+    // Closing it gives the focus back to the control that had it before. The
+    // others leave that to what opened them, which may go on somewhere else.
+    in property <bool> gives-back: false;
+    private property <int> taken: -1;
+    // Give the control that starts with the focus the focus.
+    callback enter();
+    // Escape was pressed, with nothing open in the form that it closes first.
+    callback leave();
+
+    accessible-role: groupbox;
+    accessible-label: root.name;
+
+    init => { root.start(); }
+    changed open => { root.start(); }
+
+    // Also for a step that removes the control that had the focus.
+    public function start() {
+        if root.open {
+            if root.gives-back && root.taken < 0 { root.taken = FormFocus.question-opened(); }
+            scope.focus();
+            if root.typing || !FormFocus.on-screen-keyboard { root.enter(); }
+        } else if root.taken >= 0 {
+            FormFocus.question-closed(root.taken, true);
+            root.taken = -1;
+        }
+    }
+
+    // The form itself has the focus, as when the control that had it is gone.
+    public function hold-focus() { scope.focus(); }
+
+    // For an `enter` that starts at the first control. Those that `if` creates
+    // aren't there yet as the form is created, so it waits for them.
+    public function enter-first() { root.entering = true; }
+    private property <bool> entering: false;
+    Timer {
+        interval: 0ms;
+        running: root.entering;
+        triggered => {
+            root.entering = false;
+            if root.open { start.focus(); }
+        }
+    }
+
+    // Focus that comes round to the end it started from has found no control
+    // to stop at, and stays with the form.
+    private property <bool> going-round;
+    function go-round(back: bool) {
+        if root.going-round {
+            scope.focus();
+            return;
+        }
+        root.going-round = true;
+        if back {
+            end.focus();
+            FormFocus.step-back();
+        } else {
+            // It takes no focus, which goes on to the control after it.
+            start.focus();
+        }
+        root.going-round = false;
+    }
+
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.open;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation { root.go-round(true); }
+        }
+    }
+    start := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: false;
+    }
+    scope := FocusScope {
+        // It has the focus when the form gives it, and is no stop for Tab.
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.meta && !event.modifiers.shift {
+                if !FormFocus.finish-word() { root.leave(); }
+                return accept;
+            }
+            reject
+        }
+        @children
+    }
+    end := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.open;
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation { root.go-round(false); }
+        }
+    }
+}

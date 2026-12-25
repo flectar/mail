@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
@@ -21,7 +22,7 @@ import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
-import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 import { FileDay, FileWords } from "../file-words.slint";
 
@@ -439,6 +440,9 @@ export component FilesView inherits Rectangle {
     // shows too. The list has its own ground below its bars.
     background: SidebarMetrics.see-through ? transparent : AppTheme.surface;
     forward-focus: files-focus;
+    // Its forms give the focus back.
+    private property <bool> form-open: FilesUi.dialog != "" || root.setup;
+    changed form-open => { if !root.form-open { files-focus.focus(); } }
     files-focus := FocusScope {
         width: parent.width; height: parent.height;
         key-pressed(event) => {
@@ -891,7 +895,14 @@ export component FilesView inherits Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim;
         InputShield { }
-        DialogSurface {
+        file-form := FormSurface {
+            private property <string> step: FilesUi.dialog;
+            // Each step of it replaces the controls.
+            changed step => { self.start(); }
+            name: FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file");
+            typing: self.step == "folder";
+            enter => { if self.step != "manage" { self.enter-first(); } }
+            leave => { FilesUi.dialog = ""; }
             x: (parent.width - self.width) / 2; y: max(16px, (parent.height - self.height) / 2);
             width: min(440px, parent.width - 24px); height: min(dialog-layout.preferred-height, parent.height - 32px);
             // It scrolls with the buttons.
@@ -902,7 +913,7 @@ export component FilesView inherits Rectangle {
             dialog-layout := VerticalBox {
                 width: dialog-scroll.width;
                 padding: 24px; spacing: 12px;
-                FormTitle { text: FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file"); color: AppTheme.heading; size: TypeScale.title; }
+                FormTitle { text: file-form.name; color: AppTheme.heading; size: TypeScale.title; }
                 if FilesUi.dialog == "filter" : VerticalBox {
                     padding:0px;spacing:8px;
                     Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Kind");model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
@@ -1014,17 +1025,13 @@ export component FilesView inherits Rectangle {
         y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim; z: 100;
         InputShield {}
-        DialogSurface {
+        FormSurface {
+            name: @tr("Connect storage");
+            leave => { root.setup = false; }
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: min(480px, parent.width - 24px); height: min(storage-column.preferred-height, parent.height - 24px);
             foot: storage-answers.foot;
             flat: true;
-            FocusScope {
-                init => { self.focus(); }
-                key-pressed(event) => {
-                    if event.text == Key.Escape { root.setup = false; files-focus.focus(); return accept; }
-                    reject
-                }
             storage-column := VerticalBox {
                 padding: 16px; spacing: 12px;
                 HorizontalBox { height: 40px; vertical-stretch: 0; padding: 0px;
@@ -1058,7 +1065,6 @@ export component FilesView inherits Rectangle {
                     confirmed => { root.connection-attempted = true; FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap"); }
                 }
             }
-        }
     }
     }
     if FilesUi.transfers-open : Rectangle {

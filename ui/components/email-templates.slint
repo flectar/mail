@@ -1,8 +1,10 @@
+import { FormSurface } from "form-surface.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
 import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
+import { DialogBack } from "../dialog-back.slint";
 import { DiscardQuestion } from "../dialogs/discard-question.slint";
 import { TemplateExit, TemplateForm } from "../template-form.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
@@ -11,7 +13,7 @@ import { InputShield } from "input-shield.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
-import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 export component EmailTemplates inherits Rectangle {
@@ -76,7 +78,8 @@ export component EmailTemplates inherits Rectangle {
     // then the template being edited, then the list.
     public function step-back() {
         if TemplateForm.asking {
-            TemplateForm.keep();
+            // The question gives the focus back.
+            DialogBack.presses += 1;
         } else if root.delete-open {
             root.delete-open = false;
         } else if TemplateForm.editing {
@@ -106,25 +109,30 @@ export component EmailTemplates inherits Rectangle {
         root.delete-open = false;
         if root.open {
             root.refresh();
-            template-focus.focus();
         }
     }
 
-    changed asks => {
-        if !root.asks && root.open {
-            template-focus.focus();
-        }
-    }
+    // Going to a template or back to the list replaces the controls.
+    private property <bool> editing: TemplateForm.editing;
+    changed editing => { panel.start(); }
 
     visible: root.open;
     background: AppTheme.scrim;
     z: 7000;
-    accessible-role: groupbox;
-    accessible-label: @tr("Email templates");
 
     InputShield { enabled: root.open; }
 
-    panel := DialogSurface {
+    panel := FormSurface {
+        name: @tr("Email templates");
+        open: root.open;
+        enter => { if TemplateForm.editing { fields-start.focus(); } }
+        leave => {
+            if TemplateForm.editing {
+                root.leave(TemplateExit.editor);
+            } else {
+                root.close-dialog();
+            }
+        }
         x: root.compact ? 0px : (parent.width - self.width) / 2;
         y: root.compact ? 0px : (parent.height - self.height) / 2;
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
@@ -135,306 +143,293 @@ export component EmailTemplates inherits Rectangle {
         flat: true;
         clip: true;
 
-        template-focus := FocusScope {
+        header := Rectangle {
+            // Where the page fills the window, only the line under the
+            // head shows.
+            private property <length> beyond: root.compact ? 1px : 0px;
+            x: -self.beyond;
+            y: -self.beyond;
+            width: parent.width + 2 * self.beyond;
+            height: root.head-height + self.beyond;
+            background: root.raised-color;
+            border-width: 1px;
+            border-color: root.ui-border-color;
+
+            FormTitle {
+                x: 20px + parent.beyond;
+                width: parent.width - 76px;
+                height: parent.height;
+                text: TemplateForm.editing
+                    ? (TemplateForm.id < 0 ? @tr("New email template") : @tr("Edit email template"))
+                    : @tr("Email templates");
+                color: root.title-color;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            IconButton {
+                x: parent.width - self.width - 8px;
+                y: 8px + (40px - self.height) / 2;
+                width: LayoutMetrics.desktop-icon-button-size;
+                height: LayoutMetrics.desktop-icon-button-size;
+                icon: Icons.x;
+                icon-color: root.muted-color;
+                hover-background: root.hover-color;
+                tooltip-text: @tr("Close");
+                clicked => { root.leave(TemplateExit.templates); }
+            }
+        }
+
+        // Passes the focus on to the template's first field, as Tab does.
+        fields-start := FocusScope { x: 0px; y: 0px; width: 0px; height: 0px; enabled: false; }
+
+        if !TemplateForm.editing : Rectangle {
+            x: 0px;
+            y: root.head-height;
             width: parent.width;
-            height: parent.height;
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape && !root.asks {
-                    if TemplateForm.editing {
-                        root.leave(TemplateExit.editor);
-                    } else {
-                        root.close-dialog();
+            height: parent.height - root.head-height;
+
+            new-button := Button {
+                x: 16px;
+                y: 14px;
+                width: max(144px, self.content-width);
+                height: LayoutMetrics.medium-control-height;
+                text: @tr("New template");
+                icon: Icons.plus;
+                has-icon: true;
+                primary: true;
+                clicked => { root.new-template(); }
+            }
+
+            if root.notice != "" : Text {
+                x: new-button.x + new-button.width + 12px;
+                y: 14px;
+                width: max(0px, parent.width - self.x - 16px);
+                height: new-button.height;
+                text: root.notice;
+                color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
+                font-size: TypeScale.caption;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.templates.length == 0 : Text {
+                x: 20px;
+                y: 82px;
+                width: parent.width - 40px;
+                text: @tr("No email templates yet");
+                color: root.muted-color;
+                font-size: TypeScale.body;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            templates-list := ListView {
+                // On phones it reaches the page's sides, so that a finger
+                // beside the rows scrolls them too.
+                private property <length> beside: root.compact ? 12px : 0px;
+                x: 12px - self.beside;
+                y: 60px;
+                width: parent.width - 2 * self.x;
+                height: parent.height - 72px;
+                content-width: self.visible-width;
+                horizontal-scrollbar-policy: always-off;
+                mouse-drag-pan-enabled: root.compact;
+
+                for template[index] in root.templates : PressSurface {
+                    pressed: template-hit.pressed;
+                    press-x: template-hit.pressed-x;
+                    press-y: template-hit.pressed-y;
+                    x: templates-list.beside;
+                    width: max(0px, templates-list.visible-width - 2 * self.x - 12px);
+                    height: template-detail.y + template-detail.height + 12px;
+                    border-radius: LayoutMetrics.corner-base * 0.7;
+                    background: template-hit.has-hover ? root.hover-color : transparent;
+
+                    template-name := Text {
+                        x: 10px;
+                        y: 9px;
+                        width: max(0px, insert.x - 26px);
+                        height: max(22px, self.preferred-height);
+                        text: template.name;
+                        color: root.title-color;
+                        font-size: TypeScale.body;
+                        font-weight: 600;
+                        overflow: elide;
                     }
-                    return accept;
-                }
-                reject
-            }
 
-            header := Rectangle {
-                // Where the page fills the window, only the line under the
-                // head shows.
-                private property <length> beyond: root.compact ? 1px : 0px;
-                x: -self.beyond;
-                y: -self.beyond;
-                width: parent.width + 2 * self.beyond;
-                height: root.head-height + self.beyond;
-                background: root.raised-color;
-                border-width: 1px;
-                border-color: root.ui-border-color;
+                    template-detail := Text {
+                        x: 10px;
+                        y: template-name.y + template-name.height + 1px;
+                        width: max(0px, insert.x - 26px);
+                        height: max(20px, self.preferred-height);
+                        text: template.shortcut == ""
+                            ? (template.subject == "" ? @tr("No subject") : template.subject)
+                            : "/" + template.shortcut + (template.subject == "" ? "" : " · " + template.subject);
+                        color: root.muted-color;
+                        font-size: TypeScale.caption;
+                        overflow: elide;
+                    }
 
-                FormTitle {
-                    x: 20px + parent.beyond;
-                    width: parent.width - 76px;
-                    height: parent.height;
-                    text: TemplateForm.editing
-                        ? (TemplateForm.id < 0 ? @tr("New email template") : @tr("Edit email template"))
-                        : @tr("Email templates");
-                    color: root.title-color;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                IconButton {
-                    x: parent.width - self.width - 8px;
-                    y: 8px + (40px - self.height) / 2;
-                    width: LayoutMetrics.desktop-icon-button-size;
-                    height: LayoutMetrics.desktop-icon-button-size;
-                    icon: Icons.x;
-                    icon-color: root.muted-color;
-                    hover-background: root.hover-color;
-                    tooltip-text: @tr("Close");
-                    clicked => { root.leave(TemplateExit.templates); }
-                }
-            }
-
-            if !TemplateForm.editing : Rectangle {
-                x: 0px;
-                y: root.head-height;
-                width: parent.width;
-                height: parent.height - root.head-height;
-
-                new-button := Button {
-                    x: 16px;
-                    y: 14px;
-                    width: max(144px, self.content-width);
-                    height: LayoutMetrics.medium-control-height;
-                    text: @tr("New template");
-                    icon: Icons.plus;
-                    has-icon: true;
-                    primary: true;
-                    clicked => { root.new-template(); }
-                }
-
-                if root.notice != "" : Text {
-                    x: new-button.x + new-button.width + 12px;
-                    y: 14px;
-                    width: max(0px, parent.width - self.x - 16px);
-                    height: new-button.height;
-                    text: root.notice;
-                    color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
-                    font-size: TypeScale.caption;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                if root.templates.length == 0 : Text {
-                    x: 20px;
-                    y: 82px;
-                    width: parent.width - 40px;
-                    text: @tr("No email templates yet");
-                    color: root.muted-color;
-                    font-size: TypeScale.body;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-
-                templates-list := ListView {
-                    // On phones it reaches the page's sides, so that a finger
-                    // beside the rows scrolls them too.
-                    private property <length> beside: root.compact ? 12px : 0px;
-                    x: 12px - self.beside;
-                    y: 60px;
-                    width: parent.width - 2 * self.x;
-                    height: parent.height - 72px;
-                    content-width: self.visible-width;
-                    horizontal-scrollbar-policy: always-off;
-                    mouse-drag-pan-enabled: root.compact;
-
-                    for template[index] in root.templates : PressSurface {
-                        pressed: template-hit.pressed;
-                        press-x: template-hit.pressed-x;
-                        press-y: template-hit.pressed-y;
-                        x: templates-list.beside;
-                        width: max(0px, templates-list.visible-width - 2 * self.x - 12px);
-                        height: template-detail.y + template-detail.height + 12px;
-                        border-radius: LayoutMetrics.corner-base * 0.7;
-                        background: template-hit.has-hover ? root.hover-color : transparent;
-
-                        template-name := Text {
-                            x: 10px;
-                            y: 9px;
-                            width: max(0px, insert.x - 26px);
-                            height: max(22px, self.preferred-height);
-                            text: template.name;
-                            color: root.title-color;
-                            font-size: TypeScale.body;
-                            font-weight: 600;
-                            overflow: elide;
+                    template-hit := TouchArea {
+                        x: 0px;
+                        width: max(0px, insert.x - 8px);
+                        height: parent.height;
+                        accessible-role: button;
+                        accessible-label: @tr("Insert template {}", template.name);
+                        accessible-action-default => {
+                            if root.use-template(template.id) { root.close-dialog(); }
                         }
-
-                        template-detail := Text {
-                            x: 10px;
-                            y: template-name.y + template-name.height + 1px;
-                            width: max(0px, insert.x - 26px);
-                            height: max(20px, self.preferred-height);
-                            text: template.shortcut == ""
-                                ? (template.subject == "" ? @tr("No subject") : template.subject)
-                                : "/" + template.shortcut + (template.subject == "" ? "" : " · " + template.subject);
-                            color: root.muted-color;
-                            font-size: TypeScale.caption;
-                            overflow: elide;
+                        clicked => {
+                            if root.use-template(template.id) { root.close-dialog(); }
                         }
+                        mouse-cursor: ControlMetrics.press-cursor;
+                    }
 
-                        template-hit := TouchArea {
-                            x: 0px;
-                            width: max(0px, insert.x - 8px);
-                            height: parent.height;
-                            accessible-role: button;
-                            accessible-label: @tr("Insert template {}", template.name);
-                            accessible-action-default => {
-                                if root.use-template(template.id) { root.close-dialog(); }
-                            }
-                            clicked => {
-                                if root.use-template(template.id) { root.close-dialog(); }
-                            }
-                            mouse-cursor: ControlMetrics.press-cursor;
+                    insert := Button {
+                        x: parent.width - 68px - self.width;
+                        y: 15px;
+                        width: max(68px, self.content-width);
+                        height: LayoutMetrics.medium-control-height;
+                        text: @tr("Insert");
+                        clicked => {
+                            if root.use-template(template.id) { root.close-dialog(); }
                         }
+                    }
 
-                        insert := Button {
-                            x: parent.width - 68px - self.width;
-                            y: 15px;
-                            width: max(68px, self.content-width);
-                            height: LayoutMetrics.medium-control-height;
-                            text: @tr("Insert");
-                            clicked => {
-                                if root.use-template(template.id) { root.close-dialog(); }
-                            }
-                        }
+                    IconButton {
+                        x: parent.width - 66px;
+                        y: 16px;
+                        icon: Icons.compose;
+                        icon-color: root.muted-color;
+                        hover-background: root.hover-color;
+                        tooltip-text: @tr("Edit template");
+                        clicked => { root.edit-template(index); }
+                    }
 
-                        IconButton {
-                            x: parent.width - 66px;
-                            y: 16px;
-                            icon: Icons.compose;
-                            icon-color: root.muted-color;
-                            hover-background: root.hover-color;
-                            tooltip-text: @tr("Edit template");
-                            clicked => { root.edit-template(index); }
-                        }
-
-                        IconButton {
-                            x: parent.width - 32px;
-                            y: 16px;
-                            icon: Icons.trash;
-                            icon-color: root.muted-color;
-                            hover-background: root.hover-color;
-                            tooltip-text: @tr("Delete template");
-                            clicked => {
-                                root.delete-id = template.id;
-                                root.delete-name = template.name;
-                                root.delete-open = true;
-                            }
+                    IconButton {
+                        x: parent.width - 32px;
+                        y: 16px;
+                        icon: Icons.trash;
+                        icon-color: root.muted-color;
+                        hover-background: root.hover-color;
+                        tooltip-text: @tr("Delete template");
+                        clicked => {
+                            root.delete-id = template.id;
+                            root.delete-name = template.name;
+                            root.delete-open = true;
                         }
                     }
                 }
             }
+        }
 
-            if TemplateForm.editing : VerticalBox {
-                x: 18px;
-                y: root.head-height + 14px;
-                width: parent.width - 36px;
-                height: parent.height - root.head-height - 28px;
-                padding: 0px;
-                spacing: 8px;
+        if TemplateForm.editing : VerticalBox {
+            x: 18px;
+            y: root.head-height + 14px;
+            width: parent.width - 36px;
+            height: parent.height - root.head-height - 28px;
+            padding: 0px;
+            spacing: 8px;
 
-                LineEdit {
-                    height: LayoutMetrics.medium-control-height;
-                    text <=> TemplateForm.name;
-                    input-label: @tr("Template name");
-                    placeholder-text: @tr("Template name");
-                }
-                LineEdit {
-                    height: LayoutMetrics.medium-control-height;
-                    text <=> TemplateForm.shortcut;
-                    input-label: @tr("Shortcut (optional)");
-                    placeholder-text: @tr("Shortcut (optional)");
-                }
-                LineEdit {
-                    height: LayoutMetrics.medium-control-height;
-                    text <=> TemplateForm.subject;
-                    input-label: @tr("Subject (optional)");
-                    placeholder-text: @tr("Subject (optional)");
-                }
+            LineEdit {
+                height: LayoutMetrics.medium-control-height;
+                text <=> TemplateForm.name;
+                input-label: @tr("Template name");
+                placeholder-text: @tr("Template name");
+            }
+            LineEdit {
+                height: LayoutMetrics.medium-control-height;
+                text <=> TemplateForm.shortcut;
+                input-label: @tr("Shortcut (optional)");
+                placeholder-text: @tr("Shortcut (optional)");
+            }
+            LineEdit {
+                height: LayoutMetrics.medium-control-height;
+                text <=> TemplateForm.subject;
+                input-label: @tr("Subject (optional)");
+                placeholder-text: @tr("Subject (optional)");
+            }
 
-                // Puts a placeholder in the message at the caret, which the template fills in
-                // as it goes into a message.
-                function add-placeholder(placeholder: string) {
-                    let start = min(body-edit.anchor-offset, body-edit.cursor-offset);
-                    let end = max(body-edit.anchor-offset, body-edit.cursor-offset);
-                    TemplateForm.body = root.splice-text(TemplateForm.body, start, end, placeholder);
-                    body-edit.set-selection(
-                        start + placeholder.character-count,
-                        start + placeholder.character-count,
-                    );
-                    body-edit.focus();
-                }
+            // Puts a placeholder in the message at the caret, which the template fills in
+            // as it goes into a message.
+            function add-placeholder(placeholder: string) {
+                let start = min(body-edit.anchor-offset, body-edit.cursor-offset);
+                let end = max(body-edit.anchor-offset, body-edit.cursor-offset);
+                TemplateForm.body = root.splice-text(TemplateForm.body, start, end, placeholder);
+                body-edit.set-selection(
+                    start + placeholder.character-count,
+                    start + placeholder.character-count,
+                );
+                body-edit.focus();
+            }
 
-                HorizontalLayout {
-                    height: 32px;
+            HorizontalLayout {
+                height: 32px;
 
-                    Rectangle {
-                        width: placeholder-button.width;
+                Rectangle {
+                    width: placeholder-button.width;
 
-                        placeholder-button := Button {
-                            width: self.content-width;
-                            text: @tr("Insert placeholder");
-                            opens-menu: true;
-                            clicked => { placeholder-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
-                        }
-
-                        placeholder-menu := PopupMenu {
-                            label: @tr("Insert placeholder");
-                            entries: [
-                                { id: "{{recipient.first_name}}", title: @tr("Recipient's first name") },
-                                { id: "{{recipient.last_name}}", title: @tr("Recipient's last name") },
-                                { id: "{{recipient.name}}", title: @tr("Recipient's full name") },
-                                { id: "{{recipient.email}}", title: @tr("Recipient's email address") },
-                                { id: "{{sender.first_name}}", title: @tr("Your first name"), group: 1 },
-                                { id: "{{sender.last_name}}", title: @tr("Your last name"), group: 1 },
-                                { id: "{{sender.name}}", title: @tr("Your full name"), group: 1 },
-                                { id: "{{sender.email}}", title: @tr("Your email address"), group: 1 },
-                                { id: "{{date}}", title: @tr("Today's date"), group: 2 },
-                            ];
-                            activated(id, index) => { add-placeholder(id); }
-                        }
+                    placeholder-button := Button {
+                        width: self.content-width;
+                        text: @tr("Insert placeholder");
+                        opens-menu: true;
+                        clicked => { placeholder-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                     }
 
-                    Rectangle { horizontal-stretch: 1; }
+                    placeholder-menu := PopupMenu {
+                        label: @tr("Insert placeholder");
+                        entries: [
+                            { id: "{{recipient.first_name}}", title: @tr("Recipient's first name") },
+                            { id: "{{recipient.last_name}}", title: @tr("Recipient's last name") },
+                            { id: "{{recipient.name}}", title: @tr("Recipient's full name") },
+                            { id: "{{recipient.email}}", title: @tr("Recipient's email address") },
+                            { id: "{{sender.first_name}}", title: @tr("Your first name"), group: 1 },
+                            { id: "{{sender.last_name}}", title: @tr("Your last name"), group: 1 },
+                            { id: "{{sender.name}}", title: @tr("Your full name"), group: 1 },
+                            { id: "{{sender.email}}", title: @tr("Your email address"), group: 1 },
+                            { id: "{{date}}", title: @tr("Today's date"), group: 2 },
+                        ];
+                        activated(id, index) => { add-placeholder(id); }
+                    }
                 }
 
-                body-edit := TextEdit {
-                    vertical-stretch: 1;
-                    min-height: 70px;
-                    text <=> TemplateForm.body;
-                    placeholder-text: @tr("Template message");
-                }
+                Rectangle { horizontal-stretch: 1; }
+            }
 
-                if root.notice != "" : Text {
-                    height: max(22px, self.preferred-height);
-                    text: root.notice;
-                    color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
-                    font-size: TypeScale.caption;
-                    overflow: elide;
-                }
+            body-edit := TextEdit {
+                vertical-stretch: 1;
+                min-height: 70px;
+                text <=> TemplateForm.body;
+                placeholder-text: @tr("Template message");
+            }
 
-                FormAnswers {
-                    above: 8px;
-                    below: 14px;
-                    grows: true;
-                    even: true;
-                    cancel-label: @tr("Cancel");
-                    confirm-label: @tr("Save template");
-                    can-confirm: TemplateForm.name != "" && (TemplateForm.subject != "" || TemplateForm.body != "");
-                    cancelled => { root.leave(TemplateExit.editor); }
-                    confirmed => {
-                        if root.save-template(
-                            TemplateForm.id,
-                            TemplateForm.name,
-                            TemplateForm.shortcut,
-                            TemplateForm.subject,
-                            TemplateForm.body,
-                        ) {
-                            TemplateForm.editing = false;
-                        }
+            if root.notice != "" : Text {
+                height: max(22px, self.preferred-height);
+                text: root.notice;
+                color: root.notice-is-error ? AppTheme.destructive-text : AppTheme.accent-text;
+                font-size: TypeScale.caption;
+                overflow: elide;
+            }
+
+            FormAnswers {
+                above: 8px;
+                below: 14px;
+                grows: true;
+                even: true;
+                cancel-label: @tr("Cancel");
+                confirm-label: @tr("Save template");
+                can-confirm: TemplateForm.name != "" && (TemplateForm.subject != "" || TemplateForm.body != "");
+                cancelled => { root.leave(TemplateExit.editor); }
+                confirmed => {
+                    if root.save-template(
+                        TemplateForm.id,
+                        TemplateForm.name,
+                        TemplateForm.shortcut,
+                        TemplateForm.subject,
+                        TemplateForm.body,
+                    ) {
+                        TemplateForm.editing = false;
                     }
                 }
             }

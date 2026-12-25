@@ -1,9 +1,11 @@
+import { FormFocus } from "../form-focus.slint";
+import { FormSurface } from "form-surface.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { InputShield } from "input-shield.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 
 // One choice a search picker shows.
 export struct SearchChoice {
@@ -46,8 +48,6 @@ export component SearchPicker inherits Rectangle {
 
     background: AppTheme.scrim;
     forward-focus: search-field;
-    accessible-role: groupbox;
-    accessible-label: root.title;
 
     function reset() {
         root.highlighted = root.current-row >= 0 && root.current-row < root.rows.length ? root.current-row
@@ -86,7 +86,6 @@ export component SearchPicker inherits Rectangle {
     init => {
         root.opened-rows = root.rows.length;
         root.reset();
-        search-field.focus();
     }
 
     // A click outside the card closes the picker.
@@ -94,7 +93,14 @@ export component SearchPicker inherits Rectangle {
         clicked => { root.close(); }
     }
 
-    card := DialogSurface {
+    card := FormSurface {
+        name: root.title;
+        // On a phone the list shows before the keyboard covers it.
+        typing: true;
+        enter => {
+            if FormFocus.on-screen-keyboard { keys.focus(); } else { search-field.focus(); }
+        }
+        leave => { root.close(); }
         width: root.compact ? root.width - 24px : min(460px, root.width - 32px);
         height: min(root.height - (root.compact ? 48px : 64px),
             root.chrome-height + max(4, min(root.opened-rows, 9)) * root.row-height);
@@ -106,9 +112,10 @@ export component SearchPicker inherits Rectangle {
         // Swallows clicks so only the backdrop closes the picker.
         TouchArea { }
 
-        FocusScope {
-            // Arrows, Return and Escape steer the list while the search
-            // field keeps every other key.
+        keys := FocusScope {
+            focus-on-tab-navigation: false;
+            // Arrows and Return steer the list while the search field keeps
+            // every other key.
             capture-key-pressed(event) => {
                 if event.text == Key.DownArrow {
                     root.move-highlight(1);
@@ -128,10 +135,6 @@ export component SearchPicker inherits Rectangle {
                 }
                 if event.text == Key.Return {
                     root.choose-highlighted();
-                    return accept;
-                }
-                if event.text == Key.Escape {
-                    root.close();
                     return accept;
                 }
                 reject

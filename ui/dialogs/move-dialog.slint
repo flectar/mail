@@ -1,3 +1,5 @@
+import { FormFocus } from "../form-focus.slint";
+import { FormSurface } from "../components/form-surface.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -7,7 +9,7 @@ import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 
 // One destination in the Move to picker, or a heading above a group of them.
 export struct MoveTargetRow {
@@ -88,8 +90,6 @@ export component MoveDialog inherits Rectangle {
 
     background: AppTheme.scrim;
     forward-focus: search-field;
-    accessible-role: groupbox;
-    accessible-label: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
 
     // A heading is always followed by a destination, so one step past it
     // reaches one.
@@ -153,13 +153,11 @@ export component MoveDialog inherits Rectangle {
     init => {
         root.opened-rows = root.rows.length;
         root.reset();
-        search-field.focus();
     }
 
     function stop-naming() {
         root.naming = false;
         MovePickerUi.folder-error = "";
-        search-field.focus();
     }
     // Android's back and a mouse's back button close the picker as Escape
     // does, and the new folder's name before it.
@@ -177,7 +175,15 @@ export component MoveDialog inherits Rectangle {
         clicked => { MovePickerUi.open = false; }
     }
 
-    card := DialogSurface {
+    card := FormSurface {
+        name: MovePickerUi.mode == "copy" ? @tr("Copy to") : @tr("Move to");
+        open: !root.naming;
+        // On a phone the list shows before the keyboard covers it.
+        typing: true;
+        enter => {
+            if FormFocus.on-screen-keyboard { keys.focus(); } else { search-field.focus(); }
+        }
+        leave => { MovePickerUi.open = false; }
         // Hidden, not removed, while a name is asked for: Cancel comes back
         // to the list as it was.
         visible: !root.naming;
@@ -193,8 +199,9 @@ export component MoveDialog inherits Rectangle {
         TouchArea { }
 
         keys := FocusScope {
-            // Arrows, Return and Escape steer the list while the search
-            // field keeps every other key.
+            focus-on-tab-navigation: false;
+            // Arrows and Return steer the list while the search field keeps
+            // every other key.
             capture-key-pressed(event) => {
                 if event.text == Key.DownArrow {
                     root.move-highlight(1);
@@ -214,10 +221,6 @@ export component MoveDialog inherits Rectangle {
                 }
                 if event.text == Key.Return {
                     root.choose-highlighted();
-                    return accept;
-                }
-                if event.text == Key.Escape {
-                    MovePickerUi.open = false;
                     return accept;
                 }
                 reject

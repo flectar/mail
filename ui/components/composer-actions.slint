@@ -1,3 +1,4 @@
+import { FormSurface } from "form-surface.slint";
 import { HorizontalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { ComposeAttachment, ComposeLink } from "../models.slint";
@@ -12,7 +13,7 @@ import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
-import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
+import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
 
 // How far Tab and Increase indent take a paragraph, in steps, as `MAX_INDENT` in
@@ -1762,14 +1763,15 @@ export component ImageAltEditor inherits Rectangle {
     z: 6000;
     InputShield { }
 
-    changed open => {
-        if (root.open) {
+    FormSurface {
+        name: alt-heading.text;
+        open: root.open;
+        typing: true;
+        enter => {
             alt-input.focus();
             alt-input.select-all();
         }
-    }
-
-    DialogSurface {
+        leave => { root.cancel(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
@@ -1800,22 +1802,11 @@ export component ImageAltEditor inherits Rectangle {
             wrap: word-wrap;
         }
 
-        // Escape leaves the editor from the field too.
-        alt-field := FocusScope {
+        alt-field := Rectangle {
             x: 20px;
             y: alt-note.y + alt-note.height + 10px;
             width: parent.width - 40px;
             height: LayoutMetrics.medium-control-height;
-            focus-on-click: false;
-            focus-on-tab-navigation: false;
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.cancel();
-                    return accept;
-                }
-                reject
-            }
-
             alt-input := LineEdit {
                 text <=> root.alt;
                 placeholder-text: @tr("Describe the image");
@@ -1862,72 +1853,63 @@ export component LayoutHtmlEditor inherits Rectangle {
         background: AppTheme.scrim;
         InputShield { }
 
-        FocusScope {
-            capture-key-pressed(event) => {
-                if (event.text == Key.Escape) {
-                    root.cancel();
-                    return accept;
-                }
-                reject
+        FormSurface {
+            name: html-heading.text;
+            typing: true;
+            enter => { html-input.focus(); }
+            leave => { root.cancel(); }
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.compact ? parent.width - 32px : min(680px, parent.width - 64px);
+            height: root.compact ? parent.height - 48px : min(520px, parent.height - 64px);
+            foot: html-answers.foot;
+            edge: root.frame-border-color;
+            corner: LayoutMetrics.container-radius;
+            flat: true;
+
+            html-heading := FormTitle {
+                x: 20px;
+                y: 18px;
+                width: parent.width - 40px;
+                height: max(24px, self.preferred-height);
+                text: @tr("Edit HTML");
+                color: root.title-color;
+                size: TypeScale.heading-small;
             }
-            init => {
-                html-input.focus();
+
+            html-note := Text {
+                x: 20px;
+                y: html-heading.y + html-heading.height + 6px;
+                width: parent.width - 40px;
+                height: max(20px, self.preferred-height);
+                text: @tr("Its own pictures show as cid:picture references. Pictures it links from the web are downloaded into it when you save, and scripts and anything else that would load from the web are left out.");
+                color: root.muted-color;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
             }
 
-            DialogSurface {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: root.compact ? parent.width - 32px : min(680px, parent.width - 64px);
-                height: root.compact ? parent.height - 48px : min(520px, parent.height - 64px);
-                foot: html-answers.foot;
-                edge: root.frame-border-color;
-                corner: LayoutMetrics.container-radius;
-                flat: true;
+            html-input := TextEdit {
+                x: 20px;
+                y: html-note.y + html-note.height + 10px;
+                width: parent.width - 40px;
+                height: html-answers.y - self.y - html-answers.above;
+                text <=> root.html;
+                input-label: html-heading.text;
+                font-size: TypeScale.secondary;
+            }
 
-                html-heading := FormTitle {
-                    x: 20px;
-                    y: 18px;
-                    width: parent.width - 40px;
-                    height: max(24px, self.preferred-height);
-                    text: @tr("Edit HTML");
-                    color: root.title-color;
-                    size: TypeScale.heading-small;
-                }
-
-                html-note := Text {
-                    x: 20px;
-                    y: html-heading.y + html-heading.height + 6px;
-                    width: parent.width - 40px;
-                    height: max(20px, self.preferred-height);
-                    text: @tr("Its own pictures show as cid:picture references. Pictures it links from the web are downloaded into it when you save, and scripts and anything else that would load from the web are left out.");
-                    color: root.muted-color;
-                    font-size: TypeScale.secondary;
-                    wrap: word-wrap;
-                }
-
-                html-input := TextEdit {
-                    x: 20px;
-                    y: html-note.y + html-note.height + 10px;
-                    width: parent.width - 40px;
-                    height: html-answers.y - self.y - html-answers.above;
-                    text <=> root.html;
-                    input-label: html-heading.text;
-                    font-size: TypeScale.secondary;
-                }
-
-                html-answers := FormAnswers {
-                    x: 20px;
-                    y: parent.height - self.height - self.below;
-                    width: parent.width - 40px;
-                    height: self.preferred-height;
-                    above: 14px;
-                    below: 18px;
-                    button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                    cancel-label: @tr("Cancel");
-                    confirm-label: @tr("Save");
-                    cancelled => { root.cancel(); }
-                    confirmed => { root.apply(root.html); }
-                }
+            html-answers := FormAnswers {
+                x: 20px;
+                y: parent.height - self.height - self.below;
+                width: parent.width - 40px;
+                height: self.preferred-height;
+                above: 14px;
+                below: 18px;
+                button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                cancel-label: @tr("Cancel");
+                confirm-label: @tr("Save");
+                cancelled => { root.cancel(); }
+                confirmed => { root.apply(root.html); }
             }
         }
     }
@@ -1950,14 +1932,15 @@ export component LinkEditor inherits Rectangle {
     z: 6000;
     InputShield { }
 
-    changed open => {
-        if (root.open) {
+    FormSurface {
+        name: link-heading.text;
+        open: root.open;
+        typing: true;
+        enter => {
             link-input.focus();
             link-input.select-all();
         }
-    }
-
-    DialogSurface {
+        leave => { root.cancel(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
@@ -1988,22 +1971,11 @@ export component LinkEditor inherits Rectangle {
             wrap: word-wrap;
         }
 
-        // Escape leaves the editor from the field too.
-        link-field := FocusScope {
+        link-field := Rectangle {
             x: 20px;
             y: link-note.y + link-note.height + 10px;
             width: parent.width - 40px;
             height: LayoutMetrics.medium-control-height;
-            focus-on-click: false;
-            focus-on-tab-navigation: false;
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.cancel();
-                    return accept;
-                }
-                reject
-            }
-
             link-input := LineEdit {
                 text <=> root.url;
                 placeholder-text: @tr("https://example.com");
@@ -2070,7 +2042,11 @@ export component TranslateEditor inherits Rectangle {
     z: 6000;
     InputShield { }
 
-    DialogSurface {
+    FormSurface {
+        name: translate-heading.text;
+        open: root.open;
+        enter => { translate-into.focus(); }
+        leave => { root.cancel(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;

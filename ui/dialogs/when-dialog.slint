@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
@@ -7,7 +8,7 @@ import { DateTimeFields } from "../components/date-time-fields.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { TimeField } from "../components/time-field.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 
 // One preset time in the time picker.
 export struct WhenChoice {
@@ -250,8 +251,6 @@ export component WhenDialog inherits Rectangle {
 
     background: AppTheme.scrim;
     forward-focus: keys;
-    accessible-role: groupbox;
-    accessible-label: root.title;
 
     function choose-highlighted() {
         if root.highlighted < 0 || root.highlighted >= WhenUi.choices.length { return; }
@@ -261,7 +260,6 @@ export component WhenDialog inherits Rectangle {
 
     init => {
         root.highlighted = 0;
-        keys.focus();
     }
 
     // Android's back and a mouse's back button close it as Escape does.
@@ -273,7 +271,12 @@ export component WhenDialog inherits Rectangle {
         clicked => { WhenUi.open = false; }
     }
 
-    card := DialogSurface {
+    card := FormSurface {
+        name: root.title;
+        // It starts on its list.
+        typing: true;
+        enter => { keys.focus(); }
+        leave => { WhenUi.open = false; }
         width: root.compact ? root.width - 24px : min(400px, root.width - 32px);
         height: min(root.height - (root.compact ? 48px : 64px), layout.preferred-height);
         x: (root.width - self.width) / 2;
@@ -296,10 +299,6 @@ export component WhenDialog inherits Rectangle {
                 }
                 if event.text == Key.Return {
                     root.choose-highlighted();
-                    return accept;
-                }
-                if event.text == Key.Escape {
-                    WhenUi.open = false;
                     return accept;
                 }
                 reject

@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { CompanyDirectory, DirectoryStatus } from "../company-directory.slint";
 import { DialogBack } from "../dialog-back.slint";
@@ -8,7 +9,7 @@ import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
-import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 export component CompanyDirectoryDialog inherits Rectangle {
@@ -47,8 +48,6 @@ export component CompanyDirectoryDialog inherits Rectangle {
     private property <length> scroll-y: 0px;
 
     background: AppTheme.scrim;
-    accessible-role: groupbox;
-    accessible-label: @tr("Company directory");
     changed back-presses => { root.dismiss(); }
     function dismiss() {
         if root.working && root.oauth-busy {
@@ -68,13 +67,15 @@ export component CompanyDirectoryDialog inherits Rectangle {
         }
     }
 
-    init => {
-        if root.lookup { field.focus(); } else { dialog-focus.focus(); }
-    }
-    changed lookup => { if root.lookup { field.focus(); } }
+    changed lookup => { card.start(); }
     InputShield { clicked => { root.dismiss(); } }
     line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
-    card := DialogSurface {
+    card := FormSurface {
+        name: @tr("Company directory");
+        // Its list is empty until something is typed.
+        typing: root.lookup;
+        enter => { if root.lookup { field.focus(); } }
+        leave => { root.dismiss(); }
         width: min(520px, parent.width - (root.compact ? 24px : 40px));
         height: min(parent.height - 24px, root.lookup ? 540px : content.preferred-height);
         x: (parent.width - self.width) / 2;
@@ -83,12 +84,9 @@ export component CompanyDirectoryDialog inherits Rectangle {
         clip: true;
         foot: directory-answers.foot;
         TouchArea { }
-        dialog-focus := FocusScope {
+        FocusScope {
+            focus-on-tab-navigation: false;
             capture-key-pressed(event) => {
-                if event.text == Key.Escape && (!field.has-focus || CompanyDirectory.query == "") {
-                    root.dismiss();
-                    return accept;
-                }
                 if field.has-focus && CompanyDirectory.rows.length > 0 {
                     if event.text == Key.DownArrow { root.highlight(root.highlighted + 1); return accept; }
                     if event.text == Key.UpArrow { root.highlight(root.highlighted - 1); return accept; }

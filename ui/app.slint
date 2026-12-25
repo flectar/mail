@@ -46,6 +46,7 @@ import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slin
 export { ContactEditor, ContactNameForm }
 import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
 export { UnsavedChanges }
+export { FormFocus } from "form-focus.slint";
 import { ProfileEditor } from "profile-editor.slint";
 export { ProfileEditor }
 export { TemplateForm } from "template-form.slint";
@@ -2203,6 +2204,7 @@ export component AppWindow inherits Window {
         || ExchangeSetup.question-open
         || SavedSearchUi.stage == "delete"
         || UnsavedChanges.asking
+        || root.contact-delete-open
         || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
@@ -2214,6 +2216,8 @@ export component AppWindow inherits Window {
         || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
         || root.welcome-join-shown;
     private property <bool> question-open: root.asking || root.form-open;
+    private property <bool> contact-delete-open;
+    private property <int> contact-to-delete;
     // The app opens the damaged database dialog by itself, so it waits for
     // the launch and for a dialog the user is in, a view's own included, and
     // shows as that one closes. A message or an event being written does not
@@ -3170,7 +3174,10 @@ export component AppWindow inherits Window {
             }
             new-contact => { root.leave-contact(ContactExit.new, 0, ""); }
             save-contact => { root.save-contact(); }
-            delete-contact(id) => { root.delete-contact(id); }
+            delete-contact(id) => {
+                root.contact-to-delete = id;
+                root.contact-delete-open = true;
+            }
             usable-email(email) => { root.usable-contact-email(email) }
             compose-to-contact(email) => {
                 if root.usable-contact-email(email) {
@@ -4007,6 +4014,26 @@ export component AppWindow inherits Window {
         muted-color: root.muted-text;
         confirmed => { ExchangeSetup.answer(true); }
         cancelled => { ExchangeSetup.answer(false); }
+    }
+
+    if root.contact-delete-open : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> root.contact-delete-open;
+        title: root.contact_is_suggested ? @tr("Remove this suggestion?") : @tr("Delete this contact?");
+        subject: root.contact_name;
+        description: @tr("This action cannot be undone.");
+        detail: "";
+        confirm-label: root.contact_is_suggested ? @tr("Remove") : @tr("Delete");
+        icon: Icons.trash;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { root.delete-contact(root.contact-to-delete); }
     }
 
     // Last, over the other questions, as the app may ask while one is open.

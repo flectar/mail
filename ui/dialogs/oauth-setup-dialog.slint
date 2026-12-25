@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AndroidSigning } from "../android-signing.slint";
@@ -7,7 +8,7 @@ import { IconButton, LineEdit } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 // A value to paste into a provider's console, under the label the console
@@ -90,8 +91,6 @@ export component OAuthSetupDialog inherits Rectangle {
 
     visible: root.open;
     background: AppTheme.scrim;
-    accessible-role: groupbox;
-    accessible-label: @tr("Sign-in settings");
     changed open => {
         if root.open {
             root.google = root.provider != "microsoft";
@@ -99,13 +98,15 @@ export component OAuthSetupDialog inherits Rectangle {
             root.draft-google-secret = root.google-client-secret;
             root.draft-ms-id = root.ms-client-id;
             root.save-error = "";
-            dialog-focus.focus();
         } else {
             root.draft-google-secret = "";
         }
     }
     InputShield { }
-    panel := DialogSurface {
+    panel := FormSurface {
+        name: @tr("Sign-in settings");
+        open: root.open;
+        leave => { if !root.saving { root.open = false; } }
         width: min(480px, parent.width - 32px);
         // As tall as its text, up to a height from which that scrolls.
         height: min(560px, column.preferred-height, parent.height - 32px);
@@ -114,134 +115,125 @@ export component OAuthSetupDialog inherits Rectangle {
         corner: LayoutMetrics.corner-base * 1.4;
         flat: true;
         clip: true;
-        dialog-focus := FocusScope {
-            capture-key-pressed(event) => {
-                if event.text == Key.Escape && !root.saving {
-                    root.open = false;
-                    return accept;
-                }
-                reject
+        column := VerticalBox {
+            padding: 24px;
+            spacing: 16px;
+            FormTitle { text: @tr("Sign-in settings"); color: AppTheme.heading; size: TypeScale.title-large; weight: 600; }
+            Text {
+                text: root.reason != "" ? root.reason
+                    : root.flectar-key ? @tr("Use your own OAuth app registration for Outlook or Microsoft 365.")
+                    : @tr("Use your own OAuth app registration for Gmail, Outlook or Microsoft 365.");
+                color: AppTheme.secondary; font-size: TypeScale.body; wrap: word-wrap;
             }
-            column := VerticalBox {
-                padding: 24px;
-                spacing: 16px;
-                FormTitle { text: @tr("Sign-in settings"); color: AppTheme.heading; size: TypeScale.title-large; weight: 600; }
-                Text {
-                    text: root.reason != "" ? root.reason
-                        : root.flectar-key ? @tr("Use your own OAuth app registration for Outlook or Microsoft 365.")
-                        : @tr("Use your own OAuth app registration for Gmail, Outlook or Microsoft 365.");
-                    color: AppTheme.secondary; font-size: TypeScale.body; wrap: word-wrap;
-                }
-                HorizontalBox {
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                Button { text: @tr("Google"); primary: root.google; enabled: !root.saving; clicked => { root.google = true; root.save-error = ""; } }
+                Button { text: @tr("Microsoft"); primary: !root.google; enabled: !root.saving; clicked => { root.google = false; root.save-error = ""; } }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                preferred-height: details.preferred-height;
+                details := VerticalBox {
                     padding: 0px;
-                    spacing: 8px;
-                    Button { text: @tr("Google"); primary: root.google; enabled: !root.saving; clicked => { root.google = true; root.save-error = ""; } }
-                    Button { text: @tr("Microsoft"); primary: !root.google; enabled: !root.saving; clicked => { root.google = false; root.save-error = ""; } }
-                }
-                ScrollView {
-                    vertical-stretch: 1;
-                    preferred-height: details.preferred-height;
-                    details := VerticalBox {
-                        padding: 0px;
-                        padding-right: 12px;
-                        spacing: 12px;
-                        Text {
-                            text: root.google
-                                ? (root.signed-google ? (!root.flectar-key ? @tr("This copy is signed with your own key") : root.google-bundled ? @tr("Using the app’s built-in Google keys") : @tr("Your own Google keys can’t be used here"))
-                                    : root.google-client-id != "" ? @tr("Using your saved Google app keys") : root.google-bundled ? @tr("Using the app’s built-in Google keys") : root.google-available ? @tr("Using Google keys from the environment") : @tr("Google sign-in needs app keys"))
-                                : (root.ms-client-id != "" ? @tr("Using your saved Microsoft app key") : root.microsoft-bundled ? @tr("Using the app’s built-in Microsoft key") : root.microsoft-available ? @tr("Using a Microsoft key from the environment") : @tr("Microsoft sign-in needs an app key"));
-                            color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap;
-                        }
-                        if !root.google || !root.signed-google : Text { text: @tr("Client ID"); color: AppTheme.heading; font-size: TypeScale.body; }
-                        if root.google && !root.signed-google : LineEdit {
-                            height: LayoutMetrics.medium-control-height;
-                            enabled: !root.saving;
-                            input-label: @tr("Google client ID");
-                            text <=> root.draft-google-id;
-                            placeholder-text: root.platform == "ios" ? @tr("Google iOS client ID") : @tr("Google desktop client ID");
-                            edited(value) => { root.save-error = ""; }
-                        }
-                        if !root.google : LineEdit {
-                            height: LayoutMetrics.medium-control-height;
-                            enabled: !root.saving;
-                            input-label: @tr("Microsoft client ID");
-                            text <=> root.draft-ms-id;
-                            placeholder-text: root.phone ? @tr("Microsoft Entra client ID") : @tr("Microsoft Entra desktop client ID");
-                            edited(value) => { root.save-error = ""; }
-                        }
-                        // Android and iOS clients have no secret.
-                        if root.google && !root.phone : Text { text: @tr("Client secret (if provided)"); color: AppTheme.heading; font-size: TypeScale.body; }
-                        if root.google && !root.phone : LineEdit {
-                            height: LayoutMetrics.medium-control-height;
-                            enabled: !root.saving;
-                            input-label: @tr("Google client secret");
-                            input-type: password;
-                            text <=> root.draft-google-secret;
-                            placeholder-text: @tr("Paste your client secret");
-                            edited(value) => { root.save-error = ""; }
-                        }
-                        Text {
-                            text: root.google
-                                ? (root.flectar-key ? @tr("On Android, Google picks the Cloud project from the key that signed the app, and only one project can register each key. This copy is signed by Flectar, so it can’t use another project.")
-                                    : root.signed-google ? @tr("Google sign-in goes through the Google Cloud project where this key is registered. Create an Android client there with the package and SHA-1 below, and enable the Gmail API.")
-                                    : root.platform == "ios" ? @tr("Create an iOS client in Google Cloud for the bundle ID {}, and enable the Gmail API.", "com.flectar.mail")
-                                    : @tr("Create a Desktop app client in Google Cloud and enable the Gmail API. To send large files from Google Drive, enable the Google Drive API too."))
-                                : (root.platform == "android" ? @tr("In Microsoft Entra, add an Android platform for the package {} with this app’s signature hash. No client secret is needed.", "com.flectar.mail")
-                                    : root.platform == "ios" ? @tr("In Microsoft Entra, add an iOS platform for the bundle ID {}. No client secret is needed.", "com.flectar.mail")
-                                    : @tr("In Microsoft Entra, register a desktop app for Flectar Mail with http://localhost as its redirect URI. Leave the client secret blank."));
-                            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
-                        }
-                        // What the provider's console asks for, read from the
-                        // certificate that signed this copy.
-                        if root.google && root.signed-google && !root.flectar-key : CopyableValue {
-                            label: @tr("Package name");
-                            value: "com.flectar.mail";
-                        }
-                        if root.google && root.signed-google && !root.flectar-key : CopyableValue {
-                            label: @tr("SHA-1 certificate fingerprint");
-                            value: AndroidSigning.sha1;
-                            shown: AndroidSigning.sha1-shown;
-                        }
-                        if !root.google && root.platform == "android" && AndroidSigning.microsoft-hash != "" : CopyableValue {
-                            label: @tr("Signature hash");
-                            value: AndroidSigning.microsoft-hash;
-                        }
-                        // A way to add Gmail, not to sign an account in again.
-                        if root.google && root.reason == "" : Text {
-                            text: @tr("If your Google Account supports app passwords, you can also connect Gmail over IMAP with an app password.");
-                            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
-                        }
-                        if root.google && root.flectar-key : Text {
-                            text: @tr("To use your own Google Cloud project, sign the app with your own key.");
-                            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
-                        }
-                        // Google on Android has no keys to save.
-                        if !root.google || !root.signed-google : Text {
-                            text: @tr("Leave the client ID blank to use default keys, if available. Keys are shared with Settings.");
-                            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
-                        }
-                        if !root.google || !root.signed-google : Text {
-                            text: @tr("With Flectar Mail Sync, the keys you save here go to your other devices of this kind too.");
-                            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
-                        }
-                        if root.save-error != "" : Text {
-                            text: root.save-error;
-                            color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap;
-                        }
+                    padding-right: 12px;
+                    spacing: 12px;
+                    Text {
+                        text: root.google
+                            ? (root.signed-google ? (!root.flectar-key ? @tr("This copy is signed with your own key") : root.google-bundled ? @tr("Using the app’s built-in Google keys") : @tr("Your own Google keys can’t be used here"))
+                                : root.google-client-id != "" ? @tr("Using your saved Google app keys") : root.google-bundled ? @tr("Using the app’s built-in Google keys") : root.google-available ? @tr("Using Google keys from the environment") : @tr("Google sign-in needs app keys"))
+                            : (root.ms-client-id != "" ? @tr("Using your saved Microsoft app key") : root.microsoft-bundled ? @tr("Using the app’s built-in Microsoft key") : root.microsoft-available ? @tr("Using a Microsoft key from the environment") : @tr("Microsoft sign-in needs an app key"));
+                        color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap;
+                    }
+                    if !root.google || !root.signed-google : Text { text: @tr("Client ID"); color: AppTheme.heading; font-size: TypeScale.body; }
+                    if root.google && !root.signed-google : LineEdit {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.saving;
+                        input-label: @tr("Google client ID");
+                        text <=> root.draft-google-id;
+                        placeholder-text: root.platform == "ios" ? @tr("Google iOS client ID") : @tr("Google desktop client ID");
+                        edited(value) => { root.save-error = ""; }
+                    }
+                    if !root.google : LineEdit {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.saving;
+                        input-label: @tr("Microsoft client ID");
+                        text <=> root.draft-ms-id;
+                        placeholder-text: root.phone ? @tr("Microsoft Entra client ID") : @tr("Microsoft Entra desktop client ID");
+                        edited(value) => { root.save-error = ""; }
+                    }
+                    // Android and iOS clients have no secret.
+                    if root.google && !root.phone : Text { text: @tr("Client secret (if provided)"); color: AppTheme.heading; font-size: TypeScale.body; }
+                    if root.google && !root.phone : LineEdit {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.saving;
+                        input-label: @tr("Google client secret");
+                        input-type: password;
+                        text <=> root.draft-google-secret;
+                        placeholder-text: @tr("Paste your client secret");
+                        edited(value) => { root.save-error = ""; }
+                    }
+                    Text {
+                        text: root.google
+                            ? (root.flectar-key ? @tr("On Android, Google picks the Cloud project from the key that signed the app, and only one project can register each key. This copy is signed by Flectar, so it can’t use another project.")
+                                : root.signed-google ? @tr("Google sign-in goes through the Google Cloud project where this key is registered. Create an Android client there with the package and SHA-1 below, and enable the Gmail API.")
+                                : root.platform == "ios" ? @tr("Create an iOS client in Google Cloud for the bundle ID {}, and enable the Gmail API.", "com.flectar.mail")
+                                : @tr("Create a Desktop app client in Google Cloud and enable the Gmail API. To send large files from Google Drive, enable the Google Drive API too."))
+                            : (root.platform == "android" ? @tr("In Microsoft Entra, add an Android platform for the package {} with this app’s signature hash. No client secret is needed.", "com.flectar.mail")
+                                : root.platform == "ios" ? @tr("In Microsoft Entra, add an iOS platform for the bundle ID {}. No client secret is needed.", "com.flectar.mail")
+                                : @tr("In Microsoft Entra, register a desktop app for Flectar Mail with http://localhost as its redirect URI. Leave the client secret blank."));
+                        color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+                    }
+                    // What the provider's console asks for, read from the
+                    // certificate that signed this copy.
+                    if root.google && root.signed-google && !root.flectar-key : CopyableValue {
+                        label: @tr("Package name");
+                        value: "com.flectar.mail";
+                    }
+                    if root.google && root.signed-google && !root.flectar-key : CopyableValue {
+                        label: @tr("SHA-1 certificate fingerprint");
+                        value: AndroidSigning.sha1;
+                        shown: AndroidSigning.sha1-shown;
+                    }
+                    if !root.google && root.platform == "android" && AndroidSigning.microsoft-hash != "" : CopyableValue {
+                        label: @tr("Signature hash");
+                        value: AndroidSigning.microsoft-hash;
+                    }
+                    // A way to add Gmail, not to sign an account in again.
+                    if root.google && root.reason == "" : Text {
+                        text: @tr("If your Google Account supports app passwords, you can also connect Gmail over IMAP with an app password.");
+                        color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+                    }
+                    if root.google && root.flectar-key : Text {
+                        text: @tr("To use your own Google Cloud project, sign the app with your own key.");
+                        color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+                    }
+                    // Google on Android has no keys to save.
+                    if !root.google || !root.signed-google : Text {
+                        text: @tr("Leave the client ID blank to use default keys, if available. Keys are shared with Settings.");
+                        color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+                    }
+                    if !root.google || !root.signed-google : Text {
+                        text: @tr("With Flectar Mail Sync, the keys you save here go to your other devices of this kind too.");
+                        color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+                    }
+                    if root.save-error != "" : Text {
+                        text: root.save-error;
+                        color: AppTheme.destructive-text; font-size: TypeScale.caption; wrap: word-wrap;
                     }
                 }
-                setup-answers := FormAnswers {
-                    above: 16px;
-                    below: 24px;
-                    fills: true;
-                    even: true;
-                    cancel-label: @tr("Cancel");
-                    can-cancel: !root.saving;
-                    confirm-label: root.saving ? @tr("Saving…") : @tr("Save settings");
-                    can-confirm: !root.saving;
-                    cancelled => { root.open = false; }
-                    confirmed => { root.save(root.draft-google-id, root.draft-google-secret, root.draft-ms-id); }
-                }
+            }
+            setup-answers := FormAnswers {
+                above: 16px;
+                below: 24px;
+                fills: true;
+                even: true;
+                cancel-label: @tr("Cancel");
+                can-cancel: !root.saving;
+                confirm-label: root.saving ? @tr("Saving…") : @tr("Save settings");
+                can-confirm: !root.saving;
+                cancelled => { root.open = false; }
+                confirmed => { root.save(root.draft-google-id, root.draft-google-secret, root.draft-ms-id); }
             }
         }
     }

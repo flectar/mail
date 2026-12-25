@@ -823,6 +823,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     };
     copy_appearance(app, &window);
     crate::motion::blink_as_the_system_does(&window);
+    crate::form_focus::connect(&window);
     // Menus show their keys as this platform names them.
     window
         .global::<crate::KeyboardKeys>()

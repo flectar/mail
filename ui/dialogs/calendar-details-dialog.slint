@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { Button } from "../components/button.slint";
@@ -10,7 +11,7 @@ import { ReminderRow } from "../components/reminder-row.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { TextLinks } from "../text-links.slint";
 import { MessageEvent } from "../message-event.slint";
-import { DialogSurface, FocusRing, FormTitle, Icons } from "../look.slint";
+import { FocusRing, FormTitle, Icons } from "../look.slint";
 import { ThreeAnswers } from "../look-parts.slint";
 
 component DetailField inherits Rectangle {
@@ -446,9 +447,10 @@ export component CalendarDetailsDialog inherits Rectangle {
         clicked => { root.open = false; }
     }
 
-    panel := DialogSurface {
-        accessible-role: groupbox;
-        accessible-label: root.kind == "calendar" ? @tr("Calendar details") : @tr("Event details");
+    panel := FormSurface {
+        name: root.kind == "calendar" ? @tr("Calendar details") : @tr("Event details");
+        open: root.open;
+        leave => { root.open = false; }
         x: root.compact ? 0px : (parent.width - 520px) / 2;
         y: root.compact ? 0px : max(24px, (parent.height - 640px) / 2);
         width: root.compact ? parent.width : 520px;

@@ -1,3 +1,4 @@
+import { FormSurface } from "form-surface.slint";
 import { VerticalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -717,16 +718,32 @@ export component AccountMailSection inherits VerticalLayout {
 
 export component OpenPgpReader inherits Rectangle {
     visible: AccountMailPreferences.reader-open;
-    background: AppTheme.surface;
-    InputShield { }
-    if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
-    VerticalBox {
-        padding: 24px; spacing: 12px;
-        Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("OpenPGP message"); color: AppTheme.heading; font-size: TypeScale.subtitle; font-weight: 700; }
-        Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.reader-status; color: AppTheme.secondary; wrap: word-wrap; }
-        TextEdit { vertical-stretch: 1; read-only: true; flat: true; input-label: @tr("OpenPGP message"); text: AccountMailPreferences.reader-text; }
-        Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Decrypted content is shown as text, without remote content. It is not added to search or saved to the mail database."); color: AppTheme.secondary; wrap: word-wrap; }
-        Button { text: @tr("Export decrypted message"); enabled: AccountMailPreferences.reader-text != ""; clicked => { AccountMailPreferences.export-message(); } }
-        Button { text: @tr("Close"); clicked => { AccountMailPreferences.close-reader(); AccountMailPreferences.reader-open = false; AccountMailPreferences.reader-text = ""; AccountMailPreferences.reader-status = ""; } }
+    function close() {
+        AccountMailPreferences.close-reader();
+        AccountMailPreferences.reader-open = false;
+        AccountMailPreferences.reader-text = "";
+        AccountMailPreferences.reader-status = "";
     }
+    InputShield { }
+    FormSurface {
+        name: @tr("OpenPGP message");
+        open: AccountMailPreferences.reader-open;
+        gives-back: true;
+        leave => { root.close(); }
+        width: parent.width;
+        height: parent.height;
+        fills-window: true;
+        edge: AppTheme.dialog-bg;
+        flat: true;
+        VerticalBox {
+            padding: 24px; spacing: 12px;
+            Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("OpenPGP message"); color: AppTheme.heading; font-size: TypeScale.subtitle; font-weight: 700; }
+            Text { min-height: self.preferred-height; vertical-stretch: 0; text: AccountMailPreferences.reader-status; color: AppTheme.secondary; wrap: word-wrap; }
+            TextEdit { vertical-stretch: 1; read-only: true; flat: true; input-label: @tr("OpenPGP message"); text: AccountMailPreferences.reader-text; }
+            Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Decrypted content is shown as text, without remote content. It is not added to search or saved to the mail database."); color: AppTheme.secondary; wrap: word-wrap; }
+            Button { text: @tr("Export decrypted message"); enabled: AccountMailPreferences.reader-text != ""; clicked => { AccountMailPreferences.export-message(); } }
+            Button { text: @tr("Close"); clicked => { root.close(); } }
+        }
+    }
+    if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
 }

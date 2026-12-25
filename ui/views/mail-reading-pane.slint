@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { AccountMailPreferences } from "../components/account-mail-preferences.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "../components/popup-menu.slint";
 import { ZoomControls } from "../components/zoom-controls.slint";
@@ -41,7 +42,7 @@ import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
 import { MessageSource } from "../message-source.slint";
-import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
+import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 component ReaderControl inherits ToolbarIconButton {
@@ -1556,6 +1557,7 @@ export component MailReadingPane inherits FocusScope {
     }
     private property <string> display-subject: root.selected_subject == "" ? @tr("(No subject)") : root.selected_subject;
     private property <bool> label-editor-open: false;
+    changed label-editor-open => { if !root.label-editor-open { root.focus-content(); } }
     // The rendering info and the label editor cover this pane.
     out property <bool> dialog-open: root.rendering_info_open || root.label-editor-open;
     private property <int> back-presses: DialogBack.view-presses;
@@ -3647,7 +3649,10 @@ export component MailReadingPane inherits FocusScope {
                         clicked => { root.label-editor-open = false; }
                     }
 
-                    label-card := DialogSurface {
+                    label-card := FormSurface {
+                        name: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
+                        enter => { self.enter-first(); }
+                        leave => { root.label-editor-open = false; }
                         property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
 
                         x: (parent.width - self.width) / 2;

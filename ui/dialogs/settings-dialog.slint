@@ -1,3 +1,4 @@
+import { FormSurface } from "../components/form-surface.slint";
 import { AccountMailPreferences, AccountMailSection } from "../components/account-mail-preferences.slint";
 import { Tabs } from "../components/tabs.slint";
 import { CompanyDirectory } from "../company-directory.slint";
@@ -77,7 +78,7 @@ import { Badge } from "../components/badge.slint";
 import { EventReminderSettings } from "../components/event-reminder-settings.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { EventReminders } from "../event-reminders.slint";
-import { CardSurface, DialogSurface, Icons } from "../look.slint";
+import { CardSurface, Icons } from "../look.slint";
 import { FormAnswers, SettingsSwitch, ThreeAnswers } from "../look-parts.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
 
@@ -1700,12 +1701,6 @@ export component SettingsDialog inherits Rectangle {
     function edit-profile(profile: MailProfileRow) {
         root.prepare_profile_members(profile.id, -1);
         ProfileEditor.start(profile.id, profile.name, profile.color, !ProfilePalette.is-preset(profile.color));
-    }
-
-    // The question about its changes takes the focus with it as it closes.
-    private property <bool> asked: UnsavedChanges.asking;
-    changed asked => {
-        if !root.asked && ProfileEditor.open { profile-focus.focus(); }
     }
 
     function confirm-profile-removal(profile: MailProfileRow) {
@@ -5687,12 +5682,14 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 900;
-            accessible-role: groupbox;
-            accessible-label: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
 
             InputShield { clicked => { root.close-caldav-settings(); } }
 
-            caldav-panel := DialogSurface {
+            caldav-panel := FormSurface {
+                name: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
+                open: root.caldav_account_id > 0;
+                enter => { caldav-url-input.focus(); }
+                leave => { root.close-caldav-settings(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
@@ -5701,16 +5698,6 @@ export component SettingsDialog inherits Rectangle {
                 height: min(caldav-column.preferred-height, parent.height - 24px);
                 foot: caldav-answers.foot;
                 edge: root.border-subtle;
-
-                caldav-focus := FocusScope {
-                    forward-focus: caldav-url-input;
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            root.close-caldav-settings();
-                            return accept;
-                        }
-                        reject
-                    }
 
                     caldav-column := VerticalBox {
                         padding: 0px;
@@ -5820,7 +5807,6 @@ export component SettingsDialog inherits Rectangle {
                             confirmed => { root.connect_caldav(root.caldav_account_id, root.caldav_connection_id, root.caldav_url, root.caldav_username, root.caldav_password); }
                         }
                     }
-                }
             }
         }
 
@@ -5831,12 +5817,15 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 900;
-            accessible-role: groupbox;
-            accessible-label: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
 
             InputShield { clicked => { root.close-carddav-settings(); } }
 
-            carddav-panel := DialogSurface {
+            carddav-panel := FormSurface {
+                name: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
+                // A new one starts with its address.
+                typing: !root.carddav_manage_existing;
+                enter => { carddav-url-input.focus(); }
+                leave => { root.close-carddav-settings(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(520px, parent.width - 24px);
@@ -5848,16 +5837,6 @@ export component SettingsDialog inherits Rectangle {
 
                 // Catches clicks on the card so they don't close it.
                 TouchArea {}
-
-                FocusScope {
-                    init => { carddav-url-input.focus(); }
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            root.close-carddav-settings();
-                            return accept;
-                        }
-                        reject
-                    }
 
                     carddav-column := VerticalBox {
                         padding: 0px;
@@ -5966,7 +5945,6 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
                     }
-                }
             }
         }
 
@@ -5976,12 +5954,14 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 900;
-            accessible-role: groupbox;
-            accessible-label: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
 
             InputShield { clicked => { root.account_form_open = false; } }
 
-            account-panel := DialogSurface {
+            account-panel := FormSurface {
+                name: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
+                open: root.account_form_open;
+                enter => { account-start.focus(); }
+                leave => { root.account_form_open = false; }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(640px, parent.width - 24px);
@@ -5994,15 +5974,6 @@ export component SettingsDialog inherits Rectangle {
                 // fit in half the row.
                 property <bool> buttons-stacked: root.compact && max(cancel-measure.content-width, save-measure.content-width) * 2 + 8px
                     > self.width - account-content.padding-left - account-content.padding-right;
-
-                account-focus := FocusScope {
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            root.account_form_open = false;
-                            return accept;
-                        }
-                        reject
-                    }
 
                     account-content := VerticalBox {
                         padding: 0px;
@@ -6048,6 +6019,9 @@ export component SettingsDialog inherits Rectangle {
                             preferred-height: account-fields.preferred-height;
                             content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
+                            // Passes the focus on to the first field that can
+                            // be changed, as Tab does.
+                            account-start := FocusScope { x: 0px; y: 0px; width: 0px; height: 0px; enabled: false; }
                             account-fields := VerticalBox {
                                 padding: 0px;
                                 width: max(0px, account-scroll.visible-width - 16px);
@@ -6276,7 +6250,6 @@ export component SettingsDialog inherits Rectangle {
                             Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
                         }
                     }
-                }
                 // The two labels whole, as the face measures them. Hidden, so
                 // they are in no focus chain and no screen reader reads them.
                 HorizontalLayout {
@@ -6293,12 +6266,14 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Edit profile");
 
             InputShield { clicked => { ProfileEditor.leave(); } }
 
-            profile-panel := DialogSurface {
+            profile-panel := FormSurface {
+                name: ProfileEditor.id == "" ? @tr("Create profile") : @tr("Edit profile");
+                open: ProfileEditor.open;
+                enter => { profile-name-field.focus(); }
+                leave => { ProfileEditor.leave(); }
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: min(480px, parent.width - 24px);
@@ -6310,15 +6285,6 @@ export component SettingsDialog inherits Rectangle {
                 edge: root.border-subtle;
                 clip: true;
 
-                profile-focus := FocusScope {
-                    forward-focus: profile-name-field;
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
-                            ProfileEditor.leave();
-                            return accept;
-                        }
-                        reject
-                    }
                     profile-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
@@ -6428,7 +6394,6 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
                     }
-                }
             }
         }
 
@@ -6437,8 +6402,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
 
             // A click beside the editor keeps what is written.
             InputShield { }
@@ -6458,8 +6421,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Choose a profile for {}", root.account-profile-picker-account.name);
 
             InputShield { clicked => { root.close-account-profile-picker(); } }
             AccountProfilePicker {
@@ -6522,8 +6483,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Folders of {}", root.folders-account.email);
 
             InputShield { clicked => { root.close-folders(); } }
             FoldersDialog {
@@ -6542,8 +6501,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Shortcut for {}", Shortcuts.title(root.shortcut-action));
 
             InputShield { clicked => { root.close-shortcut-editor(true); } }
             ShortcutEditor {
@@ -6564,8 +6521,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Special folders of {}", root.folder-roles-account.email);
 
             InputShield { clicked => { root.close-folder-roles(); } }
             FolderRolesDialog {
@@ -6585,8 +6540,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Address books of {}", root.address-books-account.email);
 
             InputShield { clicked => { root.close-address-books(); } }
             AddressBooksDialog {
@@ -6631,8 +6584,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Calendars of {}", root.calendars-account.email);
 
             InputShield { clicked => { root.close-calendars(); } }
             CalendarsDialog {
@@ -6684,8 +6635,6 @@ export component SettingsDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 950;
-            accessible-role: groupbox;
-            accessible-label: @tr("Add a shared mailbox");
 
             InputShield { clicked => { root.close-shared-mailbox(); } }
             SharedMailboxDialog {

@@ -78,6 +78,12 @@ SLINT_SCROLLS = re.compile(r'^import\s*\{[^}]*\b(?:ScrollView|ListView)\b[^}]*\}
 COMMENT = re.compile(r"//.*")
 SCRIM = re.compile(r"\bAppTheme\.scrim\b")
 TAKES_POINTER = re.compile(r"\b(TouchArea|InputShield)\s*\{")
+DIALOG = re.compile(r"\bDialogSurface\s*\{")
+# The cards that aren't a form's: the form's own, a question's, one whose Tab
+# moves between its answers, and two that show progress.
+PLAIN_DIALOGS = {UI / "components" / "form-surface.slint", UI / "components" / "confirmation-dialog.slint",
+                 UI / "dialogs" / "rendering-info-dialog.slint", UI / "dialogs" / "store-damage-dialog.slint",
+                 UI / "app.slint"}
 FILL_RED = re.compile(r"(?<![\w-])(?:text-)?color\s*:[^;{}]*\bAppTheme\.destructive(?![\w-])")
 BEHAVIOR = re.compile(r"\b(TouchArea|InputShield|FocusScope|FocusVisibleScope|SwipeGestureHandler|TextInput)\b"
                       r"|\baccessible-(?!role:\s*none\b)[a-z-]+\s*(?::|=>)")
@@ -395,6 +401,10 @@ def main():
         if not path.is_relative_to(UI) or LOOKS in path.parents:
             continue
         code = COMMENT.sub("", text)
+        for card in () if path in PLAIN_DIALOGS else DIALOG.finditer(code):
+            number = code.count("\n", 0, card.start()) + 1
+            problems.append(f"{name(path)}:{number}: puts a form on a DialogSurface, where the keyboard stays "
+                            "behind it. Use a FormSurface (docs/design-system.md, Dialogs).")
         scrims = [scrim.start() for scrim in SCRIM.finditer(code)]
         for start, end in zip(scrims, scrims[1:] + [len(code)]):
             over = TAKES_POINTER.search(code, start, end)

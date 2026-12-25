@@ -66,6 +66,7 @@ mod files_controller;
 mod flatpak_secrets;
 mod folder_roles;
 mod folder_visibility;
+pub mod form_focus;
 #[cfg(desktop)]
 mod gpu_start;
 mod han_fallback;
@@ -2512,6 +2513,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
     installed_fonts::connect(&app);
+    form_focus::connect(&app);
     // The saved look may be one only this system offers.
     look::offer(&app, &runtime);
     // The first frame shows the saved look, language and mail list. Slint

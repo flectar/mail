@@ -36,6 +36,7 @@ fn window(width: u32, height: u32, mail: bool) -> (AppWindow, impl Fn()) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let app = AppWindow::new().unwrap();
+    flectar_mail::form_focus::connect(&app);
     app.global::<MotionSettings>().set_enabled(false);
     app.window()
         .set_size(slint::PhysicalSize::new(width, height));
@@ -583,23 +584,33 @@ fn back_closes_a_messages_own_dialogs() {
     app.hide().unwrap();
 }
 
-/// A contact's page asks in its own bar, and leaving the page answers no.
+/// The app asks before a contact is deleted, and Back answers no and leaves
+/// its page open.
 #[test]
-fn leaving_a_contact_takes_its_question_back() {
+fn a_contact_is_deleted_only_after_a_yes() {
     const QUESTION: &str = "Delete this contact?";
     let (app, draw) = window(390, 844, true);
+    let deleted = Rc::new(Cell::new(0));
+    let id = deleted.clone();
+    app.on_delete_contact(move |contact| id.set(contact));
     app.set_active_view("contacts".into());
     app.set_contact_has_selection(true);
     app.set_contact_id(3);
     app.invoke_show_contact_editor();
     draw();
     press(&app, &draw, "Delete contact");
+    draw();
     assert!(shown(&app, QUESTION).is_some());
     assert!(app.invoke_navigate_back());
     draw();
-    app.invoke_show_contact_editor();
+    assert!(shown(&app, QUESTION).is_none());
+    assert!(shown(&app, "Delete contact").is_some(), "its page is open");
+    assert_eq!(deleted.get(), 0);
+
+    press(&app, &draw, "Delete contact");
     draw();
-    assert!(shown(&app, "Delete contact").is_some());
+    press(&app, &draw, "Delete");
+    assert_eq!(deleted.get(), 3);
     assert!(shown(&app, QUESTION).is_none());
     app.hide().unwrap();
 }

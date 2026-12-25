@@ -1,6 +1,7 @@
 // Flectar Mail Sync: this device's setup kept the same on the user's other
 // devices. Rust keeps `SyncUi` up to date and handles its callbacks.
 
+import { FormSurface } from "components/form-surface.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "scroll-view.slint";
 import { Button } from "components/button.slint";
@@ -12,7 +13,7 @@ import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
 import { InputShield } from "components/input-shield.slint";
 import { DialogBack } from "dialog-back.slint";
-import { DialogSurface, FormTitle, Icons } from "look.slint";
+import { FormTitle, Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
 
 export struct SyncDeviceRow {
@@ -957,25 +958,16 @@ component SyncModal inherits Rectangle {
     in property <length> answers-foot;
     callback dismissed();
 
-    // The dialog takes the focus as it opens, so keys don't go to whatever
-    // opened it behind the scrim. A dialog that `if` creates is open from the
-    // start, and `changed` is not called for a starting value.
-    init => { root.take-focus(); }
-    changed open => { root.take-focus(); }
+    // The first control is a field, which starts with the focus.
+    in property <bool> starts-in-field: false;
 
-    // A dialog calls it too when a step removes the control that had the
-    // focus, which then goes nowhere, and Escape and Tab would stop working.
-    public function take-focus() {
-        if root.open {
-            key-scope.focus();
-        }
-    }
+    // A step that removes the control that had the focus gives it back to the
+    // dialog.
+    public function take-focus() { card.start(); }
 
     visible: root.open;
     background: AppTheme.scrim;
     z: 1000;
-    accessible-role: groupbox;
-    accessible-label: root.title;
     // Android's back and a mouse's back button dismiss it as Escape does.
     private property <int> back-presses: DialogBack.presses;
     changed back-presses => {
@@ -984,20 +976,11 @@ component SyncModal inherits Rectangle {
 
     InputShield { enabled: root.open; }
 
-    // Tab never leaves the dialog for the controls behind it: focus moving
-    // back past the first control lands on the end marker, and focus moving
-    // on past the last one returns to the start.
-    FocusScope {
-        width: 0px;
-        height: 0px;
-        focus-gained(reason) => {
-            if reason == FocusReason.tab-navigation {
-                tab-end.focus();
-            }
-        }
-    }
-
-    DialogSurface {
+    card := FormSurface {
+        name: root.title;
+        open: root.open;
+        enter => { if root.starts-in-field { self.enter-first(); } }
+        leave => { root.dismissed(); }
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(root.panel-width, parent.width - 32px);
@@ -1006,58 +989,25 @@ component SyncModal inherits Rectangle {
         foot: max(0px, root.answers-foot + self.height - content.preferred-height - scroll.content-y);
         edge: root.panel-border-color;
 
-        // The scope wraps the content so Escape reaches it from any control
-        // inside. It takes focus only when the dialog gives it, not as a Tab
-        // stop.
-        key-scope := FocusScope {
-            focus-on-tab-navigation: false;
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    root.dismissed();
-                    return accept;
+        // Scrolls on a screen too short for it, such as a small phone.
+        scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            content-height: content.preferred-height;
+            mouse-drag-pan-enabled: root.compact;
+            content := VerticalBox {
+                width: scroll.visible-width;
+                padding: 22px;
+                spacing: 14px;
+                FormTitle {
+                    text: root.title;
+                    color: root.title-color;
+                    size: TypeScale.title;
+                    weight: 600;
+                    wrap: word-wrap;
                 }
-                reject
-            }
-            // Scrolls on a screen too short for it, such as a small phone.
-            scroll := ScrollView {
-                width: parent.width;
-                height: parent.height;
-                content-width: self.visible-width;
-                content-height: content.preferred-height;
-                mouse-drag-pan-enabled: root.compact;
-                content := VerticalBox {
-                    width: scroll.visible-width;
-                    padding: 22px;
-                    spacing: 14px;
-                    FormTitle {
-                        text: root.title;
-                        color: root.title-color;
-                        size: TypeScale.title;
-                        weight: 600;
-                        wrap: word-wrap;
-                    }
-                    @children
-                }
-            }
-
-            tab-end := FocusScope {
-                width: 0px;
-                height: 0px;
-                focus-gained(reason) => {
-                    if reason == FocusReason.tab-navigation {
-                        key-scope.focus();
-                    }
-                }
-            }
-        }
-    }
-
-    FocusScope {
-        width: 0px;
-        height: 0px;
-        focus-gained(reason) => {
-            if reason == FocusReason.tab-navigation {
-                key-scope.focus();
+                @children
             }
         }
     }
@@ -1171,6 +1121,7 @@ export component RedeemCodeDialog inherits SyncModal {
     changed redeemed => { root.take-focus(); }
 
     open: SyncUi.dialog == "redeem";
+    starts-in-field: true;
     answers-foot: redeem-answers.foot;
     title: root.redeemed ? @tr("Code redeemed") : @tr("Redeem a code");
     panel-width: 440px;

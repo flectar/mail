@@ -533,11 +533,13 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <CalendarEventRow> reveal-event;
     in property <int> reveal-request: 0;
     changed reveal-request => { root.show-event(root.reveal-event); }
-    // The event editor is open over the calendar. It takes the keyboard, which
-    // comes back here as it closes, or to the agenda.
+    // The event editor is open over the calendar. It takes the keyboard, as an
+    // event's details do, which comes back here as it closes, or to the agenda.
     in property <bool> editor-open: false;
-    changed editor-open => {
-        if !root.editor-open && root.view-mode != "agenda" { calendar-start.focus(); }
+    changed editor-open => { root.take-focus-back(); }
+    changed detail-open => { root.take-focus-back(); }
+    function take-focus-back() {
+        if !root.editor-open && !root.detail-open && root.view-mode != "agenda" { calendar-start.focus(); }
     }
     // From here Tab goes to the calendar's first control.
     calendar-start := FocusScope {
