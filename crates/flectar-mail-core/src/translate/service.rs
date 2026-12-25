@@ -103,10 +103,18 @@ impl Service {
         }
     }
 
+    /// The region as people find it in the Azure portal: "East US" is
+    /// "eastus" to the service, and a global resource needs none.
     pub(crate) fn microsoft(key: String, region: String) -> Self {
+        let region: String = region.split_whitespace().collect();
+        let region = region.to_ascii_lowercase();
         Service::Microsoft {
             key,
-            region: region.trim().to_owned(),
+            region: if region == "global" {
+                String::new()
+            } else {
+                region
+            },
             base: "https://api.cognitive.microsofttranslator.com".to_owned(),
         }
     }
@@ -533,9 +541,10 @@ async fn microsoft_translate(
     ))
 }
 
-/// Verifies the Microsoft Translator key and region with `/detect`, which is
-/// authenticated without billing characters (unlike `/languages`, which is
-/// public).
+/// Verifies the Microsoft Translator key and region with `/detect`, which
+/// needs both and doesn't count toward the characters
+/// (learn.microsoft.com/azure/ai-services/translator/translator-faq).
+/// `/languages` is public. Version 2026-06-06 of the API has no `/detect`.
 async fn microsoft_check(base: &str, key: &str, region: &str) -> Result<(), TranslationError> {
     let body = json!([{ "Text": "hello" }]);
     let (status, text) = send(

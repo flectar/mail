@@ -482,6 +482,23 @@ async fn microsoft_gets_key_and_optional_region_and_tags_as_html() {
     );
 }
 
+#[test]
+fn a_microsoft_region_may_be_written_as_the_portal_shows_it() {
+    for (written, sent) in [
+        ("eastus", "eastus"),
+        (" East US ", "eastus"),
+        ("West Europe", "westeurope"),
+        ("Global", ""),
+        ("", ""),
+    ] {
+        let Service::Microsoft { region, .. } = Service::microsoft("k".into(), written.into())
+        else {
+            unreachable!()
+        };
+        assert_eq!(region, sent, "{written}");
+    }
+}
+
 #[tokio::test]
 async fn microsoft_check_verifies_key_via_detect_and_fetches_languages() {
     let (origin, requests) = server(|_, request| {
