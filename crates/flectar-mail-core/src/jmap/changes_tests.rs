@@ -191,6 +191,95 @@ async fn mail_that_is_refused_holds_no_other_back() {
     mock.task.abort();
 }
 
+/// A label the server refuses takes no star or read mark with it (#1514).
+/// What was refused goes again in parts, all in one more request, and the
+/// other mail doesn't.
+#[tokio::test]
+async fn a_refused_label_leaves_the_star_and_the_read_mark() {
+    for error in ["tooManyKeywords", "invalidProperties", "forbidden"] {
+        let server = MockJmap {
+            refuse_keyword: Some(("work", error)),
+            ..MockJmap::default()
+        };
+        let (_dir, ctx, config, mock, ids) = many(server, 6, INBOX).await;
+        ctx.db
+            .write(|conn| {
+                Ok(conn.execute(
+                    "INSERT INTO labels (id, name, keyword, scope, owner_account_id)
+                     VALUES (9, 'Work', 'work', 'account', 1)",
+                    [],
+                )?)
+            })
+            .await
+            .unwrap();
+        // The last three get no label.
+        let mut labels = Vec::new();
+        for (index, id) in ids.iter().enumerate() {
+            act(&ctx, id, ActionKind::Star, NOWHERE).await;
+            if index < 3 {
+                labels.push(label(&ctx, id).await);
+            }
+            act(&ctx, id, ActionKind::MarkRead, NOWHERE).await;
+        }
+        let requests = mock.calls("request").len();
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(mock.calls("request").len(), requests + 2, "{error}");
+        // The stars, the labels and the read marks of the three.
+        assert_eq!(sizes(&mock, "update"), [6, 3, 3, 3], "{error}");
+        let waiting = [("done".to_owned(), 12), ("pending".to_owned(), 3)];
+        assert_eq!(states(&ctx).await, waiting, "{error}");
+        let marked = json!({"$flagged": true, "$seen": true});
+        for id in &ids {
+            assert_eq!(keywords_there(&mock, id), marked, "{error} {id}");
+        }
+
+        // Tried as often as anything the server refuses, only the label is
+        // taken back.
+        for _ in 0..crate::queue::MAX_ATTEMPTS {
+            retry_now(&ctx).await;
+            run_due(&ctx, &config, &mock).await;
+        }
+        for label in labels {
+            assert_eq!(action(&ctx, label).await.0, "failed", "{error}");
+        }
+        let here = ctx.db.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM messages WHERE is_starred AND is_read),
+                        (SELECT COUNT(*) FROM message_labels)",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        });
+        assert_eq!(here.await.unwrap(), (6, 0), "{error}");
+        mock.task.abort();
+    }
+}
+
+/// Give Email `id` the label with the id 9. Returns the action.
+async fn label(ctx: &SyncCtx, id: &str) -> i64 {
+    let id = id.to_owned();
+    ctx.db
+        .write(move |conn| {
+            let message = repo::messages::by_jmap_id(conn, 1, &id)?.unwrap();
+            let params = ActionParams {
+                label_id: Some(9),
+                ..Default::default()
+            };
+            let thread = message.thread_id.unwrap();
+            let only = [message.id];
+            let kind = ActionKind::AddLabel;
+            crate::apply_thread_action(conn, thread, Some(&only), kind, Some(&params))?;
+            Ok(conn.query_row("SELECT MAX(id) FROM pending_actions", [], |row| row.get(0))?)
+        })
+        .await
+        .unwrap()
+}
+
+/// The keywords of Email `id` on the server.
+fn keywords_there(mock: &Mock, id: &str) -> Value {
+    mock.places.lock().unwrap()[id]["keywords"].clone()
+}
+
 /// When the answer to a request is lost, as when it took the server too long,
 /// what was in it goes again in smaller parts.
 #[tokio::test]
@@ -372,4 +461,34 @@ async fn a_whole_mailbox_is_marked_read_in_its_turn() {
     assert_eq!(keywords(&ids[2]), json!({"$seen": true}));
     assert_eq!(states(&ctx).await, [("done".to_owned(), 3)]);
     mock.task.abort();
+}
+
+/// The server makes a change, and its answer is lost. Undo takes it back there
+/// too, though the change still waits here to go out again.
+#[tokio::test]
+async fn undo_reaches_the_server_after_a_lost_answer() {
+    for kind in [ActionKind::Archive, ActionKind::MarkRead, ActionKind::Star] {
+        let trouble = Arc::<std::sync::Mutex<Option<Trouble>>>::default();
+        let server = MockJmap {
+            trouble: trouble.clone(),
+            ..MockJmap::default()
+        };
+        let (_dir, ctx, config, mock, _) = many(server, 1, INBOX).await;
+        let place = || mock.places.lock().unwrap()["E0"].clone();
+        let before = place();
+        let id = act(&ctx, "E0", kind, NOWHERE).await;
+        *trouble.lock().unwrap() = Some(Trouble::AnswerLost);
+        run_due(&ctx, &config, &mock).await;
+        *trouble.lock().unwrap() = None;
+        assert_ne!(place(), before, "{kind:?}");
+        let undone = ctx.db.write(move |conn| {
+            let undone = crate::revert_actions(conn, &[id])?;
+            Ok(undone.any)
+        });
+        assert!(undone.await.unwrap());
+        retry_now(&ctx).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(place(), before, "{kind:?}");
+        mock.task.abort();
+    }
 }

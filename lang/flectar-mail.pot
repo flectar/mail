@@ -1049,6 +1049,7 @@ msgstr[1] ""
 msgid "Archive"
 msgstr ""
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint
@@ -4305,6 +4306,11 @@ msgid "File selection cancelled."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"The change was made, but the list couldn't be read again. Refresh to see it."
+msgstr ""
+
+#: ui/app.slint
 msgid "File copied to the selected storage space."
 msgstr ""
 
@@ -4483,6 +4489,7 @@ msgstr ""
 msgid "Empty Trash?"
 msgstr ""
 
+#. OneDrive keeps what is deleted in its recycle bin.
 #: ui/app.slint
 #: ui/reader-window.slint
 #: ui/views/files-view.slint
@@ -4885,12 +4892,14 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Copied"
 msgstr ""
 
 #: ui/app.slint
 #: ui/components/copyable-diagnostic.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr ""
@@ -5756,6 +5765,7 @@ msgid "Account settings"
 msgstr ""
 
 #: ui/components/account-status.slint
+#: ui/views/files-view.slint
 msgid "Sign in again"
 msgstr ""
 
@@ -7019,6 +7029,7 @@ msgid "Remove attachment"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/views/files-view.slint
 msgid "Remove link"
 msgstr ""
 
@@ -13430,6 +13441,7 @@ msgid "Google Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/views/files-view.slint
 msgid "Disconnect"
 msgstr ""
 
@@ -15207,6 +15219,7 @@ msgid "Stop turning on {} ({})"
 msgstr ""
 
 #: ui/link-services.slint
+#: ui/views/files-view.slint
 msgid "Finish signing in in your browser."
 msgstr ""
 
@@ -16446,6 +16459,7 @@ msgstr ""
 msgid "Connect storage"
 msgstr ""
 
+#. A mailbox shared with the account has no OneDrive.
 #: ui/views/files-view.slint
 msgid "Server storage"
 msgstr ""
@@ -16507,7 +16521,15 @@ msgid "Upload a file or create a folder to get started."
 msgstr ""
 
 #: ui/views/files-view.slint
+msgid "Connect OneDrive to browse and manage your files."
+msgstr ""
+
+#: ui/views/files-view.slint
 msgid "Select an account and connect its storage."
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid "Connect OneDrive"
 msgstr ""
 
 #: ui/views/files-view.slint
@@ -16552,6 +16574,20 @@ msgstr ""
 
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid "This deletes the shortcut “{}”. What it leads to stays."
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid ""
+"This deletes “{}” from a folder shared with you. Only its owner may be "
+"able to restore it."
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid "“{}” moves to the OneDrive recycle bin."
 msgstr ""
 
 #: ui/views/files-view.slint
@@ -16660,6 +16696,12 @@ msgstr ""
 
 #: ui/views/files-view.slint
 msgid "Destination folder"
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid ""
+"Enter an email address to invite someone. Without one, you get a link that "
+"anyone can open without signing in until you remove it."
 msgstr ""
 
 #: ui/views/files-view.slint
@@ -16783,12 +16825,26 @@ msgid "Subscription changes are unavailable on this server version."
 msgstr ""
 
 #: ui/views/files-view.slint
+msgid "Create link"
+msgstr ""
+
+#: ui/views/files-view.slint
 msgid "Uses the selected account’s saved credentials."
 msgstr ""
 
 #: ui/views/files-view.slint
 msgid "Storage URL"
 msgstr ""
+
+#: ui/views/files-view.slint
+msgid "Disconnect OneDrive?"
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid "One waiting change will be dropped. Nothing changes in OneDrive."
+msgid_plural "{} waiting changes will be dropped. Nothing changes in OneDrive."
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/views/files-view.slint
 msgid "Transfers and operations"

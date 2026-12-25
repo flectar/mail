@@ -1199,3 +1199,23 @@ async fn undo_reaches_the_server_after_a_lost_answer() {
         }
     }
 }
+
+/// The same for a mark, which the server only has to be told again.
+#[tokio::test]
+async fn undo_of_a_mark_reaches_the_server_after_a_lost_answer() {
+    let ways = Ways {
+        gone_after: Some("UID STORE"),
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    let marked = world.perform(ActionKind::Star, 1..=2).await;
+    assert!(world.turn().await.is_err());
+    let starred = [1, 2].map(|uid| stored(uid, &name(uid), &["\\Flagged"]));
+    assert_eq!(world.server.mailbox("INBOX"), starred);
+    assert!(world.core.undo_actions(marked).await.unwrap());
+    world.session = world.server.connect().await;
+    world.try_again().await;
+    world.run().await;
+    let plain = [1, 2].map(|uid| stored(uid, &name(uid), &[]));
+    assert_eq!(world.server.mailbox("INBOX"), plain);
+}

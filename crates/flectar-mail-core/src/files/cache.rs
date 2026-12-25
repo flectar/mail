@@ -25,16 +25,33 @@ pub async fn content(
         .filter(|id| !id.starts_with("http://") && !id.starts_with("https://"))
         .or(node.etag.as_deref())
         .unwrap_or("");
-    let key = content_key(&[&space.to_string(), &node.id, validator]);
+    // A OneDrive for work leaves the content's tag out of its changes, so a
+    // copy is found by either tag: the content's, or the item's in its name.
+    let version = node.etag.as_deref().unwrap_or(validator);
+    let key = content_key(&[&space.to_string(), &node.id, version]);
     let directory = core.paths.files_cache_dir(account);
     let path = directory.join(&key);
-    let lookup = node.id.clone();
-    let expected_key = key.clone();
-    let recorded=core.files_db.read(move|c|Ok(c.query_row("SELECT byte_size FROM content_cache WHERE space_id=?1 AND remote_id=?2 AND relative_path=?3",params![space,lookup,expected_key],|r|r.get::<_,i64>(0)).optional()?)).await?;
-    if !validator.is_empty()
+    let lookup = (node.id.clone(), validator.to_owned(), key.clone());
+    let recorded = core
+        .files_db
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT relative_path,byte_size FROM content_cache WHERE space_id=?1 AND remote_id=?2 AND (validator=?3 OR relative_path=?4)",
+                params![space, lookup.0, lookup.1, lookup.2],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?)
+        })
+        .await?
+        .map(|(name, size)| (directory.join(name), size));
+    // A shortcut's tags don't tell whether the file it leads to changed.
+    let known = offline || node.target.is_none();
+    if known
+        && !validator.is_empty()
+        && let Some((path, size)) = recorded
         && tokio::fs::metadata(&path)
             .await
-            .is_ok_and(|m| recorded == Some(m.len() as i64))
+            .is_ok_and(|m| m.len() as i64 == size)
     {
         let remote = node.id.clone();
         core.files_db
@@ -58,13 +75,18 @@ pub async fn content(
     let reserve = super::MAX_TRANSFER as i64;
     trim(core, account, CACHE_BUDGET - reserve).await?;
     // A per-core operation lock serializes duplicate downloads and cache writes.
-    if tokio::fs::metadata(&path).await.is_ok() {
-        tokio::fs::remove_file(&path).await?;
+    // The copy that is there stays until the new one is complete.
+    let fresh = directory.join(content_key(&[&key, "fresh"]));
+    match tokio::fs::remove_file(&fresh).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
     }
     match client.ok_or_else(|| err("Storage is disconnected."))? {
-        FileClient::Jmap(c) => c.download_to(node, &path).await?,
-        FileClient::Dav(c) => c.download_to(node, &path).await?,
+        FileClient::Jmap(c) => c.download_to(node, &fresh).await?,
+        FileClient::Dav(c) => c.download_to(node, &fresh).await?,
+        FileClient::OneDrive(c) => c.download_to(node, &fresh).await?,
     }
+    tokio::fs::rename(&fresh, &path).await?;
     let size = tokio::fs::metadata(&path).await?.len() as i64;
     let remote = node.id.clone();
     let validator = validator.to_owned();

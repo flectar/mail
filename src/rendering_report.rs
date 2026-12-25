@@ -219,15 +219,6 @@ impl Environment {
     }
 
     fn describe(&self) -> String {
-        let package = self
-            .package
-            .map(|package| format!(" ({package})"))
-            .unwrap_or_default();
-        let distribution = self
-            .distribution
-            .as_ref()
-            .map(|distribution| format!(" ({distribution})"))
-            .unwrap_or_default();
         let renderer = if self.gpu { "GPU" } else { "CPU" };
         let fit = if self.fit { " (fit to width)" } else { "" };
         let images = if self.remote_images_blocked {
@@ -236,14 +227,48 @@ impl Environment {
             ""
         };
         format!(
-            "Flectar Mail {}{package}\n{} {}{distribution}\n{renderer} renderer, {:.0}% zoom{fit}, {} message colors{images}",
-            self.version,
-            self.system,
-            self.architecture,
+            "{}\n{renderer} renderer, {:.0}% zoom{fit}, {} message colors{images}",
+            app_and_system(
+                self.version,
+                self.package,
+                self.system,
+                self.architecture,
+                self.distribution.as_deref(),
+            ),
             self.zoom * 100.0,
             self.colors,
         )
     }
+}
+
+/// The app's version and package, and the system it runs on.
+fn app_and_system(
+    version: &str,
+    package: Option<&str>,
+    system: &str,
+    architecture: &str,
+    distribution: Option<&str>,
+) -> String {
+    let named = |name: Option<&str>| name.map_or_else(String::new, |name| format!(" ({name})"));
+    format!(
+        "Flectar Mail {version}{}\n{system} {architecture}{}",
+        named(package),
+        named(distribution),
+    )
+}
+
+/// What Copy diagnostics in Settings copies: this copy of the app, its system
+/// and the end of its log.
+#[cfg(desktop)]
+pub(crate) fn diagnostics() -> String {
+    let app = app_and_system(
+        &crate::app_version(),
+        package(),
+        system(),
+        std::env::consts::ARCH,
+        distribution().as_deref(),
+    );
+    format!("{app}\n\n{}", crate::app_log::recent())
 }
 
 fn system() -> &'static str {

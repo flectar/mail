@@ -496,7 +496,6 @@ export component MailListPane inherits FocusScope {
     in property <string> selected_scope: "Unified Inbox";
     in property <string> scope_title: selected_scope;
     in property <MailboxRole> scope_role: MailboxRole.none;
-    in property <bool> trash_view: false;
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
     // The list shows its oldest mail first.
@@ -595,6 +594,9 @@ export component MailListPane inherits FocusScope {
             + (root.inline-detail ? 0px : root.line-gap + root.preview-height) + root.row-bottom;
     // A label shows only with room for the start of its name, and its gap.
     private property <length> label-least-width: label-probe.least-width + 4px;
+    // "+N", which counts the labels that don't show, and its gap.
+    private property <length> count-width: max(22px, 22rem / 12);
+    private property <length> count-room: root.count-width + 4px;
     forward-focus: list-keyboard;
 
     sender-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.body-large; font-weight: MailListMetrics.unread-weight; }
@@ -676,14 +678,15 @@ export component MailListPane inherits FocusScope {
 
     // Shortcuts act on the checked rows, else the row under the focused
     // cursor, else the open conversation; never on a row nothing points at.
-    function act-on-messages(action: string) {
+    function act-on-messages(key: string) {
         if root.selection-mode {
-            root.bulk_message_action(action);
+            root.bulk_message_action(MailLimitsUi.action-for(MailLimitsUi.checked, key));
             return;
         }
         let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
         if target.id < 0 { return; }
         let email = root.list_entries[target.entry_index].email;
+        let action = MailLimitsUi.action-for(email.limits, key);
         // Local mail has no archive or spam to move it to.
         if (action == "archive" || action == "spam") && email.account_id == LocalMailUi.account-id { return; }
         let at-cursor = list-keyboard.has-focus && target.id == root.keyboard-email-id;
@@ -764,9 +767,7 @@ export component MailListPane inherits FocusScope {
     pure function swipe-action(choice: string, mail: EmailRow) -> string {
         if root.selection-mode { return ""; }
         if choice == "trash" {
-            let deletes = root.mailbox == MailboxRole.trash;
-            if deletes ? mail.limits.no_moving : mail.limits.no_trash { return ""; }
-            return deletes ? "delete_permanently" : "trash";
+            return MailLimitsUi.can-delete(mail.limits) ? MailLimitsUi.delete-action(mail.limits) : "";
         }
         if root.mailbox == MailboxRole.drafts || root.mailbox == MailboxRole.scheduled { return ""; }
         if choice == "toggle_read" { return mail.limits.no_marking ? "" : mail.unread ? "mark_read" : "mark_unread"; }
@@ -810,7 +811,7 @@ export component MailListPane inherits FocusScope {
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.act-on-messages(root.trash_view ? "delete_permanently" : "trash"); }
+        activated => { root.act-on-messages("trash"); }
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
@@ -1393,7 +1394,7 @@ export component MailListPane inherits FocusScope {
 
                             // What the checked messages' folders allow, up
                             // to the overflow action without gaps.
-                            private property <bool> can-delete: root.trash_view ? !MailLimitsUi.checked.no_moving : !MailLimitsUi.checked.no_trash;
+                            private property <bool> can-delete: MailLimitsUi.can-delete(MailLimitsUi.checked);
                             private property <length> spam-x: (self.can-delete ? 1 : 2) * LayoutMetrics.desktop-icon-button-size;
 
                             if !MailLimitsUi.checked.no_archive : ToolbarIconButton {
@@ -1419,9 +1420,9 @@ export component MailListPane inherits FocusScope {
                                 icon: Icons.trash;
                                 icon-color: root.secondary-text;
                                 hover-background: root.muted-control-bg;
-                                tooltip-text: root.trash_view ? @tr("Delete selected permanently") : @tr("Move to trash");
+                                tooltip-text: MailLimitsUi.checked.deletes_for_good ? @tr("Delete selected permanently") : @tr("Move to trash");
                                 accessible-id: "bulk-trash-button";
-                                clicked => { root.bulk_message_action(root.trash_view ? "delete_permanently" : "trash"); }
+                                clicked => { root.bulk_message_action(MailLimitsUi.delete-action(MailLimitsUi.checked)); }
                             }
                             Rectangle {
                                 x: 3 * LayoutMetrics.desktop-icon-button-size;
@@ -1661,24 +1662,29 @@ export component MailListPane inherits FocusScope {
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;
                                 // What its quick actions offer.
                                 private property <bool> can-archive: !self.local-mail && !mail-data.limits.no_archive;
-                                private property <bool> can-delete: root.trash_view ? !mail-data.limits.no_moving : !mail-data.limits.no_trash;
+                                private property <bool> can-delete: MailLimitsUi.can-delete(mail-data.limits);
                                 private property <string> account-name: self.local-mail ? @tr("On this device") : mail-data.account;
                                 // Chips lead the detail line while it has room for them:
-                                // the code first, then the conversation's first file.
+                                // "No reply", the code, then the conversation's first file.
+                                private property <bool> shows-reply: mail-data.reply_due
+                                    && mail-row.reply-width >= min(reply-part.preferred-width, 35px + 2.5rem);
+                                private property <length> reply-width: min(reply-part.preferred-width,
+                                    detail.line-width - (mail-data.labels.length > 0 ? root.count-room : 0px));
+                                private property <length> chip-room: detail.line-width - (mail-row.shows-reply ? mail-row.reply-width : 0px);
                                 private property <bool> shows-code: mail-data.verification_code != ""
-                                    && detail.width >= code-chip.natural-width + 4px;
+                                    && mail-row.chip-room >= code-chip.natural-width + 4px;
                                 private property <bool> shows-attachment: mail-data.attachment_total > 0
-                                    && detail.width >= (mail-row.shows-code ? code-chip.natural-width + 4px : 0px)
-                                        + attachment-chip.least-width + 4px;
+                                    && mail-row.chip-room >= (mail-row.shows-code ? code-chip.natural-width + 4px : 0px)
+                                        + attachment-chip.least-width + 4px
+                                        + (mail-data.labels.length > 0 ? root.count-room : 0px);
                                 // Labels follow, one beside a chip or the subject, while each
-                                // keeps room for the start of its name; "+N" (26px) counts the
-                                // rest.
-                                private property <length> label-room: detail.width
+                                // keeps room for the start of its name; "+N" counts the rest.
+                                private property <length> label-room: mail-row.chip-room
                                     - (mail-row.shows-code ? code-chip.natural-width + 4px : 0px)
                                     - (mail-row.shows-attachment ? attachment-chip.preferred-width + 4px : 0px);
                                 private property <int> label-limit: !root.dense && !root.inline-detail && !mail-row.shows-code && !mail-row.shows-attachment
-                                    && mail-row.label-room >= 2 * root.label-least-width + (mail-data.labels.length > 2 ? 26px : 0px) ? 2
-                                    : mail-row.label-room >= root.label-least-width + (mail-data.labels.length > 1 ? 26px : 0px) ? 1
+                                    && mail-row.label-room >= 2 * root.label-least-width + (mail-data.labels.length > 2 ? root.count-room : 0px) ? 2
+                                    : mail-row.label-room >= root.label-least-width + (mail-data.labels.length > 1 ? root.count-room : 0px) ? 1
                                     : 0;
                                 // The pointer is on the row, which then shows its quick
                                 // actions. Touch layouts have no hover.
@@ -2151,54 +2157,77 @@ export component MailListPane inherits FocusScope {
                                                     y: root.dense ? 0px
                                                         : root.inline-detail ? subject-label.y
                                                         : root.sender-line + root.subject-line + 2 * root.line-gap;
-                                                    width: root.dense ? max(0px, message-content.dense-account-x - message-content.dense-detail-x - 12px)
+                                                    // The chips and the preview end at one edge in every row,
+                                                    // whatever the account's name. Without a preview the
+                                                    // labels go on to where that name starts.
+                                                    property <length> line-width: root.dense ? max(0px, message-content.dense-account-x - message-content.dense-detail-x - 12px)
                                                         : root.inline-detail ? message-content.inline-detail-width
                                                         : max(0px, parent.width - (root.spans-accounts ? 98px : 0px));
+                                                    width: root.dense || root.inline-detail || self.shows-preview || !root.spans-accounts ? self.line-width
+                                                        : max(0px, parent.width - min(88px, account-label.preferred-width) - 10px);
                                                     height: root.dense ? 44px : root.inline-detail ? root.subject-line : root.preview-height;
                                                     clip: true;
+
+                                                    // What the chips leave of the line. A preview cut to a
+                                                    // few letters says nothing, so it stays out of a gap too
+                                                    // narrow for a word, and the labels take the gap.
+                                                    private property <length> preview-room: max(0px, self.line-width - detail-row.preferred-width);
+                                                    private property <bool> shows-preview: root.preview-lines > 0 && mail-data.preview != ""
+                                                        && self.preview-room >= 4 * preview.font-size;
 
                                                     // Each item carries its own gap, so labels past the
                                                     // limit take no room. Chips keep to the first line of
                                                     // a longer preview.
                                                     detail-row := HorizontalLayout {
+                                                        x: 0px;
+                                                        width: detail.shows-preview ? self.preferred-width : parent.width;
                                                         alignment: root.inline-detail ? end : stretch;
                                                         spacing: 0px;
                                                         cross-axis-alignment: root.preview-lines > 1 && !root.dense ? start : center;
 
                                                         // Back because nobody replied in time.
-                                                        HorizontalLayout {
-                                                            padding-right: mail-data.reply_due ? 4px : 0px;
-                                                            cross-axis-alignment: center;
+                                                        Rectangle {
+                                                            visible: mail-row.shows-reply;
+                                                            width: mail-row.shows-reply ? mail-row.reply-width : 0px;
+                                                            height: reply-part.preferred-height;
 
-                                                            if mail-data.reply_due : Rectangle {
-                                                                height: 20px;
-                                                                border-radius: LayoutMetrics.container-radius;
-                                                                background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                                    ? MailListMetrics.selected-chip-fill : root.accent-soft;
-                                                                accessible-role: none;
+                                                            reply-part := HorizontalLayout {
+                                                                padding-right: mail-data.reply_due ? 4px : 0px;
+                                                                cross-axis-alignment: center;
 
-                                                                HorizontalLayout {
-                                                                    padding-left: 7px;
-                                                                    padding-right: 8px;
-                                                                    spacing: 4px;
-                                                                    cross-axis-alignment: center;
-                                                                    Image {
-                                                                        width: 12px;
-                                                                        height: 12px;
-                                                                        source: Icons.bell-filled;
-                                                                        colorize: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                                            ? MailListMetrics.selected-ink : root.accent;
-                                                                        image-fit: contain;
-                                                                        accessible-role: none;
-                                                                    }
-                                                                    Text {
-                                                                        text: @tr("No reply");
-                                                                        color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                                            ? MailListMetrics.selected-ink : AppTheme.accent-text;
-                                                                        font-size: TypeScale.caption;
-                                                                        font-weight: 700;
-                                                                        vertical-alignment: center;
-                                                                        accessible-role: none;
+                                                                if mail-data.reply_due : Rectangle {
+                                                                    horizontal-stretch: 0;
+                                                                    max-width: self.preferred-width;
+                                                                    height: max(20px, reply-words.preferred-height + 2px);
+                                                                    border-radius: LayoutMetrics.container-radius;
+                                                                    background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                        ? MailListMetrics.selected-chip-fill : root.accent-soft;
+                                                                    accessible-role: none;
+
+                                                                    HorizontalLayout {
+                                                                        padding-left: 7px;
+                                                                        padding-right: 8px;
+                                                                        spacing: 4px;
+                                                                        cross-axis-alignment: center;
+                                                                        Image {
+                                                                            width: 12px;
+                                                                            height: 12px;
+                                                                            source: Icons.bell-filled;
+                                                                            colorize: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                                ? MailListMetrics.selected-ink : root.accent;
+                                                                            image-fit: contain;
+                                                                            accessible-role: none;
+                                                                        }
+                                                                        reply-words := Text {
+                                                                            text: @tr("No reply");
+                                                                            color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                                                ? MailListMetrics.selected-ink : AppTheme.accent-text;
+                                                                            font-size: TypeScale.caption;
+                                                                            font-weight: 700;
+                                                                            overflow: elide;
+                                                                            vertical-alignment: center;
+                                                                            accessible-role: none;
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -2248,8 +2277,11 @@ export component MailListPane inherits FocusScope {
 
                                                             attachment-chip := MailListAttachmentChip {
                                                                 visible: mail-row.shows-attachment;
-                                                                preferred-width: mail-row.shows-attachment ? min(self.natural-width, root.dense ? 180px : 150px) : 0px;
-                                                                max-width: self.preferred-width;
+                                                                // Beside a preview the name has room for about
+                                                                // sixteen letters, or twenty in a dense row, at
+                                                                // every text size, and more without one.
+                                                                preferred-width: mail-row.shows-attachment ? min(self.natural-width, 27px + (root.dense ? 153rem : 123rem) / 12) : 0px;
+                                                                max-width: mail-row.shows-attachment ? self.natural-width : 0px;
                                                                 min-width: mail-row.shows-attachment ? min(self.preferred-width, self.least-width) : 0px;
                                                                 horizontal-stretch: 0;
                                                                 file: mail-data.attachment;
@@ -2288,9 +2320,11 @@ export component MailListPane inherits FocusScope {
 
                                                             if index < mail-row.label-limit : LabelChip {
                                                                 compact: true;
+                                                                // Beside a preview a name has room for about nine
+                                                                // letters at every text size, and more without one.
                                                                 // The preview gives way first, then the names shorten.
-                                                                preferred-width: min(self.natural-width, root.dense ? 68px : 92px);
-                                                                max-width: self.preferred-width;
+                                                                preferred-width: min(self.natural-width, 25px + 67rem / 12);
+                                                                max-width: self.natural-width;
                                                                 min-width: min(self.preferred-width, self.least-width);
                                                                 horizontal-stretch: 0;
                                                                 name: MailboxWords.label-name(label);
@@ -2307,7 +2341,7 @@ export component MailListPane inherits FocusScope {
                                                             padding-right: 4px;
 
                                                             Text {
-                                                                width: 22px;
+                                                                width: root.count-width;
                                                                 text: "+" + (mail-data.labels.length - mail-row.label-limit);
                                                                 color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-soft-ink : root.secondary-text;
@@ -2315,24 +2349,20 @@ export component MailListPane inherits FocusScope {
                                                                 vertical-alignment: center;
                                                             }
                                                         }
-                                                        Text {
-                                                            // A preview cut to a few letters says nothing,
-                                                            // so it gives up all its room first and stays
-                                                            // out of a gap too narrow for a word.
-                                                            min-width: 0px;
-                                                            max-width: root.preview-lines > 0 ? 100000px : 0px;
-                                                            visible: root.preview-lines > 0 && self.width >= 4 * self.font-size;
-                                                            horizontal-stretch: 1;
-                                                            height: root.dense ? 44px : root.preview-height;
-                                                            text: root.preview-lines > 0 ? mail-data.preview : "";
-                                                            color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                                ? MailListMetrics.selected-soft-ink
-                                                                : MailListMetrics.preview-in-secondary ? root.secondary-text : root.faint-text;
-                                                            font-size: TypeScale.secondary;
-                                                            wrap: root.preview-lines > 1 && !root.dense ? word-wrap : no-wrap;
-                                                            overflow: elide;
-                                                            vertical-alignment: root.preview-lines > 1 && !root.dense ? top : center;
-                                                        }
+                                                    }
+                                                    preview := Text {
+                                                        x: detail-row.preferred-width;
+                                                        visible: detail.shows-preview;
+                                                        width: detail.preview-room;
+                                                        height: parent.height;
+                                                        text: root.preview-lines > 0 ? mail-data.preview : "";
+                                                        color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
+                                                            ? MailListMetrics.selected-soft-ink
+                                                            : MailListMetrics.preview-in-secondary ? root.secondary-text : root.faint-text;
+                                                        font-size: TypeScale.secondary;
+                                                        wrap: root.preview-lines > 1 && !root.dense ? word-wrap : no-wrap;
+                                                        overflow: elide;
+                                                        vertical-alignment: root.preview-lines > 1 && !root.dense ? top : center;
                                                     }
                                                 }
 
@@ -2406,9 +2436,9 @@ export component MailListPane inherits FocusScope {
                                                             icon-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                 ? MailListMetrics.selected-ink : root.secondary-text;
                                                             hover-background: AppTheme.title.with-alpha(0.075);
-                                                            tooltip-text: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash");
+                                                            tooltip-text: mail-data.limits.deletes_for_good ? @tr("Delete permanently…") : @tr("Move to trash");
                                                             clicked => {
-                                                                root.message_action_for_email(mail-data.id, root.trash_view ? "delete_permanently" : "trash");
+                                                                root.message_action_for_email(mail-data.id, MailLimitsUi.delete-action(mail-data.limits));
                                                             }
                                                         }
                                                     }
@@ -2595,7 +2625,8 @@ export component MailListPane inherits FocusScope {
     // Local mail has no archive or spam.
     private property <bool> row-menu-local: false;
     private property <MailLimits> row-menu-limits;
-    // The row stays in its folder.
+    // The row is in Trash, and whether it can be deleted there.
+    private property <bool> row-menu-deletes: false;
     private property <bool> row-menu-stays: false;
 
     function open-row-menu(email: EmailRow, x: length, y: length) {
@@ -2605,6 +2636,7 @@ export component MailListPane inherits FocusScope {
         root.row-menu-local = email.account_id == LocalMailUi.account-id;
         // A checked row's actions go to all checked rows, but for a deletion.
         root.row-menu-limits = email.checked ? MailLimitsUi.checked : email.limits;
+        root.row-menu-deletes = email.limits.deletes_for_good;
         root.row-menu-stays = email.limits.no_moving;
         row-menu.open-at(x, y, false);
     }
@@ -2634,12 +2666,12 @@ export component MailListPane inherits FocusScope {
             { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
             { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local || root.row-menu-limits.no_spam },
             {
-                id: root.trash_view ? "delete_permanently" : "trash",
-                title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"),
+                id: root.row-menu-deletes ? "delete_permanently" : "trash",
+                title: root.row-menu-deletes ? @tr("Delete permanently…") : @tr("Move to trash"),
                 shortcut: Shortcuts.menu-text(Shortcuts.trash),
                 group: 1,
                 destructive: true,
-                hidden: root.trash_view ? root.row-menu-stays : root.row-menu-limits.no_trash,
+                hidden: root.row-menu-deletes ? root.row-menu-stays : root.row-menu-limits.no_trash,
             },
         ];
         activated(id, index) => {

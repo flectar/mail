@@ -25,7 +25,7 @@ import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { MenuCommands, Shortcut, Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
-import { MailLimitsUi } from "../mail-limits.slint";
+import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { ActionTooltipLayer } from "../components/tooltip-bubble.slint";
@@ -873,6 +873,7 @@ export component MailReadingPane inherits FocusScope {
         : root.secondary-text;
     private property <bool> waiting-line: root.compact && root.waiting-text != "";
     private property <length> waiting-line-height: root.waiting-line ? 30px : 0px;
+    // The list shows Trash, which can be emptied from here.
     in property <bool> trash_view: false;
     callback request_empty_trash();
     in property <string> selected_sender_verification: "";
@@ -885,7 +886,9 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> can-spam: !LocalMailUi.selected && !MailLimitsUi.selected.no_spam;
     private property <bool> can-star: !MailLimitsUi.selected.no_starring;
     private property <bool> can-mark: !MailLimitsUi.selected.no_marking;
-    private property <bool> can-delete: root.trash_view ? !MailLimitsUi.selected.no_moving : !MailLimitsUi.selected.no_trash;
+    // Of the mail that Delete is for.
+    in property <MailLimits> delete-limits: MailLimitsUi.selected;
+    private property <bool> can-delete: MailLimitsUi.can-delete(root.delete-limits);
     // The More menu. Drafts get their own few actions, and local mail has
     // no snooze or reminders.
     private property <bool> menu-draft: root.selected_is_draft;
@@ -923,7 +926,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
         { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true, hidden: !root.can-delete },
+        { id: MailLimitsUi.delete-action(root.delete-limits), title: root.delete-limits.deletes_for_good ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true, hidden: !root.can-delete },
     ];
     // The reader toolbar drops actions that the More menu also offers when
     // integrated window controls or a narrow pane leave too little room.
@@ -1248,7 +1251,7 @@ export component MailReadingPane inherits FocusScope {
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && root.message-key(shortcut);
-        activated => { root.message_action(root.trash_view ? "delete_permanently" : "trash"); }
+        activated => { root.message_action(MailLimitsUi.delete-action(root.delete-limits)); }
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
@@ -1851,8 +1854,8 @@ export component MailReadingPane inherits FocusScope {
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
                                 hover-background: root.muted-control-bg;
-                                tooltip-text: root.trash_view ? @tr("Delete permanently") : @tr("Move to trash");
-                                clicked => { root.message_action(root.trash_view ? "delete_permanently" : "trash"); }
+                                tooltip-text: root.delete-limits.deletes_for_good ? @tr("Delete permanently") : @tr("Move to trash");
+                                clicked => { root.message_action(MailLimitsUi.delete-action(root.delete-limits)); }
                             }
                             label-action := Rectangle {
                                 visible: !root.selected_is_draft;
