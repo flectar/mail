@@ -34,6 +34,41 @@
 static void settle(double seconds) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
 static int fail(NSString *words) { fprintf(stderr, "%s\n", words.UTF8String); return 1; }
 
+// Makes the added screen the main one, at 2x. This runs in a process of its own:
+// on macOS 27 the one that added a screen gets no modes for it.
+static int arrange(CGDirectDisplayID mine, unsigned width, unsigned height) {
+    NSArray *modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(
+        mine, (__bridge CFDictionaryRef) @{(__bridge id)kCGDisplayShowDuplicateLowResolutionModes : @YES}));
+    CGDisplayModeRef sharp = NULL;
+    for (id one in modes) {
+        CGDisplayModeRef mode = (__bridge CGDisplayModeRef)one;
+        printf("mode %zux%zu points, %zux%zu pixels\n", CGDisplayModeGetWidth(mode), CGDisplayModeGetHeight(mode),
+               CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode));
+        if (CGDisplayModeGetWidth(mode) == width && CGDisplayModeGetPixelWidth(mode) == 2 * width) sharp = mode;
+    }
+    if (!sharp) return fail(modes.count ? @"the virtual screen has no 2x mode" : @"the virtual screen has no modes yet");
+    CGDisplayConfigRef change;
+    CGBeginDisplayConfiguration(&change);
+    CGConfigureDisplayWithDisplayMode(change, mine, sharp, NULL);
+    CGConfigureDisplayOrigin(change, mine, 0, 0);
+    CGDirectDisplayID all[16];
+    uint32_t count = 0;
+    CGGetActiveDisplayList(16, all, &count);
+    int x = (int)width;
+    for (uint32_t i = 0; i < count; i++) {
+        if (all[i] == mine) continue;
+        CGConfigureDisplayOrigin(change, all[i], x, 0);
+        x += (int)CGDisplayPixelsWide(all[i]);
+    }
+    if (CGCompleteDisplayConfiguration(change, kCGConfigureForSession) != kCGErrorSuccess)
+        return fail(@"macOS refuses the arrangement of the screens");
+    settle(2);
+    if (CGMainDisplayID() != mine) return fail(@"the virtual screen isn't the main one");
+    for (NSScreen *one in NSScreen.screens)
+        printf("screen %s at %gx\n", NSStringFromRect(one.frame).UTF8String, one.backingScaleFactor);
+    return 0;
+}
+
 static int screen(unsigned width, unsigned height) {
     CGVirtualDisplayDescriptor *about = [CGVirtualDisplayDescriptor new];
     about.name = @"Screen";
@@ -57,36 +92,16 @@ static int screen(unsigned width, unsigned height) {
     settings.modes = @[ [[CGVirtualDisplayMode alloc] initWithWidth:width height:height refreshRate:60] ];
     if (![display applySettings:settings]) return fail(@"the virtual screen takes no settings");
     settle(2);
-    CGDirectDisplayID mine = display.displayID;
-    NSArray *modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(
-        mine, (__bridge CFDictionaryRef) @{(__bridge id)kCGDisplayShowDuplicateLowResolutionModes : @YES}));
-    CGDisplayModeRef sharp = NULL;
-    for (id one in modes) {
-        CGDisplayModeRef mode = (__bridge CGDisplayModeRef)one;
-        printf("mode %zux%zu points, %zux%zu pixels\n", CGDisplayModeGetWidth(mode), CGDisplayModeGetHeight(mode),
-               CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode));
-        if (CGDisplayModeGetWidth(mode) == width && CGDisplayModeGetPixelWidth(mode) == 2 * width) sharp = mode;
+    for (int tries = 0; ; tries++) {
+        NSTask *other = [NSTask new];
+        other.executableURL = NSBundle.mainBundle.executableURL;
+        other.arguments = @[ @"arrange", @(display.displayID).stringValue, @(width).stringValue, @(height).stringValue ];
+        if (![other launchAndReturnError:nil]) return fail(@"the second process doesn't start");
+        [other waitUntilExit];
+        if (!other.terminationStatus) break;
+        if (tries == 9) return fail(@"the virtual screen can't be arranged");
+        settle(1);
     }
-    if (!sharp) return fail(@"the virtual screen has no 2x mode");
-    CGDisplayConfigRef change;
-    CGBeginDisplayConfiguration(&change);
-    CGConfigureDisplayWithDisplayMode(change, mine, sharp, NULL);
-    CGConfigureDisplayOrigin(change, mine, 0, 0);
-    CGDirectDisplayID all[16];
-    uint32_t count = 0;
-    CGGetActiveDisplayList(16, all, &count);
-    int x = (int)width;
-    for (uint32_t i = 0; i < count; i++) {
-        if (all[i] == mine) continue;
-        CGConfigureDisplayOrigin(change, all[i], x, 0);
-        x += (int)CGDisplayPixelsWide(all[i]);
-    }
-    if (CGCompleteDisplayConfiguration(change, kCGConfigureForSession) != kCGErrorSuccess)
-        return fail(@"macOS refuses the arrangement of the screens");
-    settle(2);
-    if (CGMainDisplayID() != mine) return fail(@"the virtual screen isn't the main one");
-    for (NSScreen *one in NSScreen.screens)
-        printf("screen %s at %gx\n", NSStringFromRect(one.frame).UTF8String, one.backingScaleFactor);
     printf("ready\n");
     fflush(stdout);
     [NSRunLoop.mainRunLoop addPort:[NSPort port] forMode:NSDefaultRunLoopMode];
@@ -153,6 +168,11 @@ int main(int count, char **words) {
             [NSApplication sharedApplication];
             NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
             return screen(atoi(words[2]), atoi(words[3]));
+        }
+        if (count == 5 && !strcmp(words[1], "arrange")) {
+            [NSApplication sharedApplication];
+            NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
+            return arrange(atoi(words[2]), atoi(words[3]), atoi(words[4]));
         }
         if (count == 3 && !strcmp(words[1], "backdrop")) {
             [NSApplication sharedApplication];

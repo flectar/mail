@@ -62,7 +62,8 @@ def keep(*words):
         print(line.rstrip(), flush=True)
         if line.startswith(("ready", "backdrop")):
             return program
-    sys.exit(f"desk {words[0]} ended")
+    sys.exit({"screen": "macOS adds no screen of high resolution on this machine, so there are no photographs.",
+              "backdrop": "The wallpaper can't be shown, so there are no photographs."}[words[0]])
 
 
 def prepare(app):
