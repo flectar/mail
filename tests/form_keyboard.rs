@@ -708,11 +708,12 @@ const FORMS: [Form; 39] = [
     (
         "Installed fonts",
         |app| {
-            app.app.set_settings_general_tab(2);
             app.app.global::<InstalledFonts>().set_offered(true);
             app.app.set_compose_font("Example Sans".into());
             app.settings("General");
-            app.press_last("Example Sans")
+            app.app.set_settings_general_tab(2);
+            app.settle();
+            app.press_last("Installed font")
         },
         false,
     ),
