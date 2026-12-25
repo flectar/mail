@@ -1105,6 +1105,49 @@ async fn a_check_reads_the_home_sets_with_a_calendar_that_is_shown() {
     assert_eq!(device.names().await, ["work", "trips", "visits"]);
 }
 
+/// A calendar that refuses the user goes when its home set is no longer
+/// named, at the second check that finds so. One in a home set that is
+/// named only refuses.
+#[tokio::test]
+async fn a_calendar_that_is_no_longer_shared_goes() {
+    let server = Server::with(&["work"]);
+    server.names_homes(&[HOME, "/kim/"]);
+    server.add_in("/kim/", "plans");
+    let mut device = Device::synced(&server).await;
+    device.further = true;
+    device.check(&server).await;
+    device.further = false;
+    server.answer_instead("/kim/", 403, "");
+    server.answer_instead("/kim/plans/", 403, "");
+    for _ in 0..3 {
+        device.check_later(&server, 70).await;
+        assert_eq!(device.names().await, ["work", "plans"]);
+    }
+
+    server.names_homes(&[HOME]);
+    // Not while the others can't be read.
+    server.answer_instead(HOME, 500, "");
+    for _ in 0..3 {
+        device.check_later(&server, 70).await;
+        assert_eq!(device.names().await, ["work", "plans"]);
+    }
+    server.instead.lock().unwrap().remove(HOME);
+    device.check_later(&server, 70).await;
+    assert_eq!(device.names().await, ["work", "plans"]);
+    device.check_later(&server, 5).await;
+    assert_eq!(device.names().await, ["work", "plans"]);
+    let synced = device.check_later(&server, 10).await;
+    assert_eq!(device.names().await, ["work"]);
+    assert_eq!(synced.calendar_error, None);
+
+    // Shared again, it is back with the next list of every home set.
+    server.answer_again();
+    server.names_homes(&[HOME, "/kim/"]);
+    device.further = true;
+    device.check(&server).await;
+    assert_eq!(device.names().await, ["work", "plans"]);
+}
+
 #[tokio::test]
 async fn a_calendar_goes_only_once_every_home_set_was_read() {
     let server = Server::with(&["work"]);

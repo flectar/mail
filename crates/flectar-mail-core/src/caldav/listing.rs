@@ -9,7 +9,11 @@
 //! Calendars that are new in the list are added. One the server no longer
 //! has goes only after two checks some time apart found so, both in a whole
 //! list and at the calendar's own address: a server may lose calendars for a
-//! moment, and with a calendar go its color and whether it is shown.
+//! moment, and with a calendar go its color and whether it is shown. The
+//! same holds for a calendar that is no longer shared, which refuses the
+//! user instead: it goes when the principal no longer names its home set
+//! either. If the server was wrong, the calendar comes back with the next
+//! list, in the server's color and shown.
 //! Changes to one that isn't found at its own address wait from the first
 //! time on, whatever the list says.
 
@@ -560,13 +564,18 @@ impl<'a> Calendars<'a> {
 
     /// Whether `calendar`, which answered `status` itself, is missing: it
     /// isn't found, and a whole list doesn't have it either. The list is read
-    /// for that when it wasn't yet, unless it was no help a moment ago.
+    /// for that when it wasn't yet, unless it was no help a moment ago. A
+    /// calendar that refuses the user is missing only when it is in none of
+    /// the home sets the principal names now: it is no longer shared.
     async fn is_missing(&mut self, calendar: &Calendar, status: u16) -> Result<bool> {
-        if !matches!(status, 404 | 410) {
+        let refused = status == 403;
+        if !refused && !matches!(status, 404 | 410) {
             self.check.known.is_there(calendar);
             return Ok(false);
         }
-        self.check.known.away.insert(calendar.id);
+        if !refused {
+            self.check.known.away.insert(calendar.id);
+        }
         // A home set that is new since the principal was asked may have it.
         if self.asked.is_none() {
             let before = self.homes();
@@ -577,6 +586,13 @@ impl<'a> Calendars<'a> {
                 self.failed = false;
                 self.check.known.last_of_all = None;
             }
+        }
+        if refused
+            && (self.asked != Some(Asked::Homes)
+                || self.homes().iter().any(|home| lies_in(&calendar.url, home)))
+        {
+            self.check.known.is_there(calendar);
+            return Ok(false);
         }
         let missing = self.asked != Some(Asked::Unknown) && {
             let helps = self
@@ -594,6 +610,9 @@ impl<'a> Calendars<'a> {
                     .as_ref()
                     .is_some_and(|listing| !listing.names(&calendar.url))
         };
+        if missing && refused {
+            self.check.known.away.insert(calendar.id);
+        }
         if missing {
             self.found.insert(calendar.id);
             self.check
