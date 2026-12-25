@@ -749,12 +749,10 @@ export component MailListPane inherits FocusScope {
 
     // Whether a message leaves this list for certain when it gets `action`.
     // Archived mail stays under Starred, in a label and among search results.
-    // A label also lists its mail in Trash and Spam, and in Scheduled, Trash
-    // asks first.
+    // In Scheduled, Trash asks first.
     pure function leaves-with(action: string) -> bool {
         return action == "archive" ? root.mailbox != MailboxRole.starred && root.mailbox != MailboxRole.none
             : action == "trash" || action == "spam" ? root.mailbox != MailboxRole.scheduled
-                && (root.mailbox != MailboxRole.none || root.own-folder || root.search_query != "")
             : action == "unsnooze";
     }
 

@@ -3748,13 +3748,19 @@ async fn execute_action(
                 .read(move |conn| repo::folders::get(conn, folder_id))
                 .await?;
             // The mailbox went away since: nothing of it is left to mark.
-            let Some(mailbox_id) = folder
+            let Some((mailbox_id, role)) = folder
                 .filter(|folder| folder.account_id == config.id)
-                .and_then(|folder| folder.jmap_id)
+                .and_then(|folder| Some((folder.jmap_id?, folder.role)))
             else {
                 return Ok(());
             };
-            let refused = mark_mailbox_read(c, &mailbox_id, before).await?;
+            // Sent doesn't show those of its messages that were thrown away.
+            let hidden = if role.as_deref() == Some(roles::SENT) {
+                thrown_away_mailboxes(ctx, config.id).await?
+            } else {
+                Vec::new()
+            };
+            let refused = mark_mailbox_read(c, &mailbox_id, &hidden, before).await?;
             if !refused.is_empty() && action.attempts + 1 < MAX_REFUSALS {
                 return Err(CoreError::JmapRefused(
                     "some of the mailbox's messages can't be marked read".into(),
@@ -3810,15 +3816,20 @@ async fn execute_action(
 }
 
 /// Mark a mailbox's unread messages that arrived before `before` (in
-/// milliseconds) seen (#234). JMAP has no call for a whole mailbox, so each
-/// round asks for as many unread ones as one Email/set takes and marks
-/// them, until none are left. Returns those the server doesn't let this
-/// account mark, as when one is in another mailbox too that doesn't allow it.
+/// milliseconds) seen (#234), but for those also in one of `hidden`. JMAP has
+/// no call for a whole mailbox, so each round asks for as many unread ones as
+/// one Email/set takes and marks them, until none are left. Returns those the
+/// server doesn't let this account mark, as when one is in another mailbox too
+/// that doesn't allow it.
 async fn mark_mailbox_read(
     c: &ConnectedClient,
     mailbox_id: &str,
+    hidden: &[String],
     before: i64,
 ) -> Result<Vec<String>> {
+    use jmap_client::core::query::Filter;
+    use jmap_client::email::query::Filter as Email;
+
     let batch = c
         .client
         .session()
@@ -3827,11 +3838,14 @@ async fn mark_mailbox_read(
     let mut previous = Vec::new();
     let mut refused = Vec::new();
     loop {
-        let filter = jmap_client::core::query::Filter::and([
-            jmap_client::email::query::Filter::in_mailbox(mailbox_id),
-            jmap_client::email::query::Filter::not_keyword("$seen"),
-            jmap_client::email::query::Filter::before(before / 1000),
-        ]);
+        let mut conditions: Vec<Filter<Email>> = vec![
+            Email::in_mailbox(mailbox_id).into(),
+            Email::not_keyword("$seen").into(),
+            Email::before(before / 1000).into(),
+        ];
+        if !hidden.is_empty() {
+            conditions.push(Filter::not(hidden.iter().map(Email::in_mailbox)));
+        }
         let mut request = c.request();
         // The refused ones stay unread, ahead of what is left, newest first.
         request
@@ -3840,7 +3854,7 @@ async fn mark_mailbox_read(
             .sort([jmap_client::email::query::Comparator::received_at().descending()])
             .position(i32::try_from(refused.len()).unwrap_or(i32::MAX))
             .limit(batch)
-            .filter(filter);
+            .filter(Filter::and(conditions));
         let response: QueryResponse = c.send_single(request).await.map_err(client::map_error)?;
         let ids = response.ids().to_vec();
         if ids.is_empty() {

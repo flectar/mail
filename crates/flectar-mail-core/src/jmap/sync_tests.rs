@@ -704,6 +704,13 @@ impl MockJmap {
                 let before = condition("before").map(|value| received(&value));
                 let mailbox = condition("inMailbox");
                 let other_than = condition("inMailboxOtherThan");
+                // The mailboxes of a NOT.
+                let none_of = conditions
+                    .iter()
+                    .filter(|c| c["operator"] == "NOT")
+                    .flat_map(|c| c["conditions"].as_array().unwrap())
+                    .map(|c| c["inMailbox"].as_str().unwrap())
+                    .collect::<Vec<_>>();
                 let not_keywords = conditions
                     .iter()
                     .filter_map(|c| c.get("notKeyword")?.as_str())
@@ -749,6 +756,7 @@ impl MockJmap {
                             && mailbox.as_ref().is_none_or(|mailbox| {
                                 email["mailboxIds"][mailbox.as_str().unwrap()] == true
                             })
+                            && none_of.iter().all(|id| email["mailboxIds"][id] != true)
                             && outside(email)
                             && named(email)
                             && not_keywords.iter().all(|keyword| {
@@ -5367,7 +5375,7 @@ async fn marking_a_mailbox_read_marks_its_unread_mail_from_before_the_request() 
     let before = chrono::DateTime::parse_from_rfc3339("2026-10-09T00:00:00Z")
         .unwrap()
         .timestamp_millis();
-    mark_mailbox_read(&mock.connected, "inbox-remote", before)
+    mark_mailbox_read(&mock.connected, "inbox-remote", &[], before)
         .await
         .unwrap();
     let seen = mock.calls("Email/set");
@@ -5375,6 +5383,46 @@ async fn marking_a_mailbox_read_marks_its_unread_mail_from_before_the_request() 
     assert_eq!(seen[0]["update"], json!({"a1": {"keywords/$seen": true}}));
     // It asked again until nothing was left.
     assert_eq!(mock.calls("Email/query").len(), 2);
+    mock.task.abort();
+}
+
+#[tokio::test]
+async fn marking_sent_read_leaves_its_deleted_mail_unread() {
+    let filed = |id, mailboxes| {
+        let mut email = email(id, id);
+        email["mailboxIds"] = mailboxes;
+        email
+    };
+    let (_dir, ctx, config) = fixture().await;
+    let mock = MockJmap {
+        emails: vec![
+            filed("sent", json!({"sent-remote": true})),
+            filed("both", json!({"sent-remote": true, "trash-remote": true})),
+        ],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    for (folder, marked) in [(7, "sent"), (8, "both")] {
+        ctx.db
+            .write(move |conn| {
+                conn.execute_batch(
+                    "INSERT OR IGNORE INTO folders (id, account_id, path, role, jmap_id) VALUES
+                       (7, 1, 'Sent', 'sent', 'sent-remote'),
+                       (8, 1, 'Trash', 'trash', 'trash-remote');",
+                )?;
+                let payload = json!({"folderId": folder});
+                repo::actions::enqueue(conn, 1, "mark_folder_read", None, None, &payload, None)
+            })
+            .await
+            .unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        let seen = mock.calls("Email/set").pop().unwrap();
+        assert_eq!(seen["update"], json!({marked: {"keywords/$seen": true}}));
+    }
+    assert_eq!(mock.calls("Email/set").len(), 2);
     mock.task.abort();
 }
 
@@ -5389,7 +5437,7 @@ async fn a_server_that_keeps_mail_unread_stops_the_marking() {
     let before = chrono::DateTime::parse_from_rfc3339("2026-10-09T00:00:00Z")
         .unwrap()
         .timestamp_millis();
-    let result = mark_mailbox_read(&mock.connected, "inbox-remote", before).await;
+    let result = mark_mailbox_read(&mock.connected, "inbox-remote", &[], before).await;
     assert!(matches!(result, Err(CoreError::Jmap(_))), "{result:?}");
     assert_eq!(mock.calls("Email/set").len(), 1);
     mock.task.abort();

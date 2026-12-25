@@ -587,14 +587,36 @@ fn in_folders(folders: &str) -> String {
     )
 }
 
-/// Message `m` is in neither Trash nor Spam. Starred lists only such mail.
-pub(super) fn not_in_trash_or_spam() -> String {
+/// Message `m` is in neither Trash nor Spam. Starred, Sent and the labels
+/// list only such mail, which can keep its star, its labels and, in a Gmail
+/// or JMAP account, its place in Sent when it is thrown away.
+pub(crate) fn not_in_trash_or_spam() -> String {
     let folders = format!(
         "IN (SELECT f.id FROM folders f WHERE f.role IN ('{}', '{}'))",
         roles::TRASH,
         roles::SPAM
     );
     format!("NOT {}", in_folders(&folders))
+}
+
+/// Message `m` is in Sent as its list shows mail.
+pub(super) fn in_sent() -> String {
+    let folders = format!(
+        "IN (SELECT f.id FROM folders f WHERE f.role = '{}')",
+        roles::SENT
+    );
+    format!("{} AND {}", in_folders(&folders), not_in_trash_or_spam())
+}
+
+/// Message `m` is listed under the label with the id `label`. Its folders are
+/// looked up only once it has the label: a list passes much mail without it.
+fn with_label(label: &str) -> String {
+    format!(
+        "CASE WHEN EXISTS (SELECT 1 FROM message_labels ml
+                           WHERE ml.message_id = m.id AND ml.label_id = {label})
+              THEN {} ELSE 0 END",
+        not_in_trash_or_spam()
+    )
 }
 
 /// The WHERE clause for one mail-list scope. Conversations match when any of
@@ -685,10 +707,7 @@ fn build_filter(
                         WHERE f.role = '{}')",
             roles::SCHEDULED
         )),
-        View::Sent => {
-            let c = in_role(roles::SENT, &mut bind);
-            where_clauses.push(c);
-        }
+        View::Sent => where_clauses.push(listed(in_sent())),
         View::Drafts => where_clauses.push(listed(in_drafts())),
         View::Done => {
             let c = in_role(roles::ARCHIVE, &mut bind);
@@ -740,21 +759,9 @@ fn build_filter(
             bind.push(Box::new(format!("label:{id}")));
             where_clauses.push(format!("t.routed_tab = ?{}", bind.len()));
         }
-        Some(TabFilter::ManualLabel(id)) if messages => {
-            bind.push(Box::new(*id));
-            where_clauses.push(format!(
-                "EXISTS (SELECT 1 FROM message_labels ml
-                         WHERE ml.message_id = m.id AND ml.label_id = ?{})",
-                bind.len()
-            ));
-        }
         Some(TabFilter::ManualLabel(id)) => {
             bind.push(Box::new(*id));
-            where_clauses.push(format!(
-                "EXISTS (SELECT 1 FROM message_labels ml JOIN messages m ON m.id = ml.message_id
-                         WHERE m.thread_id = t.id AND ml.label_id = ?{})",
-                bind.len()
-            ));
+            where_clauses.push(listed(with_label(&format!("?{}", bind.len()))));
         }
         None => {}
     }
@@ -2190,6 +2197,61 @@ mod tests {
         // The mail keeps its stars where Trash and Spam list it.
         assert_eq!(thread_ids(View::Trash), [kept, trashed, labelled]);
         assert_eq!(thread_ids(View::Spam), [junk]);
+    }
+
+    /// Mail in Trash and Spam keeps its labels, and in a Gmail account its
+    /// place in Sent, but neither list shows it.
+    #[test]
+    fn labels_and_sent_leave_out_mail_in_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
+             INSERT INTO folders (id, account_id, path, role) VALUES
+             (2, 1, 'TRASH', 'trash'), (3, 1, 'SPAM', 'spam'), (4, 1, 'SENT', 'sent'),
+             (5, 1, 'All Mail', 'all');
+             INSERT INTO labels (id, name, keyword) VALUES (90, 'Plans', 'Plans');",
+        )
+        .unwrap();
+        let labelled = |subject: &str, folders: &[i64]| {
+            let (thread, message) =
+                crate::db::testutil::seed_message(&conn, "ana@example.org", subject, false);
+            conn.execute(
+                "UPDATE messages SET folder_id = ?1, uid = NULL WHERE id = ?2",
+                params![folders[0], message],
+            )
+            .unwrap();
+            super::super::gmail::set_message_folders(&conn, message, folders).unwrap();
+            conn.execute(
+                "INSERT INTO message_labels (message_id, label_id) VALUES (?1, 90)",
+                [message],
+            )
+            .unwrap();
+            (thread, message)
+        };
+        let (kept, kept_message) = labelled("Kept", &[5, 4]);
+        labelled("Trashed", &[2, 4]);
+        labelled("Junk", &[3, 4]);
+        // One deleted message leaves the rest of its conversation listed.
+        let (own_thread, reply) = labelled("Re: Kept", &[2, 4]);
+        conn.execute(
+            "UPDATE messages SET thread_id = ?1 WHERE id = ?2",
+            params![kept, reply],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM threads WHERE id = ?1", [own_thread])
+            .unwrap();
+        recompute(&conn, kept).unwrap();
+
+        let mut label = scope(View::All);
+        label.tab = Some(TabFilter::ManualLabel(90));
+        for (name, args) in [("label", label), ("Sent", scope(View::Sent))] {
+            let threads = list(&conn, &args).unwrap().threads;
+            let threads = threads.iter().map(|thread| thread.id).collect::<Vec<_>>();
+            assert_eq!(threads, [kept], "{name}");
+            assert_eq!(count(&conn, &args).unwrap(), 1, "{name}");
+            assert_eq!(message_ids(&conn, &args), [kept_message], "{name}");
+        }
     }
 
     /// A conversation whose first message is in the inbox and whose reply was
