@@ -320,6 +320,157 @@ async fn a_model_server_without_json_mode_is_asked_without_it() {
     assert!(!requests[1].headers.contains_key("authorization"));
 }
 
+/// Missing pieces are retried in halves instead of the same batch again,
+/// so a model that answers only two entries per request still makes
+/// progress in a bounded number of requests.
+#[tokio::test]
+async fn missing_pieces_are_tried_again_in_halves() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let texts = user["texts"].as_array().unwrap();
+        // Always answer only the first two ids asked for.
+        let answer: Vec<Value> = texts
+            .iter()
+            .take(2)
+            .map(|item| json!({ "id": item["id"], "text": item["text"].as_str().unwrap().to_uppercase() }))
+            .collect();
+        ok(json!({ "choices": [{ "message": { "content": json!({ "texts": answer }).to_string() } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "small".into(),
+        key: String::new(),
+    };
+    let words = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight",
+    ];
+    let out = service
+        .translate(&pieces(&words), "en", "English", "")
+        .await
+        .unwrap();
+    assert_eq!(
+        out.texts,
+        [
+            "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT"
+        ]
+    );
+    // 8 at once, then 4, 2, 1: at most seven requests for eight pieces
+    // (the exact split order is a stack, but no request repeats a whole
+    // group that just came back short).
+    let requests = requests.lock().unwrap();
+    let sizes: Vec<usize> = requests
+        .iter()
+        .map(|request| {
+            let user: Value =
+                serde_json::from_str(request.json()["messages"][1]["content"].as_str().unwrap())
+                    .unwrap();
+            user["texts"].as_array().unwrap().len()
+        })
+        .collect();
+    assert_eq!(sizes[0], 8);
+    assert!(sizes.iter().skip(1).all(|&n| n <= 4), "{sizes:?}");
+    assert!(requests.len() <= 8, "{sizes:?}");
+}
+
+/// A model that closes the texts array after the first entry, as
+/// IndexTranslate-2B on index-translate.bilibili.com does in JSON mode, but
+/// writes every entry when asked without response_format. The answers it
+/// gives are valid JSON only because the remaining entries become top-level
+/// keys; those entries still have to count.
+#[tokio::test]
+async fn a_model_that_puts_entries_outside_the_array_is_read_without_json_mode() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let json_mode = body.get("response_format").is_some();
+        let user: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let upper = |item: &Value| {
+            json!({ "id": item["id"], "text": item["text"].as_str().unwrap().to_uppercase() })
+        };
+        let texts = user["texts"].as_array().unwrap();
+        let content = if json_mode {
+            // {"texts":[one],"id":2,"text":"TWO"}
+            let answer = upper(&texts[0]);
+            format!(
+                "{{\"texts\":[{}],\"id\":{},\"text\":\"{}\"}}",
+                answer,
+                texts[1]["id"],
+                texts[1]["text"].as_str().unwrap().to_uppercase()
+            )
+        } else {
+            // {"texts":[one]},{"id":2,"text":"TWO"}]}: an extra brace per entry.
+            let entries: Vec<String> = texts.iter().map(|item| upper(item).to_string()).collect();
+            format!("{{\"texts\":[{}]}}", entries.join("},"))
+        };
+        ok(json!({ "choices": [{ "message": { "content": content } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "Index-Translate-2B".into(),
+        key: String::new(),
+    };
+    let out = service
+        .translate(
+            &pieces(&["Hallo", "Zwei", "Drei", "Vier"]),
+            "en",
+            "English",
+            "",
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.texts, ["HALLO", "ZWEI", "DREI", "VIER"]);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "one answer in JSON mode and one without");
+    let first = requests[0].json();
+    assert_eq!(first["response_format"]["type"], "json_object");
+    let second = requests[1].json();
+    assert!(second.get("response_format").is_none());
+    let again: Value =
+        serde_json::from_str(second["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(again["texts"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn model_answers_are_found_inside_or_outside_the_array() {
+    let inside = r#"{"texts":[{"id":1,"text":"Hallo"},{"id":2,"text":"Zwei"}]}"#;
+    assert_eq!(
+        answer_entries(inside),
+        [(1, "Hallo".to_owned()), (2, "Zwei".to_owned())]
+    );
+    // The array closes after one item and the next item is at the top. Such
+    // an answer is valid JSON, so the usual parse finds only the first.
+    let outside = r#"{"texts":[{"id":1,"text":"Hallo"}],"id":2,"text":"Zwei \u00e9"}"#;
+    assert_eq!(
+        answer_entries(outside),
+        [(1, "Hallo".to_owned()), (2, "Zwei é".to_owned())]
+    );
+    // An extra brace after every entry makes the answer invalid JSON.
+    let braces = r#"{"texts":[{"id":1,"text":"Hallo"}},{"id":2,"text":"Zwei \"zwei\""}]}"#;
+    assert_eq!(
+        answer_entries(braces),
+        [(1, "Hallo".to_owned()), (2, "Zwei \"zwei\"".to_owned())]
+    );
+    // An escaped quote or backslash before the closing quote, and braces or
+    // an id/text pair told inside the translation, stay part of that text.
+    let tricky = r#"{"texts":[{"id":1,"text":"Use {\"id\": 2, \"text\": \"Ha\"} \\ ok"}]}"#;
+    assert_eq!(
+        answer_entries(tricky),
+        [(1, "Use {\"id\": 2, \"text\": \"Ha\"} \\ ok".to_owned())]
+    );
+    // A duplicate and stray JSON outside the answer are left out; entries in
+    // a different order keep their ids.
+    let mixed = r#"{"texts":[{"id":2,"text":"Zwei"}]} {"id":1,"text":"Hallo"} {"id":2,"text":"A duplicate"} {"id":"x","text":"No"} {"text":"x","id":4}"#;
+    assert_eq!(
+        answer_entries(mixed),
+        [(2, "Zwei".to_owned()), (1, "Hallo".to_owned())]
+    );
+    assert!(answer_entries("I cannot translate this.").is_empty());
+}
+
 #[test]
 fn only_https_or_this_device_over_http() {
     assert!(checked_url("https://translate.example.com").is_ok());

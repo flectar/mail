@@ -278,13 +278,17 @@ fn render_again(reader: &ReaderRef) {
     });
 }
 
+/// The longest a message translation shows "Translating…". The core stops
+/// asking a service by then; this also stops a provider that ignores every
+/// limit, so the bar never stays in that state.
+const TRANSLATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(195);
+
 /// Translates the message, as the user `asked` or by itself.
 fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
     let ui = reader.global::<Translation>();
     if ui.get_state() == "translating" {
         return;
     }
-    ui.set_state("translating".into());
     let key = reader.key();
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
@@ -292,10 +296,18 @@ fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
         if asked {
             core.ask_for_credentials_again();
         }
+        ui.set_state("translating".into());
         let weak = env.app.clone();
         let languages = reader_languages();
         env.runtime.spawn(async move {
-            let result = core.translate_message(message_id, languages).await;
+            let result = tokio::time::timeout(
+                TRANSLATION_TIMEOUT,
+                core.translate_message(message_id, languages),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                Err(TranslationError::Service("The translation took too long.".into()).into())
+            });
             let _ = weak.upgrade_in_event_loop(move |_| shown(key, message_id, result));
         });
     });
@@ -315,7 +327,15 @@ pub(super) fn shown(
                 (None, Some(text)) => {
                     crate::mail::text_to_html_in(&text, translation.right_to_left)
                 }
-                (None, None) => return,
+                (None, None) => {
+                    if open && let Some(reader) = reader {
+                        let ui = reader.global::<Translation>();
+                        ui.set_failure("service".into());
+                        ui.set_detail("The service sent no translation.".into());
+                        ui.set_state("failed".into());
+                    }
+                    return;
+                }
             };
             if let Some(source) = &translation.source {
                 OPEN.with(|open| {

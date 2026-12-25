@@ -36,6 +36,10 @@ const LIBRE_TEXTS: usize = 25;
 /// about one token, and as many English letters make about one word.
 const MODEL_BYTES: usize = 3_000;
 const MODEL_TEXTS: usize = 40;
+/// How long one model translation may take at all, retries and retried pieces
+/// included. A server that keeps timing out is left alone after this, so a
+/// message doesn't stay "translating" for an hour.
+const MODEL_DEADLINE: Duration = Duration::from_secs(180);
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const RETRIES: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
@@ -551,6 +555,140 @@ fn answer_object(content: &str) -> Option<Value> {
     serde_json::from_str(content.get(start..=end)?).ok()
 }
 
+/// The answer's `{"id": N, "text": "..."}` entries, wherever a small or
+/// broken model put them: inside `texts` as asked, or outside the array
+/// because it closed the array too early or wrote an extra `}` after every
+/// entry. IndexTranslate-2B on index-translate.bilibili.com does the latter.
+fn answer_entries(content: &str) -> Vec<(usize, String)> {
+    let content = crate::ai::strip_reasoning(content);
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(answer) = answer_object(&content) {
+        // The proper place first: the `texts` array of the answer object.
+        for item in answer["texts"].as_array().into_iter().flatten() {
+            let Some(id) = item_id(item) else { continue };
+            let Some(text) = item["text"].as_str() else {
+                continue;
+            };
+            if seen.insert(id) {
+                entries.push((id, text.to_owned()));
+            }
+        }
+        // Then an object written beside `texts`, where a model that closed
+        // the array too early puts its next item.
+        if let (Some(id), Some(text)) =
+            (answer.get("id").and_then(item_id), answer["text"].as_str())
+            && seen.insert(id)
+        {
+            entries.push((id, text.to_owned()));
+        }
+    }
+    // Whatever is left outside any valid object: each "id": N, "text": "..."
+    // pair in the content, decoded as JSON so escaping comes out right. The
+    // scanner steps over every JSON string, so a pair written in a translated
+    // text stays part of that text and is never taken for an entry.
+    let mut at = 0;
+    while let Some(byte) = content.as_bytes().get(at) {
+        if *byte == b'"'
+            && let Some((literal, next)) = json_literal(&content, at)
+        {
+            if literal == "id"
+                && let Some((id, after_id)) = json_digits_after(&content[next..], ':')
+                && let Some((key, after_key)) = json_string_after(&content[next + after_id..], ',')
+                && key == "text"
+                && let Some((text, after_text)) =
+                    json_string_after(&content[next + after_id + after_key..], ':')
+                && let Ok(id) = id.parse::<usize>()
+                && seen.insert(id)
+            {
+                entries.push((id, text));
+                at = next + after_id + after_key + after_text;
+                continue;
+            }
+            at = next;
+            continue;
+        }
+        at += 1;
+    }
+    entries
+}
+
+/// The id of an answer item: a number, or a number written as a string.
+fn item_id(item: &Value) -> Option<usize> {
+    item["id"]
+        .as_u64()
+        .or_else(|| item["id"].as_str().and_then(|id| id.parse().ok()))
+        .and_then(|id| usize::try_from(id).ok())
+        .filter(|id| *id >= 1)
+}
+
+/// The JSON string literal at `start` (a quote), decoded and the byte
+/// after its closing quote.
+fn json_literal(text: &str, start: usize) -> Option<(String, usize)> {
+    if text.as_bytes().get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut at = start + 1;
+    let mut escaped = false;
+    while at < text.len() {
+        let byte = text.as_bytes()[at];
+        at += 1;
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            let decoded = serde_json::from_str(text.get(start..at)?).ok()?;
+            return Some((decoded, at));
+        }
+    }
+    None
+}
+
+/// Digits after `lead`, skipping spaces. Returns the digits and the bytes
+/// used after them.
+fn json_digits_after(text: &str, lead: char) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&(lead as u8)) {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    let rest = &text[at..];
+    let len = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if len == 0 {
+        return None;
+    }
+    Some((rest[..len].to_owned(), at + len))
+}
+
+/// The JSON string literal after `lead` (a colon before a value, a comma
+/// between keys), with the bytes used after it.
+fn json_string_after(text: &str, lead: char) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&(lead as u8)) {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    let (decoded, end) = json_literal(text, at)?;
+    Some((decoded, end))
+}
+
 /// The translation of each of `texts`, empty where the model gave none.
 async fn model_translate(
     url: &str,
@@ -560,9 +698,11 @@ async fn model_translate(
     target_name: &str,
     context: &str,
 ) -> Result<Vec<String>, TranslationError> {
+    let deadline = tokio::time::Instant::now() + MODEL_DEADLINE;
     let mut out = vec![String::new(); texts.len()];
-    // Batches that come back short are tried again smaller: halves, then
-    // one piece at a time, which a model rarely gets wrong.
+    // Batches that come back short are tried again smaller. A batch the model
+    // formatted wrongly is tried once more without JSON mode, as small models
+    // (IndexTranslate-2B, for one) do fill in more ids without it.
     let mut queue = vec![(0..texts.len()).collect::<Vec<_>>()];
     let mut json_mode = true;
     while let Some(group) = queue.pop() {
@@ -591,11 +731,17 @@ async fn model_translate(
         if json_mode {
             body["response_format"] = json!({ "type": "json_object" });
         }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(TranslationError::Service(
+                "The translation took too long.".into(),
+            ));
+        }
         let (status, text) = send(
             join(url, "chat/completions")?,
             Auth::Bearer(key),
             Some(&body),
-            Duration::from_secs(300),
+            Duration::from_secs(300).min(remaining),
         )
         .await?;
         if status == 400 && json_mode && text.contains("response_format") {
@@ -611,22 +757,34 @@ async fn model_translate(
         let content = value["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default();
+        let entries = answer_entries(content);
         let mut found = vec![None; group.len()];
-        if let Some(answer) = answer_object(content) {
-            for item in answer["texts"].as_array().into_iter().flatten() {
-                let id = item["id"]
-                    .as_u64()
-                    .or_else(|| item["id"].as_str().and_then(|id| id.parse().ok()));
-                if let (Some(id), Some(text)) = (id, item["text"].as_str())
-                    && let Some(slot) = usize::try_from(id)
-                        .ok()
-                        .and_then(|id| id.checked_sub(1))
-                        .and_then(|index| found.get_mut(index))
-                    && slot.is_none()
-                {
-                    *slot = Some(text.to_owned());
-                }
-            }
+        for (id, text) in entries {
+            let Some(slot) = id
+                .checked_sub(1)
+                .and_then(|index| found.get_mut(index))
+                .filter(|slot| slot.is_none())
+            else {
+                continue;
+            };
+            *slot = Some(text);
+        }
+        // Did the model put its entries outside the texts array, or fail to
+        // write a JSON object at all? A model in JSON mode that does so may
+        // write all the entries in plain mode, so try once without it.
+        let malformed = json_mode && {
+            let proper = answer_object(content)
+                .and_then(|answer| answer["texts"].as_array().map(Vec::len))
+                .unwrap_or(0);
+            let counted = found.iter().filter(|slot| slot.is_some()).count();
+            proper == 0 || proper < counted
+        };
+        if malformed {
+            json_mode = false;
+            // A malformed answer is asked again whole once, without JSON
+            // mode, rather than split: the model may write all entries then.
+            queue.push(group);
+            continue;
         }
         let mut missing = Vec::new();
         for (&index, text) in group.iter().zip(found) {
@@ -638,13 +796,21 @@ async fn model_translate(
         if missing.is_empty() || group.len() == 1 {
             continue;
         }
-        if missing.len() < group.len() {
-            queue.push(missing);
+        // Unsolved pieces are tried again in halves, whether the model
+        // answered the rest or not, so a short or partial answer makes the
+        // requests smaller rather than repeating the same one.
+        let retry = if missing.len() == group.len() {
+            group
         } else {
-            let (first, second) = group.split_at(group.len() / 2);
-            queue.push(second.to_vec());
-            queue.push(first.to_vec());
+            missing
+        };
+        if retry.len() == 1 {
+            queue.push(retry);
+            continue;
         }
+        let (first, second) = retry.split_at(retry.len() / 2);
+        queue.push(second.to_vec());
+        queue.push(first.to_vec());
     }
     Ok(out)
 }
