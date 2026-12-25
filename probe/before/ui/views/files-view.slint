@@ -1,0 +1,1234 @@
+import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
+import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
+import { ScrollFade } from "../components/scroll-fade.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ListView, ScrollView } from "../scroll-view.slint";
+import { Select } from "../components/select.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Numbers } from "../numbers.slint";
+import { Button } from "../components/button.slint";
+import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { DetailEmptyState } from "../components/detail-empty-state.slint";
+import { AccountRow } from "../models.slint";
+import { DialogArea } from "../components/window-backdrop.slint";
+import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
+import { SidebarStyle } from "../components/sidebar-row.slint";
+import { CollapsibleWorkspaceSidebar, DrawerMetrics, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
+import { PopupMenu, PopupMenuEntry } from "../components/popup-menu.slint";
+import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
+import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../components/controls.slint";
+import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
+import { FormCard } from "../components/form-card.slint";
+import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
+import { FormAnswers } from "../look-parts.slint";
+import { FileDay, FileWords } from "../file-words.slint";
+import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
+
+export struct FileRow {
+    identity: string, name: string, size: string, directory: bool,
+    // The bytes `size` writes out, kept to write them again in another
+    // language. Empty for a folder, or a file whose storage doesn't say.
+    bytes: string,
+    // Who sent a file from mail, and under which subject.
+    detail: string,
+    // A stored file says what it is and when it last changed instead, in
+    // FileWords' words: its kind and its format's own name, then which day
+    // that was and the day written out.
+    kind: string, format: string, day: FileDay, date: string,
+    // The local day `day` and `date` word, kept to word it again in another
+    // language or on another day.
+    iso-date: string,
+    attachment: bool, readable: bool, writable: bool, renameable: bool,
+    deletable: bool, shareable: bool, locked: bool, owns-lock: bool,
+    // It leads to something in someone else's OneDrive, or is in it.
+    shortcut: bool, foreign: bool,
+    created: string, modified: string, accessed: string, executable: bool, subscribed: bool,
+}
+// A change to stored files, as Transfers lists it. `action` and `state` are
+// codes that FileWords puts into words, and `description` names the folder
+// and the file.
+export struct OperationRow {id:string,action:string,description:string,state:string,error:string,bytes:string}
+export global FilesUi {
+    in-out property <bool> setup-open: false;
+    in-out property <bool> navigation-open: false;
+    callback context-changed;
+    in-out property <[OperationRow]> operations;
+    in-out property <bool> transfers-open: false;
+    in-out property <int> collision:0;
+    in-out property <int> file-kind:0;
+    in-out property <int> file-sort:0;
+    in-out property <bool> descending:false;
+    in-out property <string> min-size;
+    in-out property <string> max-size;
+    in-out property <bool> case-insensitive:false;
+    in-out property <[FileRow]> rows;
+    in-out property <[string]> accounts: [@tr("All accounts")];
+    in-out property <int> account: 0;
+    in-out property <int> selected-account-id: -1;
+    in-out property <[string]> storage-accounts;
+    in-out property <int> storage-account: 0;
+    in-out property <bool> server-attachments: false;
+    in-out property <bool> attachments: true;
+    in-out property <bool> connected: false;
+    in-out property <int> connection-revision: 0;
+    in-out property <bool> busy: false;
+    in-out property <bool> list-loading: false;
+    in-out property <string> transfer-status;
+    in-out property <bool> can-create: false;
+    in-out property <bool> can-lock: false;
+    in-out property <int> content-revision: 0;
+    in-out property <bool> pagination-failed: false;
+    in-out property <bool> can-more: false;
+    in-out property <bool> can-up: false;
+    in-out property <bool> webdav: false;
+    // The user connected the account's OneDrive.
+    in-out property <bool> onedrive: false;
+    // The account has a OneDrive to connect.
+    in-out property <bool> account-is-microsoft: false;
+    // Connecting it, which may take a sign-in in the browser.
+    in-out property <bool> signing-in: false;
+    // A new link to a file, which goes on the clipboard as the number rises.
+    in-out property <string> link;
+    in-out property <int> link-revision: 0;
+    in-out property <string> endpoint;
+    in-out property <string> path: @tr("Email attachments");
+    in-out property <string> query;
+    in-out property <string> status;
+    // A note about the storage, such as working offline.
+    in-out property <string> quota;
+    // How full the storage is, from 0 to 1, or -1 when the server doesn't
+    // say; and its bytes in use and its size, written for the language.
+    in-out property <float> quota-fraction: -1;
+    in-out property <string> quota-used;
+    in-out property <string> quota-total;
+    in-out property <int> selected: -1;
+    in-out property <string> preview-text;
+    in-out property <bool> pdf-supported: true;
+    in-out property <int> pdf-page: 0;
+    in-out property <int> pdf-pages: 0;
+    in-out property <int> pdf-zoom: 100;
+    in-out property <image> preview-image;
+    in-out property <bool> preview-is-image: false;
+    in-out property <bool> preview-open: false;
+    in-out property <bool> activity-open: false;
+    in-out property <string> dialog;
+    // How many waiting changes disconnecting OneDrive would drop, which the
+    // "disconnect" dialog asks about.
+    in-out property <int> waiting;
+    callback command(string, string, string);
+}
+
+// Files' rows are the shared sidebar row. `own-color` is the icon's color
+// unless the sidebars are monochrome.
+component FilesSidebarItem inherits SidebarItem {
+    in property <color> own-color: AppTheme.secondary;
+    sidebar-background: AppTheme.sidebar-bg;
+    selection-background: AppTheme.accent-soft;
+    accent-color: AppTheme.accent;
+    body-color: AppTheme.body;
+    muted-color: AppTheme.muted;
+    icon-color: SidebarStyle.icon-color(root.own-color, root.selected);
+}
+
+component FilesNavigation inherits Rectangle {
+    in property <[AccountRow]> account-model;
+    // In a phone's drawer, rows a finger can hit.
+    in property <bool> touch: false;
+    private property <length> touch-row: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    callback navigate(string, string, string);
+    callback setup;
+    callback add-account;
+            VerticalBox {
+                padding-top: LayoutMetrics.sidebar-action-top;
+                padding-left: LayoutMetrics.sidebar-inset;
+                padding-right: LayoutMetrics.sidebar-inset;
+                padding-bottom: 12px + (root.touch ? 0px : WindowChrome.end-inset);
+                spacing: 8px;
+                Button {
+                    height: LayoutMetrics.sidebar-action-height;
+                    text: @tr("Connect storage"); primary: true; has-icon: true;
+                    label-overflow: elide;
+                    icon: Icons.plus;
+                    enabled: !FilesUi.busy; clicked => { root.setup(); }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    // It reaches into the sidebar's margins, where a finger beside
+                    // the rows scrolls them too and the scroll bar goes.
+                    ScrollView {
+                        x: -LayoutMetrics.sidebar-inset; width: parent.width + 2 * LayoutMetrics.sidebar-inset; height: parent.height;
+                        content-width: self.visible-width;
+                        horizontal-scrollbar-policy: always-off;
+                        VerticalBox {
+                            padding: 0px; padding-left: LayoutMetrics.sidebar-inset; padding-right: LayoutMetrics.sidebar-scrollbar-gutter;
+                            spacing: SidebarStyle.row-gap;
+                            SidebarGroupLabel { first: true; label: SidebarMetrics.group-labels-in-capitals ? @tr("ALL ACCOUNTS") : @tr("All accounts"); }
+                            FilesSidebarItem {
+                                row-height: root.touch-row;
+                                label: @tr("Email attachments");
+                                icon: Icons.paperclip-filled;
+                                own-color: MailIconPalette.inbox;
+                                selected: FilesUi.attachments && FilesUi.account == 0;
+                                clicked(scope) => { root.navigate("account", "0", "attachments"); }
+                            }
+                            SidebarGroupLabel { label: SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts"); has-action: true; action-tooltip: @tr("Add account"); action => { root.add-account(); } }
+                            for account in root.account-model : VerticalBox {
+                                padding: 0px; spacing: SidebarStyle.row-gap;
+                                private property <bool> expanded: true;
+                                // The account whose storage shows lists its spaces
+                                // under Server storage, and only the space is selected.
+                                private property <bool> storage-shown: !FilesUi.attachments && FilesUi.selected-account-id == account.id;
+                                SidebarSectionHeader {
+                                    row-height: root.touch-row;
+                                    label: account.name; detail: account.email;
+                                    avatar: account.initials; avatar-image: account.avatar-small;
+                                    has-avatar: true; has-avatar-image: account.has-avatar;
+                                    avatar-tone: account.avatar-tone;
+                                    open: parent.expanded;
+                                    sidebar-background: AppTheme.sidebar-bg;
+                                    body-color: AppTheme.body; muted-color: AppTheme.muted;
+                                    icon-color: AppTheme.secondary; hover-background: AppTheme.muted-control-bg;
+                                    toggled(open) => { parent.expanded = open; }
+                                }
+                                if self.expanded : FilesSidebarItem {
+                                    row-height: root.touch-row;
+                                    label: @tr("Email attachments");
+                                    icon: Icons.paperclip-filled;
+                                    own-color: MailIconPalette.inbox;
+                                    selected: FilesUi.attachments && FilesUi.selected-account-id == account.id;
+                                    clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
+                                }
+                                if self.expanded : FilesSidebarItem {
+                                    row-height: root.touch-row;
+                                    // A mailbox shared with the account has no OneDrive.
+                                    label: account.provider == "microsoft" && account.opened-with == "" ? "OneDrive" : @tr("Server storage");
+                                    icon: SidebarMetrics.plain-icons ? Icons.files : Icons.files-filled;
+                                    own-color: SettingsIconPalette.storage;
+                                    selected: parent.storage-shown && FilesUi.storage-accounts.length == 0;
+                                    clicked(scope) => { root.navigate("account-id", "" + account.id, "storage"); }
+                                }
+                                for space[index] in self.expanded && self.storage-shown ? FilesUi.storage-accounts : [] : FilesSidebarItem {
+                                    row-height: root.touch-row;
+                                    label: space;
+                                    left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                                    icon: Icons.file-directory-filled;
+                                    own-color: MailIconPalette.folders;
+                                    selected: index == FilesUi.storage-account;
+                                    clicked(scope) => { root.navigate("space", "" + index, ""); }
+                                }
+                            }
+                            Rectangle { vertical-stretch: 1; }
+                        }
+                    }
+                }
+                // The storage's activity, then how full it is, at the foot.
+                if !FilesUi.attachments : VerticalBox {
+                    // Its wrapping note would otherwise let it take half the sidebar.
+                    vertical-stretch: 0;
+                    padding: 0px;
+                    spacing: SidebarStyle.row-gap;
+                    Rectangle { height: 1px; background: AppTheme.border; }
+                    Rectangle { height: 6px; }
+                    if FilesUi.connected && !FilesUi.webdav && !FilesUi.onedrive : FilesSidebarItem {
+                        row-height: root.touch-row;
+                        label: @tr("Sharing activity");
+                        icon: SidebarMetrics.plain-icons ? Icons.bell : Icons.bell-filled;
+                        own-color: SettingsIconPalette.notifications;
+                        interactive: !FilesUi.busy;
+                        clicked(scope) => { root.navigate("notifications", "", ""); }
+                    }
+                    FilesSidebarItem {
+                        row-height: root.touch-row;
+                        label: @tr("Transfers");
+                        icon: Icons.cloud-sync-filled;
+                        own-color: ServiceIconPalette.sync;
+                        interactive: !FilesUi.busy;
+                        clicked(scope) => { root.navigate("transfers", "", ""); }
+                    }
+                    if FilesUi.quota-fraction >= 0 : VerticalBox {
+                        padding: 0px; padding-top: 10px; padding-bottom: 4px; spacing: 6px;
+                        Rectangle {
+                            height: 6px;
+                            border-radius: self.height / 2;
+                            background: AppTheme.muted-control-bg;
+                            accessible-role: progress-indicator;
+                            accessible-label: @tr("Storage used");
+                            accessible-value: @tr("{} of {} used", FilesUi.quota-used, FilesUi.quota-total);
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * clamp(FilesUi.quota-fraction, 0, 1);
+                                height: parent.height;
+                                border-radius: self.height / 2;
+                                // Nearly full, it warns.
+                                background: FilesUi.quota-fraction >= 0.9 ? AppTheme.destructive : AppTheme.accent;
+                            }
+                        }
+                        Text {
+                            text: @tr("{} of {} used", FilesUi.quota-used, FilesUi.quota-total);
+                            color: AppTheme.secondary;
+                            font-size: TypeScale.caption;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if FilesUi.quota-fraction < 0 && FilesUi.quota != "" : Text {
+                        text: FilesUi.quota; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption;
+                    }
+                }
+
+            }
+}
+
+// What a OneDrive that is being connected asks for, in the page and in the
+// dialog that connect it.
+component OneDriveSignIn inherits VerticalBox {
+    in property <string> authorization-url;
+    in property <bool> browser-error;
+    callback retry;
+    callback copy-link;
+    callback submit-redirect(string);
+    padding: 0px;
+    spacing: 8px;
+    // No browser opens when the account allowed it before.
+    if root.authorization-url != "" : Text {
+        text: @tr("Finish signing in in your browser.");
+        color: AppTheme.body;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    if root.authorization-url != "" : OAuthBrowserHelp {
+        launch-failed: root.browser-error;
+        retry => { root.retry(); }
+        copy-link => { root.copy-link(); }
+        submit-redirect(address) => { root.submit-redirect(address); }
+    }
+}
+
+export component FilesView inherits Rectangle {
+    in property <string> oauth-authorization-url;
+    in property <bool> oauth-browser-error;
+    callback retry-oauth-browser;
+    callback copy-oauth-link;
+    callback submit-oauth-redirect(string);
+    in property <bool> compact: false;
+    in property <bool> active: true;
+    in property <length> available-width: 0px;
+    in property <string> layout-mode: "default";
+    in-out property <length> list-pane-width: LayoutMetrics.list-pane-width;
+    callback list-pane-width-committed(length);
+    callback show-settings;
+    callback add-account;
+    in property <[AccountRow]> account-model;
+    in-out property <bool> sidebar-collapsed: false;
+    in-out property <bool> navigation-open <=> FilesUi.navigation-open;
+    private property <bool> single-surface: root.compact || root.layout-mode == "minimal";
+    private property <length> list-pane-maximum-width: max(
+        LayoutMetrics.list-pane-width,
+        root.available-width - workspace-sidebar.current-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
+    );
+    private property <length> effective-list-pane-width: root.list-pane-width.clamp(
+        LayoutMetrics.list-pane-width,
+        root.list-pane-maximum-width
+    );
+    private property <bool> list-visible: !root.single-surface || !FilesUi.preview-open;
+    private property <bool> detail-visible: !root.single-surface || FilesUi.preview-open;
+    // Details and previews share the detail pane; this decides which one the
+    // details toggle in its title row switches to.
+    private property <bool> showing-details: false;
+    private property <string> search-text: FilesUi.query;
+    private property <bool> search-pending: false;
+    // A phone's navigation along the bottom of the window covers the bottom
+    // of the list, which keeps room for it below its last row.
+    in property <length> navigation-height: 0px;
+    // How much of the list's bottom the navigation covers now, as it slides.
+    in property <length> navigation-cover: 0px;
+    // The status line, the new button and the edge fade stay above it, and
+    // above the system's own bar.
+    private property <length> end-cover: max(root.navigation-cover, WindowChrome.end-inset);
+    // The bars above the list have slid away, and the window's navigation
+    // follows them.
+    out property <bool> bars-hidden: bars-scroll.hidden;
+    // Phones refresh files by pulling the list down.
+    private property <bool> pull-refreshes: root.compact && PullRefresh.native;
+    // On phones the bars above the list slide away while the user scrolls it
+    // down and come back as soon as they scroll it up. The list keeps room
+    // for them above its first row and shows from below them, so the rows
+    // don't move.
+    private property <bool> bars-overlay: root.compact;
+    private property <length> bars-height: bars-layout.preferred-height;
+    private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
+    bars-scroll := HideOnScroll {
+        // Not while the user types a search.
+        enabled: root.bars-overlay && !search-toolbar.search-focused;
+        bars-height: root.bars-height;
+        content-y: file-list.content-y;
+        keep-near-top: root.bars-room;
+    }
+    // How much of the list's scroll the bars cover. None on desktops, where
+    // the list starts below them.
+    private property <length> list-top-cover: bars-scroll.bars-cover - root.bars-height + root.bars-room;
+    // The status line below the list. On phones it goes over the list's
+    // bottom, riding above the navigation, and the list keeps room for it
+    // below its last row too.
+    private property <length> status-height: status-layout.preferred-height;
+    private property <length> list-bottom-room: root.bars-overlay ? root.navigation-height + root.status-height : 0px;
+    private property <length> list-bottom-cover: root.bars-overlay ? root.end-cover + root.status-height : 0px;
+    changed active => { if !root.active { root.search-pending = false; FilesUi.command("release-preview", "", ""); FilesUi.preview-open = false; } }
+    public function close-navigation() -> bool {
+        if root.setup { root.setup = false; return true; }
+        if root.navigation-open { root.navigation-open = false; return true; }
+        return false;
+    }
+    function new-folder() {
+        root.value = "";
+        FilesUi.collision = 0;
+        FilesUi.case-insensitive = false;
+        FilesUi.dialog = "folder";
+    }
+
+    function navigate(action: string, value: string, scope: string) {
+        if !FilesUi.busy {
+            root.navigation-open = false;
+            root.search-pending = false;
+            if action == "account" || action == "account-id" || action == "space" || action == "up" || action == "attachment-source" { root.search-text = ""; }
+            FilesUi.command(action, value, scope);
+        }
+    }
+    function show(action: string, index: string) {
+        root.showing-details = action == "details";
+        FilesUi.command(action, index, "");
+    }
+    // The line under a file's name.
+    pure function row-detail(row: FileRow) -> string {
+        return row.attachment ? row.detail : FileWords.summary(row.kind, row.format, row.day, row.date);
+    }
+    pagination := InfiniteScrollController {
+        active: root.active && root.list-visible && !root.setup && !root.search-pending;
+        can-load-more: FilesUi.can-more; loading: FilesUi.busy;
+        row-count: FilesUi.rows.length; revision: FilesUi.content-revision;
+        content-height: file-list.content-height;
+        content-y: file-list.content-y; visible-height: file-list.visible-height;
+        prefetch-distance: 246px;
+        load-more => { FilesUi.command("more", "", ""); }
+    }
+    function reset-pagination() {
+        root.scroll-to-top();
+        pagination.reset();
+    }
+    function list-scrolled() {
+        pagination.user-scrolled();
+        bars-scroll.user-scrolled();
+    }
+    // On phones the list seeks its first row itself. Moved there by its
+    // offset alone, it would put that row where its estimate for the rows
+    // above says, which leaves out the room above it.
+    function scroll-to-top() {
+        if root.bars-overlay && FilesUi.rows.length > 0 {
+            file-list.ensure-row-visible(0, ScrollBehavior.instant);
+        } else {
+            file-list.content-y = 0px;
+        }
+    }
+    private property <string> list-scope: "\{FilesUi.account}:\{FilesUi.attachments ? 1 : 0}:\{FilesUi.storage-account}:\{FilesUi.path}:\{FilesUi.query}:\{FilesUi.server-attachments ? 1 : 0}";
+    changed list-scope => { root.reset-pagination(); }
+    search-delay := Timer {
+        interval: 300ms;
+        running: root.search-pending && !FilesUi.busy && root.active;
+        triggered => { if !FilesUi.busy { root.search-pending = false; FilesUi.command("search", root.search-text, ""); } }
+    }
+
+    Timer { interval: 60s; running: root.active && FilesUi.connected && !FilesUi.attachments && !FilesUi.busy && FilesUi.dialog == "" && !FilesUi.preview-open; triggered => { FilesUi.command("poll", "", ""); } }
+    // Rust keeps the sync worker on the profile in use and says how far a
+    // transfer has come. It does both on these, so neither runs at rest.
+    Timer { interval: 500ms; running: root.active; triggered => { FilesUi.command("worker", "", ""); } }
+    Timer { interval: 100ms; running: FilesUi.busy; triggered => { FilesUi.command("progress", "", ""); } }
+    in-out property <bool> setup <=> FilesUi.setup-open;
+    // The dialogs below cover the whole view above the navigation and the
+    // on-screen keyboard. The window dims around it while one is open.
+    private property <length> dialogs-height: root.height - max(root.navigation-cover, WindowChrome.keyboard-inset);
+    out property <DialogArea> dialog-area: {
+        open: FilesUi.dialog != "" || root.setup,
+        form: FilesUi.dialog != "disconnect" && (root.setup || FilesUi.dialog != "delete"),
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.dialogs-height,
+    };
+    private property <int> link-revision: FilesUi.link-revision;
+    changed link-revision => {
+        link-clipboard.text = FilesUi.link;
+        link-clipboard.select-all();
+        link-clipboard.copy();
+    }
+    // Slint's native text input is the cross-platform clipboard bridge.
+    link-clipboard := TextInput {
+        x: -10000px; y: -10000px; width: 1px; height: 1px;
+        visible: false; enabled: false; read-only: true;
+        accessible-role: none;
+    }
+    private property <bool> connection-attempted: false;
+    changed setup => { root.connection-attempted = false; }
+    private property <int> connection-revision: FilesUi.connection-revision;
+    changed connection-revision => { root.setup = false; }
+
+    private property <string> value;
+    private property <string> destination;
+    private property <int> copy-space;
+    private property <bool> allow-write: false;
+    private property <bool> allow-add: false;
+    private property <bool> allow-rename: false;
+    private property <bool> allow-delete: false;
+    private property <bool> allow-share: false;
+    private property <bool> allow-properties:false;
+    private property <string> property-namespace:"urn:flectar:files";
+    private property <string> property-name:"description";
+    private property <bool> shared-lock:false;
+    private property <bool> recursive-lock:false;
+    private property <string> created;
+    private property <string> modified;
+    private property <string> accessed;
+    private property <bool> executable;
+    private property <bool> subscribed;
+    private property <FileRow> selected-row: FilesUi.selected >= 0 && FilesUi.selected < FilesUi.rows.length ? FilesUi.rows[FilesUi.selected] : {name: ""};
+    // What a look has behind the workspaces shows in the sidebar
+    // (SidebarMetrics.see-through), and a layer of its own under the strip
+    // (TabStripMetrics.layered) in the list's bars and around what the detail
+    // shows too. The list has its own ground below its bars.
+    background: SidebarMetrics.see-through ? transparent : AppTheme.surface;
+    forward-focus: files-focus;
+    files-focus := FocusScope {
+        width: parent.width; height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if root.navigation-open { root.navigation-open = false; return accept; }
+                if FilesUi.preview-open { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); return accept; }
+                if FilesUi.transfers-open { FilesUi.transfers-open = false; return accept; }
+                if FilesUi.dialog != "" { FilesUi.dialog = ""; return accept; }
+                if root.setup { root.setup = false; return accept; }
+            }
+            return reject;
+        }
+    HorizontalBox {
+        width: parent.width; height: parent.height;
+        padding: 0px; spacing: 0px;
+        workspace-sidebar := CollapsibleWorkspaceSidebar {
+            visible: !root.compact;
+            collapsed: root.compact || root.sidebar-collapsed;
+            if !root.compact && !root.sidebar-collapsed : FilesNavigation {
+                // All of what the look's pane gives it, which is a panel inside
+                // the pane where the sidebar floats.
+                width: 100%; height: 100%;
+                account-model: root.account-model;
+                add-account => { root.add-account(); }
+                navigate(action, value, scope) => { root.navigate(action, value, scope); }
+                setup => { root.setup = !root.setup; FilesUi.preview-open = false; FilesUi.command("release-preview", "", ""); }
+            }
+        }
+        list-column := Rectangle {
+            visible: root.list-visible;
+            min-width: root.single-surface ? 0px : root.effective-list-pane-width;
+            preferred-width: root.single-surface ? 0px : root.effective-list-pane-width;
+            max-width: !root.list-visible ? 0px : root.single-surface ? root.available-width : root.effective-list-pane-width;
+            horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
+
+            // Ahead of the list, so that they're read first.
+            SlidingBars {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.bars-height;
+                bars-cover: bars-scroll.bars-cover;
+                bars-opacity: bars-scroll.bars-opacity;
+                over-content: bars-scroll.over-content;
+                background: TabStripMetrics.layered ? transparent : AppTheme.surface;
+
+            bars-layout := VerticalLayout {
+                Rectangle {
+                    height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
+                    // The view's focus scope takes the first click, so the
+                    // window-wide drag band below never sees it here.
+                    if WindowChrome.controls-visible : WindowDragArea { width: parent.width; height: parent.height; }
+                    search-toolbar := WorkspaceSearchToolbar {
+                        x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width - 2 * self.x;
+                        over-content: bars-scroll.over-content;
+                        show-leading: true;
+                        grouped: !root.compact;
+                        refresh-joined: !FilesUi.attachments && !root.compact;
+                        leading-icon: root.compact || root.sidebar-collapsed ? Icons.sidebar-expand : Icons.sidebar-collapse;
+                        leading-tooltip: @tr("File sources");
+                        leading-accessible-id: "files-sidebar-button";
+                        text <=> root.search-text;
+                        placeholder-text: @tr("Search files");
+                        show-refresh: !root.pull-refreshes;
+                        refresh-enabled: !FilesUi.busy;
+                        refresh-tooltip: @tr("Refresh"); refresh-accessible-id: "files-refresh-button";
+                        filter-tooltip: @tr("Filter and sort files"); filter-accessible-id: "files-filter-button"; clear-accessible-id: "files-clear-search-button";
+                        filter-active: FilesUi.attachments ? FilesUi.server-attachments : FilesUi.file-kind != 0 || FilesUi.file-sort != 0 || FilesUi.descending || FilesUi.min-size != "" || FilesUi.max-size != "";
+                        private property <[PopupMenuEntry]> attachment-filters: [
+                            { id: "local", title: @tr("Synchronized mail") },
+                            { id: "server", title: @tr("All mail on server (JMAP)") },
+                            { id: "index", title: @tr("Index cached text") },
+                        ];
+                        private property <[PopupMenuEntry]> storage-filters: [{ id: "filter", title: @tr("Filter and sort files") }];
+                        filters: FilesUi.attachments ? self.attachment-filters : self.storage-filters;
+                        leading-clicked => { if root.compact { root.navigation-open = true; } else { root.sidebar-collapsed = !root.sidebar-collapsed; } }
+                        edited(value) => { root.search-pending = true; search-delay.restart(); }
+                        submitted(value) => { root.search-pending = false; if !FilesUi.busy { FilesUi.command("search", value, ""); } else { root.search-pending = true; } }
+                        refresh => { if !root.search-pending { FilesUi.command("refresh", "", ""); } }
+                        keyboard-entered => { bars-scroll.show(); }
+                        filter-selected(value) => {
+                            if !FilesUi.busy {
+                                if value == "filter" { FilesUi.dialog = "filter"; }
+                                else if value == "index" { FilesUi.command("index-text", "", ""); }
+                                else { root.navigate("attachment-source", value, ""); }
+                            }
+                        }
+
+                        if FilesUi.can-up : ToolbarIconButton {
+                            grouped: !root.compact;
+                            icon-color: AppTheme.secondary;
+                            icon: Icons.arrow-left;
+                            tooltip-text: @tr("Back");
+                            interactive: !FilesUi.busy;
+                            clicked => { root.navigate("up", "", ""); }
+                            changed focus-visible => {
+                                if self.focus-visible {
+                                    bars-scroll.show();
+                                }
+                            }
+                        }
+                        // Phones keep both actions behind the floating "+" below,
+                        // which leaves the search field room.
+                        if !FilesUi.attachments && !root.compact : ToolbarIconButton {
+                            grouped: true;
+                            joined-after: true;
+                            group-spacing: ToolbarMetrics.spacing;
+                            icon-color: AppTheme.secondary;
+                            icon: Icons.upload;
+                            tooltip-text: @tr("Upload");
+                            interactive: FilesUi.can-create && !FilesUi.busy;
+                            clicked => { root.navigate("upload", "", ""); }
+                        }
+                        if !FilesUi.attachments && !root.compact : ToolbarIconButton {
+                            grouped: true;
+                            joined-before: true;
+                            joined-after: !root.pull-refreshes;
+                            group-spacing: ToolbarMetrics.spacing;
+                            icon-color: AppTheme.secondary;
+                            icon: Icons.folder-add;
+                            tooltip-text: @tr("New folder");
+                            interactive: FilesUi.can-create && !FilesUi.busy;
+                            clicked => { root.new-folder(); }
+                        }
+                    }
+                }
+            }
+            }
+
+            // The list shows from below the bars. On phones its scroll keeps
+            // its place and size while they slide over it, so the rows don't
+            // move.
+            Rectangle {
+                y: bars-scroll.bars-cover;
+                width: parent.width;
+                height: max(0px, (root.bars-overlay ? parent.height : status-line.y) - self.y);
+                clip: true;
+
+            PullToRefresh {
+                y: root.bars-height - root.bars-room - bars-scroll.bars-cover;
+                width: parent.width;
+                height: max(0px, (root.bars-overlay ? list-column.height : status-line.y) - root.bars-height + root.bars-room);
+                // The spinner comes down from under the bars.
+                top-inset: root.bars-room;
+                // The list's ground. Under a look's own layer it is that look's
+                // content layer, and what stands on it has no fill of its own at
+                // rest (TabStripMetrics.layered).
+                background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
+                // On phones, pulling the list down from its top refreshes it.
+                enabled: root.bars-overlay && !FilesUi.busy && !root.search-pending;
+                at-top: file-list.content-y >= -1px;
+                refreshing: FilesUi.busy;
+                refresh => { FilesUi.command("refresh", "", ""); }
+
+                if FilesUi.list-loading : Rectangle {
+                    x: LayoutMetrics.list-row-inset;
+                    y: root.bars-room;
+                    width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
+                    height: max(0px, parent.height - root.bars-room);
+                    background: TabStripMetrics.layered ? transparent : AppTheme.surface;
+                    clip: true;
+
+                    for index in 8 : WorkspaceListLoadingRow {
+                        x: 0px;
+                        y: index * self.height;
+                        width: parent.width;
+                        row-height: 82px;
+                        leading-size: 24px;
+                        leading-radius: LayoutMetrics.corner-base * 0.5;
+                        line-count: 2;
+                        base-color: AppTheme.control-bg;
+                        highlight-color: AppTheme.surface;
+                    }
+                }
+                // A phone held sideways has less room than this takes.
+                if FilesUi.rows.length == 0 && !FilesUi.list-loading : ScrollView {
+                    y: root.bars-room;
+                    width: parent.width;
+                    height: max(0px, parent.height - root.bars-room - root.list-bottom-room);
+                    mouse-drag-pan-enabled: root.compact;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: empty-page.height;
+
+                    empty-page := VerticalBox {
+                        width: parent.visible-width;
+                        height: max(parent.visible-height, self.preferred-height);
+                        alignment: center; padding: 24px; spacing: 12px;
+                        Image { source: Icons.files; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
+                        Text { text: @tr("No files to show"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; }
+                        Text { text: FilesUi.attachments ? @tr("Attachments from synchronized messages will appear here.") : FilesUi.connected ? @tr("Upload a file or create a folder to get started.") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Select an account and connect its storage."); color: AppTheme.secondary; wrap: word-wrap; horizontal-alignment: center; }
+                        if !FilesUi.attachments && !FilesUi.connected && FilesUi.account-is-microsoft && !FilesUi.signing-in : Button {
+                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                            text: @tr("Connect OneDrive");
+                            primary: true;
+                            enabled: !FilesUi.busy;
+                            clicked => { FilesUi.command("connect", "", "onedrive"); }
+                        }
+                        if !FilesUi.attachments && FilesUi.signing-in : OneDriveSignIn {
+                            authorization-url: root.oauth-authorization-url;
+                            browser-error: root.oauth-browser-error;
+                            retry => { root.retry-oauth-browser(); }
+                            copy-link => { root.copy-oauth-link(); }
+                            submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                        }
+                    }
+                }
+                file-list := ListView {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    mouse-drag-pan-enabled: root.compact;
+                    accessible-label: @tr("Files"); accessible-item-count: FilesUi.rows.length;
+                    scrolled => { root.list-scrolled(); }
+                    visible: FilesUi.rows.length > 0 && !FilesUi.list-loading;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;
+                    content-width: self.visible-width;
+                    // Room for the bars above the first row, and for the
+                    // status line and the navigation below the last.
+                    for row[index] in FilesUi.rows : Rectangle {
+                        height: (index == 0 ? root.bars-room : 0px) + file-row.height
+                            + (index == FilesUi.rows.length - 1 ? root.list-bottom-room : 0px);
+                    file-row := PressSurface {
+                        pressed: hit.pressed;
+                        press-x: hit.pressed-x;
+                        press-y: hit.pressed-y;
+                        y: index == 0 ? root.bars-room : 0px;
+                        x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
+                        // A look can fill the chosen row with the accent, as the mail list's,
+                        // and gives the inks of what stands on it.
+                        background: (MailListMetrics.opened-row-stays || !root.compact) && FilesUi.selected == index
+                                ? (MailListMetrics.accent-selection && !root.compact ? MailListMetrics.selected-fill : AppTheme.selected-file)
+                            : hit.has-hover ? (TabStripMetrics.layered ? AppTheme.muted-control-bg : AppTheme.sidebar-tint) : transparent;
+                        // A contrast theme has no fill of its own for the row the
+                        // pointer is on, so that has an outline.
+                        border-width: ControlMetrics.contrast && hit.has-hover ? 2px : 0px;
+                        border-color: AppTheme.accent;
+                        HorizontalBox {
+                            padding: 12px; spacing: 12px;
+                            Image { width: 24px; height: 24px; source: row.directory ? Icons.file-directory : row.attachment ? Icons.paperclip : Icons.file; colorize: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-ink : row.directory ? AppTheme.accent : AppTheme.secondary; }
+                            VerticalBox {
+                                padding: 0px; spacing: 4px;
+                                // The name's line ends in the file's size and
+                                // its lock. The line below runs under them.
+                                HorizontalBox {
+                                    padding: 0px; spacing: 12px;
+                                    Text { text: row.name; color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-ink : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                                    Text { text: row.size; color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-soft-ink : AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
+                                    // As tall as the line, so the lock's own
+                                    // height doesn't hold the line to it.
+                                    if row.locked : Rectangle {
+                                        width: LayoutMetrics.icon-size;
+                                        Image { y: 0px; width: parent.width; height: self.width; source: Icons.lock; colorize: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-soft-ink : AppTheme.muted; }
+                                    }
+                                }
+                                Text { text: root.row-detail(row); color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-soft-ink : AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                            }
+                        }
+                        row-focus := FocusScope {
+                            enabled: !FilesUi.busy;
+                            key-pressed(event) => {
+                                if event.text == Key.Return { FilesUi.selected = index; if row.directory { FilesUi.command("enter", "" + index, ""); } else { root.show("preview", "" + index); } return accept; }
+                                if event.text == " " { FilesUi.selected = index; return accept; }
+                                return reject;
+                            }
+                        hit := TouchArea {
+                            mouse-cursor: ControlMetrics.press-cursor; accessible-role: button; accessible-label: row.name + ", " + root.row-detail(row); accessible-checked: FilesUi.selected == index;
+                            // It stays enabled while busy, since a double click's first click shows
+                            // the folder's details, which its second one leaves for the folder.
+                            clicked => { hit.choose(); }
+                            double-clicked => { if row.directory { FilesUi.command("enter", "" + index, ""); } else { hit.choose(); } }
+                            accessible-action-default => { hit.choose(); }
+                            function choose() {
+                                if !FilesUi.busy {
+                                    row-focus.focus();
+                                    FilesUi.selected = index;
+                                    root.show(row.directory ? "details" : "preview", "" + index);
+                                }
+                            }
+                        }
+                        }
+                    }
+                    }
+                }
+                // The list's scrollbar, from below the bars while they show.
+                ListScrollbar {
+                    visible: root.bars-overlay;
+                    x: file-list.x + file-list.width - self.width;
+                    y: file-list.y + root.list-top-cover;
+                    height: max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
+                    list-content-height: file-list.content-height;
+                    list-visible-height: file-list.visible-height;
+                    content-y <=> file-list.content-y;
+                    scrolled => { root.list-scrolled(); }
+                }
+                // From below the bars and above the status line.
+                ScrollFade {
+                    x: file-list.x; y: file-list.y + root.list-top-cover; width: file-list.visible-width;
+                    height: max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
+                    under-controls: RailMetrics.compact-bar-floats && root.compact;
+                    pane-width: parent.width;
+                    surface-color: AppTheme.surface; content-y: file-list.content-y;
+                    content-height: file-list.content-height; visible-height: file-list.visible-height;
+                }
+                // On phones, Upload and New folder leave the toolbar for one
+                // floating "+", like the mail and contacts create actions.
+                if root.compact && !FilesUi.attachments : Rectangle {
+                    x: parent.width - self.width - 16px;
+                    // Above the status line, riding along as the navigation
+                    // slides.
+                    y: parent.height - self.height - 16px - root.list-bottom-cover;
+                    width: new-button.width;
+                    height: new-button.height;
+                    z: 100;
+
+                    new-button := FloatingActionButton {
+                        icon: Icons.plus;
+                        tooltip-text: @tr("Upload or create a folder");
+                        accessible-id: "files-new-button";
+                        interactive: FilesUi.can-create && !FilesUi.busy;
+                        opens-menu: true;
+                        clicked => { new-menu.open-above(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                    }
+
+                    new-menu := PopupMenu {
+                        align-end: true;
+                        compact: true;
+                        label: @tr("Upload or create a folder");
+                        entries: [
+                            { id: "upload", title: @tr("Upload") },
+                            { id: "new-folder", title: @tr("New folder") },
+                        ];
+                        activated(id, index) => {
+                            if id == "upload" {
+                                root.navigate("upload", "", "");
+                            } else {
+                                root.new-folder();
+                            }
+                        }
+                    }
+                }
+            }
+            }
+            status-line := Rectangle {
+                // Above the navigation on phones, which its ground goes on under.
+                y: parent.height - self.height;
+                width: parent.width;
+                height: root.status-height + root.end-cover;
+                background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
+            status-layout := HorizontalBox {
+                y: 0px;
+                height: self.preferred-height;
+                padding: 12px;
+                Text { text: FilesUi.busy ? (FilesUi.transfer-status!="" ? FilesUi.transfer-status : @tr("Working…")) : FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; horizontal-stretch: 1; vertical-alignment: center; }
+                if FilesUi.busy : Button { text: @tr("Cancel"); clicked => { FilesUi.command("cancel", "", ""); } }
+                if FilesUi.can-more && !FilesUi.busy && FilesUi.pagination-failed : Button { text: @tr("Load more"); clicked => { pagination.user-scrolled(); } }
+            }
+            }
+        }
+        if !root.single-surface && root.list-visible && root.detail-visible : WorkspacePaneResizeHandle {
+            leading-width: root.effective-list-pane-width;
+            maximum-leading-width: root.list-pane-maximum-width;
+            divider-color: AppTheme.border;
+            active-color: AppTheme.accent;
+            accessibility-label: @tr("File list width");
+            resizing(width) => { root.list-pane-width = width; }
+            resize-finished(width) => {
+                root.list-pane-width = width;
+                root.list-pane-width-committed(width);
+            }
+        }
+        if root.detail-visible : Rectangle {
+            horizontal-stretch: 1; min-width: 0px; background: TabStripMetrics.layered ? transparent : AppTheme.surface;
+            if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
+            VerticalBox {
+                width: parent.width; height: parent.height;
+                padding: root.compact ? 12px : 24px; spacing: 16px; cross-axis-alignment: stretch;
+                padding-bottom: (root.compact ? 12px : 24px) + WindowChrome.end-inset;
+                // Buttons in capsules stand on the line of the list's toolbar.
+                padding-top: root.compact ? 12px
+                    : ToolbarMetrics.capsules ? (LayoutMetrics.desktop-mail-toolbar-height - LayoutMetrics.touch-target) / 2 : 24px;
+                if FilesUi.preview-open : WorkspaceTitleRow {
+                    title: FilesUi.activity-open ? @tr("Sharing activity") : root.selected-row.name;
+                    show-leading: root.single-surface;
+                    grouped: !root.compact;
+                    leading-icon: Icons.arrow-left;
+                    leading-tooltip: @tr("Back to files");
+                    leading-clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); }
+                    if !FilesUi.activity-open && root.selected-row.directory : Button { width: self.content-width; text: @tr("Open folder"); enabled: !FilesUi.busy && root.selected-row.readable; clicked => { FilesUi.command("enter", "", ""); } }
+                    if !FilesUi.activity-open && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.download; tooltip-text: @tr("Download"); interactive: !FilesUi.busy && root.selected-row.readable; clicked => { FilesUi.command("download", "", ""); } }
+                    if !FilesUi.activity-open && FilesUi.attachments && !root.selected-row.directory : ToolbarIconButton { grouped: !root.compact; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.info; tooltip-text: root.showing-details ? @tr("Preview") : @tr("Details"); active: root.showing-details; interactive: !FilesUi.busy; clicked => { root.show(root.showing-details ? "preview" : "details", ""); } }
+                    if !FilesUi.activity-open && !FilesUi.attachments : ToolbarIconButton { grouped: !root.compact; joined-before: !root.selected-row.directory; group-spacing: ToolbarMetrics.spacing; icon-color: AppTheme.secondary; icon: Icons.kebab-horizontal; tooltip-text: @tr("Manage"); interactive: !FilesUi.busy; clicked => { FilesUi.dialog = "manage"; } }
+                    if !root.single-surface : ToolbarIconButton { grouped: true; icon-color: AppTheme.secondary; icon: Icons.x; tooltip-text: @tr("Close"); clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); } }
+                }
+                if FilesUi.preview-open && !FilesUi.activity-open : Text { vertical-stretch: 0; text: root.row-detail(root.selected-row); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
+                if !FilesUi.preview-open : DetailEmptyState {
+                    vertical-stretch: 1;
+                    icon: Icons.files;
+                    title: @tr("Select a file to preview");
+                    description: FilesUi.pdf-supported ? @tr("PDFs, images and text appear here. Other formats can be downloaded.") : @tr("Images and text appear here. Other formats can be downloaded.");
+                }
+                if FilesUi.preview-open && FilesUi.busy : Text { vertical-stretch: 0; text: FilesUi.transfer-status != "" ? FilesUi.transfer-status : @tr("Loading preview…"); color: AppTheme.secondary; wrap: word-wrap; }
+                if FilesUi.preview-open && FilesUi.activity-open : Button { vertical-stretch: 0; text: @tr("Clear displayed activity"); enabled: !FilesUi.busy; clicked => { FilesUi.command("clear-notifications", "", ""); } }
+                if FilesUi.preview-open && FilesUi.preview-is-image : DocumentPreview {
+                    compact: root.compact; busy: FilesUi.busy; source: FilesUi.preview-image;
+                    page: FilesUi.pdf-page; pages: FilesUi.pdf-pages;
+                    raster-zoom: FilesUi.pdf-pages > 0 ? 2 : 1;
+                    document-revision: FilesUi.selected;
+                    render-page(page, zoom) => { FilesUi.command("pdf-page", "" + page, "200"); }
+                }
+                if FilesUi.preview-open && !FilesUi.preview-is-image : TextPreview { compact: root.compact; text: FilesUi.preview-text; }
+                if root.single-surface && FilesUi.preview-open && FilesUi.status != "" : Text { vertical-stretch: 0; text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; }
+            }
+        }
+    }
+    if root.compact : Rectangle {
+        background: transparent;
+        Rectangle {
+            visible: root.navigation-open || self.opacity > 0;
+            width: parent.width;
+            height: parent.height;
+            background: #00000060;
+            opacity: root.navigation-open ? 1 : 0;
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+            InputShield {
+                enabled: root.navigation-open;
+                clicked => { root.navigation-open = false; }
+            }
+        }
+        Rectangle {
+            visible: root.navigation-open || self.x > -self.width - 11px;
+            x: root.navigation-open ? 0px : -self.width - 12px;
+            y: 0px;
+            width: DrawerMetrics.files(parent.width);
+            height: parent.height;
+            background: AppTheme.sidebar-bg;
+            opacity: root.navigation-open ? 1 : 0.92;
+            drop-shadow-blur: root.navigation-open ? 24px : 0px;
+            drop-shadow-offset-x: 6px;
+            drop-shadow-color: #00000035;
+            animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+            animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
+            VerticalBox {
+                padding: 0px; padding-bottom: WindowChrome.end-inset; spacing: 0px;
+                WorkspaceTitleRow { title: @tr("File sources"); horizontal-inset: 12px; Button { text: @tr("Close"); clicked => { root.navigation-open = false; } } }
+                FilesNavigation { vertical-stretch: 1; account-model: root.account-model; touch: true; add-account => { root.navigation-open = false; root.add-account(); }
+                    navigate(action, value, scope) => { root.navigate(action, value, scope); }
+                    setup => { root.navigation-open = false; root.setup = !root.setup; FilesUi.preview-open = false; FilesUi.command("release-preview", "", ""); }
+                }
+                DrawerSettingsItem {
+                    divider-inset: 12px;
+                    clicked => {
+                        root.navigation-open = false;
+                        root.show-settings();
+                    }
+                }
+            }
+        }
+    }
+
+    if FilesUi.dialog == "delete" : ConfirmationDialog {
+        y: 0px;
+        height: root.dialogs-height;
+        open: true;
+        // OneDrive keeps what is deleted in its recycle bin.
+        title: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently?");
+        description: root.selected-row.shortcut ? @tr("This deletes the shortcut “{}”. What it leads to stays.", root.selected-row.name)
+            : root.selected-row.foreign ? @tr("This deletes “{}” from a folder shared with you. Only its owner may be able to restore it.", root.selected-row.name)
+            : FilesUi.onedrive ? @tr("“{}” moves to the OneDrive recycle bin.", root.selected-row.name)
+            : @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-row.name);
+        detail: "";
+        confirm-label: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently");
+        can-confirm: !FilesUi.busy;
+        icon: Icons.trash;
+        dialog-border-color: AppTheme.border;
+        title-color: AppTheme.title;
+        body-color: AppTheme.body;
+        muted-color: AppTheme.muted;
+        confirmed => {
+            FilesUi.command("delete", root.value, root.destination);
+            FilesUi.dialog = "";
+        }
+        cancelled => { FilesUi.dialog = ""; }
+    }
+    if FilesUi.dialog != "" && FilesUi.dialog != "delete" && FilesUi.dialog != "disconnect" : Rectangle {
+        y: 0px; height: root.dialogs-height;
+        background: AppTheme.scrim;
+        InputShield { }
+        DialogSurface {
+            x: (parent.width - self.width) / 2; y: max(16px, (parent.height - self.height) / 2);
+            width: min(440px, parent.width - 24px); height: min(dialog-layout.preferred-height, parent.height - 32px);
+            // It scrolls with the buttons.
+            foot: max(0px, file-answers.foot + self.height - dialog-layout.preferred-height - dialog-scroll.content-y);
+            flat: true;
+            dialog-scroll := ScrollView {
+            content-width: self.width;
+            dialog-layout := VerticalBox {
+                width: dialog-scroll.width;
+                padding: 24px; spacing: 12px;
+                FormTitle { text: FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file"); color: AppTheme.heading; size: TypeScale.title; }
+                if FilesUi.dialog == "filter" : VerticalBox {
+                    padding:0px;spacing:8px;
+                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Kind");model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
+                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Filter and sort files");model:[@tr("Name"),@tr("Size"),@tr("Kind")];current-index <=> FilesUi.file-sort;}
+                    CheckBox {text:@tr("Descending order");checked <=> FilesUi.descending;}
+                    if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Minimum bytes");placeholder-text:@tr("Minimum bytes (optional)");text <=> FilesUi.min-size;}
+                    if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Maximum bytes");placeholder-text:@tr("Maximum bytes (optional)");text <=> FilesUi.max-size;}
+                    Button {text:@tr("Reset filters");clicked=>{FilesUi.file-kind=0;FilesUi.file-sort=0;FilesUi.descending=false;FilesUi.min-size="";FilesUi.max-size="";}}
+                }
+                if FilesUi.dialog == "manage" : VerticalBox {
+                    padding: 0px; spacing: 8px;
+                    if !root.selected-row.directory : Button {text:@tr("Keep offline");clicked=>{FilesUi.dialog="";FilesUi.command("keep-offline","","");}}
+                    if !root.selected-row.directory : Button {text:@tr("Release offline copy");clicked=>{FilesUi.dialog="";FilesUi.command("release-offline","","");}}
+                    Button { text: @tr("Rename"); enabled: root.selected-row.renameable; clicked => { root.value = root.selected-row.name; FilesUi.collision = 0; FilesUi.case-insensitive = false; FilesUi.dialog = "rename"; } }
+                    Button { text: @tr("Move…"); enabled: root.selected-row.renameable; clicked => { root.value = root.selected-row.name; root.destination = ""; FilesUi.collision = 0; FilesUi.case-insensitive = false; FilesUi.dialog = "move"; } }
+                    Button { text: @tr("Copy…"); enabled: root.selected-row.readable; clicked => { root.value = root.selected-row.name; root.destination = ""; root.copy-space = FilesUi.storage-account; FilesUi.collision = 0; FilesUi.case-insensitive = false; FilesUi.dialog = "copy"; } }
+                    if !root.selected-row.directory : Button { text: @tr("Replace content…"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("replace", "" + FilesUi.selected, ""); } }
+                    if !FilesUi.onedrive : Button { text: @tr("Properties…"); enabled: root.selected-row.writable; clicked => { root.created = root.selected-row.created; root.modified = root.selected-row.modified; root.accessed = root.selected-row.accessed; root.executable = root.selected-row.executable; root.subscribed = root.selected-row.subscribed; root.value = ""; FilesUi.dialog = "metadata"; } }
+                    Button { text: @tr("Sharing…"); has-icon: true; icon: Icons.share; enabled: root.selected-row.shareable; clicked => { root.value = ""; root.allow-write = false; root.allow-properties=false; root.allow-add = false; root.allow-rename = false; root.allow-delete = false; root.allow-share = false; FilesUi.dialog = "share"; } }
+                    if FilesUi.can-lock : Button { text: root.selected-row.owns-lock ? @tr("Release lock") : @tr("Lock…"); enabled: root.selected-row.writable; clicked => { if root.selected-row.owns-lock {FilesUi.dialog="";FilesUi.command("unlock","","");}else{FilesUi.dialog="lock";} } }
+                    if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
+                    Button { text: @tr("Delete…"); destructive: true; enabled: root.selected-row.deletable; clicked => { FilesUi.dialog = "delete"; } }
+                }
+                if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
+                if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
+                    padding: 0px; spacing: 8px;
+                    if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
+                    Text { text: @tr("Destination folder path (for example /Documents). Leave empty for the current folder, or the root of another storage space."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
+                    LineEdit { text <=> root.destination; input-label: @tr("Destination folder"); placeholder-text: "/Documents"; }
+                }
+                if FilesUi.dialog == "share" : VerticalBox {
+                    padding: 0px; spacing: 8px;
+                    Text { text: FilesUi.onedrive ? @tr("Enter an email address to invite someone. Without one, you get a link that anyone can open without signing in until you remove it.") : FilesUi.webdav ? @tr("Enter the recipient’s principal URL on this server.") : @tr("Enter the recipient’s email or principal ID on this server."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
+                    LineEdit { text <=> root.value; input-label: @tr("Recipient"); placeholder-text: @tr("Recipient"); }
+                    CheckBox { text: FilesUi.webdav || FilesUi.onedrive ? @tr("Allow editing") : @tr("Modify content"); checked <=> root.allow-write; }
+                    if !FilesUi.onedrive : VerticalBox {
+                        padding: 0px; spacing: 4px;
+                        if FilesUi.webdav : CheckBox {text:@tr("Modify properties");checked <=> root.allow-properties;}
+                        CheckBox { text: @tr("Add children"); checked <=> root.allow-add; }
+                        if !FilesUi.webdav : CheckBox { text: @tr("Rename and move"); checked <=> root.allow-rename; }
+                        CheckBox { text: @tr("Delete"); checked <=> root.allow-delete; }
+                        CheckBox { text: @tr("Manage sharing"); checked <=> root.allow-share; }
+                    }
+                    Button { text: FilesUi.onedrive && root.value == "" ? @tr("Remove link") : @tr("Remove recipient’s access"); enabled: root.value != "" || FilesUi.onedrive; clicked => { FilesUi.command("unshare", root.value, ""); FilesUi.dialog = ""; } }
+                }
+                if FilesUi.dialog == "lock" : VerticalBox {
+                    padding:0px;spacing:8px;
+                    CheckBox {text:@tr("Shared lock");checked <=> root.shared-lock;}
+                    if root.selected-row.directory : CheckBox {text:@tr("Include folder contents");checked <=> root.recursive-lock;}
+                    Text {text:@tr("Locks expire after 5 minutes unless renewed.");color:AppTheme.secondary;wrap:word-wrap;}
+                }
+                if FilesUi.dialog=="copy" || FilesUi.dialog=="move" || FilesUi.dialog=="rename" || (FilesUi.dialog=="folder" && !FilesUi.webdav) : VerticalBox {
+                    padding:0px;spacing:8px;
+                    Text {text:@tr("If a name already exists");color:AppTheme.secondary;}
+                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("If a name already exists");model:FilesUi.onedrive ? [@tr("Stop and report conflict"),@tr("Keep both with a new name")] : [@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
+                    if FilesUi.collision>=2 : Text {text:@tr("This can replace existing content at the destination.");color:AppTheme.secondary;wrap:word-wrap;}
+                    if !FilesUi.webdav && !FilesUi.onedrive : CheckBox {text:@tr("Compare names without case");checked <=> FilesUi.case-insensitive;}
+                }
+                if FilesUi.dialog == "metadata" : VerticalBox {
+                    padding: 0px; spacing: 8px;
+                    if FilesUi.webdav : VerticalBox {
+                        padding:0px;spacing:8px;
+                        LineEdit {text <=> root.property-namespace;input-label:@tr("Property namespace");}
+                        LineEdit {text <=> root.property-name;input-label:@tr("Property name");}
+                        LineEdit {text <=> root.value;input-label:@tr("Value");}
+                        Button {text:@tr("Remove property");clicked=>{FilesUi.command("remove-property","",root.property-namespace+"|"+root.property-name);FilesUi.dialog="";}}
+                    }
+                    if !FilesUi.webdav : VerticalBox {
+                        padding: 0px; spacing: 8px;
+                        Text { text: @tr("Dates use UTC, for example 2026-09-09T12:00:00Z."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
+                        LineEdit { text <=> root.created; input-label: @tr("Created"); placeholder-text: @tr("Created"); }
+                        LineEdit { text <=> root.modified; input-label: @tr("Modified"); placeholder-text: @tr("Modified"); }
+                        LineEdit { text <=> root.accessed; input-label: @tr("Accessed"); placeholder-text: @tr("Accessed"); }
+                        if !root.selected-row.directory : CheckBox { text: @tr("Executable"); checked <=> root.executable; }
+                        Text {text:@tr("Subscription changes are unavailable on this server version.");wrap:word-wrap;color:AppTheme.secondary;}
+                    }
+                }
+                file-answers := FormAnswers {
+                    above: 12px;
+                    below: 24px;
+                    fills: true;
+                    even: true;
+                    cancel-label: @tr("Cancel");
+                    confirm-label: FilesUi.dialog == "manage" ? "" : FilesUi.dialog == "share" && FilesUi.onedrive && root.value == "" ? @tr("Create link") : @tr("Save");
+                    can-confirm: !FilesUi.busy && (FilesUi.dialog == "metadata" || FilesUi.dialog == "lock" || FilesUi.dialog == "filter" || (FilesUi.dialog == "share" && FilesUi.onedrive) || root.value != "");
+                    cancelled => { FilesUi.dialog = ""; }
+                    confirmed => {
+                        if FilesUi.dialog == "metadata" && !FilesUi.webdav {
+                            FilesUi.command("metadata", root.created + "|" + root.modified + "|" + root.accessed, (root.executable ? "x" : "") + (root.subscribed ? "s" : ""));
+                        } else if FilesUi.dialog=="filter" {
+                            FilesUi.command("filter","","");
+                        } else if FilesUi.dialog=="lock" {
+                            FilesUi.command("lock","300",(root.shared-lock?"s":"")+(root.recursive-lock?"r":""));
+                        } else if FilesUi.dialog=="metadata" && FilesUi.webdav {
+                            FilesUi.command("metadata",root.value,root.property-namespace+"|"+root.property-name);
+                        } else if FilesUi.dialog == "copy" && !FilesUi.webdav && !FilesUi.onedrive {
+                            FilesUi.command("copy-space", root.value, "" + root.copy-space + "|" + root.destination);
+                        } else {
+                            FilesUi.command(FilesUi.dialog, root.value, FilesUi.dialog == "share" ? (root.allow-write ? "w" : "") + (root.allow-add ? "a" : "") + (root.allow-rename ? "r" : "") + (root.allow-delete ? "d" : "") + (root.allow-share ? "s" : "") + (root.allow-properties ? "p" : "") : root.destination);
+                        }
+                        FilesUi.dialog = "";
+                    }
+                }
+            }
+            }
+        }
+    }
+    if root.setup : Rectangle {
+        y: 0px; height: root.dialogs-height;
+        background: AppTheme.scrim; z: 100;
+        InputShield {}
+        FormCard {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(480px, parent.width - 24px); height: min(self.form-height, parent.height - 24px);
+            form-height: storage-column.preferred-height;
+            least-height: storage-column.min-height;
+            form-foot: storage-answers.foot;
+            flat: true;
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape { root.setup = false; files-focus.focus(); return accept; }
+                    reject
+                }
+            storage-column := VerticalBox {
+                padding: 16px; spacing: 12px;
+                HorizontalBox { height: 40px; vertical-stretch: 0; padding: 0px;
+                    FormTitle { text: @tr("Connect storage"); color: AppTheme.heading; size: TypeScale.title; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
+                }
+                ScrollView { vertical-stretch: 1; min-height: 72px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
+            storage-form := VerticalBox {
+                width: parent.visible-width; height: self.preferred-height;
+                alignment: start; padding: 0px; spacing: 10px;
+                Text { text: @tr("Account"); color: AppTheme.secondary; }
+                for account in root.account-model : FilesSidebarItem {
+                    label: account.email; selected: FilesUi.selected-account-id == account.id;
+                    clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
+                }
+                if !FilesUi.onedrive : Text { text: FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
+                if FilesUi.account-is-microsoft : VerticalBox {
+                    alignment: start; padding: 0px; spacing: 8px;
+                    if FilesUi.signing-in : OneDriveSignIn {
+                        authorization-url: root.oauth-authorization-url;
+                        browser-error: root.oauth-browser-error;
+                        retry => { root.retry-oauth-browser(); }
+                        copy-link => { root.copy-oauth-link(); }
+                        submit-redirect(address) => { root.submit-oauth-redirect(address); }
+                    }
+                    if FilesUi.onedrive && !FilesUi.signing-in : Button { height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Disconnect"); enabled: !FilesUi.busy; clicked => { FilesUi.command("disconnect", "", ""); } }
+                }
+                if !FilesUi.account-is-microsoft : VerticalBox {
+                    alignment: start; padding: 0px; spacing: 8px;
+                    Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Server storage"); model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
+                    LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
+                }
+            }
+                }
+                if root.connection-attempted && FilesUi.status != "" : Text { text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; }
+                storage-answers := FormAnswers {
+                    above: 12px;
+                    below: 16px;
+                    fills: true;
+                    confirm-label: FilesUi.onedrive ? @tr("Sign in again") : FilesUi.account-is-microsoft ? @tr("Connect OneDrive") : @tr("Connect");
+                    can-confirm: FilesUi.account > 0 && !FilesUi.busy;
+                    cancel-label: FilesUi.signing-in ? @tr("Cancel") : "";
+                    cancelled => { FilesUi.command("cancel", "", ""); }
+                    confirmed => {
+                        root.connection-attempted = true;
+                        if FilesUi.account-is-microsoft {
+                            FilesUi.command("connect", "", "onedrive");
+                        } else {
+                            FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+    // It comes up over the dialog above, which has the button.
+    if FilesUi.dialog == "disconnect" : ConfirmationDialog {
+        y: 0px; z: 101;
+        height: root.dialogs-height;
+        open: true;
+        title: @tr("Disconnect OneDrive?");
+        description: @tr("One waiting change will be dropped. Nothing changes in OneDrive." | "{} waiting changes will be dropped. Nothing changes in OneDrive." % FilesUi.waiting, Numbers.count(FilesUi.waiting));
+        detail: "";
+        confirm-label: @tr("Disconnect");
+        can-confirm: !FilesUi.busy;
+        icon: Icons.alert;
+        dialog-border-color: AppTheme.border;
+        title-color: AppTheme.title;
+        body-color: AppTheme.body;
+        muted-color: AppTheme.muted;
+        confirmed => {
+            FilesUi.command("disconnect", "anyway", "");
+            FilesUi.dialog = "";
+            files-focus.focus();
+        }
+        cancelled => {
+            FilesUi.dialog = "";
+            files-focus.focus();
+        }
+    }
+    if FilesUi.transfers-open : Rectangle {
+        y: 0px; height: parent.height - root.navigation-cover;
+        background: AppTheme.surface;
+        InputShield { }
+        if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
+        VerticalBox {
+            padding: 16px; padding-bottom: 16px + root.end-cover - root.navigation-cover; spacing: 12px;
+            HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
+            Text {text:@tr("Interrupted changes need review before retrying. Refresh storage and inspect the destination first.");wrap:word-wrap;color:AppTheme.secondary;}
+            ListView {
+                for operation in FilesUi.operations : VerticalBox {
+                    padding: 8px; spacing: 8px;
+                    Text {text:FileWords.operation-line(operation.id, operation.action, operation.description, operation.state, operation.bytes);color:AppTheme.heading;wrap:word-wrap;}
+                    Text {text:operation.error;wrap:word-wrap;color:AppTheme.secondary;}
+                    HorizontalBox {
+                        if operation.state=="queued" : Button {text:@tr("Resume");enabled:!FilesUi.busy;clicked=>{FilesUi.command("retry-operation",operation.id,"");}}
+                        if operation.state=="queued" || operation.state=="uncertain" : Button {text:@tr("Dismiss");enabled:!FilesUi.busy;clicked=>{FilesUi.command("cancel-operation",operation.id,"");}}
+                        if operation.state=="uncertain" : Button {text:@tr("Reviewed as completed");enabled:!FilesUi.busy;clicked=>{FilesUi.command("resolve-operation",operation.id,"");}}
+                    }
+                }
+            }
+            Text {text:FilesUi.status;wrap:word-wrap;color:AppTheme.secondary;}
+        }
+    }
+    }
+}
