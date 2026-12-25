@@ -29,6 +29,20 @@ export component RenderingInfoDialog inherits Rectangle {
     // Tab moved, so the chosen button shows the focus.
     private property <bool> tabbed;
 
+    // A title whose longest word is wider than its place gets smaller. The
+    // place is the panel without its padding and the icon.
+    private property <float> heading-fit: clamp(
+        (min(540px, root.width - 32px) - (root.compact ? 96px : 104px)) / max(1px, heading-words.min-width), 0.75, 1);
+    heading-words := FormTitle {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: @tr("About email rendering");
+        size: root.width < 400px ? TypeScale.title : TypeScale.heading-large;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
     visible: root.open;
     background: AppTheme.scrim;
     z: 1000;
@@ -137,7 +151,7 @@ export component RenderingInfoDialog inherits Rectangle {
                         height: parent.height;
                         text: @tr("About email rendering");
                         color: root.title-color;
-                        size: root.width < 400px ? TypeScale.title : TypeScale.heading-large;
+                        size: (root.width < 400px ? TypeScale.title : TypeScale.heading-large) * root.heading-fit;
                         wrap: word-wrap;
                         vertical-alignment: center;
                     }

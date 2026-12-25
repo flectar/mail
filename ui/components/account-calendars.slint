@@ -138,6 +138,7 @@ component CalendarConnectionItem inherits Rectangle {
                     text: root.title;
                     color: root.title-color;
                     font-size: TypeScale.body;
+                    wrap: root.provider ? word-wrap : no-wrap;
                     font-weight: 600;
                     overflow: elide;
                     vertical-alignment: center;
@@ -284,7 +285,7 @@ export component AccountCalendars inherits VerticalLayout {
 
     // The buttons go under the texts on a phone, and where the row is too
     // narrow for them.
-    private property <bool> stacked: root.compact || root.width < button-words.preferred-width + 140px;
+    private property <bool> stacked: root.compact || root.width < button-words.preferred-width + 190px;
 
     spacing: 8px;
 

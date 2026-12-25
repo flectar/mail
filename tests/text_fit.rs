@@ -1299,7 +1299,7 @@ fn states() -> Vec<State> {
             let composer = app.global::<ComposerUi>();
             composer.set_to("jamie.rivera@example.com".into());
             composer.set_subject("Re: Quarterly planning notes".into());
-            app.set_compose_from_label("alex@flectar.com".into());
+            composer.set_from_label("alex@flectar.com".into());
             composer.set_open(true);
         }),
         state("rendering info", |app| {

@@ -3043,19 +3043,30 @@ export component SettingsDialog inherits Rectangle {
                                             selected(index, value) => { root.select-notification-mode(index); }
                                         }
                                         if SystemNotifications.availability != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                        HorizontalBox {
-                                            height: max(36px, sync-state.preferred-height + 16px);
-                                            spacing: 12px;
-                                            sync-state := Text {
+                                        sync-row := GridLayout {
+                                            // The button goes under a text it leaves too little room.
+                                            property <bool> stacked: root.compact && self.width - sync-now.content-width < 160px;
+                                            padding: 8px;
+                                            spacing-horizontal: 12px;
+                                            spacing-vertical: 8px;
+                                            Text {
+                                                row: 0;
+                                                col: 0;
                                                 horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                min-height: 20px;
                                                 text: root.sync_status == "" ? @tr("Provider synchronization is ready.") : root.sync_status;
                                                 color: root.faint-text;
                                                 font-size: TypeScale.caption;
                                                 vertical-alignment: center;
                                                 wrap: word-wrap;
                                             }
-                                            Button {
-                                                width: max(112px, self.content-width);
+                                            sync-now := Button {
+                                                row: sync-row.stacked ? 1 : 0;
+                                                col: sync-row.stacked ? 0 : 1;
+                                                horizontal-stretch: sync-row.stacked ? 1 : 0;
+                                                min-width: max(112px, self.content-width);
+                                                height: LayoutMetrics.medium-control-height;
                                                 text: root.sync_in_progress ? @tr("Syncing…") : @tr("Sync now");
                                                 enabled: !root.sync_in_progress;
                                                 clicked => { root.sync_mail(); }
@@ -4736,11 +4747,14 @@ export component SettingsDialog inherits Rectangle {
                                                 x: drop-target.content-x;
                                                 y: drop-target.directory-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
                                                 width: parent.width - self.x - 16px;
-                                                height: 12px + profile-label.height + profile-description.height;
+                                                // The button goes under texts it leaves too little room.
+                                                property <bool> stacked: self.width - profile-button.content-width - 16px < 10.5rem;
+                                                height: 12px + profile-label.height + profile-description.height
+                                                    + (self.stacked ? profile-button.height + 8px : 0px);
                                                 background: transparent;
                                                 profile-label := Text {
                                                     x: 0px; y: drop-target.plain-top;
-                                                    width: parent.width - profile-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    width: parent.width - (profile-row.stacked ? 0px : profile-button.width + 16px); height: max(20px, self.preferred-height);
                                                     text: @tr("Profile");
                                                     color: root.body-text;
                                                     font-size: TypeScale.body;
@@ -4749,7 +4763,7 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                                 profile-description := Text {
                                                     x: 0px; y: profile-label.y + profile-label.height + 1px;
-                                                    width: parent.width - profile-button.width - 16px; height: max(18px, self.preferred-height);
+                                                    width: parent.width - (profile-row.stacked ? 0px : profile-button.width + 16px); height: max(18px, self.preferred-height);
                                                     text: account.has_profile
                                                         ? @tr("Uses the {} color in the mail list", account.profile_name)
                                                         : account.has_account_color
@@ -4762,9 +4776,9 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                                 profile-button := Button {
                                                     x: parent.width - self.width;
-                                                    y: drop-target.plain-control-y;
+                                                    y: profile-row.stacked ? profile-description.y + profile-description.height + 8px : drop-target.plain-control-y;
                                                     // A profile's name may be of any length.
-                                                    width: clamp(self.content-width, 136px, 260px);
+                                                    width: profile-row.stacked ? parent.width : clamp(self.content-width, 136px, 260px);
                                                     label-overflow: elide;
                                                     // Room for the color, drawn over it below.
                                                     has-icon: true;

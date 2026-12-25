@@ -653,7 +653,7 @@ export component PopupMenu inherits SystemMenu {
     in property <string> header;
     in property <length> min-menu-width: 128px;
     // It grows with the system's text, as its entries do.
-    in property <length> max-menu-width: max(360px, 30rem);
+    in property <length> max-menu-width: max(384px, 32rem);
     in property <length> max-menu-height: 600px;
     out property <bool> is-open: popup.is-open || root.system-menu-open;
     // `index` counts within `model` and then `model-titles` for their

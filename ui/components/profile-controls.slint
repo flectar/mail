@@ -366,7 +366,7 @@ export component AccountProfilePicker inherits FormSurface {
                     FormTitle {
                         text: @tr("Choose profile");
                         color: AppTheme.title;
-                        overflow: elide;
+                        wrap: word-wrap;
                     }
                     Text {
                         text: root.account.name == root.account.email ? root.account.email

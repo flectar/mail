@@ -218,7 +218,7 @@ export component SettingsSidebarViewRow inherits Rectangle {
 
     // A phone puts the select under a name it has no room beside.
     private property <bool> stacked: root.compact
-        && root.width < 2 * StyleMetrics.layout-padding + 42px + name.preferred-width + select.content-width;
+        && root.width < 2 * StyleMetrics.layout-padding + 42px + name.preferred-width + max(150px, select.content-width);
 
     height: LayoutMetrics.touch-target + 4px + (root.stacked ? select.height + 8px : 0px);
     vertical-stretch: 0;
@@ -539,9 +539,11 @@ export component SettingsLinkRow inherits Rectangle {
         width: parent.width - self.x - 35px;
         height: parent.height - 14px;
         spacing: 1px;
-        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; }
+        // One whose longest word is a little wider than the row gets smaller.
+        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body * clamp((root.width - 83px) / max(1px, link-words.min-width), 0.8, 1); font-weight: 600; wrap: word-wrap; }
         link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; }
     }
+    link-words := Text { x: 0px; y: 0px; visible: false; text: root.text; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; accessible-role: none; }
     Image {
         x: parent.width - 27px;
         y: (parent.height - self.height) / 2;
