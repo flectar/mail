@@ -6,6 +6,7 @@ import { Badge } from "components/badge.slint";
 import { Button } from "components/button.slint";
 import { CalendarAgendaStyle } from "components/calendar-agenda.slint";
 import { IconButton, Switch } from "components/controls.slint";
+import { FormCard } from "components/form-card.slint";
 import { InputShield } from "components/input-shield.slint";
 import { PopupMenu } from "components/popup-menu.slint";
 import { ProfileColorChoice } from "components/profile-controls.slint";
@@ -396,12 +397,13 @@ export component CalendarColorDialog inherits Rectangle {
         }
 
         // As a name is asked for, in FolderDialog's card.
-        DialogSurface {
+        FormCard {
             width: min(420px, parent.width - 32px);
-            height: card.preferred-height;
+            height: min(self.form-height, parent.height - 16px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            foot: color-answers.foot;
+            form-height: card.preferred-height;
+            form-foot: color-answers.foot;
             flat: true;
 
             card := VerticalLayout {

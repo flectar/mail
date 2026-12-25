@@ -195,8 +195,9 @@ export component CompanyDirectoryDialog inherits Rectangle {
                 results := ScrollView {
                     visible: root.lookup;
                     vertical-stretch: root.lookup ? 1 : 0;
-                    // Room for one person found, before the buttons.
-                    min-height: root.short ? 68px : 0px;
+                    // Room for one person found, or for the text in their place, before the
+                    // buttons.
+                    min-height: root.short && (CompanyDirectory.rows.length > 0 || root.notice == "") ? 68px : 0px;
                     max-height: root.lookup ? 10000px : 0px;
                     content-y <=> root.scroll-y;
                     content-width: self.visible-width;
