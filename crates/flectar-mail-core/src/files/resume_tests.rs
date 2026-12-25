@@ -357,14 +357,16 @@ impl Profile {
         waiting(self.send("upload", name, "mine").await)
     }
 
-    async fn resume(&mut self, id: i64) -> Result<Output, String> {
-        self.run("retry-operation", &id.to_string(), "").await
+    /// Whether it went through, or the reason its entry gives.
+    async fn resume(&mut self, id: i64) -> Result<(), String> {
+        let listed = self.run("retry-operation", &id.to_string(), "").await?;
+        outcome(listed, id)
     }
 
     /// It counts as made for an older storage, and stays waiting.
     async fn assert_refused(&mut self, id: i64) {
         let error = self.resume(id).await.err().unwrap();
-        assert!(error.contains("Storage changed"), "{error}");
+        assert!(error.contains("storage has changed"), "{error}");
         assert_eq!(self.state(id).await, "queued");
     }
 
@@ -441,6 +443,19 @@ impl Profile {
     }
 }
 
+fn outcome(listed: Output, id: i64) -> Result<(), String> {
+    let Output::Operations(listed) = listed else {
+        panic!("no list");
+    };
+    let entry = listed.into_iter().find(|entry| entry.id == id).unwrap();
+    if entry.state == "completed" {
+        assert_eq!(entry.error, "");
+        return Ok(());
+    }
+    assert_ne!(entry.error, "");
+    Err(entry.error)
+}
+
 fn waiting(result: Result<Output, String>) -> i64 {
     match result {
         Ok(Output::Status(Status::Queued(id))) => id,
@@ -460,7 +475,7 @@ async fn a_resumed_upload_never_replaces_a_file_that_has_its_name() {
         payload["caseInsensitive"] = json!(true);
         profile.payload(id, Some(payload)).await;
 
-        let resumed = profile.run("retry-operation", &id.to_string(), "").await;
+        let resumed = profile.resume(id).await;
         assert!(resumed.err().unwrap().contains("alreadyExists"));
         let storage = profile.storage.lock().unwrap();
         assert_eq!(
@@ -477,10 +492,7 @@ async fn a_resumed_upload_with_a_name_of_its_own_arrives() {
     let mut profile = Profile::offline().await;
     // The choice to compare without case was for another dialog too.
     let id = profile.queue_upload("Plan.txt").await;
-    profile
-        .run("retry-operation", &id.to_string(), "")
-        .await
-        .unwrap();
+    profile.resume(id).await.unwrap();
     assert_eq!(profile.state(id).await, "completed");
     assert_eq!(
         profile.storage.lock().unwrap().files(),
@@ -499,10 +511,7 @@ async fn a_resumed_rename_keeps_what_was_chosen_for_the_name() {
     // The view's choice for the next change doesn't count for this one.
     profile.files.collision = CollisionPolicy::Reject;
     profile.files.case_insensitive = false;
-    profile
-        .run("retry-operation", &id.to_string(), "")
-        .await
-        .unwrap();
+    profile.resume(id).await.unwrap();
     assert_eq!(profile.state(id).await, "completed");
     let storage = profile.storage.lock().unwrap();
     assert_eq!(storage.files(), [("PLAN.txt", "notes")]);
@@ -521,18 +530,13 @@ async fn a_change_waits_when_nobody_knows_what_the_storage_was_like() {
         payload["state"] = Value::Null;
         profile.payload(id, Some(payload)).await;
     }
-    let resumed = profile
-        .run("retry-operation", &rename.to_string(), "")
-        .await;
-    assert!(resumed.err().unwrap().contains("Storage changed"));
+    let resumed = profile.resume(rename).await;
+    assert!(resumed.err().unwrap().contains("storage has changed"));
     assert_eq!(profile.state(rename).await, "queued");
     assert!(profile.storage.lock().unwrap().changes.is_empty());
 
     // An upload touches nothing that is there.
-    profile
-        .run("retry-operation", &upload.to_string(), "")
-        .await
-        .unwrap();
+    profile.resume(upload).await.unwrap();
     assert_eq!(
         profile.storage.lock().unwrap().files(),
         [
@@ -881,4 +885,105 @@ async fn a_dismissed_change_keeps_its_place_in_the_list() {
         assert_eq!(listed.iter().map(|o| o.id).collect::<Vec<_>>(), ids);
     }
     assert_eq!(profile.state(ids[1]).await, "cancelled");
+}
+
+#[tokio::test]
+async fn an_entry_keeps_why_its_resume_was_refused() {
+    let mut profile = Profile::offline().await;
+    let id = waiting(profile.run("rename", "final.txt", "").await);
+    let entry = async |profile: &Profile| {
+        let listed = store::operations(&profile.core.files_db, 1).await.unwrap();
+        let entry = listed.into_iter().find(|entry| entry.id == id).unwrap();
+        (entry.state, entry.error)
+    };
+    assert_eq!(entry(&profile).await, ("queued".into(), String::new()));
+
+    // The server can't be reached.
+    let settings = async |profile: &mut Profile, endpoint: &str| {
+        profile.files.settings.endpoint = endpoint.into();
+        let settings = serde_json::to_string(&profile.files.settings).unwrap();
+        // Saved in Settings, another address would cancel what waits.
+        let saved = profile.core.files_db.write(move |c| {
+            c.execute("UPDATE connections SET settings_json=?1", [settings])?;
+            Ok(())
+        });
+        saved.await.unwrap();
+    };
+    let endpoint = profile.files.settings.endpoint.clone();
+    settings(&mut profile, "http://127.0.0.1:1").await;
+    let unreachable = profile.resume(id).await.unwrap_err();
+    assert_eq!(
+        entry(&profile).await,
+        ("queued".into(), unreachable.clone())
+    );
+
+    // Somebody else changed something. That is the reason from now on, also
+    // after a restart.
+    settings(&mut profile, &endpoint).await;
+    profile.storage.lock().unwrap().state += 1;
+    profile.assert_refused(id).await;
+    let (_, changed) = entry(&profile).await;
+    assert_ne!(changed, unreachable);
+    profile.core.recover_files().await.unwrap();
+    assert_eq!(entry(&profile).await, ("queued".into(), changed));
+
+    // It goes once it fits again, and has nothing more to say.
+    profile.storage.lock().unwrap().state -= 1;
+    profile.resume(id).await.unwrap();
+    assert_eq!(entry(&profile).await, ("completed".into(), String::new()));
+}
+
+#[tokio::test]
+async fn an_entry_says_what_kept_it_from_an_answer() {
+    let mut profile = Profile::offline().await;
+    let id = waiting(profile.run("rename", "final.txt", "").await);
+    let files_db = profile.core.files_db.clone();
+    let reason = async || {
+        let listed = store::operations(&files_db, 1).await.unwrap();
+        (listed[0].state.clone(), listed[0].error.clone())
+    };
+    store::finish(&files_db, id, "running", None).await.unwrap();
+    profile.core.recover_files().await.unwrap();
+    let closed = "The app was closed before the server answered.";
+    assert_eq!(reason().await, ("uncertain".into(), closed.into()));
+
+    store::finish(&files_db, id, "running", None).await.unwrap();
+    profile.files.active_operation = Some(id);
+    profile.run("transfers", "", "").await.unwrap();
+    let cancelled = "Cancelled before the server answered.";
+    assert_eq!(reason().await, ("uncertain".into(), cancelled.into()));
+
+    // The file wasn't kept yet, so there is nothing to send.
+    let missing = "The upload was interrupted before it was sent. Choose the file again.";
+    store::finish(&files_db, id, "preparing", None)
+        .await
+        .unwrap();
+    profile.run("transfers", "", "").await.unwrap();
+    assert_eq!(reason().await, ("failed".into(), missing.into()));
+    store::finish(&files_db, id, "preparing", None)
+        .await
+        .unwrap();
+    profile.core.recover_files().await.unwrap();
+    assert_eq!(reason().await, ("failed".into(), missing.into()));
+}
+
+#[tokio::test]
+async fn an_entry_names_its_file_and_its_folder() {
+    let mut profile = Profile::offline().await;
+    let id = profile.queue_upload("plan.txt").await;
+    let mut payload = profile.payload(id, None).await;
+    let place = async |profile: &Profile| {
+        let listed = store::operations(&profile.core.files_db, 1).await.unwrap();
+        (listed[0].folder.clone(), listed[0].name.clone())
+    };
+    assert_eq!(
+        place(&profile).await,
+        ("/Documents".into(), "plan.txt".into())
+    );
+    payload["history"] = json!([{"name": "Documents"}, {"name": "Old"}]);
+    profile.payload(id, Some(payload.clone())).await;
+    assert_eq!(place(&profile).await.0, "/Documents / Old");
+    payload["history"] = json!([]);
+    profile.payload(id, Some(payload)).await;
+    assert_eq!(place(&profile).await.0, "/");
 }

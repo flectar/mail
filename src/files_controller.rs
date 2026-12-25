@@ -197,6 +197,7 @@ pub(crate) fn register(
             ui.set_list_loading(false);
             ui.set_rows(Default::default());
             ui.set_operations(Default::default());
+            ui.set_transfers_open(false);
             let directory = directory.clone();
             let generation = generation.clone();
             let current = generation.load(std::sync::atomic::Ordering::SeqCst);
@@ -372,6 +373,19 @@ pub(crate) fn register(
         ui.set_list_loading(list_loading);
         ui.set_busy(true);
         ui.set_status("".into());
+        // The change that was chosen in the list of transfers.
+        let chosen = match action.as_str() {
+            "transfers" | "retry-operation" | "cancel-operation" | "resolve-operation" => {
+                a.parse::<i64>().ok()
+            }
+            _ => None,
+        };
+        if action == "retry-operation" && let Some(id) = chosen {
+            change_transfer(&ui, id, |row| {
+                row.state = "running".into();
+                row.error = Default::default();
+            });
+        }
         let current_generation = generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let generation = Arc::clone(&generation);
         let task = handle.spawn(async move {
@@ -538,20 +552,15 @@ pub(crate) fn register(
                     ui.set_preview_open(true);
                 };
                 match result {
-                    Ok(Output::Operations(rows)) => {
-                        ui.set_operations(ModelRc::new(VecModel::from(
-                            rows.into_iter()
-                                .map(|r| OperationRow {
-                                    id: r.id.to_string().into(),
-                                    action: r.action.into(),
-                                    description: r.description.into(),
-                                    state: r.state.into(),
-                                    error: r.error.into(),
-                                    bytes: if r.bytes>0 {crate::number_format::bytes(r.bytes).into()}else{slint::SharedString::default()},
-                                })
-                                .collect::<Vec<_>>(),
-                        )));
-                        ui.set_transfers_open(true);
+                    Ok(Output::Operations(changes)) => {
+                        if let Some(id) = chosen {
+                            focus_transfer(&ui, next_to_choose(&changes, id));
+                        }
+                        show_transfers(&app, changes);
+                        // A change goes on when the user leaves the page.
+                        if action == "transfers" && chosen.is_none() {
+                            ui.set_transfers_open(true);
+                        }
                     }
                     Ok(Output::Waiting(changes)) => {
                         ui.set_waiting(changes.try_into().unwrap_or(i32::MAX));
@@ -573,8 +582,20 @@ pub(crate) fn register(
                     Err(error) if onedrive_oauth && error.ends_with("access_denied") => {
                         ui.set_status(translated(&app, &declined()));
                     }
-                    // Errors stay in English, as elsewhere in the app.
-                    Err(error) => ui.set_status(error.into()),
+                    // Errors stay in English, as elsewhere in the app. One
+                    // about a change in the list of transfers goes there.
+                    Err(error) => match chosen {
+                        Some(id) => {
+                            change_transfer(&ui, id, |row| {
+                                if row.state == "running" {
+                                    row.state = "queued".into();
+                                }
+                                row.error = error.into();
+                            });
+                            focus_transfer(&ui, Some(id));
+                        }
+                        None => ui.set_status(error.into()),
+                    },
                 }
                 preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
                 ui.set_list_loading(false);
@@ -594,6 +615,74 @@ enum Output {
     Preview(Preview),
     /// A preview the UI thread writes out in the UI language.
     Described(Description),
+}
+
+/// A reason in the app's own words (`files::service::REASONS`), for the catalog.
+fn own_reason(error: &str) -> Option<UiMessage> {
+    [
+        UiMessage::plain(
+            "The storage has changed in the meantime. Dismiss this and make the change again.",
+        ),
+        UiMessage::plain(
+            "Files couldn't check what is in this folder now. Dismiss this and delete the folder while connected.",
+        ),
+        UiMessage::plain("Cancelled before the server answered."),
+        UiMessage::plain("The app was closed before the server answered."),
+        UiMessage::plain("The upload was interrupted before it was sent. Choose the file again."),
+    ]
+    .into_iter()
+    .find(|reason| reason.key() == error)
+}
+
+/// The list of transfers, in the words of the interface's language.
+fn show_transfers(app: &AppWindow, changes: Vec<files::store::Operation>) {
+    let ui = app.global::<FilesUi>();
+    ui.set_review_needed(changes.iter().any(|change| change.state == "uncertain"));
+    let row = |change: files::store::Operation| OperationRow {
+        id: change.id.to_string().into(),
+        action: change.action.into(),
+        folder: change.folder.into(),
+        name: change.name.into(),
+        state: change.state.into(),
+        error: match own_reason(&change.error) {
+            Some(reason) => translated(app, &reason),
+            // Errors stay in English, as elsewhere in the app.
+            None => change.error.into(),
+        },
+        bytes: if change.bytes > 0 {
+            crate::number_format::bytes(change.bytes).into()
+        } else {
+            Default::default()
+        },
+    };
+    ui.set_operations(ModelRc::new(VecModel::from(
+        changes.into_iter().map(row).collect::<Vec<_>>(),
+    )));
+}
+
+fn change_transfer(ui: &FilesUi<'_>, id: i64, change: impl FnOnce(&mut OperationRow)) {
+    let rows = ui.get_operations();
+    let id = id.to_string();
+    if let Some((index, mut row)) = rows.iter().enumerate().find(|(_, row)| row.id == id) {
+        change(&mut row);
+        rows.set_row_data(index, row);
+    }
+}
+
+/// The entry whose buttons the focus goes to after something was chosen for
+/// the change `id`: its own if it still has any, or else the next one below.
+fn next_to_choose(changes: &[files::store::Operation], id: i64) -> Option<i64> {
+    changes
+        .iter()
+        .skip_while(|change| change.id != id)
+        .find(|change| matches!(change.state.as_str(), "queued" | "uncertain"))
+        .map(|change| change.id)
+}
+
+/// Gives the focus to an entry's buttons, or to the page.
+fn focus_transfer(ui: &FilesUi<'_>, id: Option<i64>) {
+    ui.set_transfer_focus(id.map(|id| id.to_string()).unwrap_or_default().into());
+    ui.set_transfer_focus_revision(ui.get_transfer_focus_revision().wrapping_add(1));
 }
 
 /// How far a transfer has come, such as "Uploading · 1.5 MB of 4 MB".
@@ -1476,35 +1565,88 @@ mod tests {
         let app = headless_app();
         slint::select_bundled_translation("en").unwrap();
         let words = app.global::<crate::FileWords>();
-        let line = |id: &str, action: &str, description: &str, state: &str, bytes: &str| {
-            words.invoke_operation_line(
-                id.into(),
-                action.into(),
-                description.into(),
-                state.into(),
-                bytes.into(),
-            )
+        let line = |action: &str, folder: &str, state: &str, sent: &str| {
+            words.invoke_operation_line(action.into(), folder.into(), state.into(), sent.into())
         };
         assert_eq!(
-            line(
-                "7",
-                "upload",
-                "/Documents · Report.pdf",
-                "uncertain",
-                "1.5\u{a0}kB"
-            ),
-            "#7 · Upload · /Documents · Report.pdf · Needs review · 1.5\u{a0}kB"
+            line("upload", "/Documents", "uncertain", "1.5\u{a0}kB"),
+            "Upload · /Documents · Needs review · 1.5\u{a0}kB"
         );
         // Nothing was sent yet.
         assert_eq!(
-            line("8", "unshare", "/ · Photos", "queued", ""),
-            "#8 · Stop sharing · / · Photos · Queued"
+            line("unshare", "/", "queued", ""),
+            "Stop sharing · / · Queued"
         );
         // A code this version doesn't know stays as it is.
+        assert_eq!(line("archive", "/", "paused", ""), "archive · / · paused");
+    }
+
+    fn change(id: i64, state: &str, error: &str) -> files::store::Operation {
+        files::store::Operation {
+            id,
+            action: "rename".into(),
+            state: state.into(),
+            error: error.into(),
+            bytes: 0,
+            folder: "/Documents".into(),
+            name: format!("{id}.txt"),
+        }
+    }
+
+    /// The reasons that are the app's own come from its catalog, and an entry
+    /// changes in its place while it is sent.
+    #[test]
+    fn transfers_say_why_a_change_waits() {
+        let app = headless_app();
+        slint::select_bundled_translation("en").unwrap();
+        let ui = app.global::<FilesUi>();
+        let known = |reason: &&str| own_reason(reason).is_some();
+        assert!(files::service::REASONS.iter().all(known));
+        let mut changes = files::service::REASONS
+            .iter()
+            .zip(1..)
+            .map(|(reason, id)| change(id, "queued", reason))
+            .collect::<Vec<_>>();
+        changes.push(change(9, "queued", "507 Insufficient Storage"));
+        let told = changes.iter().map(|change| change.error.clone());
+        let told = told.collect::<Vec<_>>();
+        show_transfers(&app, changes);
+        let shown = || {
+            let rows = ui.get_operations();
+            rows.iter()
+                .map(|row| row.error.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(), told);
+        assert!(!ui.get_review_needed());
+
+        change_transfer(&ui, 9, |row| row.state = "running".into());
+        let rows = ui.get_operations();
+        let states = rows.iter().map(|row| row.state.to_string());
+        let states = states.collect::<Vec<_>>();
         assert_eq!(
-            line("9", "archive", "/ · Photos", "paused", ""),
-            "#9 · archive · / · Photos · paused"
+            states,
+            ["queued", "queued", "queued", "queued", "queued", "running"]
         );
+
+        show_transfers(&app, vec![change(1, "uncertain", "")]);
+        assert!(ui.get_review_needed());
+    }
+
+    #[test]
+    fn the_focus_goes_on_to_the_next_change_with_buttons() {
+        let changes = [
+            change(5, "queued", ""),
+            change(4, "cancelled", ""),
+            change(3, "completed", ""),
+            change(2, "uncertain", ""),
+            change(1, "failed", ""),
+        ];
+        // Refused, it still has its own.
+        assert_eq!(next_to_choose(&changes, 5), Some(5));
+        assert_eq!(next_to_choose(&changes, 4), Some(2));
+        assert_eq!(next_to_choose(&changes, 1), None);
+        assert_eq!(next_to_choose(&changes, 7), None);
     }
 
     /// The line under a stored file's name, in the words of
