@@ -885,6 +885,21 @@ impl CosmicComposeEditor {
         })
     }
 
+    /// Where the letters of the caret's line begin and end, from left to right.
+    pub fn line_ends(&self) -> Option<(f32, f32)> {
+        let scale_factor = f32::from_bits(self.layout_key?.scale_bits);
+        let cursor = self.editor.cursor();
+        let (left, right) = self.editor.with_buffer(|buffer| {
+            let (x, top, _) = paragraphs::caret(buffer, cursor)?;
+            let line = buffer.layout_runs().find(|run| run.line_top >= top)?;
+            let letters = line.glyphs.iter().map(|glyph| (glyph.x, glyph.x + glyph.w));
+            Some(letters.fold((x, x), |(left, right), (start, end)| {
+                (left.min(start), right.max(end))
+            }))
+        })?;
+        Some((left / scale_factor, right / scale_factor))
+    }
+
     /// The cursor and the anchor of the selection as they show, relative to the caret.
     fn cursor_and_anchor(&self) -> Option<(LogicalRect, LogicalRect)> {
         let scale_factor = f32::from_bits(self.layout_key?.scale_bits);
