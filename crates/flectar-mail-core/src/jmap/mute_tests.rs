@@ -57,7 +57,7 @@ async fn an_ignored_conversation_is_muted_on_the_server_and_its_new_mail_read() 
     assert_eq!(keywords("E1"), json!({"$muted": true}));
 
     // The first is in a conversation of its own there, as its subject is new.
-    // The last one has the keyword from the server when it arrives.
+    // The last one was there when somebody ignored the conversation elsewhere.
     for (id, thread, has) in [
         ("E2", "thread-E2", json!({})),
         ("E3", "thread-E1", json!({})),
@@ -77,7 +77,7 @@ async fn an_ignored_conversation_is_muted_on_the_server_and_its_new_mail_read() 
     assert_eq!(keywords("E2"), json!({"$muted": true, "$seen": true}));
     // This one's conversation has the keyword already.
     assert_eq!(keywords("E3"), json!({"$seen": true}));
-    assert_eq!(keywords("E4"), json!({"$muted": true, "$seen": true}));
+    assert_eq!(keywords("E4"), json!({"$muted": true}));
     mock.task.abort();
 }
 

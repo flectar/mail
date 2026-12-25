@@ -500,10 +500,11 @@ pub(crate) fn found(conn: &Connection, message_id: i64) -> Result<()> {
 /// conversation, or a message that it answers, directly or further down. Then
 /// it counts for what comes next, and is marked read where it may be. One that
 /// was here before stays unread, unless a copy of it here is read, and so does
-/// mail that others share.
+/// mail that others share. So does one that has `$muted` itself: it was there
+/// when somebody ignored the conversation in another program or on another
+/// device (RFC 9979 section 7.6).
 pub(crate) fn arrived(tx: &Transaction, message_id: i64, keywords: &[String]) -> Result<bool> {
-    // Asked first, as `$muted` on the message puts its name in a choice.
-    let was_unread: bool = tx
+    let was_here: bool = tx
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM ignored_message_ids i
                             JOIN ignored_mail c ON c.id = i.choice_id
@@ -515,6 +516,7 @@ pub(crate) fn arrived(tx: &Transaction, message_id: i64, keywords: &[String]) ->
              FROM messages m WHERE m.id = ?1",
         )?
         .query_row([message_id], |row| row.get(0))?;
+    let stays_unread = was_here || keywords.iter().any(|k| k.eq_ignore_ascii_case(MUTED));
     note_keywords(tx, message_id, keywords, true)?;
     struct New {
         thread_id: i64,
@@ -542,7 +544,9 @@ pub(crate) fn arrived(tx: &Transaction, message_id: i64, keywords: &[String]) ->
         return Ok(false);
     };
     // A message can answer an ignored conversation and yet be in another one,
-    // which has mail of its own. Then it alone is ignored, not that one.
+    // which has mail of its own. Then it alone is ignored, not that one. After
+    // the ignored one was deleted for good, replies stored in the wrong order
+    // can look like that too.
     let choices = tx
         .prepare_cached(&format!(
             "SELECT c.id, c.replies_to IS NULL,
@@ -591,7 +595,7 @@ pub(crate) fn arrived(tx: &Transaction, message_id: i64, keywords: &[String]) ->
     if ignores_conversation && !is_muted_there(tx, new.thread_id)? {
         tell_server(tx, message_id, MUTED, true)?;
     }
-    if !was_unread && !new.shared {
+    if !stays_unread && !new.shared {
         crate::rules::apply_quietly(tx, new.thread_id, message_id, &RuleAction::MarkRead)?;
     }
     Ok(true)
@@ -877,15 +881,18 @@ mod tests {
     }
 
     #[test]
-    fn mail_that_is_muted_when_it_arrives_is_read() {
+    fn mail_that_is_muted_when_it_arrives_is_quiet_and_stays_unread() {
         let mut conn = mailbox();
         let next = answer(&conn, "mid-1", Some(1));
-        assert_eq!(arrives_with(&mut conn, next, &[MUTED]), QUIET);
+        assert_eq!(arrives_with(&mut conn, next, &[MUTED]), QUIET_UNREAD);
         assert!(is_ignored(&conn, 1));
         // The server has it from there.
         assert!(told(&conn).is_empty());
         let later = answer(&conn, "mid-1", Some(1));
-        assert_eq!(arrives_with(&mut conn, later, &["$Muted"]), QUIET);
+        assert_eq!(arrives_with(&mut conn, later, &["$Muted"]), QUIET_UNREAD);
+        // What comes after it is new.
+        let last = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives(&mut conn, last), QUIET);
         let followed = answer(&conn, "mid-1", Some(1));
         assert_eq!(arrives_with(&mut conn, followed, &[MUTED, FOLLOWED]), NEW);
     }
