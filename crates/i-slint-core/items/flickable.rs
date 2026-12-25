@@ -70,6 +70,10 @@ use animation::{FlickAnimation, FlickAnimationParameter};
 const WHEEL_SCROLL_DURATION: Duration = Duration::from_millis(180);
 #[cfg(not(any(target_os = "ios", target_os = "linux", target_os = "none", target_os = "macos")))]
 const VELOCITY_TRACKER_SAMPLES: usize = 20;
+/// How long the content glides after a swipe on a touchpad, on a Linux desktop. Along the curve of
+/// [`FlickAnimationParameter::Distance`] it starts at the speed of the swipe and goes a quarter of
+/// what that covers in a second, as far as in GTK 4.
+const TOUCHPAD_GLIDE_DURATION: Duration = Duration::from_millis(590);
 /// How long a pause between two tracked move samples is still considered part of the same
 /// flick
 const MOMENTUM_RETAIN_TIMEOUT: Duration = Duration::from_millis(100);
@@ -1183,6 +1187,8 @@ impl FlickableDataInner {
                 }
                 self.pending_flicked = true;
             }
+            let touchpad = cfg!(all(target_os = "linux", not(target_env = "ohos")))
+                && self.capture_events == Some(CaptureEvents::WheelMove);
             let estimated_velocity =
                 self.velocity_rb.estimate_velocity(release_time).map(|v| v.velocity);
 
@@ -1221,10 +1227,18 @@ impl FlickableDataInner {
                     flick.carry_momentum(),
                 );
                 let limit = Self::flick_limits(flick_rc, velocity, dimension);
+                let velocity = velocity + carried_velocity;
                 let simulation = Self::set_simulation(
                     &content,
                     FlickAnimation::create_animation(
-                        FlickAnimationParameter::Velocity { velocity: velocity + carried_velocity },
+                        if touchpad {
+                            FlickAnimationParameter::Distance {
+                                delta: velocity / 4.,
+                                duration: TOUCHPAD_GLIDE_DURATION,
+                            }
+                        } else {
+                            FlickAnimationParameter::Velocity { velocity }
+                        },
                         if reduced_motion {
                             AutoBool::Off
                         } else {

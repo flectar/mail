@@ -416,12 +416,13 @@ software renderer's `0006-background-of-the-frame-drawn.patch`. The parts of the
 window that a frame creates can change its background, so the IOSurface
 presenter asks whether the frame keeps its alpha once it is drawn.
 
-`0030-scroll-as-far-as-other-apps-with-a-touchpad.patch` does the same for a
-touchpad under Wayland, which arrives in pixels and scrolled one to one. The
-content now goes 2.5 pixels for each, as in
+`0030-scroll-as-far-as-other-apps-with-a-touchpad.patch` is for a touchpad under
+Wayland, which arrives in pixels and scrolled one to one. The content now goes
+2.5 pixels for each, as in
 [GTK 4](https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gtk/gtkscrolledwindow.c).
 On KDE it goes as far as in Qt and Kirigami, where ten pixels are a step of the
-wheel with lines of 20 pixels, so 6 pixels with the usual three lines.
+wheel with lines of 20 pixels, so 6 pixels with the usual three lines. The
+core's patch 0032 has the glide that follows.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.

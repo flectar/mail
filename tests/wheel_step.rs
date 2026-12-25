@@ -1,7 +1,8 @@
 //! How far a step of the mouse wheel scrolls: what the system's setting comes
 //! to in pixels (patches/slint-winit, 0026), and that it is never more than
 //! what the list shows (patches/slint-core, 0024). And how far a swipe on a
-//! touchpad scrolls under Wayland (patches/slint-winit, 0030).
+//! touchpad scrolls under Wayland (patches/slint-winit, 0030)
+//! and glides on (patches/slint-core, 0032).
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -144,4 +145,40 @@ fn a_step_is_never_more_than_the_list_shows() {
     wheel(-300.0);
     screen.rest();
     assert_eq!(screen.place(), -550.0);
+}
+
+#[cfg(linux_desktop)]
+#[test]
+fn a_swipe_on_a_touchpad_glides_a_quarter_of_its_speed() {
+    let screen = Screen::new();
+    // 2000 pixels a second
+    screen.scroll(0.0, TouchPhase::Started);
+    for _ in 0..10 {
+        screen.wait(10);
+        screen.scroll(-20.0, TouchPhase::Moved);
+    }
+    // The first 8 pixels tell a swipe from a finger that rests
+    let lifted = screen.place();
+    assert_eq!(lifted, -192.0);
+    screen.wait(10);
+    screen.scroll(0.0, TouchPhase::Ended);
+
+    // The glide starts at the speed of the swipe
+    screen.wait(10);
+    let first = lifted - screen.place();
+    assert!(
+        (18.0..=20.0).contains(&first),
+        "{first} pixels in the first 10 ms"
+    );
+    screen.rest();
+    assert_eq!(screen.place(), lifted - 500.0);
+
+    // Fingers that rest before they lift don't send it on
+    screen.scroll(0.0, TouchPhase::Started);
+    screen.wait(10);
+    screen.scroll(-28.0, TouchPhase::Moved);
+    screen.wait(200);
+    screen.scroll(0.0, TouchPhase::Ended);
+    screen.rest();
+    assert_eq!(screen.place(), lifted - 520.0);
 }
