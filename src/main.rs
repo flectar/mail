@@ -160,13 +160,12 @@ mod screenshot_frameless;
 mod screenshot_fixture;
 #[cfg(test)]
 mod test_support;
-// A look's pictures are taken where its font, icons and material are.
+// A look's pictures are taken where its font and icons are.
 #[cfg(all(
     test,
     any(
         all(linux_desktop, look_flectar),
         feature = "look-material",
-        system_material,
         system_symbols
     )
 ))]

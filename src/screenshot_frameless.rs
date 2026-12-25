@@ -1,4 +1,6 @@
-//! Screenshots of the integrated window frame on each desktop platform.
+//! Screenshots of the integrated window frame on Linux and in Settings. Those
+//! on macOS and Windows are photographs of the released app
+//! (`scripts/photographs`).
 //!
 //! `scripts/generate-screenshots.sh` runs this ignored test with
 //! `FLECTAR_FRAMELESS_SCREENSHOTS` set to the output directory. The real
@@ -90,10 +92,6 @@ fn frameless_screenshots() {
         draw(&format!("linux-kde-{suffix}"), WIDTH, HEIGHT);
         linux("adwaita", &["close", "minimize", "maximize"], &[]);
         draw(&format!("linux-buttons-left-{suffix}"), WIDTH, HEIGHT);
-        chrome.set_platform("windows".into());
-        draw(&format!("windows-{suffix}"), WIDTH, HEIGHT);
-        chrome.set_platform("macos".into());
-        draw(&format!("macos-{suffix}"), WIDTH, HEIGHT);
     }
 
     app.set_theme_mode("light".into());
