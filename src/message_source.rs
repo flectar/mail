@@ -1,6 +1,6 @@
 //! Message source (#253): the open message as it arrived, every header field
 //! included, as mail clients show a message's source. A conversation shows
-//! its newest message, as the OpenPGP reader opens it.
+//! the source of the message open in it.
 
 use super::*;
 use crate::mail::MailTarget;
@@ -128,16 +128,17 @@ fn saved_name(subject: &str) -> String {
 fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::runtime::Handle) {
     let ui = reader.global::<MessageSource>();
     let key = reader.key();
-    let selected = crate::reader_host::row(state, key)
-        .and_then(|row| MailTarget::of(&row).map(|target| (row.id, target, row.subject.clone())));
+    let selected =
+        crate::reader_host::row(state, key).zip(crate::reader_host::shown_target(state, key));
     let core = state
         .borrow()
         .core
         .as_ref()
         .map(CoreMailSource::account_preferences_core);
-    let (Some((selected_id, target, subject)), Some(core)) = (selected, core) else {
+    let (Some((row, target)), Some(core)) = (selected, core) else {
         return;
     };
+    let (selected_id, subject) = (row.id, row.subject);
     let asked = source(key).asked.wrapping_add(1);
     SOURCES.with(|sources| {
         sources.set(key, Source { asked, shown: None });
