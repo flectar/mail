@@ -4952,6 +4952,8 @@ struct Shelved {
     uid: u32,
     /// Names the message: its Message-ID and its subject.
     name: String,
+    /// The name of the message it answers.
+    answers: Option<&'static str>,
     flags: &'static str,
     /// The day of December it was sent.
     sent: u32,
@@ -4985,10 +4987,16 @@ impl Shelves {
         folder.3.push(Shelved {
             uid: folder.2,
             name: name.to_owned(),
+            answers: None,
             flags,
             sent: 1,
         });
         folder.2 += 1;
+    }
+
+    fn put_answer(&mut self, path: &str, name: &str, answers: &'static str) {
+        self.put(path, name, "");
+        self.folder(path).3.last_mut().unwrap().answers = Some(answers);
     }
 
     /// Moves a message, which gets a new UID and keeps the rest.
@@ -5089,14 +5097,18 @@ impl Shelves {
                     let Shelved {
                         uid,
                         name,
+                        answers,
                         flags,
                         sent,
                     } = mail;
                     let number = index + 1;
                     if command.contains("HEADER.FIELDS") {
+                        let answers = answers
+                            .map(|name| format!("In-Reply-To: <{name}@example.test>\r\n"))
+                            .unwrap_or_default();
                         let header = format!(
                             "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
-                             To: reader@example.test\r\nSubject: {name}\r\n\
+                             {answers}To: reader@example.test\r\nSubject: {name}\r\n\
                              Date: {sent} Dec 2026 10:00:00 +0000\r\n\r\n"
                         );
                         reply.push_str(&format!(
@@ -6000,4 +6012,148 @@ async fn a_blocked_senders_other_copy_stays_out_of_the_inbox() {
     assert!(account.server().folder("INBOX").3.is_empty());
     account.assert_in_step().await;
     assert!(notified_messages(&account.ctx).await.is_empty());
+}
+
+/// Ignore the conversation of `name`.
+async fn ignore(account: &ShelvedAccount, name: &str) {
+    let thread_id = account.row(name).await.thread_id.unwrap();
+    account
+        .ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            assert!(crate::ignored_mail::ignore_thread(
+                &tx,
+                thread_id,
+                &mut Default::default()
+            )?);
+            // The server hears of it in another test.
+            tx.execute("DELETE FROM pending_actions", [])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Whether the next answer to `name`, in `path`, is quiet.
+async fn is_quiet(account: &mut ShelvedAccount, path: &str, name: &'static str) -> bool {
+    let answer = format!("answer-{}", now_ms());
+    account.server().put_answer(path, &answer, name);
+    account.check().await.unwrap();
+    let row = account.row(&answer).await;
+    let notified = notified_messages(&account.ctx).await.contains(&row.id);
+    assert!(!(row.is_read && notified));
+    row.is_read
+}
+
+/// A filter on the server can put a list's mail into a folder of its own.
+#[tokio::test]
+async fn ignored_mail_is_quiet_in_every_folder() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "plans", "\\Seen");
+    account.server().put("Lists", "digest", "\\Seen");
+    account.check().await.unwrap();
+    for path in ["INBOX", "Lists"] {
+        assert!(!is_quiet(&mut account, path, "plans").await, "{path}");
+    }
+    ignore(&account, "plans").await;
+    for path in ["INBOX", "Lists"] {
+        assert!(is_quiet(&mut account, path, "plans").await, "{path}");
+        assert!(!is_quiet(&mut account, path, "digest").await, "{path}");
+    }
+}
+
+/// What another program does with `$muted` counts here, but not what merely
+/// loses it.
+#[tokio::test]
+async fn muted_on_the_server_is_ignored_here_until_it_is_taken_off() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    account.server().put("INBOX", "plans", "\\Seen");
+    account.check().await.unwrap();
+    account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
+    account.check().await.unwrap();
+    assert!(is_quiet(&mut account, "Lists", "plans").await);
+    account.server().folder("INBOX").3[0].flags = "\\Seen";
+    account.check().await.unwrap();
+    assert!(!is_quiet(&mut account, "Lists", "plans").await);
+
+    // Moved by a program that drops keywords.
+    account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
+    account.check().await.unwrap();
+    account.server().folder("INBOX").3[0].flags = "\\Seen";
+    account.server().shift("plans", "INBOX", "Lists");
+    account.check().await.unwrap();
+    account.check().await.unwrap();
+    assert!(is_quiet(&mut account, "Lists", "plans").await);
+}
+
+/// A rule that waits for the body announces the mail later, unless it is
+/// ignored.
+#[tokio::test]
+async fn ignored_mail_that_stays_unread_is_not_announced_after_its_body_came() {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            crate::db::testutil::share_account(conn, account_id);
+            let condition = RuleCondition {
+                field: RuleField::Body,
+                header: String::new(),
+                op: RuleOp::Contains,
+                value: "invoice".into(),
+                negate: false,
+            };
+            let rule = MailRule {
+                id: 0,
+                account_id: Some(account_id),
+                name: "Invoices".into(),
+                enabled: true,
+                match_all: true,
+                conditions: vec![condition],
+                actions: vec![RuleAction::Star],
+                stop: false,
+            };
+            repo::rules::save(conn, &rule, 0)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let store = |header| {
+        store_headers(
+            &ctx,
+            &config,
+            &folder,
+            vec![header],
+            Some(1),
+            NewHeaders::Arrived,
+        )
+    };
+    let announced = |uid: i64| {
+        let folder_id = folder.id;
+        ctx.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT json_extract(rules_waiting, '$.announce') IS NOT NULL
+                 FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                [folder_id, uid],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+    };
+    let (threads, _) = store(deletion_header(60, false)).await.unwrap();
+    assert!(announced(60).await.unwrap());
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            crate::ignored_mail::ignore_thread(&tx, threads[0], &mut Default::default())?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut reply = deletion_header(61, false);
+    reply.header_bytes = b"Message-ID: <reply-61@example.test>\r\nFrom: sender@example.test\r\nIn-Reply-To: <deletion-60@example.test>\r\nSubject: Invoice\r\n\r\n".to_vec();
+    store(reply).await.unwrap();
+    assert!(!announced(61).await.unwrap());
 }

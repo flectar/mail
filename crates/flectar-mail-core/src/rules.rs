@@ -383,6 +383,8 @@ pub(crate) struct Sorted {
     pub read: bool,
     /// It went to Trash or Junk.
     pub unwanted: bool,
+    /// The user ignores its conversation, or what it answers.
+    pub ignored: bool,
     /// A rule waits for its body: [`hold`] its notification, and fetch the
     /// body for [`resume`].
     pub waiting: bool,
@@ -390,9 +392,9 @@ pub(crate) struct Sorted {
 
 impl Sorted {
     /// Whether the message should not notify: it isn't new, unread mail in
-    /// the Inbox any more.
+    /// the Inbox any more, or the user ignores it.
     pub fn silent(&self) -> bool {
-        self.filed || self.read
+        self.filed || self.read || self.ignored
     }
 }
 
@@ -570,26 +572,17 @@ impl Sorter {
 
     /// Sort `message_id`, which sync just stored as new mail, when it is
     /// incoming mail in the Inbox. A rule that needs the body leaves it
-    /// waiting (see [`Sorted::waiting`]). What the user ignores is read first
-    /// (see [`crate::ignored_mail`]).
+    /// waiting (see [`Sorted::waiting`]). What the user ignores is marked
+    /// read first (see [`crate::ignored_mail`]).
     pub(crate) fn arrived(
         &self,
         tx: &Transaction,
         message_id: i64,
         arrival: Arrival,
     ) -> Result<Sorted> {
-        let ignored = match crate::ignored_mail::ignored_arrival(tx, message_id)? {
-            Some(thread_id) => match apply(tx, thread_id, message_id, &RuleAction::MarkRead)? {
-                Taken::Done(queued) => {
-                    repo::actions::note_automatic(tx, &queued)?;
-                    true
-                }
-                Taken::NotAllowed | Taken::Failed(_) => false,
-            },
-            None => false,
-        };
+        let ignored = crate::ignored_mail::arrived(tx, message_id)?;
         let mut sorted = self.sort(tx, message_id, arrival)?;
-        sorted.read |= ignored;
+        sorted.ignored = ignored;
         Ok(sorted)
     }
 
@@ -787,6 +780,20 @@ fn apply(tx: &Transaction, thread_id: i64, message_id: i64, action: &RuleAction)
             Ok(Taken::Failed(error))
         }
     }
+}
+
+/// Takes `action` on a message as the app does by itself: the user isn't
+/// told if it fails.
+pub(crate) fn apply_quietly(
+    tx: &Transaction,
+    thread_id: i64,
+    message_id: i64,
+    action: &RuleAction,
+) -> Result<()> {
+    if let Taken::Done(queued) = apply(tx, thread_id, message_id, action)? {
+        repo::actions::note_automatic(tx, &queued)?;
+    }
+    Ok(())
 }
 
 /// Puts the conversation of `message_id` in Inbox tab `tab` for good, and

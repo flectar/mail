@@ -1548,7 +1548,10 @@ async fn apply_page(
                                     attachments_known: true,
                                 },
                             )?,
-                            None => Default::default(),
+                            None => {
+                                crate::ignored_mail::found(&tx, imported.message_id)?;
+                                Default::default()
+                            }
                         };
                         if !sorted.unwanted {
                             importer.learn_contacts(&tx, &headers, &imported)?;
@@ -1560,7 +1563,7 @@ async fn apply_page(
                             && role.as_deref() == Some(roles::INBOX)
                             && item.received_ms.is_some_and(|at| at >= live_since);
                         if sorted.waiting {
-                            importer.hold(&tx, &imported, arrived)?;
+                            importer.hold(&tx, &imported, arrived && !sorted.ignored)?;
                             waiting.push(imported.message_id);
                         } else {
                             importer.announce(&tx, &imported, arrived && !sorted.silent())?;

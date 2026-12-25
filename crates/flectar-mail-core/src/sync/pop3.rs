@@ -1117,6 +1117,7 @@ async fn store(
                         },
                     )?
                 } else {
+                    crate::ignored_mail::found(tx, imported.message_id)?;
                     Default::default()
                 };
                 if !sorted.unwanted {

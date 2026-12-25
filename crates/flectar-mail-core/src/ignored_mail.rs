@@ -1,11 +1,52 @@
 //! Conversations the user ignores, and messages whose replies they ignore.
-//! Mail that arrives there is read at once, so it shows no notification.
+//! Mail that arrives there is quiet: it shows no notification, and it is
+//! marked read unless others share the mailbox.
+//!
+//! A choice names mail by its Message-IDs, so it outlives the conversation,
+//! and a reply is known by its References and In-Reply-To even when a new
+//! subject starts a conversation of its own.
+//!
+//! IMAP and JMAP servers keep the choice for a conversation as the keyword
+//! `$muted`, so it holds in other programs too, and `$followed` wins over it
+//! (RFC 9979 sections 7.2 and 7.6). Where a server has no such keywords, and
+//! in shared mailboxes, whose keywords others see, it stays on this device.
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::{Core, Result, events::CoreEvent};
+use crate::{
+    Core, Result,
+    db::repo::{self, accounts::IS_SHARED},
+    error::CoreError,
+    events::CoreEvent,
+    models::RuleAction,
+    sync::engine::SyncCmd,
+};
+
+const MUTED: &str = "$muted";
+const FOLLOWED: &str = "$followed";
+
+/// The keywords this module sets on the server.
+pub(crate) const KEYWORDS: [&str; 2] = [MUTED, FOLLOWED];
+
+/// SQL for a choice `c` with a message `m` that belongs to it.
+const BELONGS: &str = "ignored_mail c
+     JOIN ignored_message_ids i ON i.choice_id = c.id
+     JOIN messages m ON m.account_id = c.account_id AND m.message_id = i.message_id";
+
+/// SQL for the choices that rest, as a message of the conversation is
+/// followed.
+const RESTING: &str = "(SELECT i.choice_id FROM mute_keywords k
+     JOIN messages followed ON followed.id = k.message_id
+     JOIN messages m ON m.thread_id = followed.thread_id
+     JOIN ignored_message_ids i ON i.message_id = m.message_id
+     WHERE k.followed)";
+
+/// SQL for what the server calls message `m` of account `a` in folder `f`.
+/// Null while that isn't known.
+const PLACE: &str = "CASE a.mail_protocol WHEN 'jmap' THEN m.jmap_id
+     ELSE m.folder_id || ' ' || COALESCE(f.uidvalidity, '') || ' ' || m.uid END";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoredMail {
@@ -14,79 +55,517 @@ pub struct IgnoredMail {
     pub replies: HashSet<i64>,
 }
 
+/// What a command to ignore mail did, for [`Core::undo_ignore`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ignoring {
+    choices: Vec<i64>,
+    /// The messages that `$followed` was taken off.
+    followed: Vec<i64>,
+}
+
 impl Core {
     pub async fn ignored_mail(&self) -> Result<IgnoredMail> {
         self.db
             .read(|conn| {
                 Ok(IgnoredMail {
-                    threads: ids(conn, "SELECT thread_id FROM ignored_threads")?,
-                    replies: ids(conn, "SELECT message_id FROM ignored_replies")?,
+                    threads: ids(
+                        conn,
+                        &format!(
+                            "SELECT DISTINCT m.thread_id FROM {BELONGS}
+                             WHERE c.replies_to IS NULL AND m.thread_id IS NOT NULL
+                               AND c.id NOT IN {RESTING}"
+                        ),
+                        [],
+                    )?
+                    .into_iter()
+                    .collect(),
+                    replies: ids(
+                        conn,
+                        "SELECT m.id FROM ignored_mail c
+                         JOIN messages m ON m.account_id = c.account_id
+                                        AND m.message_id = c.replies_to",
+                        [],
+                    )?
+                    .into_iter()
+                    .collect(),
                 })
             })
             .await
     }
 
-    /// Ignores what arrives in the conversation from now on, or no longer.
-    pub async fn ignore_thread(&self, thread_id: i64, ignored: bool) -> Result<()> {
-        let statement = if ignored {
-            "INSERT OR IGNORE INTO ignored_threads (thread_id) VALUES (?1)"
-        } else {
-            "DELETE FROM ignored_threads WHERE thread_id = ?1"
-        };
-        self.db
+    /// Ignores what arrives in the conversations from now on.
+    pub async fn ignore_threads(&self, thread_ids: Vec<i64>) -> Result<Ignoring> {
+        let threads = thread_ids.clone();
+        let done = self
+            .db
             .write(move |conn| {
-                conn.execute(statement, [thread_id])?;
-                Ok(())
+                let tx = conn.transaction()?;
+                let mut done = Ignoring::default();
+                let mut any = false;
+                for thread_id in threads {
+                    any |= ignore_thread(&tx, thread_id, &mut done)?;
+                }
+                if !any {
+                    return Err(nameless());
+                }
+                tx.commit()?;
+                Ok(done)
             })
             .await?;
-        self.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![thread_id],
-        });
+        self.ignored_changed(thread_ids).await;
+        Ok(done)
+    }
+
+    /// Ignores the conversations no longer, nor what belongs to the same
+    /// choice under another subject.
+    pub async fn stop_ignoring_threads(&self, thread_ids: Vec<i64>) -> Result<()> {
+        let threads = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut changed = thread_ids.iter().copied().collect::<HashSet<_>>();
+                for thread_id in thread_ids {
+                    for choice in choices_of(&tx, thread_id)? {
+                        changed.extend(stop(&tx, choice)?);
+                    }
+                }
+                tx.commit()?;
+                Ok(changed)
+            })
+            .await?;
+        self.ignored_changed(threads.into_iter().collect()).await;
         Ok(())
     }
 
-    /// Ignores what answers the message from now on, or no longer.
-    pub async fn ignore_replies(&self, message_id: i64, ignored: bool) -> Result<()> {
-        let statement = if ignored {
-            "INSERT OR IGNORE INTO ignored_replies (message_id) VALUES (?1)"
-        } else {
-            "DELETE FROM ignored_replies WHERE message_id = ?1"
-        };
+    /// Ignores what answers the message from now on.
+    pub async fn ignore_replies(&self, message_id: i64) -> Result<Ignoring> {
         self.db
             .write(move |conn| {
-                conn.execute(statement, [message_id])?;
+                let tx = conn.transaction()?;
+                let (account_id, own): (i64, Option<String>) = tx.query_row(
+                    "SELECT account_id, message_id FROM messages WHERE id = ?1",
+                    [message_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let own = own.filter(|own| !own.is_empty()).ok_or_else(nameless)?;
+                let mut done = Ignoring::default();
+                if tx.execute(
+                    "INSERT OR IGNORE INTO ignored_mail (account_id, replies_to) VALUES (?1, ?2)",
+                    params![account_id, own],
+                )? > 0
+                {
+                    let choice = tx.last_insert_rowid();
+                    tx.execute(
+                        "INSERT OR IGNORE INTO ignored_message_ids (choice_id, message_id)
+                         SELECT ?1, ?3 UNION
+                         SELECT ?1, m.message_id FROM message_refs mr
+                         JOIN messages m ON m.id = mr.message_id
+                         WHERE mr.ref_message_id = ?3 AND m.account_id = ?2
+                           AND m.is_draft = 0 AND m.message_id <> ''",
+                        params![choice, account_id, own],
+                    )?;
+                    done.choices.push(choice);
+                }
+                tx.commit()?;
+                Ok(done)
+            })
+            .await
+    }
+
+    /// Ignores what answers the message no longer.
+    pub async fn stop_ignoring_replies(&self, message_id: i64) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                conn.execute(
+                    "DELETE FROM ignored_mail WHERE (account_id, replies_to) IN
+                       (SELECT account_id, message_id FROM messages WHERE id = ?1)",
+                    [message_id],
+                )?;
                 Ok(())
             })
             .await
     }
+
+    /// Takes back what a command to ignore mail did.
+    pub async fn undo_ignore(&self, done: Ignoring) -> Result<()> {
+        let threads = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut changed = HashSet::new();
+                for choice in done.choices {
+                    changed.extend(stop(&tx, choice)?);
+                }
+                for message_id in done.followed {
+                    tx.execute(
+                        "UPDATE mute_keywords SET followed = 1 WHERE message_id = ?1",
+                        [message_id],
+                    )?;
+                    tell_server(&tx, message_id, FOLLOWED, true)?;
+                }
+                tx.commit()?;
+                Ok(changed)
+            })
+            .await?;
+        self.ignored_changed(threads.into_iter().collect()).await;
+        Ok(())
+    }
+
+    async fn ignored_changed(&self, thread_ids: Vec<i64>) {
+        self.nudge(None, || SyncCmd::RunActions).await;
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
 }
 
-fn ids(conn: &Connection, query: &str) -> Result<HashSet<i64>> {
+fn nameless() -> CoreError {
+    CoreError::Other("the message has no Message-ID".into())
+}
+
+fn ids(conn: &Connection, query: &str, params: impl rusqlite::Params) -> Result<Vec<i64>> {
     Ok(conn
-        .prepare(query)?
-        .query_map([], |row| row.get(0))?
+        .prepare_cached(query)?
+        .query_map(params, |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// The conversation of `message_id` when the user ignores it, or a message
-/// that this one answers, directly or further down.
-pub(crate) fn ignored_arrival(conn: &Connection, message_id: i64) -> Result<Option<i64>> {
+/// The choices that ignore the conversation, those that rest too.
+fn choices_of(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
+    ids(
+        conn,
+        &format!(
+            "SELECT DISTINCT c.id FROM {BELONGS} WHERE m.thread_id = ?1 AND c.replies_to IS NULL"
+        ),
+        [thread_id],
+    )
+}
+
+/// The conversations here with mail of the choice.
+fn threads_of(conn: &Connection, choice: i64) -> Result<Vec<i64>> {
+    ids(
+        conn,
+        &format!(
+            "SELECT DISTINCT m.thread_id FROM {BELONGS}
+             WHERE c.id = ?1 AND m.thread_id IS NOT NULL"
+        ),
+        [choice],
+    )
+}
+
+fn add_thread(conn: &Connection, choice: i64, thread_id: i64) -> Result<usize> {
     Ok(conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO ignored_message_ids (choice_id, message_id)
+             SELECT ?1, message_id FROM messages
+             WHERE thread_id = ?2 AND is_draft = 0 AND message_id <> ''",
+        )?
+        .execute(params![choice, thread_id])?)
+}
+
+/// Starts to ignore the conversation, unless a choice does already or none of
+/// its mail has a Message-ID to know it by. Returns the new choice.
+fn choose(conn: &Connection, thread_id: i64) -> Result<Option<i64>> {
+    let existing = choices_of(conn, thread_id)?;
+    for &choice in &existing {
+        add_thread(conn, choice, thread_id)?;
+    }
+    if !existing.is_empty() {
+        return Ok(None);
+    }
+    let chosen = conn.execute(
+        "INSERT INTO ignored_mail (account_id)
+         SELECT account_id FROM messages
+         WHERE thread_id = ?1 AND is_draft = 0 AND message_id <> '' LIMIT 1",
+        [thread_id],
+    )?;
+    if chosen == 0 {
+        return Ok(None);
+    }
+    let choice = conn.last_insert_rowid();
+    add_thread(conn, choice, thread_id)?;
+    Ok(Some(choice))
+}
+
+/// Ignores the conversation, and has the server know. Returns whether there
+/// is anything to know it by.
+pub(crate) fn ignore_thread(tx: &Transaction, thread_id: i64, done: &mut Ignoring) -> Result<bool> {
+    done.choices.extend(choose(tx, thread_id)?);
+    let choices = choices_of(tx, thread_id)?;
+    if choices.is_empty() {
+        return Ok(false);
+    }
+    let mut threads = HashSet::from([thread_id]);
+    for choice in choices {
+        threads.extend(threads_of(tx, choice)?);
+    }
+    for thread_id in threads {
+        let followed = ids(
+            tx,
+            "UPDATE mute_keywords SET followed = 0
+             WHERE followed AND message_id IN (SELECT id FROM messages WHERE thread_id = ?1)
+             RETURNING message_id",
+            [thread_id],
+        )?;
+        for &message_id in &followed {
+            tell_server(tx, message_id, FOLLOWED, false)?;
+        }
+        done.followed.extend(followed);
+        tell_server_of_thread(tx, thread_id, true)?;
+    }
+    Ok(true)
+}
+
+/// Ends the choice, and takes `$muted` off all its mail here, as RFC 9979
+/// section 7.6 asks. Returns its conversations.
+fn stop(tx: &Transaction, choice: i64) -> Result<Vec<i64>> {
+    let conversation: Option<bool> = tx
         .query_row(
-            "SELECT m.thread_id FROM messages m
-             WHERE m.id = ?1 AND m.thread_id IS NOT NULL
-               AND m.is_draft = 0 AND m.is_outgoing = 0
-               AND (EXISTS (SELECT 1 FROM ignored_threads ignored
-                            WHERE ignored.thread_id = m.thread_id)
-                    OR EXISTS (SELECT 1 FROM ignored_replies ignored
-                               JOIN messages answered ON answered.id = ignored.message_id
-                               JOIN message_refs mr ON mr.ref_message_id = answered.message_id
-                               WHERE mr.message_id = m.id
-                                 AND answered.account_id = m.account_id))",
-            [message_id],
+            "SELECT replies_to IS NULL FROM ignored_mail WHERE id = ?1",
+            [choice],
             |row| row.get(0),
         )
-        .optional()?)
+        .optional()?;
+    let threads = threads_of(tx, choice)?;
+    if conversation == Some(true) {
+        for &thread_id in &threads {
+            tell_server_of_thread(tx, thread_id, false)?;
+        }
+    }
+    tx.execute("DELETE FROM ignored_mail WHERE id = ?1", [choice])?;
+    Ok(threads)
+}
+
+fn tell_server_of_thread(tx: &Transaction, thread_id: i64, muted: bool) -> Result<()> {
+    let messages = ids(
+        tx,
+        "SELECT id FROM messages WHERE thread_id = ?1",
+        [thread_id],
+    )?;
+    for message_id in messages {
+        tell_server(tx, message_id, MUTED, muted)?;
+    }
+    Ok(())
+}
+
+/// Queues a change to a keyword of the message, where the account's server
+/// has keywords and others don't share them. The user isn't told if it
+/// fails, as the choice holds here all the same.
+fn tell_server(tx: &Transaction, message_id: i64, keyword: &str, set: bool) -> Result<()> {
+    let place: Option<(i64, Option<i64>)> = tx
+        .prepare_cached(&format!(
+            "SELECT m.account_id, m.thread_id FROM messages m
+             JOIN accounts a ON a.id = m.account_id
+             WHERE m.id = ?1 AND m.is_draft = 0 AND NOT {IS_SHARED}
+               AND (a.mail_protocol = 'imap' OR (a.mail_protocol = 'jmap' AND m.jmap_id IS NOT NULL))"
+        ))?
+        .query_row([message_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((account_id, thread_id)) = place else {
+        return Ok(());
+    };
+    if !repo::rights::can_set_keywords(tx, message_id)? {
+        return Ok(());
+    }
+    let action = repo::actions::enqueue(
+        tx,
+        account_id,
+        if set { "set_keyword" } else { "clear_keyword" },
+        Some(message_id),
+        thread_id,
+        &serde_json::json!({ "keyword": keyword }),
+        None,
+    )?;
+    repo::actions::note_automatic(tx, &[action])
+}
+
+/// Whether a message of the conversation has `$muted` on the server, or will.
+fn is_muted_there(conn: &Connection, thread_id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM messages m
+                JOIN mute_keywords k ON k.message_id = m.id
+                JOIN accounts a ON a.id = m.account_id
+                LEFT JOIN folders f ON f.id = m.folder_id
+                WHERE m.thread_id = ?1 AND k.muted AND k.place = {PLACE})
+             OR EXISTS (SELECT 1 FROM messages m
+                JOIN pending_actions p ON p.message_id = m.id
+                WHERE m.thread_id = ?1 AND p.kind = 'set_keyword'
+                  AND p.state IN ('pending', 'inflight')
+                  AND json_extract(p.payload, '$.keyword') = ?2)"
+        ))?
+        .query_row(params![thread_id, MUTED], |row| row.get(0))?)
+}
+
+/// Notes the keywords the server has on a message now, unless a change made
+/// here is still on its way. `$muted` that is new there ignores the
+/// conversation here, and the last one of it that somebody took off ends
+/// that. Whatever else can lose a keyword doesn't: a message that is gone,
+/// or that the server calls something else since, as after a move or a new
+/// UIDVALIDITY. Neither does a sync that started over (`may_end`). Returns
+/// whether what is ignored may have changed.
+pub(crate) fn note_keywords(
+    conn: &Connection,
+    message_id: i64,
+    keywords: &[String],
+    may_end: bool,
+) -> Result<bool> {
+    let has = |name: &str| keywords.iter().any(|k| k.eq_ignore_ascii_case(name));
+    let (muted, followed) = (has(MUTED), has(FOLLOWED));
+    let before: Option<(bool, bool, String)> = conn
+        .prepare_cached("SELECT muted, followed, place FROM mute_keywords WHERE message_id = ?1")?
+        .query_row([message_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    if before.is_none() && !muted && !followed {
+        return Ok(false);
+    }
+    let now: Option<(Option<i64>, Option<String>)> = conn
+        .prepare_cached(&format!(
+            "SELECT m.thread_id, {PLACE} FROM messages m
+             JOIN accounts a ON a.id = m.account_id
+             LEFT JOIN folders f ON f.id = m.folder_id
+             WHERE m.id = ?1 AND NOT {IS_SHARED}"
+        ))?
+        .query_row([message_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((Some(thread_id), Some(place))) = now else {
+        return Ok(false);
+    };
+    if muted || followed {
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO mute_keywords (message_id, muted, followed, place)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![message_id, muted, followed, place])?;
+    } else {
+        conn.prepare_cached("DELETE FROM mute_keywords WHERE message_id = ?1")?
+            .execute([message_id])?;
+    }
+    let was_followed = before.as_ref().is_some_and(|(_, followed, _)| *followed);
+    let was_muted = before.is_some_and(|(muted, _, there)| muted && there == place);
+    let mut changed = was_followed != followed;
+    if muted && !was_muted {
+        changed |= choose(conn, thread_id)?.is_some();
+    } else if was_muted && !muted && may_end {
+        if !is_muted_there(conn, thread_id)? {
+            for choice in choices_of(conn, thread_id)? {
+                end_there(conn, choice, thread_id)?;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Ends the choice as somebody took `$muted` off the conversation. One that a
+/// new subject started from it is a conversation of its own on the server,
+/// so while that has the keyword the choice goes on there.
+fn end_there(conn: &Connection, choice: i64, thread_id: i64) -> Result<()> {
+    let mut goes_on = false;
+    for other in threads_of(conn, choice)? {
+        goes_on |= other != thread_id && is_muted_there(conn, other)?;
+    }
+    if goes_on {
+        conn.execute(
+            "DELETE FROM ignored_message_ids WHERE choice_id = ?1 AND message_id IN
+               (SELECT message_id FROM messages WHERE thread_id = ?2)",
+            [choice, thread_id],
+        )?;
+    } else {
+        conn.execute("DELETE FROM ignored_mail WHERE id = ?1", [choice])?;
+    }
+    Ok(())
+}
+
+/// Has mail of an ignored conversation that sync finds later, as older mail
+/// is, belong to the choice.
+pub(crate) fn found(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO ignored_message_ids (choice_id, message_id)
+         SELECT c.id, found.message_id FROM messages found
+         JOIN ignored_mail c ON c.account_id = found.account_id AND c.replies_to IS NULL
+         WHERE found.id = ?1 AND found.is_draft = 0 AND found.message_id <> ''
+           AND EXISTS (SELECT 1 FROM messages m JOIN ignored_message_ids i
+                       ON i.choice_id = c.id AND i.message_id = m.message_id
+                       WHERE m.thread_id = found.thread_id)",
+    )?
+    .execute([message_id])?;
+    Ok(())
+}
+
+/// Whether the user ignores the message that just arrived: its conversation,
+/// or a message that it answers, directly or further down. Then it counts for
+/// what comes next, and is marked read where it may be. One that was here
+/// before stays as it was, as does mail that others share.
+pub(crate) fn arrived(tx: &Transaction, message_id: i64) -> Result<bool> {
+    struct New {
+        thread_id: i64,
+        name: Option<String>,
+        outgoing: bool,
+        shared: bool,
+    }
+    let new = tx
+        .prepare_cached(&format!(
+            "SELECT m.thread_id, NULLIF(m.message_id, ''), m.is_outgoing, {IS_SHARED}
+             FROM messages m JOIN accounts a ON a.id = m.account_id
+             WHERE m.id = ?1 AND m.thread_id IS NOT NULL AND m.is_draft = 0
+               AND EXISTS (SELECT 1 FROM ignored_mail c WHERE c.account_id = a.id)"
+        ))?
+        .query_row([message_id], |row| {
+            Ok(New {
+                thread_id: row.get(0)?,
+                name: row.get(1)?,
+                outgoing: row.get(2)?,
+                shared: row.get(3)?,
+            })
+        })
+        .optional()?;
+    let Some(new) = new else {
+        return Ok(false);
+    };
+    let choices = tx
+        .prepare_cached(&format!(
+            "SELECT c.id, c.replies_to IS NULL,
+                    EXISTS (SELECT 1 FROM ignored_message_ids i
+                            WHERE i.choice_id = c.id AND i.message_id = ?3)
+             FROM ignored_mail c
+             WHERE c.id IN (
+                 SELECT i.choice_id FROM message_refs mr
+                 JOIN ignored_message_ids i ON i.message_id = mr.ref_message_id
+                 WHERE mr.message_id = ?1
+                 UNION SELECT choice_id FROM ignored_message_ids WHERE message_id = ?3
+                 UNION SELECT c.id FROM {BELONGS}
+                 WHERE m.thread_id = ?2 AND c.replies_to IS NULL)
+               AND c.account_id = (SELECT account_id FROM messages WHERE id = ?1)
+               AND c.replies_to IS NOT ?3
+               AND (c.replies_to IS NOT NULL OR c.id NOT IN {RESTING})"
+        ))?
+        .query_map(params![message_id, new.thread_id, new.name], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, bool, bool)>>>()?;
+    if choices.is_empty() {
+        return Ok(false);
+    }
+    let ignores_conversation = choices.iter().any(|&(_, conversation, _)| conversation);
+    let known = choices.iter().any(|&(.., known)| known);
+    for &(choice, ..) in &choices {
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO ignored_message_ids (choice_id, message_id)
+             SELECT ?1, ?2 WHERE ?2 IS NOT NULL",
+        )?
+        .execute(params![choice, new.name])?;
+    }
+    if new.outgoing {
+        return Ok(false);
+    }
+    if ignores_conversation && !is_muted_there(tx, new.thread_id)? {
+        tell_server(tx, message_id, MUTED, true)?;
+    }
+    if !known && !new.shared {
+        crate::rules::apply_quietly(tx, new.thread_id, message_id, &RuleAction::MarkRead)?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -98,83 +577,428 @@ mod tests {
     };
 
     /// A mailbox with two messages in one conversation, the second of them a
-    /// reply to the first, and what the user ignores in it.
-    fn mailbox(ignored: &str) -> Connection {
+    /// reply to the first.
+    fn mailbox() -> Connection {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         let (thread_id, first) = testutil::seed_message(&conn, "ana@example.com", "Plans", false);
         let (_, reply) = testutil::seed_message(&conn, "sam@example.com", "Re: Plans", false);
         assert_eq!((thread_id, first, reply), (1, 1, 2));
-        conn.execute_batch(&format!(
+        conn.execute_batch(
             "UPDATE messages SET thread_id = 1;
-             INSERT INTO message_refs (message_id, ref_message_id) VALUES (2, 'mid-1');
-             {ignored}"
-        ))
+             DELETE FROM threads WHERE id = 2;
+             INSERT INTO message_refs (message_id, ref_message_id) VALUES (2, 'mid-1');",
+        )
         .unwrap();
         conn
     }
 
-    /// Whether `message_id` arrives read and without a notification.
-    fn arrives_quietly(conn: &mut Connection, message_id: i64) -> bool {
+    /// Mail that answers `answered`, in conversation `thread_id` or in one of
+    /// its own.
+    fn answer(conn: &Connection, answered: &str, thread_id: Option<i64>) -> i64 {
+        let (own, message_id) = testutil::seed_message(conn, "sam@example.com", "News", false);
+        conn.execute(
+            "INSERT INTO message_refs (message_id, ref_message_id) VALUES (?1, ?2)",
+            params![message_id, answered],
+        )
+        .unwrap();
+        if let Some(thread_id) = thread_id {
+            conn.execute(
+                "UPDATE messages SET thread_id = ?2 WHERE id = ?1",
+                [message_id, thread_id],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM threads WHERE id = ?1", [own])
+                .unwrap();
+        }
+        message_id
+    }
+
+    fn delete_all(conn: &Connection) {
+        conn.execute_batch("DELETE FROM messages; DELETE FROM threads;")
+            .unwrap();
+    }
+
+    fn ignore(conn: &mut Connection, thread_id: i64) -> Ignoring {
+        let tx = conn.transaction().unwrap();
+        let mut done = Ignoring::default();
+        assert!(ignore_thread(&tx, thread_id, &mut done).unwrap());
+        tx.commit().unwrap();
+        done
+    }
+
+    /// Whether `message_id` arrives without a notification, and whether it is
+    /// read then.
+    fn arrives(conn: &mut Connection, message_id: i64) -> (bool, bool) {
         let tx = conn.transaction().unwrap();
         let sorted = Sorter::load(&tx, 1)
             .unwrap()
             .arrived(&tx, message_id, Arrival::default())
             .unwrap();
         tx.commit().unwrap();
-        let read: bool = conn
+        let read = conn
             .query_row(
                 "SELECT is_read FROM messages WHERE id = ?1",
                 [message_id],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(sorted.silent(), read);
-        read
+        (sorted.silent(), read)
+    }
+
+    const QUIET: (bool, bool) = (true, true);
+    const QUIET_UNREAD: (bool, bool) = (true, false);
+    const NEW: (bool, bool) = (false, false);
+
+    fn is_ignored(conn: &Connection, thread_id: i64) -> bool {
+        !choices_of(conn, thread_id).unwrap().is_empty()
+    }
+
+    fn said(conn: &Connection, message_id: i64, keywords: &[&str], may_end: bool) -> bool {
+        let keywords = keywords.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>();
+        note_keywords(conn, message_id, &keywords, may_end).unwrap()
+    }
+
+    /// The keyword changes that wait, as message, keyword and whether it is
+    /// set, and forgets them as done.
+    fn told(conn: &Connection) -> Vec<(i64, String, bool)> {
+        let told = conn
+            .prepare(
+                "SELECT message_id, json_extract(payload, '$.keyword'), kind = 'set_keyword'
+                 FROM pending_actions WHERE kind IN ('set_keyword', 'clear_keyword') ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        conn.execute("DELETE FROM pending_actions", []).unwrap();
+        told
     }
 
     #[test]
     fn mail_in_an_ignored_conversation_arrives_read() {
-        let ignored = "INSERT INTO ignored_threads (thread_id) VALUES (1);";
-        assert!(arrives_quietly(&mut mailbox(ignored), 2));
-        assert!(!arrives_quietly(&mut mailbox(""), 2));
+        let mut conn = mailbox();
+        assert_eq!(arrives(&mut conn, 2), NEW);
+        ignore(&mut conn, 1);
+        let next = answer(&conn, "elsewhere", Some(1));
+        assert_eq!(arrives(&mut conn, next), QUIET);
+        // What was there before stays unread.
+        let unread = "SELECT COUNT(*) FROM messages WHERE is_read = 0";
+        let unread: i64 = conn.query_row(unread, [], |row| row.get(0)).unwrap();
+        assert_eq!(unread, 2);
     }
 
     #[test]
-    fn only_the_replies_to_a_message_are_ignored_with_it() {
-        let to_the_first = "INSERT INTO ignored_replies (message_id) VALUES (1);";
-        let mut conn = mailbox(to_the_first);
-        assert!(arrives_quietly(&mut conn, 2));
-        assert!(!arrives_quietly(&mut conn, 1));
+    fn a_reply_is_ignored_after_its_conversation_was_deleted_for_good() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        delete_all(&conn);
+        let reply = answer(&conn, "mid-2", None);
+        assert_eq!(arrives(&mut conn, reply), QUIET);
+        // It counts for the next one, though that names nothing older.
+        let name: String = conn
+            .query_row(
+                "SELECT message_id FROM messages WHERE id = ?1",
+                [reply],
+                |row| row.get(0),
+            )
+            .unwrap();
+        delete_all(&conn);
+        let next = answer(&conn, &name, None);
+        assert_eq!(arrives(&mut conn, next), QUIET);
+        let other = answer(&conn, "unrelated", None);
+        assert_eq!(arrives(&mut conn, other), NEW);
+    }
 
-        let to_the_second = "INSERT INTO ignored_replies (message_id) VALUES (2);";
-        assert!(!arrives_quietly(&mut mailbox(to_the_second), 2));
+    #[test]
+    fn a_reply_with_a_new_subject_belongs_to_the_choice() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        let renamed = answer(&conn, "mid-1", None);
+        let own: i64 = conn
+            .query_row(
+                "SELECT thread_id FROM messages WHERE id = ?1",
+                [renamed],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(own, 1);
+        assert_eq!(arrives(&mut conn, renamed), QUIET);
+        assert!(is_ignored(&conn, own));
+
+        // To stop there stops it for both.
+        let tx = conn.transaction().unwrap();
+        for choice in choices_of(&tx, own).unwrap() {
+            let mut threads = stop(&tx, choice).unwrap();
+            threads.sort();
+            assert_eq!(threads, [1, own]);
+        }
+        tx.commit().unwrap();
+        assert!(!is_ignored(&conn, 1) && !is_ignored(&conn, own));
     }
 
     #[tokio::test]
-    async fn what_is_ignored_can_be_taken_back() {
+    async fn only_the_replies_to_a_message_are_ignored_with_it() {
         let folder = tempfile::tempdir().unwrap();
-        let core = Core::start(crate::config::Paths::for_tests(folder.path()))
+        let core = Core::start_mail_ui(crate::config::Paths::for_tests(folder.path()))
             .await
             .unwrap();
         core.db
             .write(|conn| {
                 testutil::seed_account(conn);
                 testutil::seed_message(conn, "ana@example.com", "Plans", false);
+                testutil::seed_message(conn, "sam@example.com", "Plans", false);
+                conn.execute("UPDATE messages SET thread_id = 1", [])?;
+                conn.execute("DELETE FROM threads WHERE id = 2", [])?;
                 Ok(())
             })
             .await
             .unwrap();
-
-        core.ignore_thread(1, true).await.unwrap();
-        core.ignore_thread(1, true).await.unwrap();
-        core.ignore_replies(1, true).await.unwrap();
+        let done = core.ignore_replies(2).await.unwrap();
+        // Once more changes nothing, so there is nothing to undo.
+        assert_eq!(core.ignore_replies(2).await.unwrap(), Ignoring::default());
         let ignored = core.ignored_mail().await.unwrap();
-        assert_eq!(ignored.threads, HashSet::from([1]));
-        assert_eq!(ignored.replies, HashSet::from([1]));
+        assert_eq!(ignored.replies, HashSet::from([2]));
+        assert!(ignored.threads.is_empty());
+        core.db
+            .write(|conn| {
+                let other = answer(conn, "mid-1", Some(1));
+                assert_eq!(arrives(conn, other), NEW);
+                let reply = answer(conn, "mid-2", Some(1));
+                assert_eq!(arrives(conn, reply), QUIET);
+                // The message itself comes back, as after a move elsewhere.
+                assert_eq!(arrives(conn, 2), NEW);
+                delete_all(conn);
+                let late = answer(conn, "mid-2", None);
+                assert_eq!(arrives(conn, late), QUIET);
+                // The server has no keyword for a part of a conversation.
+                assert!(told(conn).is_empty());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.undo_ignore(done).await.unwrap();
+        core.db
+            .write(|conn| {
+                let late = answer(conn, "mid-2", None);
+                assert_eq!(arrives(conn, late), NEW);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
 
-        core.ignore_thread(1, false).await.unwrap();
-        core.ignore_replies(1, false).await.unwrap();
-        assert_eq!(core.ignored_mail().await.unwrap(), IgnoredMail::default());
+    #[test]
+    fn mail_that_others_share_or_that_cant_be_marked_is_quiet_and_stays_unread() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        conn.execute("UPDATE folders SET can_mark_read = 0", [])
+            .unwrap();
+        let next = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives(&mut conn, next), QUIET_UNREAD);
+
+        let mut conn = mailbox();
+        testutil::share_account(&conn, 1);
+        ignore(&mut conn, 1);
+        let next = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives(&mut conn, next), QUIET_UNREAD);
+        // Nor does anybody else hear of the choice, or make it.
+        assert!(told(&conn).is_empty());
+        let (other, message) = testutil::seed_message(&conn, "ana@example.com", "Other", false);
+        assert!(!said(&conn, message, &[MUTED], true));
+        assert!(!is_ignored(&conn, other));
+    }
+
+    #[test]
+    fn mail_seen_again_keeps_whether_it_is_read() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        assert_eq!(arrives(&mut conn, 2), QUIET_UNREAD);
+    }
+
+    #[test]
+    fn a_reply_the_user_sends_counts_for_the_answers_to_it() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        let sent = answer(&conn, "mid-1", None);
+        conn.execute("UPDATE messages SET is_outgoing = 1 WHERE id = ?1", [sent])
+            .unwrap();
+        assert!(!arrives(&mut conn, sent).0);
+        let name = format!("mid-{sent}");
+        delete_all(&conn);
+        let next = answer(&conn, &name, None);
+        assert_eq!(arrives(&mut conn, next), QUIET);
+    }
+
+    #[test]
+    fn the_server_hears_of_a_choice_and_of_its_end() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        let muted = |id| (id, MUTED.to_owned(), true);
+        assert_eq!(told(&conn), [muted(1), muted(2)]);
+        assert!(!said(&conn, 1, &["$Muted"], true));
+
+        // One message that has it is enough.
+        let next = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives(&mut conn, next), QUIET);
+        assert!(told(&conn).is_empty());
+        let renamed = answer(&conn, "mid-1", None);
+        assert_eq!(arrives(&mut conn, renamed), QUIET);
+        assert_eq!(told(&conn), [muted(renamed)]);
+
+        // It goes off every one (RFC 9979 section 7.6).
+        let tx = conn.transaction().unwrap();
+        for choice in choices_of(&tx, 1).unwrap() {
+            stop(&tx, choice).unwrap();
+        }
+        tx.commit().unwrap();
+        let mut told = told(&conn);
+        told.sort();
+        assert_eq!(
+            told,
+            [1, 2, next, renamed].map(|id| (id, MUTED.to_owned(), false))
+        );
+        // The server says so later, which is no news.
+        assert!(!said(&conn, 1, &["$muted"], true));
+        assert!(!is_ignored(&conn, 1));
+
+        for protocol in ["gmail", "exchange", "pop3"] {
+            let mut conn = mailbox();
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1, provider = iif(?1 = 'gmail', 'gmail', 'generic')",
+                [protocol],
+            )
+            .unwrap();
+            ignore(&mut conn, 1);
+            assert!(self::told(&conn).is_empty(), "{protocol}");
+        }
+    }
+
+    #[test]
+    fn another_program_can_ignore_a_conversation_and_end_it() {
+        let mut conn = mailbox();
+        assert!(said(&conn, 1, &["$Muted"], true));
+        said(&conn, 2, &[MUTED], true);
+        assert!(is_ignored(&conn, 1));
+        // It ends with the last one.
+        assert!(!said(&conn, 1, &[], true));
+        assert!(is_ignored(&conn, 1));
+        assert!(said(&conn, 2, &[], true));
+        assert!(!is_ignored(&conn, 1));
+
+        // Under another subject, it is a conversation of its own there.
+        assert!(said(&conn, 1, &[MUTED], true));
+        let renamed = answer(&conn, "mid-1", None);
+        assert_eq!(arrives(&mut conn, renamed), QUIET);
+        said(&conn, renamed, &[MUTED], true);
+        assert!(said(&conn, 1, &[], true));
+        assert!(!is_ignored(&conn, 1));
+        let own = "SELECT thread_id FROM messages WHERE id = ?1";
+        let own = conn.query_row(own, [renamed], |row| row.get(0)).unwrap();
+        assert!(is_ignored(&conn, own));
+    }
+
+    #[test]
+    fn a_keyword_that_got_lost_ends_nothing() {
+        // (what happened, whether it could be somebody's wish)
+        let cases = [
+            ("DELETE FROM messages WHERE id = 1", true),
+            // Another program moved it, or the folder was numbered anew.
+            ("UPDATE messages SET uid = 90 WHERE id = 1", true),
+            ("UPDATE folders SET uidvalidity = 90", true),
+            ("SELECT 1 WHERE 0", false),
+        ];
+        for (sql, may_end) in cases {
+            let conn = mailbox();
+            assert!(said(&conn, 1, &[MUTED], true));
+            conn.execute(sql, []).unwrap_or_default();
+            for message_id in [1, 2] {
+                said(&conn, message_id, &[], may_end);
+                said(&conn, message_id, &[], true);
+            }
+            assert!(is_ignored(&conn, 1), "{sql}");
+        }
+        // A server that never had it can't take it off either.
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        told(&conn);
+        assert!(!said(&conn, 1, &[], true));
+        assert!(is_ignored(&conn, 1));
+    }
+
+    #[test]
+    fn followed_wins_while_it_is_there() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        told(&conn);
+        assert!(said(&conn, 2, &[MUTED, FOLLOWED], true));
+        let next = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives(&mut conn, next), NEW);
+        let renamed = answer(&conn, "mid-1", None);
+        assert_eq!(arrives(&mut conn, renamed), NEW);
+        assert!(said(&conn, 2, &[MUTED], true));
+        let later = answer(&conn, "mid-1", Some(1));
+        assert_eq!(arrives(&mut conn, later), QUIET);
+    }
+
+    #[tokio::test]
+    async fn several_conversations_are_ignored_and_taken_back_at_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(crate::config::Paths::for_tests(folder.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                for subject in ["Plans", "Lunch", "Trip", "Nameless"] {
+                    testutil::seed_message(conn, "ana@example.com", subject, false);
+                }
+                conn.execute("UPDATE messages SET message_id = NULL WHERE id = 4", [])?;
+                note_keywords(conn, 3, &[FOLLOWED.to_owned()], true)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let ignored = || async { core.ignored_mail().await.unwrap().threads };
+
+        core.ignore_threads(vec![1]).await.unwrap();
+        // Nothing would know the last one's replies.
+        let done = core.ignore_threads(vec![1, 2, 3, 4]).await.unwrap();
+        assert_eq!(ignored().await, HashSet::from([1, 2, 3]));
+        assert!(core.ignore_threads(vec![4]).await.is_err());
+
+        // What was ignored before stays, and what was followed is again.
+        core.undo_ignore(done).await.unwrap();
+        assert_eq!(ignored().await, HashSet::from([1]));
+        let followed = core.db.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT k.followed, p.kind FROM mute_keywords k
+                 JOIN pending_actions p ON p.message_id = k.message_id
+                 WHERE k.message_id = 3 AND json_extract(p.payload, '$.keyword') = '$followed'
+                 ORDER BY p.id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?)),
+            )?)
+        });
+        assert_eq!(followed.await.unwrap(), (true, "set_keyword".to_owned()));
+
+        core.stop_ignoring_threads(vec![1, 2]).await.unwrap();
+        assert!(ignored().await.is_empty());
+    }
+
+    #[test]
+    fn the_choices_go_with_their_account() {
+        let mut conn = mailbox();
+        ignore(&mut conn, 1);
+        conn.execute("DELETE FROM accounts", []).unwrap();
+        for table in ["ignored_mail", "ignored_message_ids", "mute_keywords"] {
+            let left: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(left, 0, "{table}");
+        }
     }
 }

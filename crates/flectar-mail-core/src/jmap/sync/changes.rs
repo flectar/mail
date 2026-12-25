@@ -94,8 +94,8 @@ fn keyword_of(action: &PendingAction) -> Option<(&str, bool)> {
         "mark_unread" => ("$seen", false),
         "star" => ("$flagged", true),
         "unstar" => ("$flagged", false),
-        "add_label" => (action.payload["keyword"].as_str()?, true),
-        "remove_label" => (action.payload["keyword"].as_str()?, false),
+        "add_label" | "set_keyword" => (action.payload["keyword"].as_str()?, true),
+        "remove_label" | "clear_keyword" => (action.payload["keyword"].as_str()?, false),
         _ => return None,
     })
 }
