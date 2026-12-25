@@ -6926,6 +6926,24 @@ mod tests {
     }
 
     #[test]
+    fn a_syllable_that_grows_keeps_the_chosen_style_and_undoes_step_by_step() {
+        let mut document = RichComposeDocument::default();
+        document.synchronize("a ", 2, 2);
+        document.format("bold", "a ", 2, 2);
+        for text in ["a ㅎ", "a 하", "a 한"] {
+            let end = text.len() as i32;
+            document.synchronize(text, end, end);
+            let bold = document.style_runs().last().unwrap();
+            assert_eq!(bold.range, 2..text.len());
+            assert_ne!(bold.style.marks & BOLD, 0);
+        }
+        for text in ["a 하", "a ㅎ", "a "] {
+            document.history("undo").unwrap();
+            assert_eq!(document.text(), text);
+        }
+    }
+
+    #[test]
     fn colors_sizes_and_fonts_go_out_as_spans_and_reopen() {
         let text = "Red big serif highlighted plain";
         let mut document = RichComposeDocument::default();
