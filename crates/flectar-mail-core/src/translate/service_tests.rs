@@ -785,10 +785,14 @@ fn a_model_text_counts_only_when_it_is_whole() {
         (r#"{"id":1,"text":"Falsch \d"}"#, "an unknown escape"),
     ] {
         let answer = format!("{{\"texts\":[{first},{second}");
-        assert_eq!(answer_entries(&answer, 2), [two.clone()], "{why}");
+        assert_eq!(
+            answer_entries(&answer, 2),
+            std::slice::from_ref(&two),
+            "{why}"
+        );
     }
     let cut_off = r#"{"texts":[{"id":2,"text":"Zwei"},{"id":1,"text":"Hal"#;
-    assert_eq!(answer_entries(cut_off, 2), [two.clone()]);
+    assert_eq!(answer_entries(cut_off, 2), std::slice::from_ref(&two));
     // Line breaks as they are, and an entry that ends without its brace.
     let raw = "{\"texts\":[{\"id\":1,\"text\":\"Eins\n\tzwei\", \"id\":2,\"text\":\"Zwei\"}]}";
     assert_eq!(
