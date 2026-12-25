@@ -277,6 +277,14 @@ field or with a high number of lines. Where Windows is set to scroll one screen
 at a time, this makes it a page of the list. Slint's main branch has no such
 limit.
 
+`0040-visit-items-without-cloning.patch` backports the core's parts of Slint's
+`8dae287e0956a4c2eb120967fd04548ce131b4b5` and
+`f4f183a949c9943d5ec586daf449d993ce29b80b`. Every frame visits all items, and
+each visit counted a reference to the item's component up and down again. Now
+it borrows the component. An item without children is told apart before its
+component is looked up, which goes together with
+`0040-visit-items-without-children.patch` of `patches/slint-compiler`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -292,7 +300,7 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
+eighteenth, the twenty-second and the fortieth patch. The thirteenth and the fourteenth only
 save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
 scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
