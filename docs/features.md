@@ -1757,14 +1757,27 @@ your message.
 
 Anyone can write any address in a message's From line, so mail servers check
 whether the domain in it confirms the message, with SPF, DKIM and DMARC. When
-your server reports that a message failed, a line above it says that the
-server couldn't confirm the sender, and **Show checks** names the checks that
-failed. A message that somebody forwarded or a mailing list passed on can fail
-them too. The warning never moves or hides the message.
+your server finds something wrong, a line above the message says so:
+
+- **The mail server couldn't confirm that … sent this message.** Nothing
+  confirms the message, or it failed the check of a domain that asks for such
+  mail to be quarantined or rejected.
+- **This message was sent through …, not ….** Another domain sent it, and the
+  line names that domain first. Mailing lists and newsletter services do this
+  every day, but so can anyone who writes someone else's address.
+- **It's unclear whether … sent this message.** The server has a result that
+  doesn't say who sent the message, such as when a check couldn't run.
+
+**Details** names the checks that failed. In a Microsoft account, the server's
+own combined result counts more than any single check. The line never moves or
+hides the message, and shows in Spam too, but not in Sent, for drafts or for
+mail kept on this device.
 
 As with [remote images](#remote-images), Flectar Mail reads these results only
 in Gmail and Microsoft accounts, whose servers put their own at the top of each
-message.
+message. A Microsoft mailbox added through Exchange doesn't get the line. Mail
+from before Flectar Mail had it gets it when you open the message, if its
+original is on your device.
 
 ## Remote images
 
