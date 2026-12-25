@@ -418,14 +418,7 @@ async fn mail_that_reached_no_server_goes_out_at_once() {
 }
 
 #[test]
-fn a_server_that_asked_to_wait_or_refused_the_sign_in_is_left_alone() {
-    let limited = CoreError::RateLimited {
-        service: "dav.example.test".into(),
-        kind: crate::error::LimitKind::Requests,
-        retry_after: None,
-        detail: "too many requests".into(),
-    };
-    assert!(!may_try_again(&limited.to_string()));
+fn a_server_that_refused_the_sign_in_is_left_alone() {
     assert!(!may_try_again(CoreError::NeedsReauth.code()));
     assert!(may_try_again(&CoreError::Offline.to_string()));
     assert!(may_try_again(

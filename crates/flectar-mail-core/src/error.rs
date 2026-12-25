@@ -172,12 +172,6 @@ impl CoreError {
         matches!(self, CoreError::NotConnected(_) | CoreError::Offline)
     }
 
-    /// Whether `saved`, the text of an error kept with a connection, is a
-    /// server's request to wait ([`CoreError::RateLimited`]).
-    pub(crate) fn asks_to_wait(saved: &str) -> bool {
-        saved.contains(" asked to wait: ")
-    }
-
     /// Serialize the stable code and fallback message for a UI-facing result.
     pub fn to_client_json(&self) -> String {
         serde_json::json!({ "code": self.code(), "message": self.to_string() }).to_string()

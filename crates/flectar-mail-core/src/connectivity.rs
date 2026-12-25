@@ -455,10 +455,10 @@ impl Core {
                 }
             }
             if calendars {
-                self.nudge_cal(Some(id)).await;
+                self.cal_tasks.network_back(id).await;
             }
             if contacts && let Some(handle) = self.card_handles.read().await.get(&id) {
-                handle.nudge();
+                handle.network_back();
             }
         }
     }
@@ -498,9 +498,9 @@ impl Core {
     }
 
     /// Whether the account's calendars are to sync: all when the network
-    /// came back, else those that couldn't, but none whose servers all refuse
-    /// the sign-in or asked to wait. Their changes that waited for the network
-    /// are due now.
+    /// came back, else those that couldn't, but none whose servers all refused
+    /// the sign-in. Those that asked to wait sit the check out. Changes that
+    /// waited for the network are due now.
     async fn calendars_to_wake(&self, account_id: i64, returned: bool) -> bool {
         if !self.cal_tasks.is_running(account_id).await {
             return false;
@@ -552,10 +552,11 @@ impl Core {
 }
 
 /// Whether a calendar or contacts server whose last sync ended with `error`
-/// is asked again once the network changed: not after it refused the sign-in
-/// or asked to wait, which another network doesn't change.
+/// may be asked again once the network changed: not after it refused the
+/// sign-in, which another network doesn't change. Whether one that asked to
+/// wait is, its task knows.
 fn may_try_again(error: &str) -> bool {
-    error != CoreError::NeedsReauth.code() && !CoreError::asks_to_wait(error)
+    error != CoreError::NeedsReauth.code()
 }
 
 #[cfg(test)]

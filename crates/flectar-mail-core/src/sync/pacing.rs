@@ -191,6 +191,14 @@ impl Retry {
         due
     }
 
+    /// The device slept for `missed`, which counts as waited.
+    pub fn count_sleep(&mut self, missed: Duration) {
+        if let Some(last) = &mut self.last {
+            last.at = earlier(last.at, missed);
+            last.due = earlier(last.due, missed);
+        }
+    }
+
     /// Something wants the server before the next try, `planned` for then.
     /// Returns when to try instead, which is now unless the last try failed
     /// a moment ago.
@@ -201,6 +209,12 @@ impl Retry {
             None => now,
         }
     }
+}
+
+/// `at`, moved forward by `missed`, the time a device slept that its timers
+/// don't count.
+pub(crate) fn earlier(at: Instant, missed: Duration) -> Instant {
+    at.checked_sub(missed).unwrap_or_else(Instant::now)
 }
 
 /// `first`, doubled `times` times, at most `most`.
@@ -306,7 +320,7 @@ impl Pause {
         let slept = crate::net::slept();
         let missed = slept.saturating_sub(self.slept);
         if !missed.is_zero() {
-            self.until = self.until.checked_sub(missed).unwrap_or_else(Instant::now);
+            self.until = earlier(self.until, missed);
             self.slept = slept;
         }
     }

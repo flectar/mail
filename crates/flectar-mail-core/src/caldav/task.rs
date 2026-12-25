@@ -7,7 +7,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio::time::Instant;
@@ -23,7 +22,7 @@ use crate::models::{CalendarConnectionKind, MailProtocol, Provider, now_ms};
 use crate::net::metered::Metered;
 use crate::net::proxy::Owner;
 use crate::oauth::tokens::TokenProvider;
-use crate::sync::server_wait::{Check, ServerWait, next_check};
+use crate::sync::server_wait::{Check, Reasons, ServerWait, next_check};
 use crate::waiting::large_step;
 
 use super::http::{DavAuth, HttpTransport};
@@ -276,9 +275,7 @@ pub(crate) fn keep_waiting_occurrences(
 pub struct CalTaskHandle {
     pub account_id: i64,
     tx: mpsc::Sender<()>,
-    /// Someone asked for the cycle that a nudge waits for (see
-    /// [`Check::Asked`]).
-    asked: Arc<AtomicBool>,
+    reasons: Reasons,
     cycles: watch::Receiver<Cycles>,
 }
 
@@ -295,7 +292,13 @@ impl CalTaskHandle {
     /// Have a cycle run now, as someone asked for it or did something that
     /// needs it.
     pub fn nudge(&self) {
-        self.asked.store(true, Ordering::Relaxed);
+        self.reasons.note_asked();
+        self.wake();
+    }
+
+    /// As [`Self::nudge`], as the network came back or changed.
+    pub fn network_back(&self) {
+        self.reasons.note_return();
         self.wake();
     }
 
@@ -437,6 +440,13 @@ impl CalTasks {
         }
     }
 
+    /// As [`Self::nudge`], as the network came back or changed.
+    pub async fn network_back(&self, account_id: i64) {
+        if let Some(handle) = self.handles.read().await.get(&account_id) {
+            handle.network_back();
+        }
+    }
+
     /// The tasks running now.
     pub async fn handles(&self) -> Vec<CalTaskHandle> {
         self.handles.read().await.values().cloned().collect()
@@ -467,7 +477,7 @@ impl CalTasks {
             CalTaskHandle {
                 account_id,
                 tx,
-                asked: Arc::default(),
+                reasons: Reasons::default(),
                 cycles,
             },
         );
@@ -486,11 +496,11 @@ pub fn spawn(
 ) -> CalTaskHandle {
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cycles, seen) = watch::channel(Cycles::default());
-    let asked = Arc::<AtomicBool>::default();
+    let reasons = Reasons::default();
     let handle = CalTaskHandle {
         account_id,
         tx,
-        asked: asked.clone(),
+        reasons: reasons.clone(),
         cycles: seen,
     };
     tokio::spawn(async move {
@@ -510,8 +520,7 @@ pub fn spawn(
             let check = tokio::select! {
                 biased;
                 nudged = rx.recv() => match nudged {
-                    Some(()) if asked.swap(false, Ordering::Relaxed) => Check::Asked,
-                    Some(()) => Check::Woken,
+                    Some(()) => reasons.take(Check::Woken),
                     None => break, // handle dropped: account removed / calendars paused
                 },
                 _ = tokio::time::sleep_until(at) => check,
@@ -524,9 +533,7 @@ pub fn spawn(
             // Drain coalesced nudges.
             let mut check = check;
             while rx.try_recv().is_ok() {
-                if asked.swap(false, Ordering::Relaxed) {
-                    check = Check::Asked;
-                }
+                check = reasons.take(check);
             }
 
             cycles.send_modify(|cycles| {
@@ -2003,7 +2010,7 @@ mod tests {
         let handle = CalTaskHandle {
             account_id: 1,
             tx,
-            asked: Arc::default(),
+            reasons: Reasons::default(),
             cycles: seen,
         };
         (handle, rx, cycles)
@@ -2389,10 +2396,21 @@ mod tests {
             .unwrap();
         assert_eq!(said.as_deref(), Some("127.0.0.1 asked to wait: HTTP 429"));
         *server.asks_to_wait.lock().unwrap() = None;
-        for check in [Check::Asked, Check::Due, Check::Again] {
+        for check in [Check::Asked, Check::Returned, Check::Due, Check::Again] {
             cycle.run(&mut lists, check).await.unwrap();
             assert_eq!(server.seen(), Vec::<String>::new(), "{check:?}");
         }
+        // The computer slept for longer than that.
+        crate::net::sleep_for(Duration::from_secs(3600));
+        cycle.run(&mut lists, Check::Returned).await.unwrap();
+        assert!(!server.seen().is_empty());
+
+        *server.asks_to_wait.lock().unwrap() = Some(600);
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        *server.asks_to_wait.lock().unwrap() = None;
+        server.seen();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        assert_eq!(server.seen(), Vec::<String>::new());
 
         db.write(|conn| {
             conn.execute(
