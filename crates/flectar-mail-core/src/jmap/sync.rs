@@ -4594,10 +4594,8 @@ async fn save_draft_action(
         // Another app saved the draft, or an earlier upload's answer was
         // lost. Either way, the server's version stays, not an agent's. A
         // save of the user here since goes up beside it.
-        if crate::sync::drop_agent_save(ctx, draft_id).await? {
-            let theirs = NewVersion::found(theirs);
-            persist_remote_draft(ctx, draft_id, theirs, !noted.is_empty(), Vec::new()).await?;
-        }
+        let found = Some((theirs, !noted.is_empty()));
+        drafts::take_users(ctx, config, c, draft_id, found).await?;
         return Ok(());
     }
     // What earlier saves left there may be older than the draft is here. Each
@@ -4618,7 +4616,7 @@ async fn save_draft_action(
     if let Some(known) = &agents
         && !in_drafts(c, known, &draft_mailbox).await?
     {
-        crate::sync::drop_agent_save(ctx, draft_id).await?;
+        drafts::take_users(ctx, config, c, draft_id, None).await?;
         return Ok(());
     }
 
@@ -4646,7 +4644,7 @@ async fn save_draft_action(
         Standing::Sent if !saving => return Ok(()),
         // The user sent or discarded the agent's draft in another app.
         Standing::Gone if agents.is_some() => {
-            crate::sync::drop_agent_save(ctx, draft_id).await?;
+            drafts::take_users(ctx, config, c, draft_id, None).await?;
             return Ok(());
         }
         // Each save would leave another version behind.
@@ -4703,7 +4701,7 @@ async fn save_draft_action(
     {
         drafts::take_back(ctx, c, draft_id, &remote, existing).await?;
         if saving {
-            crate::sync::drop_agent_save(ctx, draft_id).await?;
+            drafts::take_users(ctx, config, c, draft_id, None).await?;
         }
     }
     Ok(())

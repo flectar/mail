@@ -6367,12 +6367,12 @@ async fn an_agents_save_gives_way_to_a_change_in_another_app() {
     let mut renamed = plans_draft("E2");
     renamed["messageId"] = json!(["plans-2@mail.example"]);
     let moved = plans("E1", "inbox-remote", json!({"$draft": true}));
-    for emails in [
-        vec![plans_draft("E2")],
-        vec![renamed],
-        vec![plans_sent("E1")],
-        vec![],
-        vec![moved],
+    for (emails, stays) in [
+        (vec![plans_draft("E2")], true),
+        (vec![renamed], false),
+        (vec![plans_sent("E1")], true),
+        (vec![], false),
+        (vec![moved], true),
     ] {
         let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
             emails,
@@ -6386,9 +6386,129 @@ async fn an_agents_save_gives_way_to_a_change_in_another_app() {
         assert!(mock.calls("Email/import").is_empty());
         assert!(destroyed(&mock).is_empty());
         assert_eq!(action(&ctx, save).await.0, "done");
-        assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+        if stays {
+            assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+        } else {
+            assert!(shown_as(&ctx).await.is_empty());
+        }
         mock.task.abort();
     }
+}
+
+/// The messages here: the Email and the subject of each, the folder it is in
+/// and whether it is a draft.
+async fn shown_as(ctx: &SyncCtx) -> Vec<(Option<String>, String, String, bool)> {
+    let shown = ctx.db.read(|conn| {
+        let mut messages = conn.prepare(
+            "SELECT m.jmap_id, m.subject, f.role, m.is_draft
+             FROM messages m JOIN folders f ON f.id = m.folder_id ORDER BY m.id",
+        )?;
+        let messages = messages.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        Ok(messages.collect::<rusqlite::Result<Vec<_>>>()?)
+    });
+    shown.await.unwrap()
+}
+
+/// A sync reads what the user did to an agent's draft in another app while the
+/// agent's next save waits, and leaves the draft as it is for that. Once the
+/// save gives way, the draft is as the server has it (#1127).
+#[tokio::test]
+async fn an_agents_draft_ends_up_as_the_user_left_it_in_another_app() {
+    let edited = |id: &str, message_id: &str| {
+        let mut email = plans_draft(id);
+        email["subject"] = json!("Changed plans");
+        email["messageId"] = json!([message_id]);
+        email
+    };
+    let moved = plans("E1", "inbox-remote", json!({"$draft": true}));
+    let as_it_was = moved["subject"].as_str().unwrap().to_owned();
+    let replaced = json!({"created": ["E2"], "updated": [], "destroyed": ["E1"]});
+    let updated = json!({"created": [], "updated": ["E1"], "destroyed": []});
+    let gone = json!({"created": [], "updated": [], "destroyed": ["E1"]});
+    let changed = || Some(("E2", "Changed plans", roles::DRAFTS, true));
+    for (emails, changes, left) in [
+        (
+            vec![edited("E2", "plans@mail.example")],
+            &replaced,
+            changed(),
+        ),
+        (
+            vec![edited("E2", "plans-2@mail.example")],
+            &replaced,
+            changed(),
+        ),
+        (
+            vec![moved],
+            &updated,
+            Some(("E1", as_it_was.as_str(), roles::INBOX, true)),
+        ),
+        (
+            vec![plans_sent("E1")],
+            &updated,
+            Some(("E1", as_it_was.as_str(), roles::SENT, false)),
+        ),
+        (vec![], &gone, None),
+    ] {
+        let (_dir, ctx, config, mock, _, save) = agents_draft(MockJmap {
+            emails,
+            changes: Some(changes.clone()),
+            ..MockJmap::default()
+        })
+        .await;
+        let stands = ctx.db.write(|conn| {
+            let sql = "UPDATE jmap_sync_state SET email_state = 'state-0'";
+            Ok(conn.execute(sql, [])?)
+        });
+        stands.await.unwrap();
+        run_sync(&ctx, &config, &mock.connected).await.unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert_eq!(action(&ctx, save).await.0, "done", "{left:?}");
+        assert!(mock.calls("Email/import").is_empty(), "{left:?}");
+        let left = left.map(|(id, subject, role, draft)| {
+            (
+                Some(id.to_owned()),
+                subject.to_owned(),
+                role.to_owned(),
+                draft,
+            )
+        });
+        assert_eq!(shown_as(&ctx).await, Vec::from_iter(left));
+        mock.task.abort();
+    }
+}
+
+/// The server can't show the user's version. The agent's save waits for its
+/// next try, and nothing changes here.
+#[tokio::test]
+async fn an_agents_save_waits_until_the_users_version_is_read() {
+    let down = Arc::new(AtomicBool::new(true));
+    let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+        emails: vec![plans_draft("E2")],
+        fail_on: Some(("E2", Arc::clone(&down))),
+        ..MockJmap::default()
+    })
+    .await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, save).await.0, "pending");
+    assert_eq!(agents(&ctx, draft).await, (true, "cached".into()));
+    down.store(false, Ordering::SeqCst);
+    let due = ctx.db.write(|conn| {
+        let sql = "UPDATE pending_actions SET not_before = 0 WHERE state = 'pending'";
+        Ok(conn.execute(sql, [])?)
+    });
+    due.await.unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+    mock.task.abort();
 }
 
 /// While its Email is still in Drafts, an agent's save replaces it, and the

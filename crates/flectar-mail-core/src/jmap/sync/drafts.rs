@@ -346,6 +346,92 @@ impl Content {
     }
 }
 
+/// Drop the save of an agent whose draft the user changed, sent or threw away
+/// in another app, and store the draft as the server has it: as the version
+/// `found` there, which may replace the one before it, or as its Email is now.
+/// A sync leaves a draft with a queued save as it is, so it may have used up
+/// that change already, and no later one would read it (#1127). The server is
+/// asked before anything changes here, so a failure to read leaves the save for
+/// its next try. False, with nothing changed, when the draft isn't an agent's,
+/// as after a save of the user here.
+pub(super) async fn take_users(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    draft_id: i64,
+    found: Option<(String, bool)>,
+) -> Result<bool> {
+    let known = ctx.db.read(move |conn| {
+        Ok(conn
+            .query_row(
+                "SELECT m.jmap_id FROM agent_drafts d JOIN messages m ON m.id = d.draft_id
+                 WHERE d.draft_id = ?1",
+                params![draft_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?)
+    });
+    let Some(known) = known.await? else {
+        return Ok(false);
+    };
+    let version = found.as_ref().map(|(id, _)| id.clone()).or(known);
+    let (emails, _) = match &version {
+        Some(id) => fetch_headers(c, std::slice::from_ref(id), &[])
+            .await
+            .map_err(client::map_error)?,
+        None => Default::default(),
+    };
+    // The next try looks for what replaced it.
+    if found.is_some() && emails.is_empty() {
+        return Err(CoreError::Jmap(
+            "the draft changed on the server while it was read".into(),
+        ));
+    }
+    if !crate::sync::drop_agent_save(ctx, draft_id).await? {
+        return Ok(false);
+    }
+    // The save is dropped now: an error must not bring it back for another
+    // try, which would upload what is left of the agent's draft here.
+    let stored = async {
+        if let Some((id, replaces)) = found {
+            let theirs = NewVersion::found(id);
+            persist_remote_draft(ctx, draft_id, theirs, replaces, Vec::new()).await?;
+        }
+        if !emails.is_empty() {
+            persist_emails(ctx, config, emails, false, None, i64::MAX, None).await?;
+            return Ok::<(), CoreError>(());
+        }
+        let account_id = config.id;
+        let gone = ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            let (mut threads, mut originals) = (HashSet::new(), Vec::new());
+            match version {
+                Some(id) => {
+                    delete_destroyed(&tx, account_id, vec![id], &mut threads, &mut originals)?;
+                }
+                // Another message here has what the server has of it.
+                None => {
+                    let row = repo::messages::get_row(&tx, draft_id)?;
+                    repo::messages::delete(&tx, draft_id)?;
+                    threads.extend(row.and_then(|row| row.thread_id));
+                }
+            }
+            for &thread_id in &threads {
+                repo::threads::recompute(&tx, thread_id)?;
+            }
+            tx.commit()?;
+            Ok((threads.into_iter().collect::<Vec<_>>(), originals))
+        });
+        let (threads, originals) = gone.await?;
+        publish_changes(ctx, threads, originals).await;
+        Ok(())
+    };
+    if let Err(error) = stored.await {
+        tracing::warn!(account_id = config.id, draft_id, %error, "could not store a draft as the server has it");
+    }
+    Ok(true)
+}
+
 /// The versions of the draft on the server that this device doesn't know:
 /// those that saves made whose answer was lost, by the dates that they
 /// `noted`, and for the draft of an agent (`any`) also one that another app
