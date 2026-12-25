@@ -6,13 +6,15 @@ import { ListView, ScrollView } from "../scroll-view.slint";
 import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, OpenMessages, ReaderCaret, ThreadMessageRow } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
-import { CheckBox, IconButton, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
+import { CheckBox, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
 import { EmailLinkContextArea } from "../components/email-link-context-area.slint";
 import { SelectableText } from "../components/selectable-text.slint";
 import { FileTypeIcon } from "../components/file-type-icon.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
+import { LabelRow } from "../components/label-row.slint";
+import { PickerCard, PickerRowArea } from "../components/picker-card.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { LoadingSkeletonBlock } from "../components/loading-skeleton.slint";
 import { RenderingInfoDialog } from "../dialogs/rendering-info-dialog.slint";
@@ -41,7 +43,8 @@ import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
 import { MessageSource } from "../message-source.slint";
-import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
+import { FormCard } from "../components/form-card.slint";
+import { FormTitle, Icons, PopoverSurface, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 component ReaderControl inherits ToolbarIconButton {
@@ -378,9 +381,8 @@ component SourceBar {
 // A message's details, which its header opens: who it's from and to, and
 // when. They open under the line they describe, or over the header when they
 // don't fit there and it has more room over it, as the menus do. Taller than
-// the room, as a long list of recipients can be, they scroll, 8px clear of the
-// window's edge. A plain root, so Slint builds them once and not into each
-// header.
+// the room, as a long list of recipients can be, they scroll, 8px clear of its
+// end. A plain root, so Slint builds them once and not into each header.
 component MessageDetailsPopup {
     in property <MessageDetails> details;
     // Where the details start across the header, and how far under its top.
@@ -1229,7 +1231,7 @@ export component MailReadingPane inherits FocusScope {
 
     // Message shortcuts act on the open conversation, as its toolbar does,
     // but not behind a dialog the reader shows.
-    private property <bool> message-keys: root.has_selected && !root.rendering_info_open && !root.label-editor-open;
+    private property <bool> message-keys: root.has_selected && !root.dialog-open;
     // Whether a key of a message action works now. Letters typed in find go
     // there, so keys that type a character need only the Single-key
     // switch; the others wait while find is open, as text fields elsewhere
@@ -1485,6 +1487,7 @@ export component MailReadingPane inherits FocusScope {
             root.report-email-scroll();
         } else {
             // Another message may show here next.
+            root.labels-open = false;
             root.label-editor-open = false;
         }
     }
@@ -1558,13 +1561,64 @@ export component MailReadingPane inherits FocusScope {
         }
     }
     private property <string> display-subject: root.selected_subject == "" ? @tr("(No subject)") : root.selected_subject;
+    // The page of labels, in place of the popover in a compact layout.
+    private property <bool> labels-open: false;
     private property <bool> label-editor-open: false;
-    // The rendering info and the label editor cover this pane.
-    out property <bool> dialog-open: root.rendering_info_open || root.label-editor-open;
+    // The rendering info, the labels and the label editor cover this pane.
+    out property <bool> dialog-open: root.rendering_info_open || root.labels-open || root.label-editor-open;
     private property <int> back-presses: DialogBack.view-presses;
     changed back-presses => {
         root.rendering_info_open = false;
+        root.labels-open = false;
         root.label-editor-open = false;
+    }
+    // What covered the message had the focus.
+    changed dialog-open => {
+        if !root.dialog-open && root.shown && root.has_selected { root.focus-content(); }
+    }
+    function open-labels() {
+        root.label-search-query = "";
+        root.search-mail-labels("");
+        if root.compact {
+            root.labels-open = true;
+        } else {
+            label-popup.show();
+        }
+    }
+    function close-labels() {
+        root.labels-open = false;
+        label-popup.close();
+    }
+    function toggle-label(label: MailLabelRow) {
+        root.toggle-mail-label(label.id, !label.applied);
+        root.close-labels();
+    }
+    function edit-label(label: MailLabelRow) {
+        root.label-editor-id = label.id;
+        root.label-editor-is-auto = label.is_auto;
+        root.label-editor-role = label.role;
+        root.label-editor-is-global = label.is_global;
+        root.new-label-name = label.name;
+        root.new-label-color = label.color;
+        root.label-editor-open = true;
+        root.close-labels();
+    }
+    function save-label() {
+        if root.new-label-name == "" { return; }
+        root.save-mail-label(root.label-editor-id, root.new-label-name, root.new-label-color, root.label-editor-is-global);
+        root.label-editor-open = false;
+    }
+    function create-label() {
+        root.label-editor-id = -1;
+        root.label-editor-is-auto = false;
+        root.label-editor-role = MailboxRole.none;
+        // Mail whose server keeps its labels as they are can have labels of
+        // this device only.
+        root.label-editor-is-global = MailLimitsUi.selected.no_starring;
+        root.new-label-name = root.label-search-query;
+        root.new-label-color = #4a86e8;
+        root.label-editor-open = true;
+        root.close-labels();
     }
     private property <string> label-search-query: "";
     private property <int> label-editor-id: -1;
@@ -1628,9 +1682,7 @@ export component MailReadingPane inherits FocusScope {
                                 } else if action == "star" {
                                     root.message_action(root.selected_starred ? "unstar" : "star");
                                 } else if action == "labels" {
-                                    root.label-search-query = "";
-                                    root.search-mail-labels("");
-                                    label-popup.show();
+                                    root.open-labels();
                                 } else if action == "openpgp" {
                                     AccountMailPreferences.read-message();
                                 } else if action == "summarize" {
@@ -1878,11 +1930,7 @@ export component MailReadingPane inherits FocusScope {
                                     hover-background: root.muted-control-bg;
                                     tooltip-text: @tr("Manage labels");
                                     accessible-id: "message-label-button";
-                                    clicked => {
-                                        root.label-search-query = "";
-                                        root.search-mail-labels("");
-                                        label-popup.show();
-                                    }
+                                    clicked => { root.open-labels(); }
                                 }
 
                                 label-popup := PopupWindow {
@@ -1939,97 +1987,15 @@ export component MailReadingPane inherits FocusScope {
                                                     accessible-label: @tr("Available labels");
                                                     accessible-item-count: root.mail-label-results.length;
 
-                                                    for label[index] in root.mail-label-results : Rectangle {
+                                                    for label[index] in root.mail-label-results : LabelRow {
                                                         width: label-list.visible-width;
-                                                        height: label-name.height + label-detail.height + 6px;
                                                         border-radius: label-picker.row-corner;
-                                                        background: label-hit.has-hover ? label-picker.row-fill : transparent;
-
-                                                        Image {
-                                                            x: 15px - self.width / 2;
-                                                            y: (parent.height - self.height) / 2;
-                                                            width: LayoutMetrics.icon-size;
-                                                            height: LayoutMetrics.icon-size;
-                                                            source: root.selected-account-uses-labels
-                                                                ? Icons.tag-filled
-                                                                : Icons.file-directory-filled;
-                                                            colorize: label.color;
-                                                            image-fit: contain;
-                                                            accessible-role: none;
-                                                        }
-                                                        label-name := Text {
-                                                            x: 30px;
-                                                            width: parent.width - 88px;
-                                                            y: label-detail.text == "" ? (parent.height - self.height) / 2 : 3px;
-                                                            height: max(20px, self.preferred-height);
-                                                            text: MailboxWords.label-name(label);
-                                                            color: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.heading;
-                                                            font-size: TypeScale.body;
-                                                            font-weight: label.applied ? 600 : 500;
-                                                            font-family: label.name_has_emoji ? "Noto Emoji" : "";
-                                                            overflow: elide;
-                                                            vertical-alignment: center;
-                                                        }
-                                                        label-detail := Text {
-                                                            x: 30px;
-                                                            y: label-name.height + 2px;
-                                                            width: parent.width - 88px;
-                                                            height: max(16px, self.preferred-height);
-                                                            text: label.is_auto ? @tr("Smart category") : label.account_name;
-                                                            color: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.muted-text;
-                                                            font-size: TypeScale.caption;
-                                                            overflow: elide;
-                                                            vertical-alignment: center;
-                                                        }
-                                                        Image {
-                                                            x: parent.width - 58px;
-                                                            y: (parent.height - self.height) / 2;
-                                                            width: 22px;
-                                                            height: 22px;
-                                                            visible: label.applied;
-                                                            source: Icons.check;
-                                                            colorize: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.accent;
-                                                            accessible-role: none;
-                                                        }
-                                                        label-hit := TouchArea {
-                                                            accessible-role: checkbox;
-                                                            accessible-checkable: true;
-                                                            accessible-label: MailboxWords.label-name(label) + (label.account_name == "" ? "" : ", " + label.account_name);
-                                                            accessible-checked: label.applied;
-                                                            accessible-item-index: index;
-                                                            accessible-action-default => {
-                                                                root.toggle-mail-label(label.id, !label.applied);
-                                                                label-popup.close();
-                                                            }
-                                                            clicked => {
-                                                                root.toggle-mail-label(label.id, !label.applied);
-                                                                label-popup.close();
-                                                            }
-                                                            mouse-cursor: ControlMetrics.press-cursor;
-                                                        }
-                                                        IconButton {
-                                                            x: parent.width - 34px;
-                                                            y: 7px;
-                                                            width: 28px;
-                                                            height: 28px;
-                                                            icon-size: 15px;
-                                                            icon: Icons.pencil;
-                                                            icon-color: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.muted-text;
-                                                            ghost: true;
-                                                            hover-background: root.muted-control-bg;
-                                                            tooltip-text: @tr("Edit label");
-                                                            tooltip-in-popup: true;
-                                                            clicked => {
-                                                                root.label-editor-id = label.id;
-                                                                root.label-editor-is-auto = label.is_auto;
-                                                                root.label-editor-role = label.role;
-                                                                root.label-editor-is-global = label.is_global;
-                                                                root.new-label-name = label.name;
-                                                                root.new-label-color = label.color;
-                                                                root.label-editor-open = true;
-                                                                label-popup.close();
-                                                            }
-                                                        }
+                                                        background: self.lit ? label-picker.row-fill : transparent;
+                                                        label: label;
+                                                        index: index;
+                                                        tags: root.selected-account-uses-labels;
+                                                        toggled => { root.toggle-label(label); }
+                                                        edit => { root.edit-label(label); }
                                                     }
                                                 }
 
@@ -2051,18 +2017,7 @@ export component MailReadingPane inherits FocusScope {
                                                 text: @tr("Create label…");
                                                 has-icon: true;
                                                 icon: Icons.plus;
-                                                clicked => {
-                                                    root.label-editor-id = -1;
-                                                    root.label-editor-is-auto = false;
-                                                    root.label-editor-role = MailboxRole.none;
-                                                    // Mail whose server keeps its labels as they are
-                                                    // can have labels of this device only.
-                                                    root.label-editor-is-global = MailLimitsUi.selected.no_starring;
-                                                    root.new-label-name = root.label-search-query;
-                                                    root.new-label-color = #4a86e8;
-                                                    root.label-editor-open = true;
-                                                    label-popup.close();
-                                                }
+                                                clicked => { root.create-label(); }
                                             }
                                         }
 
@@ -3633,6 +3588,97 @@ export component MailReadingPane inherits FocusScope {
                     }
                 }
 
+                if root.labels-open : labels-page := PickerCard {
+                    property <[MailLabelRow]> labels: root.mail-label-results;
+
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height - WindowChrome.keyboard-inset;
+                    compact: root.compact;
+                    title: @tr("Labels");
+                    search-label: @tr("Search labels");
+                    list-label: @tr("Available labels");
+                    // The last row creates a label.
+                    row-count: self.labels.length + 1;
+                    two-lines: true;
+                    query <=> root.label-search-query;
+                    changed labels => { self.reset(); }
+                    search(value) => { root.search-mail-labels(value); }
+                    picked(index) => {
+                        if index < self.labels.length {
+                            root.toggle-label(self.labels[index]);
+                        } else {
+                            root.create-label();
+                        }
+                    }
+                    close => { root.close-labels(); }
+
+                    for label[index] in root.mail-label-results : LabelRow {
+                        x: 0px;
+                        y: labels-page.row-y(index);
+                        width: labels-page.row-width;
+                        height: labels-page.row-height;
+                        border-radius: LayoutMetrics.small-radius;
+                        lit: index == labels-page.highlighted || self.pressed;
+                        lit-muted: labels-page.row-muted;
+                        background: self.lit ? labels-page.row-fill : transparent;
+                        label: label;
+                        index: index;
+                        tags: root.selected-account-uses-labels;
+                        compact: true;
+                        pointed-at => { labels-page.highlighted = index; }
+                        toggled => { labels-page.pick(index); }
+                        edit => { root.edit-label(label); }
+                    }
+                    PressSurface {
+                        property <int> index: labels-page.labels.length;
+                        property <bool> lit: self.index == labels-page.highlighted || create.pressed;
+                        property <bool> inverse: ControlMetrics.contrast && self.lit;
+
+                        pressed: create.pressed;
+                        press-x: create.pressed-x;
+                        press-y: create.pressed-y;
+                        x: 0px;
+                        y: labels-page.row-y(self.index);
+                        width: labels-page.row-width;
+                        height: labels-page.row-height;
+                        border-radius: LayoutMetrics.small-radius;
+                        background: self.lit ? labels-page.row-fill : transparent;
+
+                        Image {
+                            x: 10px;
+                            y: (parent.height - self.height) / 2;
+                            width: LayoutMetrics.icon-size;
+                            height: LayoutMetrics.icon-size;
+                            source: Icons.plus;
+                            colorize: parent.inverse ? ControlMetrics.contrast-ink : root.secondary-text;
+                            image-fit: contain;
+                            accessible-role: none;
+                        }
+                        Text {
+                            x: 38px;
+                            width: parent.width - 48px;
+                            height: parent.height;
+                            text: @tr("Create label…");
+                            color: parent.inverse ? ControlMetrics.contrast-ink : root.heading;
+                            font-size: TypeScale.body;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                        create := PickerRowArea {
+                            accessible-role: button;
+                            accessible-label: @tr("Create label…");
+                            accessible-item-index: parent.index;
+                            accessible-action-default => { labels-page.pick(parent.index); }
+                            pointed-at => { labels-page.highlighted = parent.index; }
+                            clicked => { labels-page.pick(parent.index); }
+                        }
+                    }
+                }
+
                 if root.label-editor-open : Rectangle {
                     x: 0px;
                     y: 0px;
@@ -3646,94 +3692,101 @@ export component MailReadingPane inherits FocusScope {
                         clicked => { root.label-editor-open = false; }
                     }
 
-                    label-card := DialogSurface {
-                        property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
+                    FocusScope {
+                        init => { self.focus(); }
+                        key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                root.label-editor-open = false;
+                                return accept;
+                            }
+                            reject
+                        }
 
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: min(360px, parent.width - 32px);
-                        height: label-form.preferred-height;
-                        foot: label-answers.foot;
-                        edge: root.border;
-                        corner: LayoutMetrics.container-radius;
-                        picker: true;
-                        flat: true;
+                        label-card := FormCard {
+                            property <int> swatches-in-a-row: self.width < 322px ? 4 : 8;
 
-                        label-form := VerticalBox {
-                            padding: 20px;
-                            spacing: 12px;
-                            FormTitle {
-                                text: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
-                                color: root.title-color;
-                            }
-                            // A category's name can't be changed here, so the name the
-                            // window shows for it stays out of what Save sends.
-                            if root.label-editor-role != MailboxRole.none : LineEdit {
-                                text: MailboxWords.name(root.label-editor-role);
-                                placeholder-text: @tr("Label name");
-                                enabled: false;
-                            }
-                            if root.label-editor-role == MailboxRole.none : LineEdit {
-                                text <=> root.new-label-name;
-                                placeholder-text: @tr("Label name");
-                                enabled: !root.label-editor-is-auto;
-                            }
-                            VerticalLayout {
-                                spacing: 6px;
-                                label-color-heading := Text {
-                                    height: max(16px, self.preferred-height);
-                                    text: @tr("Color");
-                                    color: root.muted-text;
-                                    font-size: TypeScale.caption;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: min(360px, parent.width - 32px);
+                            height: min(self.form-height, parent.height - 16px);
+                            form-height: label-form.preferred-height;
+                            form-foot: label-answers.foot;
+                            edge: root.border;
+                            corner: LayoutMetrics.container-radius;
+                            picker: true;
+                            flat: true;
+
+                            label-form := VerticalBox {
+                                padding: 20px;
+                                spacing: 12px;
+                                FormTitle {
+                                    text: root.label-editor-id < 0 ? @tr("Create label") : @tr("Edit label");
+                                    color: root.title-color;
                                 }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    // Two rows of four where eight don't fit beside each other.
-                                    GridLayout {
-                                        spacing: 6px;
-                                        for swatch[index] in [
-                                            { color: #4a86e8, name: @tr("Blue") },
-                                            { color: #a479e2, name: @tr("Purple") },
-                                            { color: #f691b3, name: @tr("Pink") },
-                                            { color: #fb4c2f, name: @tr("Red") },
-                                            { color: #ffad46, name: @tr("Amber") },
-                                            { color: #16a765, name: @tr("Green") },
-                                            { color: #43d692, name: @tr("Teal") },
-                                            { color: #666666, name: @tr("Slate") },
-                                        ] : LabelColorSwatch {
-                                            row: floor(index / label-card.swatches-in-a-row);
-                                            col: mod(index, label-card.swatches-in-a-row);
-                                            swatch-color: swatch.color;
-                                            selected: root.new-label-color == swatch.color;
-                                            accessible-name: swatch.name;
-                                            chosen => { root.new-label-color = swatch.color; }
+                                // A category's name can't be changed here, so the name the
+                                // window shows for it stays out of what Save sends.
+                                if root.label-editor-role != MailboxRole.none : LineEdit {
+                                    text: MailboxWords.name(root.label-editor-role);
+                                    placeholder-text: @tr("Label name");
+                                    enabled: false;
+                                }
+                                if root.label-editor-role == MailboxRole.none : LineEdit {
+                                    text <=> root.new-label-name;
+                                    placeholder-text: @tr("Label name");
+                                    enabled: !root.label-editor-is-auto;
+                                    accepted => { root.save-label(); }
+                                    // A new label needs its name first.
+                                    init => { if root.label-editor-id < 0 { self.focus(); } }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    label-color-heading := Text {
+                                        height: max(16px, self.preferred-height);
+                                        text: @tr("Color");
+                                        color: root.muted-text;
+                                        font-size: TypeScale.caption;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        // Two rows of four where eight don't fit beside each other.
+                                        GridLayout {
+                                            spacing: 6px;
+                                            for swatch[index] in [
+                                                { color: #4a86e8, name: @tr("Blue") },
+                                                { color: #a479e2, name: @tr("Purple") },
+                                                { color: #f691b3, name: @tr("Pink") },
+                                                { color: #fb4c2f, name: @tr("Red") },
+                                                { color: #ffad46, name: @tr("Amber") },
+                                                { color: #16a765, name: @tr("Green") },
+                                                { color: #43d692, name: @tr("Teal") },
+                                                { color: #666666, name: @tr("Slate") },
+                                            ] : LabelColorSwatch {
+                                                row: floor(index / label-card.swatches-in-a-row);
+                                                col: mod(index, label-card.swatches-in-a-row);
+                                                swatch-color: swatch.color;
+                                                selected: root.new-label-color == swatch.color;
+                                                accessible-name: swatch.name;
+                                                chosen => { root.new-label-color = swatch.color; }
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            if root.label-editor-id < 0 : CheckBox {
-                                height: 32px;
-                                text: @tr("Use across all accounts (local only)");
-                                enabled: !MailLimitsUi.selected.no_starring;
-                                checked <=> root.label-editor-is-global;
-                            }
-                            label-answers := FormAnswers {
-                                above: 12px;
-                                below: 20px;
-                                cancel-label: @tr("Cancel");
-                                confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
-                                can-confirm: root.new-label-name != "";
-                                cancelled => { root.label-editor-open = false; }
-                                confirmed => {
-                                    root.save-mail-label(
-                                        root.label-editor-id,
-                                        root.new-label-name,
-                                        root.new-label-color,
-                                        root.label-editor-is-global,
-                                    );
-                                    root.label-editor-open = false;
+                                if root.label-editor-id < 0 : CheckBox {
+                                    height: 32px;
+                                    text: @tr("Use across all accounts (local only)");
+                                    enabled: !MailLimitsUi.selected.no_starring;
+                                    checked <=> root.label-editor-is-global;
+                                }
+                                label-answers := FormAnswers {
+                                    above: 12px;
+                                    below: 20px;
+                                    cancel-label: @tr("Cancel");
+                                    confirm-label: root.label-editor-id < 0 ? @tr("Create") : @tr("Save");
+                                    can-confirm: root.new-label-name != "";
+                                    cancelled => { root.label-editor-open = false; }
+                                    confirmed => { root.save-label(); }
                                 }
                             }
                         }
