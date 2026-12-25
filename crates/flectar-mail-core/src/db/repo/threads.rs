@@ -5,15 +5,18 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::{is_a_file, parse_addrs, parse_json_column, shows_staged_files};
 
 fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
+    let account_addresses: Vec<String> =
+        parse_json_column(&row.get::<_, String>("account_addresses")?, 3)?;
+    let participants = parse_addrs(&row.get::<_, String>("participants_json")?, 6)?;
     Ok(ThreadSummary {
         id: row.get("id")?,
         account_id: row.get("account_id")?,
         account_email: row.get("account_email")?,
-        account_addresses: parse_json_column(&row.get::<_, String>("account_addresses")?, 3)?,
+        sent_to: sent_to(row, &account_addresses, &participants)?,
+        account_addresses,
         subject: row.get::<_, Option<String>>("subject")?.unwrap_or_default(),
         snippet: row.get("snippet")?,
-        participants: parse_addrs(&row.get::<_, String>("participants_json")?, 6)?,
-        sent_to: sent_to(row)?,
+        participants,
         last_message_at: row.get("last_message_at")?,
         message_count: row.get("message_count")?,
         unread_count: row.get("unread_count")?,
@@ -38,20 +41,19 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
 
 /// The people in the `sent_to` column of a list row: the message's To, else
 /// its Cc, else its Bcc, without the account's own addresses. Mail kept on this
-/// device has an account without addresses, so its senders count as own too.
-/// Empty for mail to oneself, which its sender names.
-fn sent_to(row: &Row) -> rusqlite::Result<Vec<Address>> {
+/// device has an account without addresses, so its `senders` count as own too.
+/// Empty for mail to oneself, which its sender names, and for a row without
+/// the column's lists.
+fn sent_to(row: &Row, own: &[String], senders: &[Address]) -> rusqlite::Result<Vec<Address>> {
     let column = row.as_ref().column_index("sent_to")?;
     let Some(json) = row.get::<_, Option<String>>(column)? else {
         return Ok(Vec::new());
     };
-    let mut own: Vec<String> = parse_json_column(&row.get::<_, String>("account_addresses")?, 3)?;
-    let senders = parse_addrs(&row.get::<_, String>("participants_json")?, 6)?;
-    own.extend(senders.into_iter().map(|sender| sender.email));
     let mut people: [Vec<Address>; 3] = parse_json_column(&json, column)?;
     for list in &mut people {
         list.retain(|person| {
             !own.iter()
+                .chain(senders.iter().map(|sender| &sender.email))
                 .any(|own| own.eq_ignore_ascii_case(&person.email))
         });
     }
@@ -1291,20 +1293,23 @@ pub fn count(conn: &Connection, args: &ListArgs) -> Result<usize> {
 }
 
 fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
+    let account_addresses: Vec<String> =
+        parse_json_column(&row.get::<_, String>("account_addresses")?, 4)?;
+    let from = Address {
+        name: row.get("from_name")?,
+        email: row
+            .get::<_, Option<String>>("from_addr")?
+            .unwrap_or_default(),
+    };
     Ok(MessageSummary {
         id: row.get("id")?,
         thread_id: row.get("thread_id")?,
         account_id: row.get("account_id")?,
         account_email: row.get("account_email")?,
-        account_addresses: parse_json_column(&row.get::<_, String>("account_addresses")?, 4)?,
         subject: row.get("subject")?,
         snippet: row.get("snippet")?,
-        from: Address {
-            name: row.get("from_name")?,
-            email: row
-                .get::<_, Option<String>>("from_addr")?
-                .unwrap_or_default(),
-        },
+        sent_to: sent_to(row, &account_addresses, std::slice::from_ref(&from))?,
+        from,
         to: parse_addrs(&row.get::<_, String>("to_json")?, 9)?,
         date: row.get("date")?,
         is_read: row.get::<_, i64>("is_read")? != 0,
@@ -1331,7 +1336,8 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
 
 /// A message as a list row. A CROSS JOIN is read in the order written: an
 /// answer is looked up after the reference that names the message, not once
-/// for each of the account's mail.
+/// for each of the account's mail. `sent_to` has the To, Cc and Bcc of mail
+/// the account sent and of drafts, told as in [`SUMMARY_SELECT`].
 const MESSAGE_SUMMARY_SELECT: &str = concat!(
     "
     SELECT m.id, m.thread_id, m.account_id, a.email AS account_email,
@@ -1341,7 +1347,14 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
                        AND (si.is_primary = 1 OR si.verification_status = 'accepted')), '[]')
              AS account_addresses,
            COALESCE(m.local_subject_prefix, '') || m.subject AS subject,
-           m.snippet, m.from_name, m.from_addr, m.to_json, m.date,
+           m.snippet, m.from_name, m.from_addr, m.to_json,
+           CASE WHEN m.is_outgoing = 1 OR m.is_draft = 1 OR EXISTS (
+               SELECT 1 FROM sender_identities si
+               WHERE si.account_id = m.account_id
+                 AND (si.is_primary = 1 OR si.verification_status = 'accepted')
+                 AND si.email = m.from_addr COLLATE NOCASE
+           ) THEN '[' || m.to_json || ',' || m.cc_json || ',' || m.bcc_json || ']' END AS sent_to,
+           m.date,
            m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance,
            (m.message_id IS NOT NULL AND EXISTS (
                SELECT 1 FROM message_refs mr
@@ -1626,6 +1639,63 @@ mod tests {
         assert_eq!(named(&[to_ann, to_ben]), ["ben@x.test"]);
         assert!(named(&[(ME, SENT, [&[ME], &[], &[]])]).is_empty());
         assert!(named(&[from_ann]).is_empty());
+    }
+
+    /// Whom a message's own row names, with conversations off.
+    #[test]
+    fn a_sent_message_names_whom_it_went_to() {
+        const ME: &str = "me@test.dev";
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO sender_identities (account_id, email, is_primary,
+                                                       verification_status)
+             VALUES (1, 'me@test.dev', 1, 'accepted'), (1, 'alias@test.dev', 0, 'accepted');
+             INSERT INTO threads (id, account_id, subject_norm) VALUES (70, 1, 'plans')",
+        )
+        .unwrap();
+        // From, whether it's outgoing and a draft, then To, Cc and Bcc.
+        let named = |from: &str, outgoing: bool, draft: bool, people: [&[&str]; 3]| {
+            let [to, cc, bcc] = people.map(|list| {
+                let list = list.iter().map(|email| Address {
+                    name: None,
+                    email: (*email).into(),
+                });
+                serde_json::to_string(&list.collect::<Vec<_>>()).unwrap()
+            });
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, subject, from_addr,
+                                       is_outgoing, is_draft, to_json, cc_json, bcc_json, date)
+                 VALUES (70, 1, 1, 'Plans', ?1, ?2, ?3, ?4, ?5, ?6, 1000)",
+                params![from, outgoing, draft, to, cc, bcc],
+            )
+            .unwrap();
+            let [row] = get_message_summaries(&conn, &[conn.last_insert_rowid()])
+                .unwrap()
+                .try_into()
+                .unwrap();
+            Vec::from_iter(row.sent_to.into_iter().map(|person| person.email))
+        };
+
+        let everyone: [&[&str]; 3] = [&["ann@x.test", ME], &["cc@x.test"], &["b@x.test"]];
+        assert_eq!(named(ME, true, false, everyone), ["ann@x.test"]);
+        let cc: [&[&str]; 3] = [&[], &["cc@x.test"], &["b@x.test"]];
+        assert_eq!(named(ME, true, false, cc), ["cc@x.test"]);
+        // To the sender, and to everyone else in Bcc.
+        let mailing: [&[&str]; 3] = [&["ME@test.dev"], &[], &["b@x.test", "c@x.test"]];
+        assert_eq!(named(ME, true, false, mailing), ["b@x.test", "c@x.test"]);
+        assert_eq!(named(ME, true, true, mailing), ["b@x.test", "c@x.test"]);
+        // Sent from another program.
+        assert_eq!(named("Alias@Test.dev", false, false, cc), ["cc@x.test"]);
+        // Only to oneself, and a draft for no one yet: the sender names them.
+        assert!(named(ME, true, false, [&["alias@test.dev"], &[], &[]]).is_empty());
+        assert!(named(ME, true, true, [&[], &[], &[]]).is_empty());
+        // From someone else.
+        assert!(named("ann@x.test", false, false, [&[ME], &["cc@x.test"], &[]]).is_empty());
+
+        // Mail kept on this device: its account has no address.
+        conn.execute("DELETE FROM sender_identities", []).unwrap();
+        assert_eq!(named(ME, true, false, mailing), ["b@x.test", "c@x.test"]);
     }
 
     #[test]

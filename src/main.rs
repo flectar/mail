@@ -884,6 +884,9 @@ struct InboxState {
     /// selected (#710).
     whole_list: whole_list::WholeList,
     rendered_id: Option<i32>,
+    /// The mailbox whose list named that conversation, whether the list was a
+    /// search there, and what it named it for.
+    rendered_from: Option<(Scope, bool, mail::ListedFor)>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
     favicon_icons: HashMap<String, FaviconImages>,
@@ -1723,6 +1726,7 @@ impl InboxState {
             checked_ids: HashSet::new(),
             whole_list: Default::default(),
             rendered_id: None,
+            rendered_from: None,
             preview_closed: false,
             favicon_loader,
             favicon_icons: HashMap::new(),
@@ -4661,10 +4665,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // One active read and one replaceable pending selection. Never build a
     // queue of expanded bodies while the user moves quickly through the list.
     let (body_requests, body_request_rx) =
-        tokio::sync::watch::channel(None::<(u64, (CoreMailSource, MailMessage, Option<i64>))>);
+        tokio::sync::watch::channel(None::<mail_view_model::BodyRequest>);
     let body_requests = Rc::new(body_requests);
     let body_generation = Rc::new(Cell::new(0_u64));
-    let body_pending = Rc::new(Cell::new(None::<(i32, Option<i64>, u64)>));
+    let body_pending = Rc::new(mail_view_model::PendingBody::default());
     let body_updates = message_load_tx.clone();
     runtime.spawn(latest_load::run(
         body_request_rx,
@@ -4692,60 +4696,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let generation = body_generation.clone();
     let requests = body_requests.clone();
     app.global::<EmailReader>().on_ensure_body(move |id| {
-        let load = {
-            let state = body_state.borrow();
-            let selected_row = state
-                .selected_id
-                .and_then(|selected_id| state.messages.iter().find(|row| row.id == selected_id));
-            let request_matches = selected_row.is_some_and(|row| row.id == id)
-                || state
-                    .conversation_messages
-                    .iter()
-                    .any(|message| message.id == id);
-            let selected_message_id = if selected_row.is_some_and(|row| row.id == id) {
-                selected_row.and_then(|row| {
-                    if state.conversation_owner_id == Some(row.id) {
-                        state
-                            .conversation_messages
-                            .get(state.conversation_selected_index)
-                            .map(|message| i64::from(message.id))
-                    } else {
-                        // A restored tab reopens the message it had open.
-                        state
-                            .restore_thread_message
-                            .filter(|(conversation, _)| *conversation == row.id)
-                            .map(|(_, message)| i64::from(message))
-                    }
-                })
-            } else {
-                Some(i64::from(id))
-            };
-            state.core.clone().zip(
-                request_matches
-                    .then(|| selected_row.cloned())
-                    .flatten()
-                    .filter(|row| row.thread_id.is_some())
-                    .map(|row| (row, selected_message_id)),
-            )
-        };
-        if let Some((core, (mut row, selected_message_id))) = load {
-            let request_id = row.id;
-            if pending.get().is_some_and(|(active, message, _)| {
-                active == request_id && message == selected_message_id
-            }) {
-                return;
-            }
-            let next = generation.get().wrapping_add(1);
-            generation.set(next);
-            pending.set(Some((request_id, selected_message_id, next)));
-            row.html = None;
-            row.text = None;
-            requests.send_replace(Some((next, (core, row, selected_message_id))));
-        } else if pending.get().is_some_and(|(active, _, _)| active != id) {
-            generation.set(generation.get().wrapping_add(1));
-            pending.set(None);
-            requests.send_replace(None);
-        }
+        mail_view_model::ensure_body(&body_state.borrow(), id, &pending, &generation, &requests);
     });
     let (mail_list_raw_tx, mail_list_rx) = bounded_ui_channel::<MailListUpdate>();
     let mail_list_tx = UiSender::new(
@@ -5566,26 +5517,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 pending.device_sync,
             );
         }
-        // Conversation windows show their mail whichever view the main
-        // window shows.
-        #[cfg(desktop)]
-        if pending.all_mail_changed || !pending.changed_threads.is_empty() {
-            reader_window::mail_changed(&pending.changed_threads, pending.all_mail_changed);
-        }
-        let selected_thread = {
-            let state = mail_update_state.borrow();
-            let selected = state.selected_id.and_then(|selected_id| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == selected_id)
-            });
-            selected.and_then(|message| message.thread_id)
+        let changed = reader_host::ChangedMail {
+            threads: &pending.changed_threads,
+            all: pending.all_mail_changed,
+            send_tried: pending.send_tried,
         };
-
-        let selected_thread_changed =
-            selected_thread.is_some_and(|thread_id| pending.changed_threads.contains(&thread_id));
-        let selected_body_changed = pending.all_mail_changed || selected_thread_changed;
+        let (selected_thread, selected_body_changed) =
+            reader_host::mail_changed(&mail_update_state, &changed);
         // A change behind another view waits for mail to show.
         if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
             return;
@@ -5625,7 +5563,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         while let Ok(update) = message_load_rx.borrow_mut().try_recv() {
             if !message_load_pending_for_ui
                 .get()
-                .is_some_and(|(id, _, generation)| {
+                .is_some_and(|(id, _, _, generation)| {
                     id == update.id && generation == update.generation
                 })
             {
@@ -5642,52 +5580,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         let is_selected =
                             state.selected_id == Some(update.id) && !state.preview_closed;
                         if is_selected {
-                            // A restored tab reopens the message it had open
-                            // when its conversation first loads.
-                            let restored = state
-                                .restore_thread_message
-                                .take_if(|(conversation, _)| *conversation == update.id)
-                                .filter(|_| state.conversation_owner_id != Some(update.id))
-                                .map(|(_, message)| message);
-                            let selected_message_id = restored.or_else(|| {
-                                state
-                                    .conversation_messages
-                                    .get(state.conversation_selected_index)
-                                    .map(|message| message.id)
-                            });
-                            let mut messages = conversation.messages;
-                            // Messages kept open keep their bodies when the
-                            // same conversation loads again (#435).
-                            if state.conversation_owner_id == Some(update.id) {
-                                kept_messages::keep_bodies(
-                                    &state.kept,
-                                    &state.conversation_messages,
-                                    &mut messages,
-                                );
-                            }
-                            state.conversation_owner_id = Some(update.id);
-                            state.conversation_messages = messages;
-                            state.conversation_selected_index = selected_message_id
-                                .and_then(|id| {
-                                    state
-                                        .conversation_messages
-                                        .iter()
-                                        .position(|message| message.id == id)
-                                })
-                                .unwrap_or_else(|| {
-                                    state.conversation_messages.len().saturating_sub(1)
-                                });
-                            let any_body_pending = state
-                                .conversation_messages
-                                .iter()
-                                .any(|message| message.body_pending);
-                            if let Some(current) = state
-                                .messages
-                                .iter_mut()
-                                .find(|current| current.id == update.id)
-                            {
-                                current.body_pending = any_body_pending;
-                            }
+                            mail_view_model::conversation_loaded(
+                                &mut state,
+                                update.id,
+                                conversation,
+                            );
                         }
                         is_selected
                     };

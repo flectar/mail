@@ -401,7 +401,7 @@ export component AccountMailSection inherits VerticalLayout {
             compact: root.compact;
             SettingsSelectRow {
                 compact: root.compact; title: @tr("Signature"); description: @tr("Saved separately for each account.");
-                choices: AccountMailPreferences.signature-names; selected-index: AccountMailPreferences.editing-index;
+                choices: AccountMailPreferences.signature-names; selected-index <=> AccountMailPreferences.editing-index;
                 title-color: root.title-color; description-color: root.description-color;
                 selected(index, value) => { AccountMailPreferences.edit-signature(index); }
             }

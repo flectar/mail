@@ -999,6 +999,12 @@ impl Composers {
             .cloned()
     }
 
+    /// Whether an open composer edits the saved draft `draft_id`.
+    #[cfg(all(test, desktop))]
+    pub(super) fn edits_draft(&self, draft_id: i64) -> bool {
+        self.holding_draft(draft_id).is_some()
+    }
+
     /// The open composer editing the saved draft `draft_id`.
     fn holding_draft(&self, draft_id: i64) -> Option<Rc<ComposeSession>> {
         for session in self.sessions.borrow().iter() {
@@ -1386,7 +1392,9 @@ impl Composers {
         };
 
         if action == "edit_draft" {
-            self.open_draft(app, &core, &row, reader);
+            if let Some(draft) = crate::reader_host::shown_draft(&self.state, reader) {
+                self.open_draft(app, &core, &draft, reader);
+            }
             return None;
         }
 
@@ -1539,13 +1547,20 @@ impl Composers {
         if !self.state.borrow_mut().start_send_change() {
             return;
         }
-        let cancel: documents::DocumentFuture<CancelledSend> = {
-            let (core, row) = (core.clone(), row.clone());
-            Box::pin(async move { core.cancel_scheduled_row(&row).await })
+        let cancel: documents::DocumentFuture<(CancelledSend, MailMessage)> = {
+            let (core, mut row) = (core.clone(), row.clone());
+            Box::pin(async move {
+                // While a conversation loads, its row stands for the soonest
+                // send. The draft that opens is the one that send was for.
+                if let Some(send) = core.scheduled_send_of(&row).await? {
+                    row.message_id = Some(send.draft_id);
+                }
+                Ok((core.cancel_scheduled_row(&row).await?, row))
+            })
         };
         let composers = Rc::downgrade(self);
         let state = Rc::clone(&self.state);
-        let (core, row) = (core.clone(), row.clone());
+        let core = core.clone();
         documents::run_request(&self.runtime, cancel, move |cancelled| {
             state.borrow_mut().changing_send = false;
             let Some(composers) = composers.upgrade() else {
@@ -1554,21 +1569,27 @@ impl Composers {
             let Some(app) = composers.app.upgrade() else {
                 return;
             };
-            match cancelled {
-                Ok(CancelledSend::Cancelled) => crate::undo::tell(
-                    &app,
-                    UiMessage::plain("Send cancelled. The message is a draft again."),
-                ),
+            let row = match cancelled {
+                Ok((CancelledSend::Cancelled, row)) => {
+                    crate::undo::tell(
+                        &app,
+                        UiMessage::plain("Send cancelled. The message is a draft again."),
+                    );
+                    row
+                }
                 // Another device holds the send, or can't hear of the cancel
                 // in time: the warning stays until the user closes it.
-                Ok(CancelledSend::MayStillGoOut) => crate::undo::warn(
-                    &app,
-                    UiMessage::plain(
-                        "Send cancelled here, but another of your devices may still send it.",
-                    ),
-                ),
+                Ok((CancelledSend::MayStillGoOut, row)) => {
+                    crate::undo::warn(
+                        &app,
+                        UiMessage::plain(
+                            "Send cancelled here, but another of your devices may still send it.",
+                        ),
+                    );
+                    row
+                }
                 // It went out, or is going out, meanwhile.
-                Ok(CancelledSend::NotScheduled) => {
+                Ok((CancelledSend::NotScheduled, _)) => {
                     crate::undo::tell(
                         &app,
                         UiMessage::plain("This message is no longer scheduled."),
@@ -1582,7 +1603,7 @@ impl Composers {
                     );
                     return;
                 }
-            }
+            };
             // A message the user started meanwhile stays in the composer. A
             // conversation's window opens the draft in a window of its own.
             if reader != ReaderKey::Main || composers.in_app().is_none_or(|open| open.is_blank()) {
