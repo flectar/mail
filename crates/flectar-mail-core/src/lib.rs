@@ -23074,6 +23074,20 @@ mod read_receipt_answer_tests {
             .db
             .read(move |conn| repo::draft_versions::interrupted_by(conn, draft_id));
         assert_eq!(kept.await.unwrap(), note);
+
+        // Scheduled for any of the user's devices, it keeps it too.
+        let shared = core.db.write(move |conn| {
+            repo::actions::set_state(conn, note.unwrap(), "failed", Some("refused"))?;
+            let draft = repo::messages::get_row(conn, draft_id)?.unwrap();
+            let policy = crate::mail_security::MailSecurity::default();
+            let at = now_ms() + 3_600_000;
+            let send = schedule_shared_send(conn, &draft, &policy, at, "this-device", true)?;
+            Ok((
+                Some(send),
+                repo::draft_versions::interrupted_by(conn, draft_id)?,
+            ))
+        });
+        assert_eq!(shared.await.unwrap(), (note, note));
     }
 
     #[tokio::test]
