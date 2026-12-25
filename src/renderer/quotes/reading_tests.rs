@@ -1377,6 +1377,19 @@ fn quotes_within_the_quote_count_as_they_are_seen() {
         &earlier
     ));
     assert!(is_quote_of(&beside(near, far), &beside(near, far)));
+    // Several that are set in by a little each.
+    let by_little = |count: usize| {
+        let begin = "<div style=\"margin-left:3px\">".repeat(count);
+        let eggs = format!(
+            "{begin}<p style=\"margin:0\">Eggs</p>{}",
+            "</div>".repeat(count)
+        );
+        earlier.replace("<p style=\"margin:0\">Eggs</p>", &eggs)
+    };
+    assert!(is_quote_of(&by_little(1), &earlier));
+    assert!(!is_quote_of(&by_little(2), &earlier));
+    assert!(!is_quote_of(&earlier, &by_little(14)));
+    assert!(is_quote_of(&by_little(14), &by_little(14)));
     // All of the quote set in, or no quote within, is no matter.
     let set_in = format!("<div style=\"{far}\">{earlier}</div>");
     assert!(is_quote_of(&set_in, &earlier));

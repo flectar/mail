@@ -264,6 +264,9 @@ struct Around {
     line: f32,
     /// How far in all of this sets the text, from the left and the right.
     set_in: [f32; 2],
+    /// The same where the lines begin, since a quote began or a block was last
+    /// read as set in.
+    inset: f32,
     /// Nothing in it shows.
     hidden: bool,
 }
@@ -334,6 +337,7 @@ impl<'a> Reading<'a> {
                     one_cell: false,
                     line: 0.0,
                     set_in: [0.0; 2],
+                    inset: 0.0,
                     hidden: false,
                 },
                 place: 0,
@@ -649,18 +653,21 @@ impl Visit for Reading<'_> {
             self.end_line();
         }
         let line = side_line(&style, around.rtl, around.behind);
-        let set_in = values.room[usize::from(around.rtl)] >= LEAST_INSET;
+        let inset = values.room[usize::from(around.rtl)];
         if unknown {
             self.show(place, Shown::Unknown);
         }
         if name == "blockquote" {
-            let seen = set_in || line >= LEAST_CONTRAST;
+            around.inset = 0.0;
+            let seen = inset >= LEAST_INSET || line >= LEAST_CONTRAST;
             self.show(place, Shown::Quote(at, at, seen));
         } else if !inline && !page && name != "hr" {
             if line >= LEAST_LINE_CONTRAST {
                 self.show(place, Shown::Beside(at, at));
             }
-            if set_in {
+            around.inset += inset;
+            if around.inset >= LEAST_INSET {
+                around.inset = 0.0;
                 self.show(place, Shown::SetIn(at, at));
             }
         }
