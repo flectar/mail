@@ -376,6 +376,7 @@ def main():
                     problems.append(f"{name(rust)} doesn't set the symbols in {name(look / SYMBOL_TABLE)}. "
                                     "Run scripts/check-looks.py --fix.")
     changed = 0
+    forms_test = FORMS_TEST.read_text(encoding="utf-8")
     for path in sources():
         if path.name == "icons.slint" and LOOKS in path.parents:
             continue
@@ -407,7 +408,6 @@ def main():
         if not path.is_relative_to(UI) or LOOKS in path.parents:
             continue
         code = COMMENT.sub("", text)
-        forms_test = FORMS_TEST.read_text(encoding="utf-8")
         for card in () if path in PLAIN_DIALOGS else DIALOG.finditer(code):
             if (path, card.group(1)) in PLAIN_CARDS:
                 continue
