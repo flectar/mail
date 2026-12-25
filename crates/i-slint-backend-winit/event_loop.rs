@@ -274,6 +274,14 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Collected first, since the application can open or close windows meanwhile.
+        let windows: Vec<_> = (self.shared_backend_data.active_windows.borrow().values())
+            .filter_map(|window| window.upgrade())
+            .filter(|window| window.keeps_surrounding_deletion())
+            .collect();
+        for window in windows {
+            window.finish_surrounding_deletion();
+        }
         self.shared_backend_data.flush_pending_mouse_move();
         // What the events changed can have change handlers, and winit may sleep now.
         corelib::properties::ChangeTracker::run_change_handlers();

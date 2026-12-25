@@ -177,7 +177,7 @@ switching between mail and Settings in CPU mode.
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-seven patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-eight patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
 twenty-one are ours.
@@ -435,6 +435,20 @@ the end of the text it could stop one letter before it. Korean syllables fell
 apart there. The limit is winit 0.31's, for Wayland, and macOS has none. With
 1 MB of Korean text, copying and counting for one key take about 3 ms.
 
+`0029-replace-text-in-one-edit.patch` gives the text field one edit where winit
+gives `Ime::DeleteSurrounding` and then `Ime::Commit`. As two edits, bold
+chosen right before a Korean word was gone after its first letter, because the
+composer takes the style of the text before the cursor after a deletion, and
+undo stopped at a text without the syllable. The deletion waits for the commit
+in `surrounding_deletion.rs`. Any other event, or the end of the events at
+hand, does it alone, as before. In the message each edit is one step of undo.
+In the subject and the other line fields Slint takes two for any text that
+replaces some, also typed over a selection, and that is unchanged. An input
+method also puts a finished syllable in again, unchanged, before the key that
+ends it, and that is no edit. The deletion isn't done once the field, its text
+or its selection changed. On Wayland winit 0.30 doesn't pass deletions on. Its
+tests are `tests/surrounding_deletion.rs`.
+
 ## Verification and removal
 
 ```sh
@@ -446,6 +460,7 @@ cargo test --locked --test control_click
 cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
+cargo test --locked --test surrounding_deletion
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -497,4 +512,5 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
 `tests/wheel_step.rs` and one in `tests/kde_settings.rs`.
+Patch 0029 stays until a Slint release replaces the text in one edit.
 Remove the vendored crate when none is left.
