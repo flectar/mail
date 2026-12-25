@@ -1,0 +1,45 @@
+name: Own
+options:
+  bundleIdPrefix: test.own
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_REQUIRED: NO
+    DEVELOPMENT_TEAM: ""
+targets:
+  Own:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [App.swift]
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+  OwnTests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [Tests.swift, Fingers.m, Fingers.h]
+    dependencies:
+      - target: Own
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Fingers.h
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  Own:
+    build:
+      targets: { Own: all, OwnTests: [test] }
+    test:
+      targets: [OwnTests]
+      gatherCoverageData: false
