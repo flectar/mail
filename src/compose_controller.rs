@@ -230,6 +230,22 @@ pub(super) fn compose_addresses(addresses: &[flectar_mail_core::models::Address]
     join_addresses(addresses)
 }
 
+/// A recipient field of a reopened draft: its addresses, then what was typed
+/// there and is none yet.
+pub(super) fn reopened_recipients(
+    addresses: &[flectar_mail_core::models::Address],
+    unfinished: &[String],
+) -> String {
+    let mut field = compose_addresses(addresses);
+    for entry in unfinished {
+        if !field.is_empty() {
+            field.push_str(", ");
+        }
+        field.push_str(entry);
+    }
+    field
+}
+
 fn deduplicated_addresses<'a>(
     addresses: impl IntoIterator<Item = &'a flectar_mail_core::models::Address>,
     is_own: impl Fn(&str) -> bool,
@@ -513,6 +529,8 @@ pub(super) fn apply_rich_compose_state(
     selection: ComposeSelection,
 ) {
     let active = document.active_marks();
+    // Only whether it is another one counts, so a cut one does.
+    ui.set_text_revision(document.revision() as i32);
     ui.set_selection_start(selection.start);
     ui.set_selection_end(selection.end);
     ui.set_bold_active(active.bold);

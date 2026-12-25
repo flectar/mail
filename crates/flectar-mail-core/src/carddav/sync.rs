@@ -969,7 +969,7 @@ END:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></resp
                 "BEGIN:VCARD\nVERSION:3.0\nUID:temporary\nN:;;;;\nFN:Ada\nEMAIL:ada@example.test\nEND:VCARD",
             )?;
             let id = repo::contact_entries::save(conn, &record)?;
-            repo::carddav::attach_new_contact(conn, 1, id)?;
+            repo::carddav::attach_contact_made_here(conn, 1, id)?;
             Ok(())
         })
         .await

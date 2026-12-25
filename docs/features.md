@@ -1158,6 +1158,21 @@ rename and delete them. An account that already syncs its contacts over CardDAV
 keeps doing so until you choose **Switch to JMAP** there, which moves them
 without making copies.
 
+A contact's first and last name have a field each. **More name fields** adds a
+prefix such as "Dr.", a middle name, a suffix such as "Jr." and the full name,
+which follows the others until you type it yourself. Only what you change is
+changed, so everything else in the name stays as your other devices have it.
+When you add someone from your mail or the company directory, the form suggests
+a first and last name where it can tell them, for you to check before saving.
+
+Flectar Mail asks before unsaved changes are lost, when you open another
+contact, choose another list, go back on a phone, or close or quit the app. The
+event editor, email templates, signatures, profiles and rules ask in the same
+way. A search or another view leaves the contact as you left it. When a sync
+changes the contact meanwhile, saving adds your changes to the new version. If
+both changed the same field, you choose which version to keep. A contact that
+was deleted meanwhile can be saved as a new one.
+
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
 next to the contacts search. Flectar Mail reads vCard 2.1, 3.0 and 4.0 files,
@@ -1342,6 +1357,20 @@ there. In plain text, quotes are written with
 `>` as they go out, and with **Plain text in a fixed-width font** the message
 is written in the font it's read in. A draft opens again as it was saved.
 
+A message is kept on this device while you write it, a second or two after you
+pause and every ten seconds while you type on. If the app or the computer stops
+without warning, the message waits in **Drafts** at the next start, with its
+attachments and the recipients you hadn't finished, and a notice says so. Gmail
+and JMAP accounts without mail security also get it as a draft on the server
+every few minutes. Leaving the app on a phone does that too. If the server got
+the message only a moment ago, the newer version waits a few minutes, and then
+goes at the next check for mail in the background or when you open the app
+again. A message with more than 2 MB of files goes there only when you save it,
+or when you leave the app on a phone whose connection isn't metered. A new
+message or reply you haven't written in isn't kept, and one you discard is gone
+from both places. A forward saved before its files have arrived fetches them
+when you open it again, and can't be sent without them unless you remove them.
+
 A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its
@@ -1492,7 +1521,8 @@ stays open until the message is sent, and keeps it to fix if sending fails.
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. Quitting Flectar Mail
 during the delay sends the waiting messages right away rather than at the next
-start.
+start. So does logging out or shutting down, for as long as the system waits,
+and what hasn't left by then goes at the next start.
 
 ## Snooze
 

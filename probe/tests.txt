@@ -1,0 +1,5 @@
+background_turning_clear
+partial_repaint
+text_cursor_repaint
+tab_scroll_restore
+scroll_view

@@ -15,7 +15,11 @@
 //! A model behind the OpenAI chat API: a fixed instruction, the pieces as
 //! JSON with ids, and a JSON answer whose ids are checked here. Batches that
 //! come back incomplete are tried again in halves and then one by one.
+//!
+//! A piece longer than a service takes at once goes out in parts (see
+//! `translate/parts.rs`).
 
+use super::parts::{self, Measure, Part};
 use super::{Piece, TranslationError};
 use crate::http_body;
 use serde_json::{Value, json};
@@ -26,9 +30,11 @@ use std::time::Duration;
 const DEEPL_TEXTS: usize = 50;
 const DEEPL_BYTES: usize = 100 * 1024;
 const LIBRE_TEXTS: usize = 25;
-/// Characters of text in one request to a model. Ollama's default context
-/// is 4,096 tokens, and the answer has to fit too.
-const MODEL_CHARS: usize = 3_000;
+/// Bytes of text in one request to a model. Ollama's default context is
+/// 4,096 tokens, and the answer has to fit too. Bytes tell the tokens of a
+/// text better than characters do: a Chinese character takes three bytes and
+/// about one token, and as many English letters make about one word.
+const MODEL_BYTES: usize = 3_000;
 const MODEL_TEXTS: usize = 40;
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const RETRIES: u32 = 3;
@@ -107,64 +113,48 @@ impl Service {
         target_name: &str,
         context: &str,
     ) -> Result<Translated, TranslationError> {
-        let mut out = Translated {
-            texts: vec![String::new(); pieces.len()],
-            source: None,
+        let (most, limit, measure) = match self {
+            Service::DeepL { .. } => (DEEPL_TEXTS, DEEPL_BYTES, Measure::Bytes),
+            // The server limits each text, not the request.
+            Service::LibreTranslate { url, .. } => {
+                let limit = libre_char_limit(url).await.unwrap_or(usize::MAX);
+                (LIBRE_TEXTS, limit, Measure::Characters)
+            }
+            Service::Model { .. } => (MODEL_TEXTS, MODEL_BYTES, Measure::Bytes),
         };
-        let wanted: Vec<usize> = (0..pieces.len())
-            .filter(|&index| !pieces[index].text.trim().is_empty())
-            .collect();
-        match self {
-            Service::DeepL { key, base } => {
-                for batch in batches(&wanted, pieces, DEEPL_TEXTS, DEEPL_BYTES)? {
-                    let texts: Vec<&str> = batch.iter().map(|&i| pieces[i].text.as_str()).collect();
-                    let (translated, source) =
-                        deepl_translate(base, key, &texts, target, context).await?;
-                    if translated.len() != batch.len() {
-                        return Err(TranslationError::Service(
-                            "DeepL returned a different number of texts".into(),
-                        ));
-                    }
-                    for (&index, text) in batch.iter().zip(translated) {
-                        out.texts[index] = text;
-                    }
-                    out.source = out.source.or(source);
+        let parts = parts::split(pieces, limit, measure);
+        let request = match self {
+            Service::LibreTranslate { .. } => usize::MAX,
+            _ => limit,
+        };
+        let mut texts = Vec::with_capacity(parts.len());
+        let mut source = None;
+        for batch in batches(&parts, most, request, measure) {
+            let batch: Vec<&str> = batch.iter().map(|part| part.text.as_str()).collect();
+            let (translated, found) = match self {
+                Service::DeepL { key, base } => {
+                    deepl_translate(base, key, &batch, target, context).await?
                 }
-            }
-            Service::LibreTranslate { url, key } => {
-                let limit = libre_char_limit(url).await;
-                for batch in batches(&wanted, pieces, LIBRE_TEXTS, usize::MAX)? {
-                    let texts: Vec<String> = batch
-                        .iter()
-                        .map(|&i| super::document::unescape(&pieces[i].text))
-                        .collect();
-                    let (translated, source) =
-                        libre_translate(url, key, &texts, target, limit).await?;
-                    for (&index, text) in batch.iter().zip(translated) {
-                        let mut escaped = String::with_capacity(text.len());
-                        super::document::escape_piece(&text, &mut escaped);
-                        out.texts[index] = escaped;
-                    }
-                    out.source = out.source.or(source);
+                Service::LibreTranslate { url, key } => {
+                    libre_translate(url, key, &batch, target).await?
                 }
+                Service::Model { url, model, key } => (
+                    model_translate(url, model, key, &batch, target_name, context).await?,
+                    None,
+                ),
+            };
+            if translated.len() != batch.len() {
+                return Err(TranslationError::Service(
+                    "The service returned a different number of texts.".into(),
+                ));
             }
-            Service::Model { url, model, key } => {
-                for batch in batches(&wanted, pieces, MODEL_TEXTS, MODEL_CHARS)? {
-                    model_translate(
-                        url,
-                        model,
-                        key,
-                        pieces,
-                        &batch,
-                        target_name,
-                        context,
-                        &mut out.texts,
-                    )
-                    .await?;
-                }
-            }
+            texts.extend(translated);
+            source = source.or(found);
         }
-        Ok(out)
+        Ok(Translated {
+            texts: parts::join(pieces.len(), &parts, &texts),
+            source,
+        })
     }
 
     /// The languages the service translates into.
@@ -177,33 +167,22 @@ impl Service {
     }
 }
 
-/// Splits the pieces worth sending into requests of at most `texts` pieces
-/// and `bytes` of text.
-fn batches(
-    wanted: &[usize],
-    pieces: &[Piece],
-    texts: usize,
-    bytes: usize,
-) -> Result<Vec<Vec<usize>>, TranslationError> {
-    let mut batches: Vec<Vec<usize>> = Vec::new();
-    let mut size = 0;
-    for &index in wanted {
-        let length = pieces[index].text.len();
-        if length > bytes {
-            return Err(TranslationError::TooLong);
+/// The parts in requests of at most `texts` of them and `limit` of text.
+fn batches(parts: &[Part], texts: usize, limit: usize, measure: Measure) -> Vec<&[Part]> {
+    let mut batches = Vec::new();
+    let (mut start, mut size) = (0, 0usize);
+    for (at, part) in parts.iter().enumerate() {
+        let length = measure.of(&part.text);
+        if at > start && (at - start == texts || size.saturating_add(length) > limit) {
+            batches.push(&parts[start..at]);
+            (start, size) = (at, 0);
         }
-        match batches.last_mut() {
-            Some(batch) if batch.len() < texts && size + length <= bytes => {
-                batch.push(index);
-                size += length;
-            }
-            _ => {
-                batches.push(vec![index]);
-                size = length;
-            }
-        }
+        size = size.saturating_add(length);
     }
-    Ok(batches)
+    if start < parts.len() {
+        batches.push(&parts[start..]);
+    }
+    batches
 }
 
 // ---- HTTP -----------------------------------------------------------------
@@ -458,52 +437,19 @@ async fn libre_char_limit(url: &str) -> Option<usize> {
         .and_then(|limit| usize::try_from(limit).ok())
 }
 
-/// Text cut into parts of at most `limit` characters, at the end of a
-/// sentence where there is one, else at a space.
-fn cut(text: &str, limit: usize) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut rest = text.trim();
-    while rest.chars().count() > limit {
-        let end = rest
-            .char_indices()
-            .nth(limit)
-            .map_or(rest.len(), |(index, _)| index);
-        let window = &rest[..end];
-        let at = window
-            .rfind(['.', '!', '?', '。', '！', '？'])
-            .map(|index| index + window[index..].chars().next().map_or(1, char::len_utf8))
-            .filter(|index| *index > end / 3)
-            .or_else(|| window.rfind(' ').filter(|index| *index > 0))
-            .unwrap_or(end);
-        parts.push(rest[..at].trim().to_owned());
-        rest = rest[at..].trim_start();
-    }
-    if !rest.is_empty() {
-        parts.push(rest.to_owned());
-    }
-    parts
-}
-
+/// Its texts are plain, so what the parts escape is written out for it.
 async fn libre_translate(
     url: &str,
     key: &str,
-    texts: &[String],
+    texts: &[&str],
     target: &str,
-    limit: Option<usize>,
 ) -> Result<(Vec<String>, Option<String>), TranslationError> {
-    // Each text in parts the server takes, and which text each part is of.
-    let mut parts = Vec::new();
-    let mut owners = Vec::new();
-    for (index, text) in texts.iter().enumerate() {
-        let pieces = match limit {
-            Some(limit) => cut(text, limit),
-            None => vec![text.clone()],
-        };
-        owners.extend(std::iter::repeat_n(index, pieces.len()));
-        parts.extend(pieces);
-    }
+    let plain: Vec<String> = texts
+        .iter()
+        .map(|text| super::document::unescape(text))
+        .collect();
     let mut body = json!({
-        "q": parts,
+        "q": plain,
         "source": "auto",
         "target": target,
         "format": "text",
@@ -548,15 +494,12 @@ async fn libre_translate(
         other => other["language"].as_str(),
     }
     .map(super::detect::primary);
-    let mut out = vec![String::new(); texts.len()];
-    for (owner, text) in owners.into_iter().zip(translated) {
-        let joined = &mut out[owner];
-        if !joined.is_empty() {
-            joined.push(' ');
-        }
-        joined.push_str(text.trim());
-    }
-    Ok((out, source))
+    let escaped = translated.iter().map(|text| {
+        let mut escaped = String::with_capacity(text.len());
+        super::document::escape_piece(text.trim(), &mut escaped);
+        escaped
+    });
+    Ok((escaped.collect(), source))
 }
 
 async fn libre_targets(url: &str) -> Result<Vec<Target>, TranslationError> {
@@ -608,34 +551,33 @@ fn answer_object(content: &str) -> Option<Value> {
     serde_json::from_str(content.get(start..=end)?).ok()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The translation of each of `texts`, empty where the model gave none.
 async fn model_translate(
     url: &str,
     model: &str,
     key: &str,
-    pieces: &[Piece],
-    batch: &[usize],
+    texts: &[&str],
     target_name: &str,
     context: &str,
-    out: &mut [String],
-) -> Result<(), TranslationError> {
+) -> Result<Vec<String>, TranslationError> {
+    let mut out = vec![String::new(); texts.len()];
     // Batches that come back short are tried again smaller: halves, then
     // one piece at a time, which a model rarely gets wrong.
-    let mut queue = vec![batch.to_vec()];
+    let mut queue = vec![(0..texts.len()).collect::<Vec<_>>()];
     let mut json_mode = true;
     while let Some(group) = queue.pop() {
-        let texts: Vec<Value> = group
+        let asked: Vec<Value> = group
             .iter()
             .enumerate()
-            .map(|(id, &index)| json!({ "id": id + 1, "text": pieces[index].text }))
+            .map(|(id, &index)| json!({ "id": id + 1, "text": texts[index] }))
             .collect();
-        let mut user = json!({ "texts": texts });
+        let mut user = json!({ "texts": asked });
         if !context.trim().is_empty() {
             user["subject"] = json!(context.trim());
         }
         let chars: usize = group
             .iter()
-            .map(|&index| pieces[index].text.chars().count())
+            .map(|&index| texts[index].chars().count())
             .sum();
         let mut body = json!({
             "model": model,
@@ -704,7 +646,7 @@ async fn model_translate(
             queue.push(first.to_vec());
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 #[cfg(test)]

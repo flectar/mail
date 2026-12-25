@@ -43,8 +43,8 @@ struct Found {
     expired: bool,
     /// Reply reminders are to be checked.
     reminders: bool,
-    /// A timed action came due.
-    action: bool,
+    /// The accounts of which a timed action came due.
+    due: Vec<i64>,
     /// When the next snooze ends or the next action comes due.
     next: Option<i64>,
 }
@@ -53,14 +53,14 @@ struct Found {
 /// then the caller. What can't be read is left for the next look.
 fn look(conn: &Connection, now: i64, nudged_until: i64, check_reminders: bool) -> Found {
     let woken = repo::snoozes::woken(conn, now).unwrap_or_default();
-    let action = repo::actions::mail_due_between(conn, nudged_until, now);
+    let due = repo::actions::mail_due_between(conn, nudged_until, now);
     let snoozes = repo::snoozes::next_wake_after(conn, now);
     let actions = repo::actions::next_due_after(conn, now);
     Found {
         expired: woken.is_empty() && repo::snoozes::any_expired(conn, now).unwrap_or(false),
         woken,
         reminders: check_reminders && reminders_due(conn, now).unwrap_or(false),
-        action: action.unwrap_or(false),
+        due: due.unwrap_or_default(),
         next: earliest(snoozes.unwrap_or(None), actions.unwrap_or(None)),
     }
 }
@@ -189,11 +189,13 @@ pub fn spawn(
                 }
             }
 
-            // 2. Nudge actors when a timed pending action has come due
-            // since the last nudge. Asking for anything due since then, not
-            // for the oldest due action, keeps one action that cannot run,
-            // such as on an offline account, from holding back later ones.
-            let mut due = found.action;
+            // 2. Nudge the actors of the accounts of which a timed pending
+            // action has come due since the last nudge, and no others: a
+            // nudge has an account try a server that is away again. Asking
+            // for anything due since then, not for the oldest due action,
+            // keeps one action that cannot run, such as on an offline
+            // account, from holding back later ones.
+            let mut due = found.due;
             let mut next = found.next;
             if calendar_db.is_open()
                 && let Ok((calendar_due, calendar_next)) = calendar_db
@@ -205,15 +207,20 @@ pub fn spawn(
                     })
                     .await
             {
-                due |= calendar_due;
+                due.extend(calendar_due);
                 next = earliest(next, calendar_next);
             }
-            if due {
+            if !due.is_empty() {
                 nudged_until = now;
-                for handle in handles.read().await.values() {
-                    handle.send(SyncCmd::RunActions);
+                due.sort_unstable();
+                due.dedup();
+                let handles = handles.read().await;
+                for account_id in due {
+                    if let Some(handle) = handles.get(&account_id) {
+                        handle.send(SyncCmd::RunActions);
+                    }
+                    cal_tasks.nudge(Some(account_id)).await;
                 }
-                cal_tasks.nudge(None).await;
             }
             next_look = reminders_at;
             if let Some(next) = next {
@@ -236,10 +243,11 @@ mod tests {
     use tokio::sync::mpsc;
 
     /// A scheduler over stores of its own, with an account that notes when it
-    /// is nudged and the ids of two conversations.
+    /// is nudged and the ids of two conversations of it, and another account.
     struct Fixture {
         ctx: SyncCtx,
         nudges: mpsc::Receiver<SyncCmd>,
+        others: mpsc::Receiver<SyncCmd>,
         threads: [i64; 2],
         _dir: tempfile::TempDir,
     }
@@ -264,7 +272,10 @@ mod tests {
             .await
             .unwrap();
         let (tx, nudges) = mpsc::channel(8);
-        let handles = HashMap::from([(1, AccountHandle::for_test(1, tx))]);
+        let (other_tx, others) = mpsc::channel(8);
+        let handles = [(1, tx), (2, other_tx)];
+        let handles = handles.map(|(id, tx)| (id, AccountHandle::for_test(id, tx)));
+        let handles = HashMap::from(handles);
         spawn(
             ctx.db.clone(),
             ctx.calendar_db.clone(),
@@ -277,6 +288,7 @@ mod tests {
         Fixture {
             ctx,
             nudges,
+            others,
             threads,
             _dir: dir,
         }
@@ -410,6 +422,8 @@ mod tests {
         tokio::time::sleep(AFTER_CHANGE * 4).await;
         let more = std::iter::from_fn(|| fixture.nudges.try_recv().ok()).count();
         assert!(more <= 1, "{more} more nudges");
+        // Another account has nothing to do with them.
+        assert!(fixture.others.try_recv().is_err());
     }
 
     #[tokio::test]

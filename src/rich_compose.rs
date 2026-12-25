@@ -855,6 +855,49 @@ impl RichComposeDocument {
         &self.text
     }
 
+    /// The text and its formatting as they are now, without what undoing takes, for work off
+    /// the window's thread.
+    pub(crate) fn contents(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+            styles: self.styles.clone(),
+            empty_paragraph: self.empty_paragraph,
+            typing_style: self.typing_style.clone(),
+            typing_override: self.typing_override,
+            base: self.base.clone(),
+            selection: self.selection,
+            revision: self.revision,
+            text_changes_since: self.revision,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the text and its formatting are `other`'s, with the same pictures and layout
+    /// blocks in it.
+    pub(crate) fn is_as(&self, other: &Self) -> bool {
+        // An empty last line has its direction and alignment without a style.
+        let last = |document: &Self| document.paragraph_style(document.text.len());
+        self.text == other.text && self.styles == other.styles && last(self) == last(other)
+    }
+
+    /// The same text with `html` as the HTML of each layout block, or `None` when it has none.
+    pub(crate) fn with_layouts(
+        &self,
+        mut html: impl FnMut(&LayoutBlock) -> Arc<str>,
+    ) -> Option<Self> {
+        self.layouts().next()?;
+        let mut document = self.contents();
+        for run in &mut document.styles {
+            if let Some(block) = run.style.layout() {
+                run.style.embed = Some(Embed::Layout(Arc::new(LayoutBlock {
+                    id: block.id,
+                    html: html(block),
+                })));
+            }
+        }
+        Some(document)
+    }
+
     /// Forgets the edits so far, for text the message starts with, which undo
     /// never takes away.
     pub(crate) fn forget_history(&mut self) {
