@@ -517,8 +517,10 @@ impl Core {
     /// messages become drafts of the account `owner_id` that opened it.
     async fn remove_unshared_mailbox(&self, mailbox: &AccountConfig, owner_id: i64) -> Result<()> {
         let account_id = mailbox.id;
+        self.keep_unsent(mailbox, owner_id).await?;
         self.cal_tasks.stop(account_id).await;
-        self.calendar_db
+        let withdrawn = self
+            .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 repo::jmap_calendars::withdraw(&tx, account_id)?;
@@ -526,8 +528,13 @@ impl Core {
                 tx.commit()?;
                 Ok(())
             })
-            .await?;
-        self.keep_unsent(mailbox, owner_id).await?;
+            .await;
+        if let Err(error) = withdrawn {
+            // The mailbox stays for now, and so do its workers.
+            self.cal_tasks.refresh(account_id).await;
+            self.restart_actor(account_id).await;
+            return Err(error);
+        }
         self.remove_one_account(account_id).await?;
         // The calendar shows them no longer, nor do reminders of them come.
         self.bus
@@ -2794,6 +2801,55 @@ mod tests {
         assert_eq!(saves, 0);
         let told = core.moved_drafts().await.unwrap();
         assert!(told.len() == 1 && told[0].may_be_sent);
+        core.remove_account(owner).await.unwrap();
+    }
+
+    /// Nothing moves without the account that opened the mailbox: it stays with
+    /// what is unsent in it, and its worker goes on. An account without a
+    /// Drafts folder gets one for what moves to it.
+    #[tokio::test]
+    async fn a_mailbox_stays_until_its_unsent_messages_can_move() {
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let mailbox = team_mailbox(&core, owner).await;
+        for id in [owner, mailbox] {
+            core.stop_actor(id).await;
+        }
+        let draft = crate::models::SaveDraftArgs {
+            account_id: mailbox,
+            subject: "Menu".into(),
+            ..Default::default()
+        };
+        let draft = core.save_draft(draft).await.unwrap();
+        let shared = config_of(&core, mailbox).await;
+        assert!(core.keep_unsent(&shared, 9_999).await.is_err());
+        assert_eq!(core.get_draft(draft).await.unwrap().account_id, mailbox);
+        assert!(core.handles.read().await.contains_key(&mailbox));
+
+        let without = core.db.write(move |conn| {
+            conn.execute(
+                "DELETE FROM folders WHERE account_id = ?1 AND role = 'drafts'",
+                [owner],
+            )?;
+            Ok(())
+        });
+        without.await.unwrap();
+        core.keep_unsent(&shared, owner).await.unwrap();
+        assert_eq!(core.get_draft(draft).await.unwrap().account_id, owner);
+        let role: Option<String> = core
+            .db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE m.id = ?1 AND f.account_id = ?2",
+                    [draft, owner],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(role.as_deref(), Some("drafts"));
         core.remove_account(owner).await.unwrap();
     }
 

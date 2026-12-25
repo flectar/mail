@@ -199,9 +199,11 @@ fn move_draft(
     Ok(())
 }
 
-/// Move the unsent messages of `mailbox` to `owner`, and note that the mailbox
-/// is to go, in the caller's transaction: a stop of the app between the two
-/// neither loses one nor moves it twice. How many moved.
+/// Move the unsent messages of `mailbox`, which is to go, to `owner`, in the
+/// caller's transaction. How many moved. The removal isn't noted yet: the next
+/// start would end it, and what is only here of the mailbox's calendars has
+/// yet to be kept. After a stop of the app before that, the mailbox is still
+/// there without them, and goes with the next Session.
 pub(crate) fn move_unsent(
     conn: &Connection,
     mailbox: &AccountConfig,
@@ -250,7 +252,6 @@ pub(crate) fn move_unsent(
         "UPDATE accounts SET sync_id = NULL WHERE id = ?1",
         [mailbox.id],
     )?;
-    repo::accounts::note_removal(conn, mailbox.id)?;
     Ok(drafts.len())
 }
 
@@ -346,5 +347,38 @@ impl Core {
                 keep_untold(tx, &left)
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::testutil;
+
+    /// An IMAP or POP3 account uploads no draft written here, so removing it
+    /// deletes one, however it is linked. A draft its server has comes back.
+    #[test]
+    fn a_draft_written_here_is_unsent_in_an_account_that_uploads_none() {
+        for protocol in ["imap", "pop3"] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            conn.execute("UPDATE accounts SET mail_protocol = ?1", [protocol])
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+                 VALUES (5, 1, 'plans', 1);
+                 INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                                       subject, from_addr, date, is_read, is_draft, body_state)
+                 VALUES (7, 5, 1, 1, 70, 'a@example.com', 'Plans', 'me@test.dev', 1, 1, 1, 'cached'),
+                        (8, 5, 1, 1, 80, 'b@example.com', 'Plans', 'me@test.dev', 1, 1, 1, 'cached');",
+            )
+            .unwrap();
+            let account = repo::accounts::get_config(&conn, 1).unwrap().unwrap();
+            let found = || unsent(&conn, &account, None).unwrap();
+            assert!(found().is_empty(), "{protocol}");
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (8)", [])
+                .unwrap();
+            assert_eq!(found(), [8], "{protocol}");
+        }
     }
 }

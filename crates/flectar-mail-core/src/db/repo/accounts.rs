@@ -731,18 +731,6 @@ pub fn set_shared_address(conn: &Connection, id: i64, address: &str) -> Result<(
     Ok(())
 }
 
-/// Note that the account is to go. A removal that the app didn't get to the
-/// end of goes on when it starts next.
-pub fn note_removal(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
-        "INSERT INTO cross_store_operations (kind, account_id, created_at)
-         VALUES ('remove_account', ?1, ?2)
-         ON CONFLICT(kind, account_id) DO NOTHING",
-        params![id, crate::models::now_ms()],
-    )?;
-    Ok(())
-}
-
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     // Search entries don't cascade.
     conn.execute(

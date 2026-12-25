@@ -5738,8 +5738,17 @@ impl Core {
 
     /// [`Core::remove_account`] for the one account.
     async fn remove_one_account(&self, account_id: i64) -> Result<()> {
+        let created_at = chrono::Utc::now().timestamp_millis();
         self.db
-            .write(move |conn| repo::accounts::note_removal(conn, account_id))
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO cross_store_operations (kind, account_id, created_at)
+                     VALUES ('remove_account', ?1, ?2)
+                     ON CONFLICT(kind, account_id) DO NOTHING",
+                    rusqlite::params![account_id, created_at],
+                )?;
+                Ok(())
+            })
             .await?;
         self.complete_account_removal(account_id).await?;
         self.bus.emit(CoreEvent::SendPermissionsChanged);
