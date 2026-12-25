@@ -65,6 +65,8 @@ pub struct ParsedHeaders {
     /// The list's identifier from List-Id (RFC 2919), lowercase and without
     /// its description or angle brackets.
     pub list_id: Option<String>,
+    /// The address that takes mail for the list, from List-Post.
+    pub list_post: Option<String>,
     /// The party that actually transmitted the message, when its domain does
     /// NOT align with From: (mailing lists, ESPs, send-on-behalf - and mail
     /// whose From: is spoofed). First misaligned identity out of the RFC 5322
@@ -4302,6 +4304,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         list_unsubscribe: raw_header(msg, "List-Unsubscribe"),
         list_unsubscribe_post: raw_header(msg, "List-Unsubscribe-Post"),
         list_id: raw_header(msg, "List-Id").and_then(|raw| list_id(&raw)),
+        list_post: raw_header(msg, "List-Post").and_then(|raw| list_post(&raw)),
         via,
         sender_verification,
         authentication_stamp,
@@ -4578,6 +4581,15 @@ pub fn list_id(raw: &str) -> Option<String> {
     let id = id.trim();
     (!id.is_empty() && id.len() <= 255 && !id.contains(char::is_whitespace))
         .then(|| id.to_ascii_lowercase())
+}
+
+/// The address a List-Post value names (RFC 2369 section 3.4). None for a
+/// list that takes no mail, or takes it on a website only.
+pub fn list_post(raw: &str) -> Option<String> {
+    raw.split('<')
+        .filter_map(|part| crate::mailto::parse(part.split_once('>')?.0))
+        .find_map(|message| message.to.into_iter().next())
+        .map(|mailbox| mailbox.email)
 }
 
 /// Parse a full raw RFC 5322 message.
@@ -6992,6 +7004,31 @@ mod tests {
         assert_eq!(
             parse_message(raw).unwrap().headers.list_id.as_deref(),
             Some("dev.lists.example")
+        );
+    }
+
+    #[test]
+    fn list_post_names_the_address_that_takes_the_lists_mail() {
+        for (raw, address) in [
+            (
+                "<mailto:users@lists.example?subject=Hello>",
+                Some("users@lists.example"),
+            ),
+            (
+                "<https://lists.example/post>, <MAILTO:users@lists.example> (Moderated)",
+                Some("users@lists.example"),
+            ),
+            ("NO (posting not allowed)", None),
+            ("<https://lists.example/post>", None),
+            ("<mailto:>", None),
+            ("", None),
+        ] {
+            assert_eq!(list_post(raw).as_deref(), address, "{raw}");
+        }
+        let raw = b"From: a@b.example\r\nList-Post:\r\n <mailto:users@lists.example>\r\n\r\nbody";
+        assert_eq!(
+            parse_message(raw).unwrap().headers.list_post.as_deref(),
+            Some("users@lists.example")
         );
     }
 

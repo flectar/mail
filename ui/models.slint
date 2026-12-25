@@ -869,6 +869,8 @@ export global EmailReader {
     in-out property <[ReaderImage]> images;
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
+    // The message came from a mailing list that takes mail.
+    in property <bool> can-reply-to-list;
     callback ensure-body(int);
     // Ask again for the body of the message with this id.
     callback retry-body(int);

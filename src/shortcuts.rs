@@ -43,6 +43,7 @@ actions! {
     "compose" => get_compose set_compose,
     "reply" => get_reply set_reply,
     "reply-all" => get_reply_all set_reply_all,
+    "reply-list" => get_reply_list set_reply_list,
     "forward" => get_forward set_forward,
     "edit-as-new" => get_edit_as_new set_edit_as_new,
     "message-source" => get_message_source set_message_source,

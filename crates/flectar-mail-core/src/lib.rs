@@ -7004,6 +7004,7 @@ impl Core {
                         headers.list_unsubscribe.as_deref(),
                         headers.list_unsubscribe_post.as_deref(),
                         headers.list_id.as_deref(),
+                        headers.list_post.as_deref(),
                     )
                 })
                 .await?;
@@ -9910,6 +9911,7 @@ impl Core {
                             list_unsubscribe: None,
                             list_unsubscribe_post: None,
                             list_id: None,
+                            list_post: None,
                             sender_addr: None,
                             sender_verification: Default::default(),
                             receipt_to,

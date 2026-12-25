@@ -501,6 +501,13 @@ impl Menus {
                 let action = name.replace('-', "_");
                 when(can, move || reader.compose_message_action(action.into()))
             }
+            "reply-list" => {
+                let reader = front?.reader()?;
+                let can = !reader.ui().get_selected_is_draft()
+                    && reader.email().get_can_reply_to_list()
+                    && reader.global::<LocalMailUi>().get_can_send();
+                when(can, move || reader.compose_message_action("reply_list".into()))
+            }
             "toggle-read" | "toggle-star" | "move-to" | "copy-to" | "archive" | "spam"
             | "trash" => self.target(front?)?.command(name),
             "message-source" => {
@@ -717,6 +724,7 @@ const CHOSEN_KEYS: &[&str] = &[
     "check-all-mail",
     "reply",
     "reply-all",
+    "reply-list",
     "forward",
     "edit-as-new",
     "toggle-read",

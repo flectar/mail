@@ -102,6 +102,7 @@ const METADATA_HEADERS: &[&str] = &[
     "Importance",
     "In-Reply-To",
     "List-Id",
+    "List-Post",
     "List-Unsubscribe",
     "List-Unsubscribe-Post",
     "Message-ID",
@@ -2607,7 +2608,8 @@ async fn store_resources(
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
-                             list_id = ?26, reply_to = ?27
+                             list_id = ?26, reply_to = ?27,
+                             list_post = ?28
                          WHERE id = ?1",
                     )?
                     .execute(params![
@@ -2642,6 +2644,7 @@ async fn store_resources(
                         generation,
                         resource.headers.list_id,
                         repo::messages::addresses_or_null(&resource.headers.reply_to)?,
+                        resource.headers.list_post,
                     ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
@@ -2677,6 +2680,7 @@ async fn store_resources(
                         list_unsubscribe: resource.headers.list_unsubscribe.clone(),
                         list_unsubscribe_post: resource.headers.list_unsubscribe_post.clone(),
                         list_id: resource.headers.list_id.clone(),
+                        list_post: resource.headers.list_post.clone(),
                         sender_addr: resource.headers.via.clone(),
                         sender_verification,
                         receipt_to: resource.headers.receipt_to.clone(),

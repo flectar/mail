@@ -144,6 +144,8 @@ pub struct MailMessage {
     pub can_unsubscribe: bool,
     /// Someone else sent the message, from an address that can be blocked.
     pub can_block: bool,
+    /// The message came from a mailing list that takes mail.
+    pub can_reply_to_list: bool,
     /// It is in a mailbox that others use too, where blocking its sender
     /// does nothing.
     pub in_shared_mailbox: bool,
@@ -221,6 +223,7 @@ impl MailMessage {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            can_reply_to_list: false,
             in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
@@ -360,6 +363,8 @@ pub struct ComposeSource {
     pub cc: Vec<Address>,
     /// Where the author asks replies to go, in place of `from`.
     pub reply_to: Vec<Address>,
+    /// The address of the mailing list the message came from.
+    pub list_post: Option<String>,
     pub subject: String,
     pub date: i64,
     pub text_body: String,
@@ -1926,6 +1931,7 @@ impl CoreMailSource {
             to: message.to.clone(),
             cc: message.cc.clone(),
             reply_to,
+            list_post: message.list_post.clone(),
             subject: message.subject.clone(),
             date: message.date,
             // A message not read yet is answered with its preview, but not
@@ -5435,6 +5441,7 @@ fn summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        can_reply_to_list: false,
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -5573,6 +5580,7 @@ fn message_summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        can_reply_to_list: false,
         in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
@@ -5732,6 +5740,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
                 flectar_mail_core::unsubscribe::plan(header, false, true).is_some()
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
+        can_reply_to_list: !message.is_draft && !message.in_spam && message.list_post.is_some(),
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
         invitation: None,
@@ -6020,6 +6029,7 @@ mod tests {
                 attachments: Vec::new(),
                 list_unsubscribe: None,
                 list_unsubscribe_post: None,
+                list_post: None,
                 via: None,
                 sender_verification: SenderVerification::Domain,
                 send_state: None,

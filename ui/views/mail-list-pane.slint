@@ -1,7 +1,7 @@
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView } from "../scroll-view.slint";
-import { EmailRow, ListAttachment, MailAttachments, MailboxRole, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
+import { EmailReader, EmailRow, ListAttachment, MailAttachments, MailboxRole, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { MailDragSource } from "../components/mail-drag-source.slint";
 import { Button } from "../components/button.slint";
@@ -836,6 +836,11 @@ export component MailListPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.compose-keys && root.mail-key(shortcut);
         activated => { root.compose_message_action("reply_all"); }
+    }
+    for shortcut in Shortcuts.reply-list : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.compose-keys && EmailReader.can-reply-to-list && root.mail-key(shortcut);
+        activated => { root.compose_message_action("reply_list"); }
     }
     for shortcut in Shortcuts.forward : KeyBinding {
         keys: shortcut.keys;

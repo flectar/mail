@@ -5451,6 +5451,7 @@ async fn bodies_download_ahead_of_time_without_their_attachments() {
     );
     letter["header:List-Unsubscribe:all"] = json!([" <https://news.example/unsubscribe>"]);
     letter["header:List-Unsubscribe-Post:all"] = json!([" List-Unsubscribe=One-Click"]);
+    letter["header:List-Post:all"] = json!([" <mailto:users@news.example>"]);
     let note = with_bodies(email("email-b", "thread-b"), "Just a note", None);
     let mock = MockJmap {
         emails: vec![letter, note],
@@ -5523,6 +5524,12 @@ async fn bodies_download_ahead_of_time_without_their_attachments() {
         Some("<https://news.example/unsubscribe>")
     );
     assert!(letter.has_attachments);
+    let detail = ctx
+        .db
+        .read(move |conn| repo::messages::detail(conn, letter.id))
+        .await
+        .unwrap();
+    assert_eq!(detail.list_post.as_deref(), Some("users@news.example"));
 
     let calls = mock.calls("Email/get").len();
     assert!(!download_once(&ctx, &config, &mock.connected).await);
