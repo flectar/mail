@@ -684,7 +684,11 @@ impl crate::Core {
         let present = match queue::uid_by_message_id(session, message_id).await {
             Ok(uid) => uid.is_some(),
             Err(CoreError::ImapRefused(reply)) => {
-                tracing::warn!(folder = %target.path, "import duplicate check refused: {reply}");
+                tracing::warn!(
+                    folder = %target.path,
+                    %reply,
+                    "import duplicate check refused"
+                );
                 false
             }
             Err(error) => return Err(error),

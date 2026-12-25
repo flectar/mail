@@ -187,8 +187,9 @@ impl<'a> Calendars<'a> {
                 Ok(()) => {}
                 Err(CoreError::NeedsReauth) => return Err(CoreError::NeedsReauth),
                 Err(error) => tracing::debug!(
-                    "calendar connection {}: no further home sets: {error}",
-                    self.connection.id
+                    connection_id = self.connection.id,
+                    %error,
+                    "calendar connection has no further home sets"
                 ),
             }
         }
@@ -219,8 +220,8 @@ impl<'a> Calendars<'a> {
         let kept = collection_identity(home);
         if !homes.iter().any(|home| collection_identity(home) == kept) {
             tracing::info!(
-                "calendar connection {}: the home set moved",
-                self.connection.id
+                connection_id = self.connection.id,
+                "the home set of a calendar connection moved"
             );
             return Ok(());
         }
@@ -255,8 +256,9 @@ impl<'a> Calendars<'a> {
                 return Ok(());
             }
             Err(error) => tracing::warn!(
-                "calendar connection {} did not list its calendars: {error}",
-                self.connection.id
+                connection_id = self.connection.id,
+                %error,
+                "calendar connection did not list its calendars"
             ),
         }
         self.check.known.last = Some(last);
@@ -435,11 +437,12 @@ impl<'a> Calendars<'a> {
         if gone.is_empty() {
             return Ok(false);
         }
-        tracing::info!(
-            "calendar connection {}: calendars {gone:?} are gone from the server",
-            self.connection.id
-        );
         for id in &gone {
+            tracing::info!(
+                connection_id = self.connection.id,
+                calendar_id = id,
+                "a calendar is gone from the server"
+            );
             self.check.known.missing.remove(id);
             self.check.known.away.remove(id);
         }

@@ -45,6 +45,8 @@ pub mod jscontact;
 pub(crate) mod jsconvert;
 pub mod link_safety;
 pub mod links;
+#[cfg(desktop)]
+pub mod log_words;
 mod mail_files;
 pub mod mail_import;
 pub mod mail_security;
@@ -1650,7 +1652,7 @@ async fn recover_inflight(db: &Db) {
     };
     match recovered {
         Ok(0) => {}
-        Ok(count) => tracing::info!("recovered {count} orphaned in-flight action(s)"),
+        Ok(count) => tracing::info!(count, "recovered orphaned in-flight actions"),
         Err(error) => tracing::warn!(%error, "could not recover the orphaned in-flight actions"),
     }
 }
@@ -1926,7 +1928,7 @@ impl Core {
             })
             .await
         {
-            Ok(n) if n > 0 => tracing::info!("recovered {n} orphaned content fetch(es)"),
+            Ok(n) if n > 0 => tracing::info!(count = n, "recovered orphaned content fetches"),
             _ => {}
         }
         // A fresh profile has no snoozes, queued actions, mail actors or
@@ -1976,7 +1978,7 @@ impl Core {
                     Ok(c) => c,
                     Err(e) => {
                         events::sync_diagnostic("startup_accounts", None, e.code());
-                        tracing::error!("listing accounts for startup sync: {e}");
+                        tracing::error!(error = %e, "listing accounts for startup sync failed");
                         core.accounts_started.send_replace(true);
                         return;
                     }
@@ -1987,7 +1989,7 @@ impl Core {
                 match core.db.read(|conn| repo::local::id(conn)).await {
                     Ok(Some(account_id)) => core.spawn_local_actor(account_id).await,
                     Ok(None) => {}
-                    Err(error) => tracing::error!("finding local mail for startup: {error}"),
+                    Err(error) => tracing::error!(%error, "finding local mail for startup failed"),
                 }
                 events::sync_diagnostic("startup_workers", None, "ready");
                 core.start_calendar_tasks().await;
@@ -2057,8 +2059,8 @@ impl Core {
                 if marker == 0 {
                     if auto && has_threads {
                         match c.reroute_all().await {
-                            Ok(n) => tracing::info!("routing backfill resolved {n} threads"),
-                            Err(e) => tracing::warn!("routing backfill failed: {e}"),
+                            Ok(n) => tracing::info!(threads = n, "routing backfill finished"),
+                            Err(e) => tracing::warn!(error = %e, "routing backfill failed"),
                         }
                     }
                     let _ =
@@ -2156,7 +2158,7 @@ impl Core {
                         Ok(0) => break,
                         Ok(_) => continue,
                         Err(e) => {
-                            tracing::warn!("ai routing pass failed: {e}");
+                            tracing::warn!(error = %e, "ai routing pass failed");
                             break;
                         }
                     }
@@ -2191,7 +2193,7 @@ impl Core {
                         })
                         .await
                         .unwrap_or_else(|error| {
-                            tracing::warn!("finding bodies for verification codes failed: {error}");
+                            tracing::warn!(%error, "finding bodies for verification codes failed");
                             Vec::new()
                         });
                     for (message_id, account_id, _, _) in pending
@@ -2225,7 +2227,7 @@ impl Core {
         if let Some(src) = bundled_model_dir(spec.key) {
             let dst = embed::model_dir(&models_dir, spec.key);
             if let Err(e) = copy_model_files(&src, &dst, spec).await {
-                tracing::warn!("bundled model copy failed: {e}");
+                tracing::warn!(error = %e, "bundled model copy failed");
             }
         }
     }
@@ -2471,7 +2473,7 @@ impl Core {
         {
             Ok(pending) => pending,
             Err(error) => {
-                tracing::warn!("listing calendar passwords to move: {error}");
+                tracing::warn!(%error, "listing calendar passwords to move failed");
                 return;
             }
         };
@@ -2484,7 +2486,7 @@ impl Core {
             )
             .await
             {
-                tracing::warn!(connection_id, "moving calendar password: {error}");
+                tracing::warn!(connection_id, %error, "moving a calendar password failed");
             }
         }
     }
@@ -5537,7 +5539,7 @@ impl Core {
             if !valid_accounts.contains(&account_id) {
                 tracing::warn!(account_id, "removing orphaned calendar account data");
                 if let Err(error) = self.delete_calendar_passwords(account_id).await {
-                    tracing::warn!(account_id, "orphaned calendar passwords stay: {error}");
+                    tracing::warn!(account_id, %error, "orphaned calendar passwords stay");
                 }
                 self.purge_calendar_account(account_id).await?;
                 self.files_db
@@ -5607,7 +5609,10 @@ impl Core {
                 }
                 // The folders are read again at the next launch.
                 Err(error) => {
-                    tracing::warn!("removing originals of interrupted mail writes: {error}");
+                    tracing::warn!(
+                        %error,
+                        "removing originals of interrupted mail writes failed"
+                    );
                 }
             }
         };
@@ -6605,9 +6610,13 @@ impl Core {
             .filter_map(|m| m.html_body.as_ref().map(String::len))
             .sum();
         tracing::debug!(
-            "get_thread {thread_id}: {} msgs, {html_bytes}B html, db {t_db:?}, cid {t_cid:?}, total {:?}",
-            detail.messages.len(),
-            t0.elapsed()
+            thread_id,
+            messages = detail.messages.len(),
+            html_bytes,
+            db_ms = t_db.as_millis(),
+            cid_ms = t_cid.as_millis(),
+            total_ms = t0.elapsed().as_millis(),
+            "get_thread"
         );
         Ok(detail)
     }
@@ -14741,7 +14750,7 @@ impl Core {
                                 })
                                 .await;
                             if let Err(e) = result {
-                                tracing::warn!("recording ai usage: {e}");
+                                tracing::warn!(error = %e, "recording ai usage failed");
                             }
                         });
                     }
@@ -15132,10 +15141,9 @@ impl Core {
             .read(move |conn| repo::search::fuse(conn, &parsed2, lexical, &vec_hits, limit))
             .await;
         tracing::debug!(
-            "search '{}': branches {:?}, fuse+hydrate {:?}",
-            parsed.text,
-            t_branches,
-            t0.elapsed() - t_branches
+            branches_ms = t_branches.as_millis(),
+            fuse_ms = (t0.elapsed() - t_branches).as_millis(),
+            "search"
         );
         out
     }
@@ -15556,7 +15564,11 @@ impl Core {
                     // a malformed tool reply) shouldn't sink the whole Ask - we
                     // already have grounded sources, so fall through to a plain
                     // streamed answer over them instead of erroring out.
-                    tracing::warn!("ai_ask tool round {round} failed, using plain fallback: {e}");
+                    tracing::warn!(
+                        round,
+                        error = %e,
+                        "ai_ask tool round failed, using plain fallback"
+                    );
                     break;
                 }
             }
@@ -16171,7 +16183,7 @@ impl Core {
                         ));
                     }
                     Err(e) => {
-                        tracing::warn!("ai automation failed for thread {tid}: {e}");
+                        tracing::warn!(thread_id = tid, error = %e, "ai automation failed");
                     }
                 }
                 continue;
@@ -16201,7 +16213,7 @@ impl Core {
                     // Transient failure: leave this thread 'pending' so it retries
                     // on the next pass, and don't poison the cache for the sender.
                     Err(e) => {
-                        tracing::warn!("ai categorize failed for thread {tid}: {e}");
+                        tracing::warn!(thread_id = tid, error = %e, "ai categorize failed");
                         continue;
                     }
                 }
@@ -16305,8 +16317,10 @@ impl Core {
                     .await
                 {
                     tracing::warn!(
-                        "automation action {} failed for thread {thread_id}: {e}",
-                        action.kind
+                        thread_id,
+                        kind = %action.kind,
+                        error = %e,
+                        "automation action failed"
                     );
                 }
             }

@@ -42,7 +42,7 @@ pub(crate) async fn execute(
         "mark_folder_read" => mark_folder_read(ctx, config, client, action).await,
         "read_receipt" => read_receipt(ctx, config, client, action).await,
         other => {
-            tracing::warn!("Exchange: unknown action kind {other}");
+            tracing::warn!(kind = other, "Exchange: unknown action kind");
             Ok(())
         }
     }

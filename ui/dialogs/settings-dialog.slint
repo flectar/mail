@@ -16,6 +16,7 @@ import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 import { Updates } from "../updates.slint";
+import { Diagnostics } from "../diagnostics.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { AgentAccessPage } from "../components/agent-access-page.slint";
 import { AppIconPicker } from "../components/app-icon-picker.slint";
@@ -1356,6 +1357,7 @@ export component SettingsDialog inherits Rectangle {
             : section == "Services"
             ? @tr("services flectar base account sign in subscription paid sync devices business email custom domain mailbox")
             : @tr("about version credits contributors license flectar") + " " + @tr("Privacy policy")
+                + (Diagnostics.offered ? " " + @tr("Copy diagnostics") : "")
                 + (root.privacy-consent-withdrawable ? " " + @tr("Withdraw consent…") : "")
                 + (Updates.offered ? " " + @tr("updates new version release download check") : "");
         return root.settings-search-matches(terms, root.settings-search-query);
@@ -5294,7 +5296,9 @@ export component SettingsDialog inherits Rectangle {
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Flectar Mail, its makers, and its community."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
 
                             CardSurface {
-                                height: about-version.y + about-version.height + (root.compact ? 31px : 18px);
+                                height: Diagnostics.offered
+                                    ? about-copy.y + about-copy.height + 20px
+                                    : about-version.y + about-version.height + (root.compact ? 31px : 18px);
                                 fill: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 edge: root.border-subtle;
@@ -5343,6 +5347,28 @@ export component SettingsDialog inherits Rectangle {
                                     font-size: TypeScale.caption;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
+                                }
+                                about-copy := Button {
+                                    property <bool> copied;
+                                    x: (parent.width - self.width) / 2;
+                                    y: about-version.y + about-version.height + 14px;
+                                    width: max(112px, self.content-width);
+                                    height: root.compact ? LayoutMetrics.medium-control-height : LayoutMetrics.small-control-height;
+                                    visible: Diagnostics.offered;
+                                    text: self.copied ? @tr("Copied") : @tr("Copy diagnostics");
+                                    clicked => {
+                                        about-diagnostics.text = Diagnostics.text();
+                                        about-diagnostics.select-all();
+                                        about-diagnostics.copy();
+                                        self.copied = true;
+                                    }
+                                }
+                                // Slint's native text input is the clipboard's bridge.
+                                about-diagnostics := TextInput {
+                                    x: -10000px; y: -10000px; width: 1px; height: 1px;
+                                    visible: false; enabled: false; read-only: true;
+                                    single-line: false;
+                                    accessible-role: none;
                                 }
                             }
 

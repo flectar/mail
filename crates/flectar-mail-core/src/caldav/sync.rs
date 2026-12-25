@@ -130,7 +130,7 @@ pub async fn sync_connection(
                 }
                 Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
                 Err(e) => {
-                    tracing::warn!("calendar {} sync failed: {e}", cal.id);
+                    tracing::warn!(calendar_id = cal.id, error = %e, "calendar sync failed");
                     let name = cal.display_name.as_deref();
                     synced
                         .calendar_error

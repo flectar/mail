@@ -2577,6 +2577,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "unicode-bidi",
  "unicode-properties",
  "unicode-script",
