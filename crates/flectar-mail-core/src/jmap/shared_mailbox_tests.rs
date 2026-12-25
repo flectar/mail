@@ -312,7 +312,7 @@ async fn calendars_and_contacts_leave_when_they_are_no_longer_shared() {
     let gone = calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &[],
         "me@test.dev",
@@ -391,7 +391,7 @@ async fn a_server_in_trouble_takes_nothing_away() {
     let failed = calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &[],
         "me@test.dev",
@@ -511,7 +511,7 @@ async fn what_no_one_would_hear_of_stays_refused_in_a_shared_mailbox() {
         let answered = calendars::answer(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &answer,
@@ -535,7 +535,7 @@ async fn what_no_one_would_hear_of_stays_refused_in_a_shared_mailbox() {
         let changed = calendars::change_occurrence(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &renamed,
@@ -563,7 +563,7 @@ async fn what_no_one_would_hear_of_stays_refused_in_a_shared_mailbox() {
             calendars::answer(
                 &ctx.calendar_db,
                 &ctx.bus,
-                &mock.connected,
+                &mock.place(),
                 connection,
                 &row,
                 &answer,
@@ -744,7 +744,7 @@ async fn a_shared_account_schedules_for_whoever_owns_it() {
         ]);
         server.owner = owner;
         let mock = server.start().await;
-        let scheduling = calendars::scheduling(&mock.connected).await.unwrap();
+        let scheduling = calendars::scheduling(&mock.place()).await.unwrap();
         let known = matches!(
             owner,
             Some(Owner::Principal(address) | Owner::Session(address)) if address == team

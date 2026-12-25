@@ -434,6 +434,11 @@ struct Mock {
 }
 
 impl Mock {
+    /// The account whose calendars the server has for the session's mail.
+    fn place(&self) -> super::super::calendars::Place<'_> {
+        super::super::calendars::Place::of(&self.connected).unwrap()
+    }
+
     /// The arguments of every recorded call to `method`, in order.
     fn calls(&self, method: &str) -> Vec<Value> {
         self.calls
@@ -10093,7 +10098,7 @@ async fn calendar_sync(ctx: &SyncCtx, mock: &Mock, connection: i64) -> crate::ca
     super::super::calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &[],
         "me@test.dev",
@@ -10121,7 +10126,7 @@ async fn calendar_upload(
     super::super::calendars::sync(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &pushes,
         "me@test.dev",
@@ -11637,7 +11642,7 @@ async fn jmap_occurrences_change_on_their_own() {
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(1_798_444_800_000, "Moved standup"),
@@ -11668,7 +11673,7 @@ async fn jmap_occurrences_change_on_their_own() {
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(1_799_049_600_000, "Later standup"),
@@ -11689,7 +11694,7 @@ async fn jmap_occurrences_change_on_their_own() {
     let waiting = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(1_798_444_800_000, "Standup again"),
@@ -12015,7 +12020,7 @@ async fn jmap_occurrences_of_meetings_change_for_the_server_to_tell_as_decided()
         let changed = super::super::calendars::change_occurrence(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &renamed(week, "Moved standup", schedule),
@@ -12037,7 +12042,7 @@ async fn jmap_occurrences_of_meetings_change_for_the_server_to_tell_as_decided()
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &renamed(weeks[2], "Last standup", true),
@@ -12069,7 +12074,7 @@ async fn jmap_occurrences_of_meetings_change_for_the_server_to_tell_as_decided()
     let changed = super::super::calendars::change_occurrence(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &excluded,
@@ -12140,7 +12145,7 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
         super::super::calendars::answer(
             &ctx.calendar_db,
             &ctx.bus,
-            &mock.connected,
+            &mock.place(),
             connection,
             &row,
             &queued,
@@ -12184,7 +12189,7 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
     super::super::calendars::answer(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &queued,
@@ -12207,7 +12212,7 @@ async fn jmap_answers_go_up_alone_for_the_server_to_tell_the_organizer() {
     super::super::calendars::answer(
         &ctx.calendar_db,
         &ctx.bus,
-        &mock.connected,
+        &mock.place(),
         connection,
         &row,
         &QueuedAnswer {
@@ -12241,15 +12246,9 @@ async fn acknowledged_there(
         at,
         until,
     };
-    super::super::calendars::acknowledge(
-        &ctx.calendar_db,
-        &mock.connected,
-        connection,
-        &row,
-        &queued,
-    )
-    .await
-    .unwrap()
+    super::super::calendars::acknowledge(&ctx.calendar_db, &mock.place(), connection, &row, &queued)
+        .await
+        .unwrap()
 }
 
 /// Has the mock's server remind of the event `id` `minutes` before it
@@ -12263,7 +12262,7 @@ async fn reminds_there(
     minutes: &[i64],
 ) -> bool {
     let row = event_row(ctx, id).await;
-    super::super::calendars::remind(&ctx.calendar_db, &mock.connected, connection, &row, minutes)
+    super::super::calendars::remind(&ctx.calendar_db, &mock.place(), connection, &row, minutes)
         .await
         .unwrap()
 }
@@ -12563,7 +12562,7 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     ]);
     let mock = server.start().await;
     calendars_offered(&ctx, &mock).await;
-    let scheduling = super::super::calendars::scheduling(&mock.connected)
+    let scheduling = super::super::calendars::scheduling(&mock.place())
         .await
         .unwrap();
     assert!(scheduling.auto_schedule);
@@ -12574,7 +12573,7 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
     // A server that keeps no identities schedules for no one.
     for identities in [Some(Vec::new()), None] {
         calendars.lock().unwrap().identities = identities;
-        let scheduling = super::super::calendars::scheduling(&mock.connected)
+        let scheduling = super::super::calendars::scheduling(&mock.place())
             .await
             .unwrap();
         assert!(!scheduling.auto_schedule);
@@ -12595,7 +12594,7 @@ fn own_calendar(id: &str, name: &str, order: u64) -> Value {
 
 /// The calendars of the mock's server as the account's settings list them.
 async fn managed_calendars(ctx: &SyncCtx, mock: &Mock) -> crate::models::JmapCalendars {
-    super::super::calendars::calendars_to_manage(&ctx.calendar_db, &mock.connected, 1)
+    super::super::calendars::calendars_to_manage(&ctx.calendar_db, &mock.place(), 1)
         .await
         .unwrap()
 }
@@ -12607,7 +12606,7 @@ async fn change_calendars(
     mock: &Mock,
     change: crate::models::CalendarChange,
 ) -> crate::error::Result<(bool, crate::models::JmapCalendars)> {
-    super::super::calendars::change_calendars(&ctx.calendar_db, &mock.connected, 1, change).await
+    super::super::calendars::change_calendars(&ctx.calendar_db, &mock.place(), 1, change).await
 }
 
 fn calendar_names(calendars: &crate::models::JmapCalendars) -> Vec<&str> {

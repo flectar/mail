@@ -15911,7 +15911,8 @@ impl Core {
     pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
         self.credentials.ask_again();
         let connected = self.jmap_calendars_client(account_id).await?;
-        jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
+        let place = jmap::calendars::Place::of(&connected)?;
+        jmap::calendars::calendars_to_manage(&self.calendar_db, &place, account_id).await
     }
 
     /// Makes `change` to a JMAP account's calendars on its server, and
@@ -15944,6 +15945,7 @@ impl Core {
             change => change,
         };
         let connected = self.jmap_calendars_client(account_id).await?;
+        let place = jmap::calendars::Place::of(&connected)?;
         let comes_or_goes = matches!(
             change,
             CalendarChange::Create { .. }
@@ -15951,7 +15953,7 @@ impl Core {
                 | CalendarChange::Delete { .. }
         );
         let (changed, calendars) =
-            jmap::calendars::change_calendars(&self.calendar_db, &connected, account_id, change)
+            jmap::calendars::change_calendars(&self.calendar_db, &place, account_id, change)
                 .await?;
         if changed {
             self.bus.emit(CoreEvent::CalendarUpdated { account_id });
@@ -15962,12 +15964,9 @@ impl Core {
                 if tokio::time::timeout(SYNC_AFTER, task.sync_now())
                     .await
                     .is_ok()
-                    && let Ok(synced) = jmap::calendars::calendars_to_manage(
-                        &self.calendar_db,
-                        &connected,
-                        account_id,
-                    )
-                    .await
+                    && let Ok(synced) =
+                        jmap::calendars::calendars_to_manage(&self.calendar_db, &place, account_id)
+                            .await
                 {
                     return Ok(synced);
                 }

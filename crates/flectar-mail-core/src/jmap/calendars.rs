@@ -98,6 +98,42 @@ pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
     connected.account_for(CAPABILITY)
 }
 
+/// An account on the server whose calendars sync here, in a session that
+/// reaches it.
+pub(crate) struct Place<'a> {
+    c: &'a ConnectedClient,
+    /// Its id on the server.
+    remote: String,
+    /// Whether it is someone else's, who shares it with the user.
+    shared: bool,
+    /// Whether this app can tell a meeting's people by mail of a change made
+    /// there, when the server won't. Not in the name of a shared mailbox's
+    /// owner where the user can't send from it: a change there that needs
+    /// telling stays as the server refused it.
+    mails: bool,
+}
+
+impl<'a> Place<'a> {
+    /// The account whose mail the session `c` is for: the user's own, or a
+    /// shared mailbox's.
+    pub fn of(c: &'a ConnectedClient) -> Result<Self> {
+        Ok(Self {
+            c,
+            remote: remote_account(c).ok_or_else(not_offered)?,
+            shared: c.shared,
+            mails: !c.shared || c.supports_submission,
+        })
+    }
+
+    async fn calls(&self, calls: Vec<(&str, Value)>) -> Result<Vec<Answer>> {
+        self.c.calls(&USING, calls).await.map_err(client::map_error)
+    }
+
+    async fn call(&self, method: &str, arguments: Value) -> Result<Answer> {
+        Ok(self.calls(vec![(method, arguments)]).await?.remove(0))
+    }
+}
+
 /// What the server of a session said of its calendars: the account on it
 /// that holds them, or none when it offers no calendars this app reads.
 pub(crate) type Offer = Option<String>;
@@ -172,10 +208,10 @@ enum Kept {
 
 /// What the server says of its calendars.
 async fn ask(c: &ConnectedClient) -> Result<Offer> {
-    let Some(remote) = remote_account(c) else {
+    let Ok(place) = Place::of(c) else {
         return Ok(None);
     };
-    Ok(speaks_jscalendar(c, &remote).await?.then_some(remote))
+    Ok(speaks_jscalendar(&place).await?.then_some(place.remote))
 }
 
 /// Whether the server's events are of the JSCalendar this app reads,
@@ -184,17 +220,12 @@ async fn ask(c: &ConnectedClient) -> Result<Offer> {
 /// be asked for it. So does one asked for those of an account that shares
 /// its mail with the user and no calendar: Stalwart's Session lists
 /// calendars for it all the same.
-async fn speaks_jscalendar(c: &ConnectedClient, remote: &str) -> Result<bool> {
-    let get = json!({"accountId": remote, "ids": [], "properties": ["version"]});
-    let answer = c
-        .calls(&USING, vec![(EVENTS.get, get)])
-        .await
-        .map_err(client::map_error)?
-        .remove(0);
-    match answer {
+async fn speaks_jscalendar(place: &Place<'_>) -> Result<bool> {
+    let get = json!({"accountId": place.remote, "ids": [], "properties": ["version"]});
+    match place.call(EVENTS.get, get).await? {
         Answer::Done(_) => Ok(true),
         Answer::Failed { kind, .. } if kind == "invalidArguments" => Ok(false),
-        answer if c.shared && answer.settles() => Ok(false),
+        answer if place.shared && answer.settles() => Ok(false),
         answer => Err(methods::failure(EVENTS.get, answer)),
     }
 }
@@ -212,18 +243,14 @@ const OWNER: &str = "urn:ietf:params:jmap:principals:owner";
 /// as this app's events name people by email. It sends the scheduling
 /// messages of a change it is asked to (section 5.9.2), which it can only do
 /// for those. A server that names none schedules for no one.
-pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<Scheduling> {
-    let remote = remote_account(c).ok_or_else(not_offered)?;
-    let mut addresses: Vec<String> = if c.shared {
-        owner_address(c, &remote).await?.into_iter().collect()
+pub(crate) async fn scheduling(place: &Place<'_>) -> Result<Scheduling> {
+    let mut addresses: Vec<String> = if place.shared {
+        owner_address(place).await?.into_iter().collect()
     } else {
-        let get = json!({"accountId": remote, "ids": null, "properties": ["calendarAddress"]});
-        let answer = c
-            .calls(&USING, vec![(IDENTITIES, get)])
-            .await
-            .map_err(client::map_error)?
-            .remove(0);
-        answered(IDENTITIES, answer)?
+        let get = json!({
+            "accountId": place.remote, "ids": null, "properties": ["calendarAddress"],
+        });
+        answered(IDENTITIES, place.call(IDENTITIES, get).await?)?
             .iter()
             .filter_map(|identity| identity["calendarAddress"].as_str())
             .filter_map(email_of)
@@ -237,18 +264,19 @@ pub(crate) async fn scheduling(c: &ConnectedClient) -> Result<Scheduling> {
     })
 }
 
-/// The address of whoever owns the account `remote` that is shared with the
-/// user: they organize the meetings of its calendars, whoever makes one, and
-/// hear by it of other people's (draft section 2.1). It is asked of their
+/// The address of whoever owns the account of `place`, which is shared with
+/// the user: they organize the meetings of its calendars, whoever makes one,
+/// and hear by it of other people's (draft section 2.1). It is asked of their
 /// principal, which the account names (RFC 9670 section 1.5.2), as the
 /// participant identities in the account may be the user's own. Cyrus has
 /// the address in the Session, and finds no principal by the name it gives.
-async fn owner_address(c: &ConnectedClient, remote: &str) -> Result<Option<String>> {
+async fn owner_address(place: &Place<'_>) -> Result<Option<String>> {
     const PRINCIPAL_GET: &str = "Principal/get";
-    let capability = |name: &str| match c
+    let capability = |name: &str| match place
+        .c
         .client
         .session()
-        .account(remote)
+        .account(&place.remote)
         .and_then(|account| account.capability(name))
     {
         Some(Capabilities::Other(capability)) => capability.clone(),
@@ -270,7 +298,8 @@ async fn owner_address(c: &ConnectedClient, remote: &str) -> Result<Option<Strin
         return Ok(None);
     };
     let get = json!({"accountId": kept_in, "ids": [principal], "properties": ["capabilities"]});
-    let answer = c
+    let answer = place
+        .c
         .calls(
             &[CORE_CAPABILITY, PRINCIPALS, CAPABILITY],
             vec![(PRINCIPAL_GET, get)],
@@ -594,19 +623,18 @@ pub(crate) fn same_site(a: &str, b: &str) -> bool {
         .is_some_and(|(a, b)| crate::link_safety::same_site(&a, &b))
 }
 
-/// Brings the calendars of a JMAP connection up to date with its server,
-/// and uploads `pushes`, the changes made here that go to it (see
-/// [`Source::push`]). The account's address is `self_email`.
+/// Brings the calendars of a JMAP connection, those of `place`, up to date
+/// with its server, and uploads `pushes`, the changes made here that go to
+/// it (see [`Source::push`]). The account's address is `self_email`.
 pub(crate) async fn sync(
     db: &Db,
     bus: &EventBus,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     connection_id: i64,
     pushes: &[PendingPush],
     self_email: &str,
 ) -> Result<Synced> {
-    let remote = remote_account(c).ok_or_else(not_offered)?;
-    let (base_url, opened) = (c.base_url.clone(), remote.clone());
+    let (base_url, opened) = (place.c.base_url.clone(), place.remote.clone());
     let connection = db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -618,19 +646,13 @@ pub(crate) async fn sync(
     let Some(connection) = connection else {
         return Ok(Synced::default());
     };
-    let mut source = Source {
-        db,
-        c,
-        remote: &remote,
-        page: page_size(c),
-        connection,
-    };
+    let mut source = Source::new(db, place, connection);
     let mut synced = match source.pull().await {
         Ok(synced) => synced,
         // Whoever shared the last calendar of a shared mailbox stopped, and
         // it goes once the mailbox next syncs (see [`offer`]).
         Err(CoreError::Jmap(_) | CoreError::JmapRefused(_))
-            if c.shared && matches!(speaks_jscalendar(c, &remote).await, Ok(false)) =>
+            if place.shared && matches!(speaks_jscalendar(place).await, Ok(false)) =>
         {
             return Err(not_offered());
         }
@@ -692,27 +714,27 @@ fn absorb(synced: &mut Synced, later: Synced) {
 /// [`repo::jmap_calendars::managed`]).
 pub(crate) async fn calendars_to_manage(
     db: &Db,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     account_id: i64,
 ) -> Result<JmapCalendars> {
-    let listed = listed(c).await?;
+    let listed = listed(place).await?;
     let managed = db
         .read(move |conn| {
             repo::jmap_calendars::managed(conn, account_id, listed.may_create, &listed.calendars)
         })
         .await?;
-    Ok(with_owner(c, managed))
+    Ok(with_owner(place, managed))
 }
 
 /// Tells of the calendars of a shared mailbox that others have access to
 /// them, whomever they are shared with: whoever the mailbox belongs to. Its
 /// default calendar is a team's to choose, whose members may create calendars
 /// there too, and another person's alone.
-fn with_owner(c: &ConnectedClient, mut managed: JmapCalendars) -> JmapCalendars {
+fn with_owner(place: &Place<'_>, mut managed: JmapCalendars) -> JmapCalendars {
     for calendar in &mut managed.calendars {
-        calendar.shared |= c.shared;
+        calendar.shared |= place.shared;
     }
-    managed.has_default &= !c.shared || managed.may_create;
+    managed.has_default &= !place.shared || managed.may_create;
     managed
 }
 
@@ -724,15 +746,15 @@ fn with_owner(c: &ConnectedClient, mut managed: JmapCalendars) -> JmapCalendars 
 /// device, when the calendar syncs here.
 pub(crate) async fn change_calendars(
     db: &Db,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     account_id: i64,
     change: CalendarChange,
 ) -> Result<(bool, JmapCalendars)> {
-    let (listed, refusal) = match set_calendars(c, &change).await {
+    let (listed, refusal) = match set_calendars(place, &change).await {
         Err(error @ CoreError::JmapRefused(_))
             if matches!(change, CalendarChange::Recolor { .. }) =>
         {
-            (listed(c).await?, Some(error))
+            (listed(place).await?, Some(error))
         }
         answered => (answered?, None),
     };
@@ -762,7 +784,7 @@ pub(crate) async fn change_calendars(
             Ok((changed, managed))
         })
         .await?;
-    Ok((changed, with_owner(c, managed)))
+    Ok((changed, with_owner(place, managed)))
 }
 
 /// The calendars of the account on its server, as Calendar/get lists them.
@@ -773,16 +795,11 @@ struct Listed {
 }
 
 /// Lists the account's calendars on its server.
-async fn listed(c: &ConnectedClient) -> Result<Listed> {
-    let remote = remote_account(c).ok_or_else(not_offered)?;
-    let get = json!({"accountId": remote, "ids": null});
-    let answer = c
-        .calls(&USING, vec![(CALENDARS.get, get)])
-        .await
-        .map_err(client::map_error)?
-        .remove(0);
+async fn listed(place: &Place<'_>) -> Result<Listed> {
+    let get = json!({"accountId": place.remote, "ids": null});
+    let answer = place.call(CALENDARS.get, get).await?;
     Ok(Listed {
-        may_create: may_create_calendars(c, &remote),
+        may_create: may_create_calendars(place),
         calendars: objects(answer, CALENDARS.get)?,
     })
 }
@@ -793,11 +810,10 @@ async fn listed(c: &ConnectedClient) -> Result<Listed> {
 /// calendar the user subscribes to again, and drops those that went with
 /// one. Events removed with a calendar send no scheduling messages (draft
 /// section 4.3).
-async fn set_calendars(c: &ConnectedClient, change: &CalendarChange) -> Result<Listed> {
+async fn set_calendars(place: &Place<'_>, change: &CalendarChange) -> Result<Listed> {
     const CALENDAR_SET: &str = "Calendar/set";
-    let remote = remote_account(c).ok_or_else(not_offered)?;
     let mut set = Map::new();
-    set.insert("accountId".into(), json!(remote));
+    set.insert("accountId".into(), json!(place.remote));
     let update = |set: &mut Map<String, Value>, id: &str, patch: Value| {
         set.insert("update".into(), json!({ id: patch }));
     };
@@ -834,14 +850,13 @@ async fn set_calendars(c: &ConnectedClient, change: &CalendarChange) -> Result<L
             (id.as_str(), "destroyed")
         }
     };
-    let get = json!({"accountId": remote, "ids": null});
-    let mut answers = c
-        .calls(
-            &USING,
-            vec![(CALENDAR_SET, Value::Object(set)), (CALENDARS.get, get)],
-        )
-        .await
-        .map_err(client::map_error)?
+    let get = json!({"accountId": place.remote, "ids": null});
+    let mut answers = place
+        .calls(vec![
+            (CALENDAR_SET, Value::Object(set)),
+            (CALENDARS.get, get),
+        ])
+        .await?
         .into_iter();
     let mut answer = || answers.next().expect("calls answers every call");
     let response = done(answer(), CALENDAR_SET)?;
@@ -872,17 +887,17 @@ async fn set_calendars(c: &ConnectedClient, change: &CalendarChange) -> Result<L
         });
     }
     Ok(Listed {
-        may_create: may_create_calendars(c, &remote),
+        may_create: may_create_calendars(place),
         calendars: objects(answer(), CALENDARS.get)?,
     })
 }
 
-/// Whether the user may create calendars in the server's account `remote`
-/// (draft section 1.4.1).
-fn may_create_calendars(c: &ConnectedClient, remote: &str) -> bool {
-    let session = c.client.session();
+/// Whether the user may create calendars in the account of `place` (draft
+/// section 1.4.1).
+fn may_create_calendars(place: &Place<'_>) -> bool {
+    let session = place.c.client.session();
     match session
-        .account(remote)
+        .account(&place.remote)
         .and_then(|account| account.capability(CAPABILITY))
     {
         Some(Capabilities::Other(capability)) => {
@@ -905,12 +920,11 @@ fn may_create_calendars(c: &ConnectedClient, remote: &str) -> bool {
 pub(crate) async fn change_occurrence(
     db: &Db,
     bus: &EventBus,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     connection_id: i64,
     row: &SyncRow,
     queued: &QueuedOccurrence,
 ) -> Result<bool> {
-    let remote = remote_account(c).ok_or_else(not_offered)?;
     let event_id = row.event.id;
     let (connection, events) = db
         .read(move |conn| {
@@ -953,31 +967,28 @@ pub(crate) async fn change_occurrence(
     let mut owed = false;
     loop {
         let arguments = json!({
-            "accountId": remote,
+            "accountId": place.remote,
             "ifInState": state,
             "sendSchedulingMessages": schedule,
             "update": {remote_id.as_str(): patch},
         });
-        let answer = c
-            .calls(&USING, vec![(SET, arguments)])
-            .await
-            .map_err(client::map_error)?
-            .remove(0);
-        let response = match answer {
+        let response = match place.call(SET, arguments).await? {
             Answer::Done(response) => response,
             Answer::Failed { kind, .. } if kind == "stateMismatch" => {
                 return Err(CoreError::Offline);
             }
             // A server that won't send the scheduling messages may take the
             // change without them.
-            Answer::Failed { kind, .. } if schedule && mails(c) && !kind.starts_with("server") => {
+            Answer::Failed { kind, .. }
+                if schedule && place.mails && !kind.starts_with("server") =>
+            {
                 (schedule, owed) = (false, true);
                 continue;
             }
             answer => return Err(failure(SET, answer)),
         };
         match response["notUpdated"].get(&remote_id) {
-            Some(error) if schedule && mails(c) && unscheduled_may_go(error) => {
+            Some(error) if schedule && place.mails && unscheduled_may_go(error) => {
                 (schedule, owed) = (false, true);
             }
             Some(error) => {
@@ -1023,7 +1034,7 @@ pub(crate) async fn change_occurrence(
     if told {
         bus.emit(CoreEvent::CalendarMailOwed);
     }
-    read_back(db, c, &remote, connection, "a changed occurrence").await?;
+    read_back(db, place, connection, "a changed occurrence").await?;
     Ok(true)
 }
 
@@ -1034,20 +1045,12 @@ pub(crate) async fn change_occurrence(
 /// nothing new shows. The next sync brings it when the pull fails.
 async fn read_back(
     db: &Db,
-    c: &ConnectedClient,
-    remote: &str,
+    place: &Place<'_>,
     connection: JmapConnection,
     what: &str,
 ) -> Result<()> {
     let account_id = connection.account_id;
-    let source = Source {
-        db,
-        c,
-        remote,
-        page: page_size(c),
-        connection,
-    };
-    match source.pull().await {
+    match Source::new(db, place, connection).pull().await {
         Ok(_) => {
             db.write(move |conn| {
                 crate::caldav::task::keep_waiting_occurrences(conn, account_id).map(|_| ())
@@ -1082,12 +1085,11 @@ async fn read_back(
 pub(crate) async fn answer(
     db: &Db,
     bus: &EventBus,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     connection_id: i64,
     row: &SyncRow,
     queued: &QueuedAnswer,
 ) -> Result<()> {
-    let remote = remote_account(c).ok_or_else(not_offered)?;
     let event_id = row.event.id;
     let (connection, events) = db
         .read(move |conn| {
@@ -1141,31 +1143,28 @@ pub(crate) async fn answer(
     let mut owed = false;
     loop {
         let arguments = json!({
-            "accountId": remote,
+            "accountId": place.remote,
             "ifInState": state,
             "sendSchedulingMessages": schedule,
             "update": {remote_id.as_str(): patch},
         });
-        let answer = c
-            .calls(&USING, vec![(SET, arguments)])
-            .await
-            .map_err(client::map_error)?
-            .remove(0);
-        let response = match answer {
+        let response = match place.call(SET, arguments).await? {
             Answer::Done(response) => response,
             Answer::Failed { kind, .. } if kind == "stateMismatch" => {
                 return Err(CoreError::Offline);
             }
             // A server that won't send the scheduling messages may take the
             // answer without them.
-            Answer::Failed { kind, .. } if schedule && mails(c) && !kind.starts_with("server") => {
+            Answer::Failed { kind, .. }
+                if schedule && place.mails && !kind.starts_with("server") =>
+            {
                 (schedule, owed) = (false, true);
                 continue;
             }
             answer => return Err(failure(SET, answer)),
         };
         match response["notUpdated"].get(&remote_id) {
-            Some(error) if schedule && mails(c) && unscheduled_may_go(error) => {
+            Some(error) if schedule && place.mails && unscheduled_may_go(error) => {
                 (schedule, owed) = (false, true);
             }
             Some(error) => {
@@ -1184,7 +1183,7 @@ pub(crate) async fn answer(
         bus.emit(CoreEvent::CalendarMailOwed);
     }
     // Another answer waiting goes next in the state the answer left.
-    read_back(db, c, &remote, connection, "an answered invitation").await
+    read_back(db, place, connection, "an answered invitation").await
 }
 
 /// Gives the server of the connection `connection_id` the reminders chosen
@@ -1198,12 +1197,12 @@ pub(crate) async fn answer(
 /// (see [`per_user_target`]).
 pub(crate) async fn remind(
     db: &Db,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     connection_id: i64,
     row: &SyncRow,
     minutes: &[i64],
 ) -> Result<bool> {
-    let Some(target) = per_user_target(db, c, connection_id, row).await? else {
+    let Some(target) = per_user_target(db, connection_id, row).await? else {
         return Ok(false);
     };
     let uid = &row.ical_uid;
@@ -1234,7 +1233,7 @@ pub(crate) async fn remind(
     if !changes::per_user_only(&patch, &target.server) {
         return Err(CoreError::Jmap(REMINDERS_APART.into()));
     }
-    set_per_user(db, c, target, patch, "chosen reminders").await
+    set_per_user(db, place, target, patch, "chosen reminders").await
 }
 
 /// Tells the server of the connection `connection_id` that a reminder of
@@ -1245,12 +1244,12 @@ pub(crate) async fn remind(
 /// has: the dismissal stays on this device (see [`per_user_target`]).
 pub(crate) async fn acknowledge(
     db: &Db,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     connection_id: i64,
     row: &SyncRow,
     queued: &QueuedAcknowledgement,
 ) -> Result<bool> {
-    let Some(target) = per_user_target(db, c, connection_id, row).await? else {
+    let Some(target) = per_user_target(db, connection_id, row).await? else {
         return Ok(false);
     };
     let ack = alerts::Acknowledgement {
@@ -1261,7 +1260,7 @@ pub(crate) async fn acknowledge(
     let Some(patch) = alerts::acknowledgement(&target.server, &target.in_effect, &ack) else {
         return Ok(false);
     };
-    set_per_user(db, c, target, patch, "a dismissed reminder").await
+    set_per_user(db, place, target, patch, "a dismissed reminder").await
 }
 
 /// Why chosen reminders don't go up.
@@ -1270,7 +1269,6 @@ const REMINDERS_APART: &str = "the event's reminders can't change apart from the
 /// The server's event of a row, for a change of what is the user's own in
 /// it (draft section 5.4), such as its reminders.
 struct PerUserTarget {
-    remote: String,
     connection: JmapConnection,
     /// The state the events last synced to, which the change goes in.
     state: String,
@@ -1293,11 +1291,9 @@ struct PerUserTarget {
 /// sync to bring them.
 async fn per_user_target(
     db: &Db,
-    c: &ConnectedClient,
     connection_id: i64,
     row: &SyncRow,
 ) -> Result<Option<PerUserTarget>> {
-    let remote = remote_account(c).ok_or_else(not_offered)?;
     let event_id = row.event.id;
     let (connection, events, known) = db
         .read(move |conn| {
@@ -1339,7 +1335,6 @@ async fn per_user_target(
         _ => Map::new(),
     };
     Ok(Some(PerUserTarget {
-        remote,
         connection,
         state,
         remote_id,
@@ -1357,24 +1352,19 @@ async fn per_user_target(
 /// event it no longer has, nor one it forbids, which stays on this device.
 async fn set_per_user(
     db: &Db,
-    c: &ConnectedClient,
+    place: &Place<'_>,
     target: PerUserTarget,
     mut patch: Map<String, Value>,
     what: &str,
 ) -> Result<bool> {
     alerts::occurrences_along(&target.server, &mut patch);
     let arguments = json!({
-        "accountId": target.remote,
+        "accountId": place.remote,
         "ifInState": target.state,
         "sendSchedulingMessages": false,
         "update": {target.remote_id.as_str(): patch},
     });
-    let answer = c
-        .calls(&USING, vec![(SET, arguments)])
-        .await
-        .map_err(client::map_error)?
-        .remove(0);
-    let response = match answer {
+    let response = match place.call(SET, arguments).await? {
         Answer::Done(response) => response,
         Answer::Failed { kind, .. } if kind == "stateMismatch" => {
             return Err(CoreError::Offline);
@@ -1395,7 +1385,7 @@ async fn set_per_user(
             _ => Err(CoreError::Jmap(reason(error))),
         };
     }
-    read_back(db, c, &target.remote, target.connection, what).await?;
+    read_back(db, place, target.connection, what).await?;
     Ok(true)
 }
 
@@ -1854,14 +1844,6 @@ fn refusal(sending: Sending, error: &Value) -> Outcome {
     }
 }
 
-/// Whether this app can tell a meeting's people by mail of a change made
-/// through `c`, when its server won't. Not in the name of a shared mailbox's
-/// owner where the user can't send from it: a change there that needs telling
-/// stays as the server refused it.
-fn mails(c: &ConnectedClient) -> bool {
-    !c.shared || c.supports_submission
-}
-
 /// Whether a change the server refused with SetError `error`, asked to send
 /// its scheduling messages, may go again without them: after any refusal
 /// but notFound, for an event the server no longer has. Not after an answer
@@ -1910,15 +1892,19 @@ fn uploaded(conn: &Connection, push: &PendingPush, remote_id: &str, body: &str) 
 
 struct Source<'a> {
     db: &'a Db,
-    c: &'a ConnectedClient,
-    remote: &'a str,
+    place: &'a Place<'a>,
     page: usize,
     connection: JmapConnection,
 }
 
-impl Source<'_> {
-    async fn calls(&self, calls: Vec<(&str, Value)>) -> Result<Vec<Answer>> {
-        self.c.calls(&USING, calls).await.map_err(client::map_error)
+impl<'a> Source<'a> {
+    fn new(db: &'a Db, place: &'a Place<'a>, connection: JmapConnection) -> Self {
+        Self {
+            db,
+            place,
+            page: page_size(place.c),
+            connection,
+        }
     }
 
     /// Reads the connection again, for the states the last pull stored.
@@ -1953,7 +1939,7 @@ impl Source<'_> {
         synced: &mut Synced,
     ) -> Result<Pushed> {
         let mut state = self.connection.event_state.clone();
-        let (limit, budget) = set_limits(self.c);
+        let (limit, budget) = set_limits(self.place.c);
         let mut pushed = Pushed::Nothing;
         let untried = pushes
             .iter()
@@ -2053,7 +2039,7 @@ impl Source<'_> {
                         if split && call.len() > 1 {
                             alone = true;
                             rest.extend(call.into_iter().rev());
-                        } else if mails(self.c) && call.iter().all(|item| item.schedule) {
+                        } else if self.place.mails && call.iter().all(|item| item.schedule) {
                             // A server that won't send the scheduling
                             // messages may take the changes without them,
                             // and this app tells of them then.
@@ -2092,7 +2078,7 @@ impl Source<'_> {
                         Err(error) => match adapted(&item.kind, &error) {
                             Some(kind) => again.push(Sending { kind, ..item }),
                             None if item.schedule
-                                && mails(self.c)
+                                && self.place.mails
                                 && unscheduled_may_go(&error) =>
                             {
                                 again.push(item.unscheduled());
@@ -2141,7 +2127,8 @@ impl Source<'_> {
                 }
             }
         }
-        let mut arguments = json!({"accountId": self.remote, "sendSchedulingMessages": schedule});
+        let mut arguments =
+            json!({"accountId": self.place.remote, "sendSchedulingMessages": schedule});
         if let Some(state) = state {
             arguments["ifInState"] = state.into();
         }
@@ -2154,7 +2141,7 @@ impl Source<'_> {
         if !destroy.is_empty() {
             arguments["destroy"] = Value::Array(destroy);
         }
-        set_answer(SET, self.calls(vec![(SET, arguments)]).await?.remove(0))
+        set_answer(SET, self.place.call(SET, arguments).await?)
     }
 
     /// Records what became of changes, and tells of those that conflicted.
@@ -2263,7 +2250,7 @@ impl Source<'_> {
         // One request asks for the changes of both.
         let mut calls = self.change_calls(&CALENDARS, &calendar_state, 0);
         calls.extend(self.change_calls(&EVENTS, &event_state, 3));
-        let mut answers = self.calls(calls).await?.into_iter();
+        let mut answers = self.place.calls(calls).await?.into_iter();
         let calendars = read_changes(&CALENDARS, &mut answers)?;
         let events = read_changes(&EVENTS, &mut answers)?;
         let (put, widened) = match calendars {
@@ -2300,15 +2287,15 @@ impl Source<'_> {
     /// A /changes call of `kind` since `since` and gets of what it created
     /// and updated, to go at position `first` of a request.
     fn change_calls(&self, kind: &Kind, since: &str, first: usize) -> Vec<(&'static str, Value)> {
-        methods::change_calls(kind, self.remote, self.page, since, first)
+        methods::change_calls(kind, &self.place.remote, self.page, since, first)
     }
 
     /// Every calendar of the account, as changes that leave none out.
     async fn list_calendars(&self) -> Result<Changes> {
-        let get =
-            json!({"accountId": self.remote, "ids": null, "properties": CALENDARS.properties});
-        let answer = self.calls(vec![(CALENDARS.get, get)]).await?.remove(0);
-        let response = done(answer, CALENDARS.get)?;
+        let get = json!({
+            "accountId": self.place.remote, "ids": null, "properties": CALENDARS.properties,
+        });
+        let response = done(self.place.call(CALENDARS.get, get).await?, CALENDARS.get)?;
         Ok(Changes {
             state: text(&response, "state", CALENDARS.get)?,
             objects: list(response),
@@ -2335,7 +2322,7 @@ impl Source<'_> {
             ..
         } = calendars;
         let connection = self.connection.clone();
-        let shared = self.c.shared;
+        let shared = self.place.shared;
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -2434,7 +2421,7 @@ impl Source<'_> {
             }
             since = state;
             let calls = self.change_calls(&EVENTS, &since, 0);
-            let mut answers = self.calls(calls).await?.into_iter();
+            let mut answers = self.place.calls(calls).await?.into_iter();
             changes = match read_changes(&EVENTS, &mut answers)? {
                 Some(changes) => changes,
                 None => return Ok(false),
@@ -2452,6 +2439,7 @@ impl Source<'_> {
     /// aren't checked, as Cyrus answers 0 for every page of a query
     /// without a filter.
     async fn list_events(&self, known: &HashMap<String, Value>) -> Result<bool> {
+        let remote = &self.place.remote;
         let mut changed = false;
         'restart: for _ in 0..MAX_LISTING_RESTARTS {
             let mut listed: Vec<String> = Vec::new();
@@ -2462,24 +2450,24 @@ impl Source<'_> {
                 let position = listed.len();
                 let mut calls = Vec::new();
                 if state.is_none() {
-                    calls.push((EVENTS.get, json!({"accountId": self.remote, "ids": []})));
+                    calls.push((EVENTS.get, json!({"accountId": remote, "ids": []})));
                 }
                 let query = format!("c{}", calls.len());
                 calls.push((
                     QUERY,
                     json!({
-                        "accountId": self.remote, "position": position, "limit": self.page,
+                        "accountId": remote, "position": position, "limit": self.page,
                         "calculateTotal": true,
                     }),
                 ));
                 calls.push((
                     EVENTS.get,
                     json!({
-                        "accountId": self.remote,
+                        "accountId": remote,
                         "#ids": {"resultOf": query, "name": QUERY, "path": "/ids"},
                     }),
                 ));
-                let mut answers = self.calls(calls).await?.into_iter();
+                let mut answers = self.place.calls(calls).await?.into_iter();
                 let mut answer = || answers.next().expect("calls answers every call");
                 if state.is_none() {
                     let response = done(answer(), EVENTS.get)?;
@@ -2548,10 +2536,10 @@ impl Source<'_> {
     /// Cyrus gives events whose alerts it schedules, with no change of
     /// them to tell.
     async fn events_came_or_went(&self, since: &str) -> Result<bool> {
-        let changes =
-            json!({"accountId": self.remote, "sinceState": since, "maxChanges": self.page});
-        let answer = self.calls(vec![(EVENTS.changes, changes)]).await?.remove(0);
-        Ok(match answer {
+        let changes = json!({
+            "accountId": self.place.remote, "sinceState": since, "maxChanges": self.page,
+        });
+        Ok(match self.place.call(EVENTS.changes, changes).await? {
             Answer::Done(changes) => {
                 changes["hasMoreChanges"].as_bool() == Some(true)
                     || !strings(&changes["created"]).is_empty()
