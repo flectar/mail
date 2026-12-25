@@ -1,0 +1,36 @@
+name: Mac photographs, macOS 26
+on:
+  push:
+    branches: [tmp/probe-mac-photo-26]
+permissions:
+  contents: read
+jobs:
+  photograph:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p results app
+          gh release download v0.1.0-beta.2 --repo "$GITHUB_REPOSITORY" --pattern '*-macos-x64.zip' --dir app
+          shasum -a 256 app/*.zip
+          ditto -x -k app/*.zip app
+          clang -fobjc-arc -Wall -framework Cocoa -framework ImageIO -framework QuartzCore -o desk .probe/desk.m
+          python3 -m venv venv && venv/bin/pip install -q pillow
+          for key in reduceTransparency reduceMotion; do defaults write com.apple.universalaccess $key -bool false; done
+          killall universalaccessd cfprefsd Dock Finder ControlCenter SystemUIServer WindowManager || true
+          sleep 4
+          venv/bin/python -u .probe/photograph.py "app/Flectar Mail.app" .probe/pictures results/pictures 2>&1 | tee results/log.txt; exit ${PIPESTATUS[0]}
+      - if: always()
+        run: |
+          venv/bin/python -u .probe/switch.py "app/Flectar Mail.app" .probe/pictures results/switch 2>&1 | tee results/switch.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: photographs
+          path: results
+          retention-days: 5

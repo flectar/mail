@@ -1,0 +1,18 @@
+name: Seed
+targets:
+  Seed:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [Seed.swift]
+    info: { path: Info.plist, properties: { UILaunchScreen: {} } }
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.flectar.mail
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_REQUIRED: NO
+        DEVELOPMENT_TEAM: ""
+schemes:
+  Seed:
+    build: { targets: { Seed: all } }
