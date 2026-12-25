@@ -258,8 +258,10 @@ async fn undo_during_a_try_without_a_connection_goes_out_last() {
     let id = fixture.first().await;
     fixture.act(id, ActionKind::Archive, None).await;
     // Nothing listens there any more.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = port.local_addr().unwrap().port();
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
     let away = AccountConfig {
         ews_url: format!("https://127.0.0.1:{port}/EWS/Exchange.asmx"),
         ..fixture.config.clone()
