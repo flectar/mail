@@ -639,6 +639,47 @@ fn a_table_counts_with_its_rows_and_columns() {
     }
 }
 
+/// The engine builds a table only from its rows and cells.
+#[test]
+fn text_that_gets_no_line_keeps_the_message_whole() {
+    let message = |not: &str| format!("<p>Dear Ana,</p><p>We will {not} come.</p>");
+    let plain = message("not");
+    for display in [
+        "table",
+        "inline-table",
+        "table-row-group",
+        "table-column",
+        "table-column-group",
+    ] {
+        let other = message(&format!("<span style=\"display:{display}\">not</span>"));
+        assert!(!is_quote_of(&other, &plain), "{display}");
+        assert!(!is_quote_of(&plain, &other), "{display}");
+    }
+    let plain = "<p>Dear Ana,</p><p>We will not come.</p>";
+    let table = |style: &str| {
+        format!(
+            "<p>Dear Ana,</p><table><tbody style=\"{style}\"><tr><td>We will not come.</td></tr>\
+             </tbody></table>"
+        )
+    };
+    let set = table("display:table");
+    assert!(!is_quote_of(&set, plain));
+    assert!(!is_quote_of(plain, &set));
+    assert!(!is_quote_of(&set, &set));
+    assert!(is_quote_of(&table(""), plain));
+    assert!(is_quote_of(plain, &table("")));
+    // Text in every place where it gets a line.
+    let columns = "<table><caption>Prices</caption><colgroup><col width=\"90\"><col></colgroup>\
+        <thead><tr><th>What</th><th>How many</th></tr></thead><tbody><tr><td>Bread</td>\
+        <td><table><tr><td>2</td></tr></table></td></tr></tbody></table>\
+        <div>Milk <b>and <p>eggs</p> too</b><ul><li>Salt</li></ul></div>";
+    assert!(is_quote_of(columns, columns));
+    // As deep as the reader shows.
+    let (begin, end) = ("<table><tr><td>", "</td></tr></table>");
+    let deep = format!("{}{plain}{}", begin.repeat(20), end.repeat(20));
+    assert!(is_quote_of(&deep, plain));
+}
+
 #[test]
 fn a_caption_counts_with_its_side() {
     let table = |caption: &str| {
@@ -660,14 +701,13 @@ fn a_table_of_one_cell_changes_nothing() {
     assert!(is_quote_of(&within, earlier));
     assert!(is_quote_of(earlier, &within));
     // Two of them stand beside each other, whatever they stand in.
-    for row in [
-        "<table><tr style=\"display:block\"><td>Bread</td><td>2</td></tr></table>",
-        "<table><tr><td><div style=\"display:table-cell\">Bread</div>\
-         <div style=\"display:table-cell\">2</div></td></tr></table>",
-    ] {
+    let within = "<table><tr><td><div style=\"display:table-cell\">Bread</div>\
+         <div style=\"display:table-cell\">2</div></td></tr></table>";
+    let blocks = "<table><tr style=\"display:block\"><td>Bread</td><td>2</td></tr></table>";
+    for row in [within, blocks] {
         assert!(!is_quote_of(row, "<p>Bread</p><p>2</p>"), "{row}");
-        assert!(is_quote_of(row, row), "{row}");
     }
+    assert!(is_quote_of(within, within));
 }
 
 #[test]

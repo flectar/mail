@@ -1,10 +1,10 @@
 //! Whether the reader shows a quote just as it shows the message quoted.
 //!
-//! The engine works out the styles of both messages as it does for the
-//! reader, without laying them out, and one function reads both. It doesn't
-//! ask what a value does. Each property whose final value isn't the usual one
-//! has to have the same in both, at the same words: for the words and for
-//! the block whose lines they stand in, and for each element that does
+//! The engine works out the styles and the boxes of both messages as it does
+//! for the reader, without laying them out, and one function reads both. It
+//! doesn't ask what a value does. Each property whose final value isn't the
+//! usual one has to have the same in both, at the same words: for the words and
+//! for the block whose lines they stand in, and for each element that does
 //! something of its own, be it by its style, its background or its name.
 //! [`is_harmless`] has the only exceptions, and what isn't known counts. In
 //! doubt the quote stays open.
@@ -166,7 +166,13 @@ fn styled(html: &str, look: Option<EmailAppearance>, limit: &Limit<'_>) -> Optio
         document.resolve_stylist(0.0);
     }
     // A size in parts of the window holds for one window only.
-    (!document.stylist_device().used_viewport_size()).then_some(document)
+    if document.stylist_device().used_viewport_size() || limit.is_over() {
+        return None;
+    }
+    // Gives each text that the engine puts into a line its place there, without
+    // setting the lines (`Reading::text`).
+    document.resolve_layout_children();
+    Some(document)
 }
 
 /// Whether a style sheet has rules that hold only at times, as `@media` does,
@@ -747,7 +753,10 @@ impl Visit for Reading<'_> {
             } else {
                 under
             };
-            let unknown = !is_seen(color, around.behind)
+            // The engine leaves some text out, as it does with text that stands
+            // in a table and in no cell.
+            let unknown = node.layout_parent.get().is_none()
+                || !is_seen(color, around.behind)
                 || through.outside
                 || under.outside
                 || self.down > MOST_ROOM_DOWN;
