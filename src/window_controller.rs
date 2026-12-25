@@ -400,7 +400,6 @@ pub(super) fn quit_after_last_window() {
 pub(super) fn window_closed() {
     if LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.get()) && other_windows() == 0 {
         let _ = slint::quit_event_loop();
-        return;
     }
     #[cfg(target_os = "macos")]
     if let Some(app) = LIFECYCLE.with(|lifecycle| lifecycle.main_window.borrow().clone()) {
