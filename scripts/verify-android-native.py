@@ -29,6 +29,7 @@ NATIVE_METHODS = {
     ),
     "GoogleAuthorization": ("nativeResult",),
     "JoinActivity": ("nativeJoin",),
+    "NetworkWatch": ("nativeChanged",),
     "MailCheckJob": ("nativeCheck", "nativeStop"),
     "NotificationActionReceiver": ("nativeRespond",),
     "QrScanner": ("nativeResult",),

@@ -458,6 +458,9 @@ fn background_services(env: &mut JNIEnv, context: &JObject) -> Result<EngineServ
         .map_err(|error| format!("Android certificate checks: {error}"))?;
     let vm = env.get_java_vm().map_err(|error| error.to_string())?;
     crate::proxy::install(vm);
+    if let Err(error) = crate::metered::install_from(env, context) {
+        tracing::warn!(%error, "whether the network is metered is unavailable");
+    }
     let directory = |env: &mut JNIEnv, method: &str| -> Result<PathBuf, String> {
         let file = env
             .call_method(context, method, "()Ljava/io/File;", &[])

@@ -7,11 +7,13 @@
 //! tell whether there is a network. Each watcher reports the answer at once
 //! and again whenever it changes.
 
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
 #[cfg(linux_desktop)]
 mod linux;
-#[cfg(any(target_os = "android", target_env = "ohos"))]
+#[cfg(target_env = "ohos")]
 mod polled;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -43,7 +45,12 @@ pub(crate) fn watch(
         apple::watch(reported, woke);
         true
     }
-    #[cfg(any(target_os = "android", target_env = "ohos"))]
+    #[cfg(target_os = "android")]
+    {
+        let _ = (woke, runtime);
+        android::watch(reported)
+    }
+    #[cfg(target_env = "ohos")]
     {
         let _ = woke;
         polled::watch(metered_alone(reported), runtime)
@@ -61,8 +68,22 @@ pub(crate) fn watch(
     }
 }
 
+/// What the connection costs now, on a system that tells of its network only
+/// while the app is in front, for a check in the background.
+#[cfg_attr(not(background_checks), allow(dead_code))]
+pub(crate) fn cost() -> Option<Report> {
+    #[cfg(target_os = "android")]
+    {
+        android::cost()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
 /// For a watcher that only learns whether the connection is metered.
-#[allow(dead_code, reason = "not every system needs it")]
+#[cfg(target_env = "ohos")]
 fn metered_alone(reported: impl Fn(Report)) -> impl Fn(bool) {
     move |metered| {
         reported(Report {
