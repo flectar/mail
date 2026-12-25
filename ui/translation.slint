@@ -325,7 +325,7 @@ export component TranslationPage inherits VerticalLayout {
                 description: Translation.service-index == 1
                     ? @tr("DeepL translates with your API key. With a free key, DeepL's terms let it keep the text and don't allow personal data, which mail usually holds. With a paid key, DeepL keeps the text only as long as it needs to translate it and doesn't use it to improve its services.")
                     : Translation.service-index == 2
-                    ? @tr("Microsoft Translator translates with your Azure Translator key and receives the text you translate.")
+                    ? @tr("Microsoft Translator translates with your Azure Translator key and receives the text you translate. It doesn't store the text or use it for training.")
                     : Translation.service-index == 3
                     ? @tr("Your LibreTranslate server, or libretranslate.com with a key, receives the text you translate.")
                     : Translation.service-index == 4
@@ -420,7 +420,10 @@ export component TranslationPage inherits VerticalLayout {
                 }
             }
             if Translation.settings-state == "failed" : Text {
-                text: TranslationWords.failure(Translation.settings-failure, Translation.settings-detail, "", true);
+                // Microsoft refuses a wrong region as it does a wrong key.
+                text: Translation.service-index == 2 && Translation.settings-failure == "key"
+                    ? @tr("The translation service didn't accept the key or the region.")
+                    : TranslationWords.failure(Translation.settings-failure, Translation.settings-detail, "", true);
                 color: root.error-color;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;

@@ -16062,7 +16062,7 @@ msgstr ""
 #: ui/translation.slint
 msgid ""
 "Microsoft Translator translates with your Azure Translator key and receives "
-"the text you translate."
+"the text you translate. It doesn't store the text or use it for training."
 msgstr ""
 
 #: ui/translation.slint
@@ -16111,6 +16111,10 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "The service is ready."
+msgstr ""
+
+#: ui/translation.slint
+msgid "The translation service didn't accept the key or the region."
 msgstr ""
 
 #: ui/translation.slint
