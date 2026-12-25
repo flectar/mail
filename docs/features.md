@@ -1420,6 +1420,12 @@ from this device or from the server, and a copy of mail sent from here leaves
 out who it was blind copied to. A forward waits for its files, these and the
 original's attachments, before it can be sent.
 
+**Redirect…**, in a message's **More** menu, sends the message on as it arrived,
+so its new recipient sees the original sender and replies to them. A signature
+stays valid. Accounts that send through Google or Microsoft don't have it,
+because those servers put the account's own address in place of the sender. A
+redirected message goes out at once and isn't kept in Sent.
+
 A message that carries another message inside it, forwarded inline or as an
 attachment, or returned by a bounce, shows that message below its own text,
 under the sender, date, subject and recipients it had. It's listed with the

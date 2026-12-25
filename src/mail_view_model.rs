@@ -1136,6 +1136,7 @@ fn show_selected_labels(
         }));
     let reader = ReaderRef::main(app);
     crate::mail_limits::show_selected(&reader, selected);
+    crate::redirect::show_selected(&reader, &state.connected_accounts, selected);
     apply_label_rows(&reader, labels, selected, &state.label_search);
 }
 

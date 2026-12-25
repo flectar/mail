@@ -1,0 +1,25 @@
+import { ComposeContact } from "models.slint";
+
+// Sending the open message on as it arrived (src/redirect.rs).
+export global Redirect {
+    // The message's account can send it in the name of its sender.
+    in property <bool> available;
+    // Where the dialog is: "" (closed), "edit" or "sending".
+    in property <string> stage;
+    // Whose message it is, as the open message shows the address.
+    in property <string> sender;
+    // The address it goes out from.
+    in property <string> account;
+    in-out property <string> to;
+    in property <string> error;
+    // The contacts that match the address being typed.
+    in property <[ComposeContact]> contacts;
+    callback start();
+    callback send();
+    callback close();
+    // `to` was typed in.
+    callback edited();
+    // The contact at this index in place of the address being typed.
+    callback select-contact(int);
+    callback dismiss-contacts();
+}

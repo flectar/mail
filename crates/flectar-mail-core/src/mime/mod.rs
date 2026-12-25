@@ -5786,7 +5786,7 @@ pub fn check_addresses<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> 
 /// A new Message-ID for `domain`, in angle brackets. Its left part is random:
 /// one made from the time would tell every recipient when the message was
 /// written, which a scheduled message is often meant not to.
-fn new_message_id(domain: &str) -> String {
+pub(crate) fn new_message_id(domain: &str) -> String {
     use rand::Rng;
     let mut rng = rand::rng();
     let token: String = (0..26)

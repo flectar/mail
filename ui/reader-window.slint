@@ -17,6 +17,8 @@ import { LinkWarning } from "link-warning.slint";
 import { MailLimitsUi } from "mail-limits.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { BlockSender } from "block-sender.slint";
+import { RedirectDialog } from "dialogs/redirect-dialog.slint";
+import { Redirect } from "redirect.slint";
 import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { Icons } from "look.slint";
@@ -62,7 +64,7 @@ export component ReaderWindow inherits Window {
     private property <bool> trash-delete-open: false;
     // A question, a picker or a preview covers the conversation.
     out property <bool> dialog-open: pane.dialog-open || root.trash-delete-open || MovePickerUi.open || WhenUi.open
-        || Unsubscribe.stage != "" || BlockSender.stage == "confirm" || LinkWarning.open || MailAttachments.open
+        || Unsubscribe.stage != "" || BlockSender.stage == "confirm" || Redirect.stage != "" || LinkWarning.open || MailAttachments.open
         || AccountMailPreferences.reader-open;
     // Ask before deleting the conversation for good.
     public function confirm-trash-deletion() { root.trash-delete-open = true; }
@@ -95,7 +97,7 @@ export component ReaderWindow inherits Window {
             if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
             if event.text == Key.Escape && !EmailReader.find-open && !ReaderUi.has_selection
                 && !EmailReader.caret-mode && !ReaderUi.rendering_info_open && !root.trash-delete-open
-                && !MovePickerUi.open && !WhenUi.open && Unsubscribe.stage == "" && BlockSender.stage != "confirm" && !RemoteImages.choosing
+                && !MovePickerUi.open && !WhenUi.open && Unsubscribe.stage == "" && BlockSender.stage != "confirm" && Redirect.stage == "" && !RemoteImages.choosing
                 && !MailAttachments.open && !AccountMailPreferences.reader-open {
                 root.request-close();
                 return accept;
@@ -163,6 +165,12 @@ export component ReaderWindow inherits Window {
     }
 
     if BlockSender.stage == "confirm" : BlockSenderDialog {
+        width: parent.width;
+        height: parent.height;
+        z: 16000;
+    }
+
+    if Redirect.stage != "" : RedirectDialog {
         width: parent.width;
         height: parent.height;
         z: 16000;

@@ -7,8 +7,8 @@
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AppWindow, AutoReplies, BlockSender, CalendarEditorForm,
     CalendarEventRow, ComposerUi, ContactImport, EmailRow, ExchangeSetup, FilesUi, LinkWarning,
-    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, RemoteImages,
-    SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
+    MailListEntry, MailRules, MotionSettings, MovePickerUi, MoveTargetRow, ReaderUi, Redirect,
+    RemoteImages, SavedSearchUi, SyncUi, TabsUi, Unsubscribe, WhenUi, WindowChrome,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -71,7 +71,7 @@ fn settled(draw: impl Fn()) -> impl Fn() {
     move || (0..3).for_each(|_| draw())
 }
 
-/// Four of the dialogs close through their controllers in Rust, which empty
+/// Five of the dialogs close through their controllers in Rust, which empty
 /// the stage. These stand in for them.
 fn close_from_rust(app: &AppWindow) {
     let weak = app.as_weak();
@@ -83,6 +83,11 @@ fn close_from_rust(app: &AppWindow) {
     app.global::<BlockSender>().on_close(move || {
         let app = weak.unwrap();
         app.global::<BlockSender>().set_stage("".into());
+    });
+    let weak = app.as_weak();
+    app.global::<Redirect>().on_close(move || {
+        let app = weak.unwrap();
+        app.global::<Redirect>().set_stage("".into());
     });
     let weak = app.as_weak();
     app.global::<ContactImport>().on_close(move || {
@@ -99,7 +104,7 @@ fn close_from_rust(app: &AppWindow) {
 /// A question or a picker: its name, what opens it and whether it is open.
 type Dialog = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
 
-const DIALOGS: [Dialog; 11] = [
+const DIALOGS: [Dialog; 12] = [
     (
         "unsubscribe question",
         |app| app.global::<Unsubscribe>().set_stage("confirm".into()),
@@ -109,6 +114,11 @@ const DIALOGS: [Dialog; 11] = [
         "block sender question",
         |app| app.global::<BlockSender>().set_stage("confirm".into()),
         |app| !app.global::<BlockSender>().get_stage().is_empty(),
+    ),
+    (
+        "redirect form",
+        |app| app.global::<Redirect>().set_stage("edit".into()),
+        |app| !app.global::<Redirect>().get_stage().is_empty(),
     ),
     (
         "remote image question",

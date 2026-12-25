@@ -152,6 +152,7 @@ mod reader_window;
 mod reader_window_tests;
 mod recipient_chips;
 mod recipient_field;
+mod redirect;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
@@ -8210,6 +8211,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ai_features::install(&app, &state, &runtime);
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
+    redirect::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,

@@ -3350,6 +3350,24 @@ msgid "Could not unblock: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Redirected to: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not redirect the message: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The mail server of this account puts its own address in place of the sender. "
+"Use “Forward as attachment” instead."
+msgstr ""
+
+#: ui/app.slint
+msgid "Enter the address of the new recipient."
+msgstr ""
+
+#: ui/app.slint
 msgid "You can allow up to {} senders and domains."
 msgstr ""
 
@@ -4956,6 +4974,7 @@ msgstr ""
 #: ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint
 #: ui/dialogs/oauth-setup-dialog.slint
+#: ui/dialogs/redirect-dialog.slint
 #: ui/dialogs/saved-search-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
@@ -7031,6 +7050,7 @@ msgid "Save signature"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/dialogs/redirect-dialog.slint
 msgid "Sending…"
 msgstr ""
 
@@ -7300,12 +7320,14 @@ msgid "OpenPGP: digitally signed, not encrypted"
 msgstr ""
 
 #: ui/components/composer-fields.slint
+#: ui/dialogs/redirect-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "To"
 msgstr ""
 
 #: ui/components/composer-fields.slint
+#: ui/dialogs/redirect-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/shared-mailboxes.slint
 msgid "name@example.com"
@@ -11423,6 +11445,20 @@ msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Save settings"
+msgstr ""
+
+#: ui/dialogs/redirect-dialog.slint
+msgid "Redirect message"
+msgstr ""
+
+#: ui/dialogs/redirect-dialog.slint
+msgid ""
+"The recipient gets the message unchanged, from its sender: {}. It goes out "
+"from the account {}."
+msgstr ""
+
+#: ui/dialogs/redirect-dialog.slint
+msgid "Redirect"
 msgstr ""
 
 #: ui/dialogs/rendering-info-dialog.slint
@@ -17128,6 +17164,10 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Continue editing"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Redirect…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

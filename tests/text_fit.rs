@@ -20,7 +20,7 @@ use flectar_mail::{
     ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow,
     ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments,
     MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails,
-    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
+    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, Redirect, SidebarRow, SidebarRowKind,
     SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
     TabsUi, ThreadMessageRow,
 };
@@ -796,6 +796,7 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    app.global::<Redirect>().set_stage("".into());
     app.global::<SyncUi>().set_state("off".into());
     app.global::<SyncUi>().set_billing("".into());
     app.global::<SyncUi>().set_held_sign_ins(false);
@@ -1017,6 +1018,13 @@ fn states() -> Vec<State> {
         }),
         state("mail minimal", |app| {
             app.set_workspace_layout("minimal".into())
+        }),
+        state("mail redirect", |app| {
+            let redirect = app.global::<Redirect>();
+            redirect.set_sender("jamie.rivera@example.com".into());
+            redirect.set_account("alex.morgan@example.com".into());
+            redirect.set_error("Enter the address of the new recipient.".into());
+            redirect.set_stage("edit".into());
         }),
         state("mail attachments", |app| {
             app.global::<MailAttachments>().set_rows(model(

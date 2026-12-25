@@ -459,6 +459,7 @@ fn close(id: u64) {
     crate::ai_features::forget(key);
     crate::unsubscribe::forget(key);
     crate::message_source::forget(key);
+    crate::redirect::forget(key);
     // The window goes once the event that closed it is handled, as the
     // callback that asked may still be running.
     Timer::single_shot(Duration::ZERO, move || {
@@ -591,6 +592,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
             &reader.label_search.borrow(),
         );
         crate::mail_limits::show_selected(&host, Some(&row));
+        crate::redirect::show_selected(&host, &state.connected_accounts, Some(&row));
         crate::mail_view_model::apply_selected_favicon(
             &host,
             state.favicon_icons.get(&shown.domain),
@@ -857,6 +859,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::redirect::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);

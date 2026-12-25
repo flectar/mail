@@ -1,0 +1,152 @@
+import { ComposerContactMenu } from "../components/composer-contact-menu.slint";
+import { AddressField } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
+import { AppTheme } from "../design-system.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { FormAnswers } from "../look-parts.slint";
+import { DialogSurface, FormTitle } from "../look.slint";
+import { Redirect } from "../redirect.slint";
+import { TypeScale } from "../typography.slint";
+
+// Whom the open message goes on to (src/redirect.rs).
+export component RedirectDialog inherits Rectangle {
+    private property <bool> sending: Redirect.stage == "sending";
+    private property <int> highlighted: 0;
+    private property <int> suggested: Redirect.contacts.length;
+    changed suggested => { root.highlighted = 0; }
+
+    background: AppTheme.scrim;
+    accessible-role: groupbox;
+    accessible-label: title.text;
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { root.cancel(); }
+
+    function cancel() {
+        if !root.sending { Redirect.close(); }
+    }
+    function choose(index: int) {
+        Redirect.select-contact(index);
+        input.focus();
+        input.move-caret-to-end();
+    }
+
+    init => { input.focus(); }
+
+    InputShield { }
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            reject
+        }
+
+        DialogSurface {
+            width: min(480px, parent.width - 32px);
+            height: card.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            foot: answers.foot;
+            flat: true;
+
+            card := VerticalLayout {
+                padding: 22px;
+                padding-top: 20px;
+                spacing: 12px;
+
+                title := FormTitle {
+                    text: @tr("Redirect message");
+                    color: AppTheme.title;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("The recipient gets the message unchanged, from its sender: {}. It goes out from the account {}.", Redirect.sender, Redirect.account);
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: @tr("To");
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.secondary;
+                    }
+                    FocusScope {
+                        height: input.height;
+                        capture-key-pressed(event) => {
+                            if root.suggested == 0 {
+                                return reject;
+                            }
+                            // As in a composer's recipient fields.
+                            if event.text == Key.DownArrow {
+                                root.highlighted = min(root.suggested - 1, root.highlighted + 1);
+                                return accept;
+                            }
+                            if event.text == Key.UpArrow {
+                                root.highlighted = max(0, root.highlighted - 1);
+                                return accept;
+                            }
+                            if event.text == Key.Return || event.text == Key.Tab {
+                                root.choose(root.highlighted);
+                                return accept;
+                            }
+                            if event.text == Key.Escape {
+                                Redirect.dismiss-contacts();
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        input := AddressField {
+                            width: parent.width;
+                            text <=> Redirect.to;
+                            enabled: !root.sending;
+                            placeholder-text: @tr("name@example.com");
+                            input-label: @tr("To");
+                            invalid: Redirect.error != "";
+                            input-description: Redirect.error;
+                            edited => { Redirect.edited(); }
+                        }
+                    }
+                    if root.suggested > 0 && !root.sending : ComposerContactMenu {
+                        contacts: Redirect.contacts;
+                        highlighted-contact: root.highlighted;
+                        accent-background: AppTheme.accent-soft;
+                        accent-color: AppTheme.accent;
+                        background-color: AppTheme.surface;
+                        frame-border-color: AppTheme.border-subtle;
+                        hover-color: AppTheme.surface-raised;
+                        muted-color: AppTheme.muted;
+                        title-color: AppTheme.title;
+                        selected(index) => { root.choose(index); }
+                    }
+                    if Redirect.error != "" : Text {
+                        text: Redirect.error;
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.secondary;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+                }
+
+                answers := FormAnswers {
+                    above: 12px;
+                    lead: 8px;
+                    below: 22px;
+                    grows: true;
+                    even: true;
+                    cancel-label: @tr("Cancel");
+                    confirm-label: root.sending ? @tr("Sending…") : @tr("Redirect");
+                    can-cancel: !root.sending;
+                    can-confirm: !root.sending && Redirect.to != "";
+                    cancelled => { Redirect.close(); }
+                    confirmed => { Redirect.send(); }
+                }
+            }
+        }
+    }
+}
