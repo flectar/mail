@@ -674,11 +674,40 @@ fn unescape(v: &str) -> String {
         }
         match chars.next() {
             Some('n') | Some('N') => out.push('\n'),
+            Some('r') if crate::carddav::vcard::escaped_line_end(chars.as_str()) => {}
             Some(other) => out.push(other),
             None => {}
         }
     }
     out
+}
+
+/// `raw` written so that it reads as it did when the escaped "r" of a line
+/// end written as `\r\n` was read as a letter, or None when it has none. It
+/// tells the stored text that was read so from text changed here since.
+pub(crate) fn with_stray_r(raw: &str) -> Option<String> {
+    let mut found = false;
+    let mut out = String::with_capacity(raw.len());
+    for line in unfold(raw) {
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            if c != '\\' {
+                continue;
+            }
+            match chars.next() {
+                Some('r') if crate::carddav::vcard::escaped_line_end(chars.as_str()) => {
+                    found = true;
+                    out.pop();
+                    out.push('r');
+                }
+                Some(escaped) => out.push(escaped),
+                None => {}
+            }
+        }
+        out.push_str("\r\n");
+    }
+    found.then_some(out)
 }
 
 /// Video-call services, by the host their meeting links are on, which also
@@ -1196,7 +1225,7 @@ fn param_value(v: &str) -> Cow<'_, str> {
 
 fn organizer_prop(out: &mut String, addr: &Address) {
     match &addr.name {
-        Some(name) if !name.is_empty() => {
+        Some(name) if !name.trim().is_empty() => {
             let name = param_value(name);
             fold_parts(
                 [
@@ -1216,7 +1245,7 @@ fn attendee_prop(out: &mut String, attendee: &Address, parameters: &[&str]) {
     let name = attendee
         .name
         .as_deref()
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.trim().is_empty())
         .map(param_value);
     let prefix = if name.is_some() { "CN=" } else { "" };
     let suffix = if name.is_some() { ";" } else { "" };
@@ -2552,7 +2581,7 @@ pub fn build_reply_ics(spec: &ReplySpec) -> String {
                 .attendee
                 .name
                 .as_deref()
-                .filter(|name| !name.is_empty())
+                .filter(|name| !name.trim().is_empty())
             {
                 line.push_str(";CN=");
                 line.push_str(&param_value(name));
@@ -2953,6 +2982,37 @@ mod tests {
     }
 
     #[test]
+    fn escaped_line_ends_leave_no_stray_r() {
+        let read = |description: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:evt-7\r\nDTSTART:20260720T090000Z\r\n\
+                 DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0)
+        };
+        let invitation = read(
+            r"Join: https://teams.microsoft.com/meet/123456789?p=AbCdEf\r\n\r\nPasscode: Xy12Zw\r\NSee you\, all\r\n",
+        );
+        assert_eq!(
+            invitation.description.as_deref(),
+            Some(
+                "Join: https://teams.microsoft.com/meet/123456789?p=AbCdEf\n\nPasscode: Xy12Zw\nSee you, all\n"
+            )
+        );
+        assert_eq!(
+            invitation.join_url.as_deref(),
+            Some("https://teams.microsoft.com/meet/123456789?p=AbCdEf")
+        );
+        // On its own it stays a letter, and an escaped backslash stays text.
+        for (written, text) in [
+            (r"C:\reports", "C:reports"),
+            (r"Ends in \\r\\n", r"Ends in \r\n"),
+        ] {
+            assert_eq!(read(written).description.as_deref(), Some(text));
+        }
+    }
+
+    #[test]
     fn finds_zoom_url_in_location() {
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:evt-4\r\nLOCATION:https://acme.zoom.us/j/123456?pwd=x\r\nDTSTART:20260720T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
         assert_eq!(
@@ -3128,6 +3188,46 @@ mod tests {
         assert_eq!(parse_duration("PT"), None);
         assert_eq!(parse_duration("PT1D"), None);
         assert_eq!(parse_duration("1H"), None);
+    }
+
+    /// Nor does an invitation or its answer name people with spaces only
+    /// (#1519).
+    #[test]
+    fn a_blank_name_stays_out_of_an_invitation_and_its_answer() {
+        let blank = |email: &str| Address {
+            name: Some("  ".into()),
+            email: email.into(),
+        };
+        let ana = blank("ana@example.com");
+        let request = build_request_ics(&InviteSpec {
+            uid: "a@example.com",
+            sequence: 0,
+            summary: "Plan",
+            description: None,
+            location: None,
+            join_url: None,
+            organizer: &blank("bo@example.com"),
+            attendees: std::slice::from_ref(&ana),
+            starts_at_ms: 1_784_124_000_000,
+            ends_at_ms: 1_784_127_600_000,
+            dtstamp_ms: 1_784_000_000_000,
+        });
+        let reply = build_reply_ics(&ReplySpec {
+            invitation: None,
+            uid: "a@example.com",
+            recurrence_id_ms: None,
+            all_day: false,
+            sequence: 0,
+            summary: None,
+            organizer: "bo@example.com",
+            attendee: &ana,
+            sent_by: None,
+            partstat: "ACCEPTED",
+            comment: None,
+            dtstamp_ms: 1_784_000_000_000,
+        });
+        assert!(!request.contains("CN="), "{request}");
+        assert!(!reply.contains("CN="), "{reply}");
     }
 
     #[test]

@@ -137,6 +137,9 @@ struct MockJmap {
     /// Email/set refuses every update, naming a property of Email (RFC 8620
     /// section 5.3), which no other type has to know.
     refuse_updates: bool,
+    /// Email/set refuses every update for now, as too many came (RFC 8620
+    /// section 5.3).
+    updates_too_fast: bool,
     /// Email/set changes nothing, as the account is read-only (RFC 8620
     /// section 5.3).
     read_only: bool,
@@ -185,7 +188,36 @@ struct MockJmap {
     hidden: Vec<&'static str>,
     /// Like Stalwart, take uploads only into the user's own account.
     own_uploads_only: bool,
+    /// What the owner of the shared account keeps to themselves of the data
+    /// besides mail, `calendars` or `contacts`, whose methods it doesn't
+    /// support then. A test may change it while the server runs.
+    withheld: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    /// Like Cyrus, the Session leaves what is `withheld` out of the shared
+    /// account. Stalwart's lists all the server has, whatever is shared.
+    session_withholds: bool,
+    /// While set, every method for the data besides mail fails, which tells
+    /// nothing of it.
+    data_down: Arc<AtomicBool>,
+    /// The state of the Session, another one once something in it changes.
+    session_state: Arc<std::sync::Mutex<&'static str>>,
+    /// How the server tells who owns the shared account, if it does.
+    owner: Option<Owner>,
 }
+
+/// Whose an account is, by the address their calendars schedule for.
+#[derive(Clone, Copy)]
+enum Owner {
+    /// Like Stalwart, the account names their principal, which Principal/get
+    /// has in the user's own account.
+    Principal(&'static str),
+    /// Like Cyrus, the account has the address. It names a principal too,
+    /// which Principal/get doesn't find.
+    Session(&'static str),
+}
+
+const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
+const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
+const PRINCIPALS: &str = "urn:ietf:params:jmap:principals";
 
 type MailLog = Arc<std::sync::Mutex<Vec<(String, Change)>>>;
 
@@ -218,6 +250,7 @@ impl Default for MockJmap {
             blobs: Vec::new(),
             no_header_search: false,
             refuse_updates: false,
+            updates_too_fast: false,
             read_only: false,
             conflict: AtomicBool::new(false),
             refuse_imports: false,
@@ -236,6 +269,11 @@ impl Default for MockJmap {
             shared: false,
             hidden: Vec::new(),
             own_uploads_only: false,
+            withheld: Arc::default(),
+            session_withholds: false,
+            data_down: Arc::default(),
+            session_state: Arc::new(std::sync::Mutex::new("session-0")),
+            owner: None,
         }
     }
 }
@@ -310,7 +348,6 @@ impl MockJmap {
             "state": "session-0"
         });
         if let Some(server) = &self.contacts {
-            let contacts = "urn:ietf:params:jmap:contacts";
             let (may_create, before_rfc) = {
                 let server = server.lock().unwrap();
                 (!server.may_not_create, server.one_book)
@@ -319,28 +356,43 @@ impl MockJmap {
             if !before_rfc {
                 capability["maxAddressBooksPerCard"] = Value::Null;
             }
-            session["capabilities"][contacts] = json!({});
-            session["accounts"]["mail-account"]["accountCapabilities"][contacts] = capability;
-            session["primaryAccounts"][contacts] = json!("mail-account");
+            session["capabilities"][CONTACTS] = json!({});
+            session["accounts"]["mail-account"]["accountCapabilities"][CONTACTS] = capability;
+            session["primaryAccounts"][CONTACTS] = json!("mail-account");
         }
         if let Some(server) = &self.calendars {
-            let calendars = "urn:ietf:params:jmap:calendars";
             let may_create = !server.lock().unwrap().may_not_create;
-            session["capabilities"][calendars] = json!({});
-            session["accounts"]["mail-account"]["accountCapabilities"][calendars] = json!({
+            session["capabilities"][CALENDARS] = json!({});
+            session["accounts"]["mail-account"]["accountCapabilities"][CALENDARS] = json!({
                 "maxCalendarsPerEvent": null, "minDateTime": "1900-01-01T00:00:00Z",
                 "maxDateTime": "2100-01-01T00:00:00Z", "maxExpandedQueryDuration": "P1Y",
                 "maxParticipantsPerEvent": null, "mayCreateCalendar": may_create
             });
-            session["primaryAccounts"][calendars] = json!("mail-account");
+            session["primaryAccounts"][CALENDARS] = json!("mail-account");
         }
         let mut account = client::SessionAccount::Own(None);
         if self.shared {
             session["accounts"]["own-account"] = session["accounts"]["mail-account"].clone();
+            session["accounts"]["mail-account"]["name"] = json!("team@mail.example");
             session["accounts"]["mail-account"]["isPersonal"] = json!(false);
             session["accounts"]["mail-account"]["isReadOnly"] = json!(self.read_only);
-            session["primaryAccounts"]["urn:ietf:params:jmap:mail"] = json!("own-account");
+            for (_, primary) in session["primaryAccounts"].as_object_mut().unwrap() {
+                *primary = json!("own-account");
+            }
             account = client::SessionAccount::Shared("mail-account");
+        }
+        if let Some(owner) = self.owner {
+            session["capabilities"][PRINCIPALS] = json!({});
+            let shared = &mut session["accounts"]["mail-account"]["accountCapabilities"];
+            shared["urn:ietf:params:jmap:principals:owner"] = json!({
+                "accountIdForPrincipal": "own-account", "principalId": "p-owner"
+            });
+            if let Owner::Session(address) = owner {
+                shared[PRINCIPALS] = json!({
+                    "currentUserPrincipalId": null,
+                    CALENDARS: {"accountId": "mail-account", "calendarAddress": address}
+                });
+            }
         }
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -451,6 +503,14 @@ impl MockJmap {
                     for (id, account) in self.shared_accounts.lock().unwrap().iter() {
                         session["accounts"][id] = account.clone();
                     }
+                    if self.session_withholds {
+                        let shared = &mut session["accounts"]["mail-account"];
+                        let listed = shared["accountCapabilities"].as_object_mut().unwrap();
+                        for data in self.withheld.lock().unwrap().iter() {
+                            listed.remove(&format!("urn:ietf:params:jmap:{data}"));
+                        }
+                    }
+                    session["state"] = json!(*self.session_state.lock().unwrap());
                     session.to_string()
                 }
             } else if upload && self.own_uploads_only && account != "own-account" {
@@ -528,7 +588,8 @@ impl MockJmap {
                             Err(error) => responses.push(json!(["error", error, call_id])),
                         }
                     }
-                    json!({"methodResponses": responses, "sessionState": "session-0"}).to_string()
+                    let state = *self.session_state.lock().unwrap();
+                    json!({"methodResponses": responses, "sessionState": state}).to_string()
                 }
             };
             let content_type = if download {
@@ -550,7 +611,17 @@ impl MockJmap {
     }
 
     fn answer(&self, method: &str, args: &Value) -> std::result::Result<Value, Value> {
+        let has = |data| {
+            if self.data_down.load(Ordering::SeqCst) {
+                return Err(json!({"type": "serverFail"}));
+            }
+            if self.withheld.lock().unwrap().contains(&data) {
+                return Err(json!({"type": "accountNotSupportedByMethod"}));
+            }
+            Ok(())
+        };
         if method.starts_with("AddressBook/") || method.starts_with("ContactCard/") {
+            has("contacts")?;
             let contacts = self.contacts.as_ref().expect("the server offers contacts");
             return contacts.lock().unwrap().answer(method, args);
         }
@@ -558,6 +629,7 @@ impl MockJmap {
             || method.starts_with("CalendarEvent/")
             || method.starts_with("ParticipantIdentity/")
         {
+            has("calendars")?;
             let calendars = self
                 .calendars
                 .as_ref()
@@ -775,6 +847,22 @@ impl MockJmap {
                         .map(|mailbox| &mailbox["id"]).collect::<Vec<_>>()
                 })
             }
+            "Principal/get" => {
+                assert_eq!(args["accountId"], "own-account");
+                assert_eq!(args["ids"], json!(["p-owner"]));
+                let list = match self.owner {
+                    Some(Owner::Principal(address)) => json!([{
+                        "id": "p-owner", "capabilities": {
+                            CALENDARS: {"accountId": "mail-account", "calendarAddress": address}
+                        }
+                    }]),
+                    _ => json!([]),
+                };
+                json!({
+                    "accountId": "own-account", "state": "principals-0",
+                    "list": list, "notFound": []
+                })
+            }
             "Identity/get" => json!({
                 "accountId": "mail-account", "state": "identities-0", "notFound": [],
                 "list": [{"id": "identity-1", "name": "Reader", "email": "reader@mail.example"}]
@@ -899,6 +987,10 @@ impl MockJmap {
                     id.clone(),
                     json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
                 );
+                continue;
+            }
+            if self.updates_too_fast {
+                not_updated.insert(id.clone(), json!({"type": "rateLimit"}));
                 continue;
             }
             if self.conflict.swap(false, Ordering::SeqCst) {
@@ -1211,6 +1303,24 @@ struct MockContacts {
 }
 
 impl MockContacts {
+    /// Someone shares `book` with the user, with the `cards` in it. Stalwart
+    /// and Cyrus tell of the address book as updated, and nothing of cards.
+    fn share(&mut self, book: Value, cards: Vec<Value>) {
+        let id = book["id"].as_str().unwrap().to_owned();
+        self.book_log.push((id, Change::Updated));
+        self.books.push(book);
+        self.cards.extend(cards);
+    }
+
+    /// They stop sharing it: the address book is gone for the user, and
+    /// again no change tells of its cards.
+    fn unshare(&mut self, id: &str) {
+        self.books.retain(|book| book["id"] != id);
+        self.cards
+            .retain(|card| card["addressBookIds"].get(id).is_none());
+        self.book_log.push((id.to_owned(), Change::Destroyed));
+    }
+
     fn put_book(&mut self, book: Value) {
         put_logged(&mut self.books, &mut self.book_log, book);
     }
@@ -1589,6 +1699,25 @@ struct MockCalendars {
 }
 
 impl MockCalendars {
+    /// Someone shares `calendar` with the user, with the `events` in it.
+    /// Stalwart and Cyrus tell of the calendar as updated, and nothing of
+    /// events.
+    fn share(&mut self, calendar: Value, events: Vec<Value>) {
+        let id = calendar["id"].as_str().unwrap().to_owned();
+        self.calendar_log.push((id, Change::Updated));
+        self.calendars.push(calendar);
+        self.events.extend(events);
+    }
+
+    /// They stop sharing it: the calendar is gone for the user, and again
+    /// no change tells of its events.
+    fn unshare(&mut self, id: &str) {
+        self.calendars.retain(|calendar| calendar["id"] != id);
+        self.events
+            .retain(|event| event["calendarIds"].get(id).is_none());
+        self.calendar_log.push((id.to_owned(), Change::Destroyed));
+    }
+
     fn put_calendar(&mut self, calendar: Value) {
         put_logged(&mut self.calendars, &mut self.calendar_log, calendar);
     }
@@ -8105,29 +8234,6 @@ async fn real_server_contacts_switch_from_carddav_without_copies() {
     assert_eq!(rest(&edited), rest(&card));
 }
 
-/// A shared mailbox opens with the sign-in of the account it was added from,
-/// whose session offers that account's own contacts and calendars: that
-/// account syncs them, and the shared mailbox none.
-#[tokio::test]
-async fn shared_mailboxes_keep_no_contacts_or_calendars_of_their_session() {
-    let (_dir, _ctx, config) = fixture().await;
-    let (mut mock, _) = contacts_server(Vec::new(), Vec::new());
-    mock.calendars = calendars_server(Vec::new(), Vec::new()).0.calendars;
-    let mock = mock.start().await;
-    assert!(keeps_calendars_and_contacts(&config));
-    assert_eq!(
-        own_contacts(&config, &mock.connected).as_deref(),
-        Some("mail-account")
-    );
-
-    let mut shared = config.clone();
-    shared.settings.connection.oauth_login_email = Some("owner@mail.example".into());
-    shared.jmap_account_id = Some("team-account".into());
-    assert!(shared.jmap_shared_mailbox());
-    assert!(!keeps_calendars_and_contacts(&shared));
-    assert_eq!(own_contacts(&shared, &mock.connected), None);
-}
-
 fn push(changed: Value) -> jmap_client::event_source::Changes {
     match serde_json::from_value(json!({"@type": "StateChange", "changed": changed})).unwrap() {
         jmap_client::PushObject::StateChange { changed } => {
@@ -8232,6 +8338,40 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
     .expect("the rest of the queue goes out");
     worker.abort();
     mock.task.abort();
+}
+
+#[tokio::test]
+async fn a_jmap_account_is_back_soon_after_its_server() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, mut config) = fixture().await;
+    credentials::store_async(
+        ctx.credentials.clone(),
+        config.id,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    config.jmap_url = format!("http://127.0.0.1:{}", server.port);
+    config.settings.push = false;
+    let (commands, rx) = mpsc::channel(8);
+    let (_contacts, contacts_rx) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(config.settings.clone());
+    let worker = tokio::spawn(actor(
+        ctx.clone(),
+        config,
+        rx,
+        settings,
+        FolderChecks::default(),
+        ContactRequests {
+            rx: contacts_rx,
+            waiting: Vec::new(),
+        },
+    ));
+    server
+        .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    worker.abort();
 }
 
 #[tokio::test(start_paused = true)]
@@ -11275,6 +11415,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
+#[path = "shared_mailbox_tests.rs"]
+mod shared_mailbox_tests;
 #[path = "shares_tests.rs"]
 mod shares_tests;
 

@@ -2903,7 +2903,12 @@ impl BaseDocument {
                 continue;
             }
             if let Some(previous) = previous {
-                result.push_str(self.selection_separator(previous, *node_id));
+                let separator = self.selection_separator(previous, *node_id);
+                // A trailing <br> or preserved newline already ends the block.
+                // Keep paragraph spacing and the tab between table cells.
+                if separator != "\n" || !result.ends_with('\n') {
+                    result.push_str(separator);
+                }
             }
             result.push_str(&text);
             previous = Some(*node_id);

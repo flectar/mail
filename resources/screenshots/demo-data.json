@@ -380,6 +380,8 @@
   "contact_has_selection": true,
   "contact_id": 1,
   "contact_name": "Alex Morgan",
+  "ContactNameForm.given": "Alex",
+  "ContactNameForm.surname": "Morgan",
   "contact_email": "alex@flectar.com",
   "contact_phone": "+1 555 0108",
   "contact_company": "Flectar",

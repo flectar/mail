@@ -6,6 +6,7 @@ use flectar_mail_core::{
     config::Paths,
     error::CoreError,
     events::CoreEvent,
+    missing_files::FetchedFile,
     models::{
         Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
         AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer,
@@ -15,12 +16,13 @@ use flectar_mail_core::{
         ForwardedMessage, Importance, InTrash, InvitationCard, JmapAddressBooks, JmapCalendars,
         JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
         MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts, MessageCursor,
-        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
+        MessageDetail, MessageSearchCursor, MessageSummary, MissingFile, PerformActionArgs,
         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs,
         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
-        ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
-        UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
+        ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnfinishedRecipients,
+        UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
+    open_messages::{OpenMessage, OpenSave},
 };
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1965,26 +1967,6 @@ impl CoreMailSource {
         })
     }
 
-    /// The files a message's file stands for: those inside a winmail.dat
-    /// (#257), else the file itself.
-    pub async fn files_inside(
-        &self,
-        attachment_id: i64,
-    ) -> Result<Vec<flectar_mail_core::models::AttachmentMeta>, String> {
-        self.core
-            .files_inside(attachment_id)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    /// Where a message's file is kept here, downloading it first if needed.
-    pub async fn attachment_path(&self, attachment_id: i64) -> Result<String, String> {
-        self.core
-            .get_attachment(attachment_id)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
     /// The messages of `target` to forward as attachments, with their subjects.
     pub async fn forwarded_messages(
         &self,
@@ -2154,17 +2136,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// The originals of `message_ids` in files of their own to attach, which go when their
-    /// paths are dropped, or why they couldn't be fetched.
-    pub async fn forwarded_originals(
+    /// Gets the files a forward lacks, downloading what isn't here, or says why each
+    /// couldn't be fetched.
+    pub async fn fetch_missing_files(
         &self,
-        message_ids: Vec<i64>,
-    ) -> Vec<(i64, Result<tempfile::TempPath, String>)> {
+        files: Vec<MissingFile>,
+    ) -> Vec<(MissingFile, Result<Vec<FetchedFile>, String>)> {
         self.core
-            .forwarded_originals(message_ids)
+            .fetch_missing_files(files)
             .await
             .into_iter()
-            .map(|(id, file)| (id, file.map_err(|error| error.to_string())))
+            .map(|(file, fetched)| (file, fetched.map_err(|error| error.to_string())))
             .collect()
     }
 
@@ -3249,12 +3231,23 @@ impl CoreMailSource {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn open_contact(
+        &self,
+        id: i64,
+    ) -> Result<Option<flectar_mail_core::models::ContactRecord>, String> {
+        self.core
+            .open_contact(id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn save_contact(
         &self,
+        opened: flectar_mail_core::models::ContactRecord,
         contact: flectar_mail_core::models::ContactRecord,
-    ) -> Result<flectar_mail_core::models::ContactRecord, String> {
+    ) -> Result<Option<flectar_mail_core::models::ContactRecord>, String> {
         self.core
-            .save_contact(contact)
+            .save_edited_contact(Some(opened), contact)
             .await
             .map_err(|error| error.to_string())
     }
@@ -3394,13 +3387,14 @@ impl CoreMailSource {
         .map_err(|error| error.to_string())
     }
 
-    /// Act on mail.
-    pub async fn perform_message_action(
-        &self,
-        target: MailTarget,
-        action: &str,
-    ) -> Result<Acted, String> {
-        self.perform_named_action(target.action_target(), action)
+    /// Mark mail read that was opened. The user isn't told should the server
+    /// refuse it, as they didn't ask for it.
+    pub async fn mark_opened(&self, target: MailTarget) -> Result<Acted, String> {
+        let params = ActionParams {
+            automatic: true,
+            ..Default::default()
+        };
+        self.perform(ActionKind::MarkRead, target.action_target(), Some(params))
             .await
     }
 
@@ -4303,8 +4297,74 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn save_new_draft(&self, message: ComposeMessage<'_>) -> Result<i64, String> {
-        self.save_draft(compose_args(message, false)?).await
+    /// Save the composer's message as a draft, with all it holds: also what
+    /// is typed as a recipient and is no address yet, and which files of the
+    /// message it forwards are still to come. `kept` is the key of what was
+    /// kept of it while it was written, which the draft takes the place of.
+    pub async fn save_new_draft(
+        &self,
+        message: ComposeMessage<'_>,
+        missing_files: Vec<MissingFile>,
+        kept: Option<&str>,
+    ) -> Result<i64, String> {
+        let message = open_message(message, missing_files)?;
+        match kept {
+            Some(key) => {
+                self.core
+                    .save_open_message(key, message, OpenSave::Closes)
+                    .await
+            }
+            None => {
+                self.core
+                    .save_incomplete_draft(message.draft, message.unfinished, message.missing_files)
+                    .await
+            }
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    /// Save the composer's message, all of it, as the draft that goes out.
+    async fn save_to_send(
+        &self,
+        message: ComposeMessage<'_>,
+        kept: Option<&str>,
+    ) -> Result<i64, NotQueued> {
+        let refused = |error| NotQueued {
+            error,
+            draft_id: None,
+        };
+        let draft = compose_args(message, true).map_err(refused)?;
+        let Some(key) = kept else {
+            return self.save_draft(draft).await.map_err(refused);
+        };
+        let message = OpenMessage {
+            draft,
+            unfinished: UnfinishedRecipients::default(),
+            missing_files: Vec::new(),
+        };
+        self.core
+            .save_open_message(key, message, OpenSave::ToSend)
+            .await
+            .map_err(|error| refused(error.to_string()))
+    }
+
+    /// The recipients of a saved draft that are no addresses yet.
+    pub async fn unfinished_recipients(
+        &self,
+        draft_id: i64,
+    ) -> Result<UnfinishedRecipients, String> {
+        self.core
+            .unfinished_recipients(draft_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The files of the message it forwards that a draft was saved without.
+    pub async fn missing_files(&self, draft_id: i64) -> Result<Vec<MissingFile>, String> {
+        self.core
+            .missing_files(draft_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Save the composer's message and send it at `send_at`; `remind_at`
@@ -4314,14 +4374,19 @@ impl CoreMailSource {
         message: ComposeMessage<'_>,
         send_at: i64,
         remind_at: Option<i64>,
-    ) -> Result<QueueSendResult, String> {
-        let draft_id = self.save_draft(compose_args(message, true)?).await?;
+        kept: Option<&str>,
+    ) -> Result<QueueSendResult, NotQueued> {
+        let draft_id = self.save_to_send(message, kept).await?;
         self.queue_send(QueueSendArgs {
             draft_id,
             send_at: Some(send_at),
             remind_at,
         })
         .await
+        .map_err(|error| NotQueued {
+            error,
+            draft_id: Some(draft_id),
+        })
     }
 
     /// Save the message and queue it to leave once the user's undo delay
@@ -4331,14 +4396,19 @@ impl CoreMailSource {
         &self,
         message: ComposeMessage<'_>,
         remind_at: Option<i64>,
-    ) -> Result<QueueSendResult, String> {
-        let draft_id = self.save_draft(compose_args(message, true)?).await?;
+        kept: Option<&str>,
+    ) -> Result<QueueSendResult, NotQueued> {
+        let draft_id = self.save_to_send(message, kept).await?;
         self.queue_send(QueueSendArgs {
             draft_id,
             send_at: None,
             remind_at,
         })
         .await
+        .map_err(|error| NotQueued {
+            error,
+            draft_id: Some(draft_id),
+        })
     }
 
     /// Send a queued message without waiting for the rest of its delay.
@@ -4406,10 +4476,41 @@ impl CoreMailSource {
     }
 }
 
+/// Why a message didn't go to be sent, and the draft it is in, if it was
+/// saved to one by then.
+#[derive(Debug)]
+pub struct NotQueued {
+    pub error: String,
+    pub draft_id: Option<i64>,
+}
+
+/// The composer's message with all it holds, finished or not.
+pub(crate) fn open_message(
+    message: ComposeMessage<'_>,
+    missing_files: Vec<MissingFile>,
+) -> Result<OpenMessage, String> {
+    let unfinished = unfinished_recipients(&message);
+    Ok(OpenMessage {
+        draft: compose_args(message, false)?,
+        unfinished,
+        missing_files,
+    })
+}
+
+/// The composer's message as the core saves it. One that goes out
+/// (`require_recipient`) needs addresses only. A draft leaves out what isn't
+/// one yet, which [`unfinished_recipients`] gives.
 pub(crate) fn compose_args(
     message: ComposeMessage<'_>,
     require_recipient: bool,
 ) -> Result<SaveDraftArgs, String> {
+    let parse_recipients = |field: &str| {
+        if require_recipient {
+            parse_recipients(field)
+        } else {
+            Ok(split_recipients(field).0)
+        }
+    };
     let recipients = parse_recipients(message.to)?;
     if require_recipient && recipients.is_empty() {
         return Err("enter at least one recipient".to_owned());
@@ -4449,6 +4550,27 @@ pub(crate) fn compose_args(
 
 fn parse_recipients(value: &str) -> Result<Vec<Address>, String> {
     recipient_entries(value).map(parse_address).collect()
+}
+
+/// The addresses in a recipient field, and its entries that are none yet.
+fn split_recipients(value: &str) -> (Vec<Address>, Vec<String>) {
+    let (mut addresses, mut unfinished) = (Vec::new(), Vec::new());
+    for entry in recipient_entries(value) {
+        match parse_address(entry) {
+            Ok(address) => addresses.push(address),
+            Err(_) => unfinished.push(entry.to_owned()),
+        }
+    }
+    (addresses, unfinished)
+}
+
+/// What the message's recipient fields hold that is no address yet.
+pub(crate) fn unfinished_recipients(message: &ComposeMessage<'_>) -> UnfinishedRecipients {
+    UnfinishedRecipients {
+        to: split_recipients(message.to).1,
+        cc: split_recipients(message.cc).1,
+        bcc: split_recipients(message.bcc).1,
+    }
 }
 
 const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
@@ -5784,16 +5906,20 @@ fn initials(name: &str) -> String {
 }
 
 fn text_to_html(text: &str) -> String {
-    text_to_html_in(text, false)
+    crate::plain_text_view::document(text, crate::plain_text_view::look())
 }
 
-/// A text body as the reader shows it (#544), written right to left when its
-/// language is, as a translation into Arabic or Hebrew is (#240).
+/// Translated text follows the target language, even when a paragraph
+/// starts with a name in another script (#240).
 pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
     crate::plain_text_view::document(
         text,
         crate::plain_text_view::Look {
-            right_to_left,
+            direction: if right_to_left {
+                parley::BaseDirection::Rtl
+            } else {
+                parley::BaseDirection::Ltr
+            },
             ..crate::plain_text_view::look()
         },
     )
@@ -6300,11 +6426,13 @@ mod tests {
     fn gmail_text_bodies_show_as_plain_text() {
         // The Gmail sync stores a message that has only text as that text in
         // a `<pre>`, which reads like plain-text mail from other accounts.
-        let text = "Hi <Ana> & team,\n\n> Earlier reply";
-        let stored = "<pre>Hi &lt;Ana&gt; &amp; team,\n\n&gt; Earlier reply</pre>";
+        let text = "مرحباً <Ana> & team,\n\n> Earlier reply";
+        let stored = "<pre>مرحباً &lt;Ana&gt; &amp; team,\n\n&gt; Earlier reply</pre>";
+        let plain = readable_message_html(None, Some(text), "preview");
+        assert!(plain.contains("unicode-bidi:plaintext"));
         assert_eq!(
             readable_message_html(Some(stored), Some(text), "preview"),
-            readable_message_html(None, Some(text), "preview")
+            plain
         );
         // A sender's own preformatted HTML is left as it is.
         let authored = "<pre style=\"color:#333\">Hi</pre>";
@@ -6324,8 +6452,8 @@ mod tests {
 
         assert!(html.contains("white-space:pre-wrap"));
         assert!(html.contains(
-            "<div>Hi Tomas,</div><div><br></div><blockquote><div>Earlier reply</div>\
-             <blockquote><div>Older reply</div></blockquote></blockquote>"
+            "<div>Hi Tomas,</div><div><br></div><blockquote dir=\"ltr\"><div>Earlier reply</div>\
+             <blockquote dir=\"ltr\"><div>Older reply</div></blockquote></blockquote>"
         ));
         let lines: Vec<&str> = prepared
             .plain_text
@@ -6658,6 +6786,42 @@ mod tests {
         assert_eq!(draft.account_id, 7);
         assert_eq!(draft.body_text, "notes");
         assert_eq!(draft.body_html, None);
+        assert!(compose_args(message(), true).is_err());
+    }
+
+    #[test]
+    fn a_draft_keeps_a_recipient_that_is_no_address_yet() {
+        let message = || ComposeMessage {
+            draft_id: None,
+            account_id: 7,
+            sender_email: None,
+            to: "ben@example.test, anna",
+            cc: "\"Doe, Ja",
+            bcc: "",
+            subject: "Plan",
+            body: "notes",
+            body_html: None,
+            attachments: &[],
+            mode: "new",
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            request_read_receipt: false,
+            importance: Importance::Normal,
+        };
+        let draft = compose_args(message(), false).unwrap();
+        assert_eq!(draft.to.len(), 1);
+        assert!(draft.cc.is_empty());
+        let unfinished = super::unfinished_recipients(&message());
+        assert_eq!(unfinished.to, ["anna"]);
+        assert_eq!(unfinished.cc, ["\"Doe, Ja"]);
+        // The fields show again as they were typed.
+        let reopened = crate::compose_controller::reopened_recipients;
+        assert_eq!(
+            reopened(&draft.to, &unfinished.to),
+            "ben@example.test, anna"
+        );
+        assert_eq!(reopened(&draft.cc, &unfinished.cc), "\"Doe, Ja");
+        // It never goes out.
         assert!(compose_args(message(), true).is_err());
     }
 

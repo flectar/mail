@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::caldav::push::{push_failure, sync_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
@@ -68,8 +69,10 @@ pub async fn sync_connection(
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(e) => {
                 tracing::warn!("graph calendar {} sync failed: {e}", cal.id);
-                let name = cal.display_name.unwrap_or(cal.url);
-                synced.calendar_error.get_or_insert(format!("{name}: {e}"));
+                let name = cal.display_name.as_deref();
+                synced
+                    .calendar_error
+                    .get_or_insert_with(|| sync_failure(name, &e));
             }
         }
     }
@@ -95,12 +98,7 @@ async fn push_routed(
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
             Err(e) => {
                 tracing::warn!("graph push of event {} failed: {e}", push.row.event.id);
-                error.get_or_insert_with(|| {
-                    format!(
-                        "{}: {e}",
-                        push.row.event.summary.as_deref().unwrap_or("Outlook event"),
-                    )
-                });
+                error.get_or_insert_with(|| push_failure(push, &e.to_string()));
             }
         }
     }
@@ -1693,6 +1691,9 @@ mod tests {
             status: None,
             method: None,
             invited: false,
+            answerable: false,
+            removable: false,
+            private: false,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);

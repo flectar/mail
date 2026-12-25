@@ -42,6 +42,13 @@ export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
+import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
+export { ContactEditor, ContactNameForm }
+import { UnsavedChanges, UnsavedForm } from "unsaved-changes.slint";
+export { UnsavedChanges }
+import { ProfileEditor } from "profile-editor.slint";
+export { ProfileEditor }
+export { TemplateForm } from "template-form.slint";
 export { ContactImport } from "contact-import.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
@@ -105,6 +112,7 @@ import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { StartOverQuestion, StoreDamageDialog } from "dialogs/store-damage-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
+import { DiscardQuestion } from "dialogs/discard-question.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
 import { BlockSender } from "block-sender.slint";
@@ -125,6 +133,7 @@ import { MoveDialog, MovePickerUi } from "dialogs/move-dialog.slint";
 export { ReminderUi, SendLaterUi, SnoozeUi, WhenChoice, WhenUi } from "dialogs/when-dialog.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { ConfirmationDialog } from "components/confirmation-dialog.slint";
+import { InputShield } from "components/input-shield.slint";
 import { SettingsDialog } from "dialogs/settings-dialog.slint";
 import { AccountImport, ImportDialog } from "dialogs/import-dialog.slint";
 export { LocalMailUi } from "local-mail.slint";
@@ -180,6 +189,7 @@ export global I18n {
     // ACCEPTED), in the user's language.
     pure callback guest-answer(string) -> string;
     pure callback untitled-event() -> string;
+    pure callback private-event() -> string;
     // The name of the folder for mail kept on this device whose own folder
     // is gone, after the mail database started over (#948).
     pure callback recovered-mail-folder() -> string;
@@ -331,6 +341,8 @@ export global I18n {
             : answer == "NEEDS-ACTION" ? @tr("Not answered yet") : answer;
     }
     untitled-event() => { return @tr("(untitled event)"); }
+    // Someone else's, of which only the time shows.
+    private-event() => { return @tr("Private event"); }
     recovered-mail-folder() => { return @tr("Recovered mail"); }
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
@@ -791,6 +803,7 @@ export global I18n {
         if (key == "Contact deleted.") { return @tr("Contact deleted."); }
         if (key == "Could not load contacts: {}") { return @tr("Could not load contacts: {}", argument); }
         if (key == "Local contact storage is still starting…") { return @tr("Local contact storage is still starting…"); }
+        if (key == "This contact was deleted meanwhile. Save it to add it as a new contact.") { return @tr("This contact was deleted meanwhile. Save it to add it as a new contact."); }
         if (key == "Loading contacts…") { return @tr("Loading contacts…"); }
         return "";
     }
@@ -812,6 +825,7 @@ export global I18n {
         if (key == "Event deleted, but refresh failed: {}") { return @tr("Event deleted, but refresh failed: {}", argument); }
         if (key == "Event deleted.") { return @tr("Event deleted."); }
         if (key == "Removed from your calendar.") { return @tr("Removed from your calendar."); }
+        if (key == "Removed from the shared calendar.") { return @tr("Removed from the shared calendar."); }
         if (key == "Could not answer: {}") { return @tr("Could not answer: {}", argument); }
         if (key == "Could not load the event's reminders: {}") { return @tr("Could not load the event's reminders: {}", argument); }
         if (key == "Could not change the event's reminders: {}") { return @tr("Could not change the event's reminders: {}", argument); }
@@ -1031,6 +1045,7 @@ export global I18n {
         if (key == "Choose a message first.") { return @tr("Choose a message first."); }
         if (key == "Only drafts can be reopened for editing.") { return @tr("Only drafts can be reopened for editing."); }
         if (key == "Could not open draft: {}") { return @tr("Could not open draft: {}", argument); }
+        if (key == "Could not discard the draft: {}") { return @tr("Could not discard the draft: {}", argument); }
         if (key == "Could not open draft: invalid account identifier") { return @tr("Could not open draft: invalid account identifier"); }
         if (key == "Connected account") { return @tr("Connected account"); }
         if (key == "Could not open composer: {}") { return @tr("Could not open composer: {}", argument); }
@@ -1561,7 +1576,7 @@ export component AppWindow inherits Window {
     callback add-contact-value(string);
     callback prefer-contact-value(string,int);
     callback remove-contact-value(string,int);
-    callback save-contact(int, string, string, string, string, string, string, string, string, bool);
+    callback save-contact();
     callback delete-contact(int);
     callback load-contacts();
     callback load-more-contacts();
@@ -1722,7 +1737,7 @@ export component AppWindow inherits Window {
             // The event can go under the editor's question, and while another
             // view is shown, where the editor isn't there to close it.
             CalendarEditorForm.confirm-discard = false;
-            CalendarEditorForm.discard-answered(false);
+            UnsavedChanges.answered(UnsavedForm.event, false);
             CalendarEditorForm.closed();
         }
     }
@@ -1850,12 +1865,51 @@ export component AppWindow inherits Window {
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }
+    // Leaves the contact in the form for contact `id`, a new one, the list
+    // `scope`, or just the list on a phone. Unsaved changes ask first, with
+    // the form they are in on screen.
+    function leave-contact(exit: ContactExit, id: int, scope: string) {
+        if !ContactEditor.unsaved() {
+            root.go-from-contact(exit, id, scope);
+            return;
+        }
+        root.contacts-detail-visible = true;
+        if exit != ContactExit.contact || id != root.contact_id {
+            ContactEditor.ask();
+            ContactEditor.exit = exit;
+            ContactEditor.to-contact = id;
+            ContactEditor.to-scope = scope;
+        }
+    }
+    // The question's answer: the form's changes go, and what was asked for
+    // instead of them comes.
+    function discard-changes(form: UnsavedForm) {
+        if form == UnsavedForm.contact {
+            ContactEditor.discard();
+            root.go-from-contact(ContactEditor.exit, ContactEditor.to-contact, ContactEditor.to-scope);
+        } else if form == UnsavedForm.profile {
+            ProfileEditor.close();
+        } else if form == UnsavedForm.rule {
+            MailRules.close();
+        }
+        UnsavedChanges.answered(form, true);
+    }
+    function go-from-contact(exit: ContactExit, id: int, scope: string) {
+        root.contacts-detail-visible = exit == ContactExit.contact || exit == ContactExit.new;
+        if exit == ContactExit.contact {
+            root.select-contact(id);
+        } else if exit == ContactExit.new {
+            root.new-contact();
+        } else if exit == ContactExit.scope {
+            root.select-contact-scope(scope);
+        }
+    }
     // A tab shown in a single-pane layout opens on its list or its reader.
     private property <int> tab-shown: TabsUi.shown;
     changed tab-shown => {
         root.mail-compact-page = TabsUi.shown-conversation ? "message" : "list";
         root.mail-folders-open = false;
-        root.contacts-detail-visible = false;
+        root.contacts-detail-visible = ContactEditor.unsaved();
     }
     changed active_view => {
         if CompanyDirectory.account-id > 0 { CompanyDirectory.close(); }
@@ -2151,6 +2205,7 @@ export component AppWindow inherits Window {
         || AutoReplies.question-open
         || ExchangeSetup.question-open
         || SavedSearchUi.stage == "delete"
+        || UnsavedChanges.asking
         || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
     private property <bool> form-open: Unsubscribe.stage != ""
         || CompanyDirectory.account-id > 0
@@ -2541,7 +2596,7 @@ export component AppWindow inherits Window {
             root.mail-compact-page = "list";
             root.close_preview_for_back();
         } else if step == "contact" {
-            root.contacts-detail-visible = false;
+            root.leave-contact(ContactExit.close, 0, "");
         } else {
             return false;
         }
@@ -3105,22 +3160,19 @@ export component AppWindow inherits Window {
             surface: root.surface;
             surface-raised: root.surface-raised;
             title-color: root.title-color;
-            select-contact(id) => { root.select-contact(id); }
+            select-contact(id) => { root.leave-contact(ContactExit.contact, id, ""); }
+            close-contact => { root.leave-contact(ContactExit.close, 0, ""); }
             search(query) => { root.search-contacts(query); }
             refreshing: root.contacts-refreshing;
             refresh => { root.refresh-contacts(); }
             load-more => { root.load-more-contacts(); }
             select-filter(filter) => {
-                root.select-contact-scope(filter == "favorites" ? "Favorites"
+                root.leave-contact(ContactExit.scope, 0, filter == "favorites" ? "Favorites"
                     : filter == "suggestions" ? "Suggestions"
                     : filter == "all" ? "All contacts" : filter);
             }
-            new-contact => { root.new-contact(); }
-            save-contact(id, name, company, job-title, website, birthday, address, notes, tags, favorite) => {
-                root.save-contact(
-                    id, name, company, job-title, website, birthday, address, notes, tags, favorite
-                );
-            }
+            new-contact => { root.leave-contact(ContactExit.new, 0, ""); }
+            save-contact => { root.save-contact(); }
             delete-contact(id) => { root.delete-contact(id); }
             usable-email(email) => { root.usable-contact-email(email) }
             compose-to-contact(email) => {
@@ -3678,7 +3730,7 @@ export component AppWindow inherits Window {
         height: root.keyboard-inset;
         background: root.page-foot;
         // Nothing under it reacts.
-        TouchArea { }
+        InputShield { }
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
@@ -3960,6 +4012,18 @@ export component AppWindow inherits Window {
         cancelled => { ExchangeSetup.answer(false); }
     }
 
+    // Last, over the other questions, as the app may ask while one is open.
+    if UnsavedChanges.asking : DiscardQuestion {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> UnsavedChanges.asking;
+        form: UnsavedChanges.form;
+        confirmed => { root.discard-changes(self.form); }
+    }
+
     if AccountImport.open : ImportDialog {
         x: root.content-x;
         y: root.content-y;
@@ -4180,7 +4244,8 @@ export component AppWindow inherits Window {
     }
 
     // Keep the progressively painted shell inert until its callbacks have a
-    // core behind them. This disappears as soon as the first page lands.
+    // core behind them. This disappears as soon as the first page lands. The
+    // wheel goes through and scrolls the mail kept from the last run.
     // In a slow launch the pointer says that the window is busy, as a click
     // does nothing yet. After a quick one it would go on saying so until the
     // mouse moves. A launch that failed waits for nothing.

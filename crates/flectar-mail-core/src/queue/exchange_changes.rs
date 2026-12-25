@@ -666,13 +666,18 @@ impl OnExchange<'_> {
             let (_, actions) = same.or_insert_with(|| (error, Vec::new()));
             actions.extend(mail.actions);
         }
+        // One that made a change is there, whatever keeps it from another.
+        let is_there = !(deleted.is_empty() && changed.is_empty());
         self.turn.done(actions_of(deleted)).await?;
         self.note(change, changed).await?;
         // They go out again with the next plan.
         release(self.turn.ctx, stopped).await?;
         let mut ended = Ok(());
         for (error, actions) in failed.into_values() {
-            ended = ended.and(self.failed(actions, error).await);
+            match self.failed(actions, error).await {
+                Err(CoreError::Network(_)) if is_there => {}
+                outcome => ended = ended.and(outcome),
+            }
         }
         ended
     }

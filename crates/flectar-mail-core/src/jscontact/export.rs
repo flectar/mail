@@ -164,7 +164,7 @@ fn jscomps(object: &Map<String, Value>, entries: &[String]) -> Option<Param> {
     Some(Param::new("JSCOMPS", value))
 }
 
-fn position_entry(position: usize, index: usize) -> String {
+pub(super) fn position_entry(position: usize, index: usize) -> String {
     if index == 0 {
         position.to_string()
     } else {
@@ -175,7 +175,7 @@ fn position_entry(position: usize, index: usize) -> String {
 /// The full name of a Name without one (RFC 9555 section 3.1): ordered
 /// components joined by their separators, or the components in the
 /// usual Western order.
-fn derived_full_name(name: &Map<String, Value>) -> String {
+pub(super) fn derived_full_name(name: &Map<String, Value>) -> String {
     let components = components(name);
     if name.get("isOrdered") == Some(&Value::Bool(true)) {
         let default = str_member(name, "defaultSeparator").unwrap_or(" ");
@@ -197,26 +197,26 @@ fn derived_full_name(name: &Map<String, Value>) -> String {
         }
         return full;
     }
-    let order = [
-        "title",
-        "given",
-        "given2",
-        "surname",
-        "surname2",
-        "generation",
-        "credential",
-    ];
-    order
-        .iter()
-        .flat_map(|kind| {
-            components
-                .iter()
-                .filter(move |component| component.kind == *kind)
-        })
-        .map(|component| component.value)
-        .filter(|value| !value.is_empty())
+    let values = |kinds: &[&str]| {
+        kinds
+            .iter()
+            .flat_map(|kind| {
+                components
+                    .iter()
+                    .filter(move |component| component.kind == *kind)
+            })
+            .map(|component| component.value)
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+    };
+    // Suffixes come after a comma, as in the names the app puts together
+    // (`contact_name::full_name`).
+    let name = values(&["title", "given", "given2", "surname", "surname2"]).join(" ");
+    std::iter::once(name.as_str())
+        .filter(|name| !name.is_empty())
+        .chain(values(&["generation", "credential"]))
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(", ")
 }
 
 struct Export<'a> {

@@ -1,6 +1,7 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { TypeScale } from "../typography.slint";
 import { ContactImport } from "../contact-import.slint";
@@ -41,7 +42,7 @@ export component ContactImportDialog inherits Rectangle {
     }
 
     // Consume pointer input over the scrim.
-    TouchArea { }
+    InputShield { }
 
     panel := DialogSurface {
         x: (parent.width - self.width) / 2;

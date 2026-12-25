@@ -276,6 +276,10 @@ struct State {
     hang_ups: Vec<String>,
     /// Requests whose answer never arrives, by operation.
     lost_answers: Vec<String>,
+    /// The operations that a gateway answers in the server's place.
+    away: Vec<String>,
+    /// The server fails over requests that hold one of these, without a word.
+    failing: Vec<String>,
     sent: Vec<Sent>,
     /// The read receipts the server sent itself, by item.
     receipts: Vec<String>,
@@ -632,6 +636,17 @@ impl Mailbox {
         self.state().lost_answers.push(operation.into());
     }
 
+    /// The server is away for `operations`, and its gateway says so, until
+    /// this is called again.
+    pub(crate) fn go_away_for(&self, operations: &[&str]) {
+        self.state().away = operations.iter().map(|name| name.to_string()).collect();
+    }
+
+    /// The server answers 500 and no more to requests that hold `text`.
+    pub(crate) fn fail_over(&self, text: &str) {
+        self.state().failing.push(text.into());
+    }
+
     /// What the mailbox sent.
     pub(crate) fn sent(&self) -> Vec<Sent> {
         self.state().sent.clone()
@@ -760,6 +775,12 @@ impl Mailbox {
         state
             .requests
             .push((operation.name.clone(), body.to_owned()));
+        if state.away.contains(&operation.name) {
+            return Reply::new(503, "");
+        }
+        if state.failing.iter().any(|text| body.contains(text)) {
+            return Reply::new(500, "");
+        }
         if let Some(index) = state
             .hang_ups
             .iter()

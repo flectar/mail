@@ -17,6 +17,101 @@ impl Platform for Headless {
     }
 }
 
+#[test]
+fn mixed_message_actions_stay_in_their_reader_window() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let app = AppWindow::new().unwrap();
+    let main = ReaderRef::main(&app);
+    let detached = ReaderRef::Window {
+        window: ReaderWindow::new().unwrap(),
+        app: app.clone_strong(),
+        id: 1,
+    };
+    for (host, other) in [(&main, &detached), (&detached, &main)] {
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        renderer.borrow_mut().set_overlay_selection(true);
+        let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = opened.clone();
+        register_renderer_input_callbacks(
+            host,
+            &renderer,
+            false,
+            ExternalUrlOpener::new(move |url| {
+                recorded.lock().unwrap().push(url.to_owned());
+                Ok(())
+            }),
+        );
+        let mut message = mail::fixture_messages().remove(0);
+        message.html_part = true;
+        message.body_pending = false;
+        message.html = Some(
+            "<p dir=auto>مرحبا <a dir=ltr href='https://example.org/'>Ada</a> اليوم</p>\
+             <p dir=ltr>Ada replied</p>"
+                .into(),
+        );
+        let untouched = other.ui().get_selected_text();
+        let other_zoom = other.email().get_zoom();
+        apply_email(host, message, &renderer, false, false).unwrap();
+        let reader = host.email();
+        reader.invoke_command("zoom-set:125%".into());
+        assert_eq!(reader.get_zoom(), 1.25);
+        reader.set_reader_mode(true);
+        reader.invoke_command("reader-mode".into());
+        let items = reader.get_items();
+        let rows: Vec<_> = items.iter().collect();
+        assert!(
+            rows.iter()
+                .any(|row| row.rtl && row.name == "مرحبا Ada اليوم")
+        );
+        assert!(rows.iter().any(|row| !row.rtl && row.name == "Ada replied"));
+        let link = rows.iter().find(|row| !row.url.is_empty()).unwrap();
+        assert_eq!(link.name, "Ada");
+        reader.invoke_open_link(link.url.clone(), link.name.clone());
+
+        // Opening Find from Reader mode returns to the selectable message.
+        reader.set_reader_mode(false);
+        let find = |direction| {
+            reader.invoke_find("ada".into(), direction);
+            // The pane tells what the match scrolled to, which paints it.
+            let ui = host.ui();
+            ui.invoke_email_scroll(-ui.get_email_scroll_y(), ui.get_email_viewport_height());
+            std::thread::sleep(Duration::from_millis(25));
+            slint::platform::update_timers_and_animations();
+        };
+        find(0);
+        assert_eq!(reader.get_find_status(), "1 / 2");
+        assert_eq!(host.ui().get_selected_text(), "Ada");
+        let start = reader.get_selection_start();
+        let end = reader.get_selection_end();
+        assert!(start.valid && end.valid && start.x < end.x);
+        assert!(reader.get_selection_rects().row_count() > 0);
+        let x = (start.x + end.x) / 2.;
+        let y = start.y + start.height / 2.;
+        for kind in ["down", "up"] {
+            host.ui()
+                .invoke_email_pointer_event(x, y, kind.into(), false, false, false, false);
+        }
+        assert_eq!(
+            *opened.lock().unwrap(),
+            ["https://example.org/", "https://example.org/"]
+        );
+        find(1);
+        assert_eq!(reader.get_find_status(), "2 / 2");
+        assert!(reader.get_selection_start().y > start.y);
+        host.ui()
+            .invoke_email_key_event("c".into(), true, false, true, false, false, false);
+        assert_eq!(host.ui().get_clipboard_request(), "Ada");
+        assert!(
+            renderer
+                .borrow()
+                .selected_html()
+                .starts_with(r#"<p dir="ltr""#)
+        );
+        assert_eq!(other.ui().get_selected_text(), untouched);
+        assert_eq!(other.email().get_zoom(), other_zoom);
+    }
+}
+
 /// Conversations 1 and 2 in one account's inbox, a message each.
 /// Conversation 1 is unread.
 fn seed_inbox(runtime: &tokio::runtime::Runtime, core: &CoreMailSource) {
@@ -249,9 +344,17 @@ fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
             thread_id: 1
         }
     );
-    runtime
-        .block_on(core.perform_message_action(target, "mark_read"))
-        .unwrap();
+    runtime.block_on(core.mark_opened(target)).unwrap();
+    // The user isn't told should the server refuse it.
+    let automatic = runtime.block_on(core.file_core().db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT json_extract(payload, '$.automatic') FROM pending_actions
+             WHERE kind = 'mark_read' AND message_id = 3",
+            [],
+            |row| row.get::<_, Option<bool>>(0),
+        )?)
+    }));
+    assert_eq!(automatic.unwrap(), Some(true));
     assert!(row(1, 1, 1).unwrap().unread);
     assert!(!row(1, 1, 3).unwrap().unread);
     for id in 1..=3 {
@@ -338,9 +441,9 @@ fn the_star_above_a_message_does_not_wait_for_the_list() {
         let target = || MailTarget::of(row).unwrap();
         assert_eq!(shown(row), [(false, false); 2]);
 
-        let Ok(Acted::Done { action_ids, .. }) =
-            runtime.block_on(core.perform_message_action(target(), "star"))
-        else {
+        let star = flectar_mail_core::models::ActionKind::Star;
+        let starred = core.perform_on_each(star, vec![target()], None);
+        let Ok(Acted::Done { action_ids, .. }) = runtime.block_on(starred).remove(0) else {
             panic!("the star wasn't set");
         };
         assert_eq!(shown(row), [(true, false); 2]);

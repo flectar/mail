@@ -4,6 +4,7 @@ import { TypeScale } from "../typography.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
+import { InputShield } from "../components/input-shield.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { DialogBack } from "../dialog-back.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
@@ -172,7 +173,7 @@ export component MoveDialog inherits Rectangle {
     }
 
     // A click outside the card closes the picker.
-    TouchArea {
+    InputShield {
         clicked => { MovePickerUi.open = false; }
     }
 

@@ -2,6 +2,7 @@ use blitz_traits::node_id::NodeId;
 use core::str;
 use std::sync::Arc;
 
+use icu_properties::{CodePointMapData, props::BidiClass};
 use markup5ever::{QualName, local_name, ns};
 use parley::{
     FontContext, InlineBox, InlineBoxKind, LayoutContext, StyleProperty, TreeBuilder,
@@ -1568,6 +1569,10 @@ pub(crate) fn build_inline_layout_into(
         breaks_anywhere: root_node_style
             .as_deref()
             .is_some_and(|style| breaks_anywhere(style)),
+        scopes: BidiScopes::of(
+            inline_context_root_node_id,
+            root_node_style.as_deref().map(|style| &**style),
+        ),
         ..InlineEdges::default()
     };
 
@@ -1617,8 +1622,10 @@ pub(crate) fn build_inline_layout_into(
         (false, true) => None,
     });
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    text_layout.generated = std::mem::take(&mut edges.generated);
     text_layout.only_collapsible_space = !edges.content_started && !edges.used;
     text_layout.tabs = std::mem::take(&mut edges.tabs);
+    text_layout.block_edges = edges.block_edges;
     return;
 
     fn build_inline_layout_recursive(
@@ -1716,6 +1723,7 @@ pub(crate) fn build_inline_layout_into(
                         if is_inline_box_element(tag_name) {
                             if box_kind == InlineBoxKind::InFlow {
                                 text_transformer.word_break(builder);
+                                edges.push_scopes(builder);
                                 edges.content(builder);
                             }
                             builder.push_inline_box(InlineBox {
@@ -1744,10 +1752,16 @@ pub(crate) fn build_inline_layout_into(
                                 ),
                             ]);
                             builder.push_text("\u{200B}");
+                            edges
+                                .generated
+                                .push(builder.text().len() - '\u{200B}'.len_utf8());
                             builder.pop_style_span();
                         } else if *tag_name == local_name!("br") {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                             // TODO: update span id for br spans
+                            if edges.scopes.matter(nodes) {
+                                edges.end_bidi_paragraph(builder);
+                            }
                             edges.content(builder);
                             // The newline sits on its parent's baseline: the
                             // span copies the parent's `vertical-align`, which
@@ -1783,6 +1797,10 @@ pub(crate) fn build_inline_layout_into(
                             text_transformer.word_break(builder);
                         } else {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                            let scope = style
+                                .and_then(|s| BidiScope::of(node_id, s))
+                                .filter(|_| edges.scopes.matter(nodes));
+                            let scoped = scope.is_some();
                             let mut style = node
                                 .primary_styles()
                                 .map(|s| stylo_to_parley::style(node.id, &s))
@@ -1796,6 +1814,8 @@ pub(crate) fn build_inline_layout_into(
                                 .primary_styles()
                                 .map(|s| {
                                     edges.breaks_anywhere |= breaks_anywhere(&s);
+                                    let (above, below) = inline_block_edges(&s);
+                                    edges.block_edges = edges.block_edges.max(above).max(below);
                                     inline_edge_widths(&s)
                                 })
                                 .unwrap_or_default();
@@ -1814,10 +1834,11 @@ pub(crate) fn build_inline_layout_into(
                             // element precedes it, outside its box.
                             edges.flush_held_space(builder);
                             builder.push_style_span(style);
+                            edges.scopes.around.extend(scope);
                             if start_edge != 0.0 {
                                 edges.push_start(builder, node.id, start_edge);
                             }
-                            if end_edge != 0.0 {
+                            if end_edge != 0.0 || scoped {
                                 edges.end_depth += 1;
                             }
 
@@ -1834,9 +1855,14 @@ pub(crate) fn build_inline_layout_into(
                                 );
                             }
 
-                            if end_edge != 0.0 {
+                            if end_edge != 0.0 || scoped {
                                 edges.end_depth -= 1;
+                            }
+                            if end_edge != 0.0 {
                                 edges.push_end(builder, node.id, end_edge);
+                            }
+                            if scoped {
+                                edges.end_scope(builder);
                             }
                             builder.pop_style_span();
                         }
@@ -1845,6 +1871,7 @@ pub(crate) fn build_inline_layout_into(
                     (_, _) => {
                         if box_kind == InlineBoxKind::InFlow {
                             text_transformer.word_break(builder);
+                            edges.push_scopes(builder);
                             edges.content(builder);
                         }
                         builder.push_inline_box(InlineBox {
@@ -1874,34 +1901,21 @@ pub(crate) fn build_inline_layout_into(
                     .as_ref()
                     .map(|s| stylo_to_parley::white_space_collapse(s.clone_white_space_collapse()))
                     .unwrap_or(WhiteSpaceCollapse::Collapse);
-                // Parley has no tab stops and draws a preserved tab as a
-                // missing glyph. A tab advances to the next multiple of
-                // `tab-size` columns from the line's start (CSS Text 3 section
-                // 4.2), which in a monospace font, as `<pre>` has, is that many
-                // spaces, so it becomes them.
-                if matches!(
-                    collapse,
-                    WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
-                ) && text.contains('\t')
+                let tab_size = parent_style
+                    .as_deref()
+                    .map_or(8, |style| tab_columns(style));
+                let mut text = text;
+                while collapse != WhiteSpaceCollapse::Collapse
+                    && let Some((line, rest)) = text.split_once('\n')
+                    && edges.scopes.matter(nodes)
                 {
-                    let tab_size = parent_style.as_deref().map_or(8, |s| tab_columns(s));
-                    let column = builder
-                        .text()
-                        .rsplit('\n')
-                        .next()
-                        .map_or(0, |line| line.chars().count());
-                    let (expanded, tabs) = expand_tabs(text, column, tab_size);
-                    edges.push_text(builder, &expanded, collapse);
-                    // Preserved text is pushed whole, so it ends the text.
-                    if let Some(start) = builder.text().len().checked_sub(expanded.len()) {
-                        edges.tabs.extend(
-                            tabs.into_iter()
-                                .map(|tab| start + tab.start..start + tab.end),
-                        );
-                    }
-                } else {
-                    edges.push_text(builder, text, collapse);
+                    edges.push_line(builder, line, collapse, tab_size);
+                    edges.end_bidi_paragraph(builder);
+                    edges.content(builder);
+                    builder.push_text("\n");
+                    text = rest;
                 }
+                edges.push_line(builder, text, collapse, tab_size);
             }
             NodeData::Comment { .. } => {
                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -1959,6 +1973,148 @@ fn breaks_anywhere(style: &style::properties::ComputedValues) -> bool {
     text.word_break == WordBreak::BreakAll || text.line_break == LineBreak::Anywhere
 }
 
+/// The directional scope of an inline element, as the Unicode controls that
+/// CSS Writing Modes 3 section 2.2 puts around its content. Each piece of an
+/// element that a block splits has a scope of its own.
+struct BidiScope {
+    id: NodeId,
+    open: &'static str,
+    close: &'static str,
+}
+
+impl BidiScope {
+    fn of(id: NodeId, style: &style::properties::ComputedValues) -> Option<Self> {
+        use stylo_to_parley::stylo::{Direction, UnicodeBidi};
+        let ltr = style.clone_direction() == Direction::Ltr;
+        let (open, close) = match style.clone_unicode_bidi() {
+            UnicodeBidi::Normal => return None,
+            UnicodeBidi::Embed => (if ltr { "\u{202a}" } else { "\u{202b}" }, "\u{202c}"),
+            UnicodeBidi::Isolate => (if ltr { "\u{2066}" } else { "\u{2067}" }, "\u{2069}"),
+            UnicodeBidi::BidiOverride => (if ltr { "\u{202d}" } else { "\u{202e}" }, "\u{202c}"),
+            UnicodeBidi::IsolateOverride => (
+                if ltr {
+                    "\u{2068}\u{202d}"
+                } else {
+                    "\u{2068}\u{202e}"
+                },
+                "\u{202c}\u{2069}",
+            ),
+            UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
+        };
+        Some(Self { id, open, close })
+    }
+}
+
+/// Parley takes 65,535 styles in a paragraph and gives each group of controls
+/// one. A message can have 20,000 elements with up to three of their own.
+const MAX_BIDI_CONTROL_GROUPS: u32 = 4096;
+
+/// The directional scopes in a paragraph. Its text enters one with the first
+/// content in it, so an empty element leaves nothing behind.
+#[derive(Default)]
+struct BidiScopes {
+    root: NodeId,
+    /// The scopes around the current position, the outermost first, and how
+    /// many of them the text has entered.
+    around: Vec<BidiScope>,
+    entered: usize,
+    /// Text after a forced break is a bidi paragraph of its own, but Parley
+    /// takes the numbers and punctuation on both sides of one together. A mark
+    /// with the paragraph's direction before that text keeps them apart.
+    mark: &'static str,
+    after_break: bool,
+    /// Whether anything in the paragraph goes from right to left.
+    matter: Option<bool>,
+    groups: u32,
+}
+
+impl BidiScopes {
+    fn of(root: NodeId, style: Option<&style::properties::ComputedValues>) -> Self {
+        use stylo_to_parley::stylo::{Direction, UnicodeBidi};
+        let Some(style) = style else {
+            return Self::default();
+        };
+        let ltr = style.clone_direction() == Direction::Ltr;
+        let bidi = style.clone_unicode_bidi();
+        let mark = match (bidi, ltr) {
+            // The first letter chooses the direction, not a mark before it.
+            (UnicodeBidi::Plaintext, _) => "",
+            (_, true) => "\u{200e}",
+            (_, false) => "\u{200f}",
+        };
+        // An override goes around all the text of its block.
+        let overrides = matches!(
+            bidi,
+            UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride
+        );
+        let around = overrides.then_some(BidiScope {
+            id: root,
+            open: if ltr { "\u{202d}" } else { "\u{202e}" },
+            close: "\u{202c}",
+        });
+        Self {
+            root,
+            around: around.into_iter().collect(),
+            mark,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the scopes change anything. Without right-to-left text or
+    /// elements they don't, and the controls would only keep Parley from
+    /// letting the space at the end of a line hang.
+    fn matter(&mut self, nodes: &crate::NodeTree) -> bool {
+        let root = self.root;
+        *self
+            .matter
+            .get_or_insert_with(|| goes_right_to_left(nodes, root))
+    }
+}
+
+/// Whether an inline root, an inline element in it or any of its text goes
+/// from right to left.
+fn goes_right_to_left(nodes: &crate::NodeTree, root: NodeId) -> bool {
+    use stylo_to_parley::stylo::Direction;
+    let classes = CodePointMapData::<BidiClass>::new();
+    let rtl = |c: char| {
+        // Nothing below the Hebrew block does.
+        c >= '\u{590}'
+            && matches!(
+                classes.get(c),
+                BidiClass::RightToLeft
+                    | BidiClass::ArabicLetter
+                    | BidiClass::ArabicNumber
+                    | BidiClass::RightToLeftEmbedding
+                    | BidiClass::RightToLeftOverride
+                    | BidiClass::RightToLeftIsolate
+            )
+    };
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let node = &nodes[id];
+        if let NodeData::Text(text) = &node.data {
+            if text.content.chars().any(rtl) {
+                return true;
+            }
+            continue;
+        }
+        if let Some(style) = node.primary_styles() {
+            let display = style.clone_display();
+            // Other boxes in the line have paragraphs of their own.
+            if id != root && !display.is_contents() && !display.is_inline_flow() {
+                continue;
+            }
+            if style.clone_direction() == Direction::Rtl {
+                return true;
+            }
+        }
+        stack.extend(node.children.iter().copied());
+        stack.extend(node.before());
+        stack.extend(node.after());
+    }
+    false
+}
+
 /// The widths of an inline element's inline-start and inline-end edges, its
 /// margin, border and padding on each side, in CSS px. Percentages and `auto`
 /// count as zero, as the containing block's width is not known yet.
@@ -1993,6 +2149,34 @@ fn inline_edge_widths(style: &style::properties::ComputedValues) -> (f32, f32) {
     } else {
         (sanitize(right), sanitize(left))
     }
+}
+
+/// The padding and border of an inline element above and below its text, in
+/// CSS px, with percentages as zero, as `inline_edge_widths` has them.
+pub(crate) fn inline_block_edges(style: &style::properties::ComputedValues) -> (f32, f32) {
+    use style::values::computed::{BorderStyle, LengthPercentage};
+    let edge = |padding: &LengthPercentage, border: BorderStyle, width: app_units::Au| {
+        let padding = padding.to_length().map_or(0.0, |l| l.px());
+        let border = if border.none_or_hidden() {
+            0.0
+        } else {
+            width.to_f32_px()
+        };
+        padding + border
+    };
+    let (padding, border) = (style.get_padding(), style.get_border());
+    (
+        edge(
+            &padding.padding_top.0,
+            border.border_top_style,
+            border.border_top_width.0,
+        ),
+        edge(
+            &padding.padding_bottom.0,
+            border.border_bottom_style,
+            border.border_bottom_width.0,
+        ),
+    )
 }
 
 /// The columns between tab stops: `tab-size`, taking a length as the
@@ -2087,7 +2271,9 @@ fn inline_vertical_align(
 /// held back, to be pushed after the edge only if more content follows.
 #[derive(Default)]
 struct InlineEdges {
-    /// Whether any placeholder was pushed.
+    /// Generated characters in logical order, after white space collapsing.
+    generated: ThinVec<usize>,
+    /// Whether an edge needs special handling during line breaking.
     used: bool,
     /// Whether the paragraph has content other than placeholders.
     content_started: bool,
@@ -2101,6 +2287,9 @@ struct InlineEdges {
     breaks_anywhere: bool,
     /// Where preserved tabs were laid out as spaces.
     tabs: Vec<std::ops::Range<usize>>,
+    /// See [`TextLayout::block_edges`].
+    block_edges: f32,
+    scopes: BidiScopes,
 }
 
 impl InlineEdges {
@@ -2119,42 +2308,150 @@ impl InlineEdges {
         self.content_started = true;
     }
 
+    fn push_placeholder(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        id: NodeId,
+        width: f32,
+        generated: GeneratedText,
+        placeholder: &str,
+    ) {
+        builder.push_style_modification_span(&[
+            StyleProperty::LetterSpacing(width),
+            StyleProperty::Brush(TextBrush { id, generated }),
+            StyleProperty::VerticalAlign(parley::VerticalAlign::BASELINE),
+        ]);
+        builder.push_text(placeholder);
+        let start = builder.text().len() - placeholder.len();
+        self.generated
+            .extend(placeholder.char_indices().map(|(at, _)| start + at));
+        builder.pop_style_span();
+    }
+
     fn push_edge(
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         id: NodeId,
         width: f32,
         edge: GeneratedText,
+        c: char,
     ) {
         self.used = true;
-        builder.push_style_modification_span(&[
-            StyleProperty::LetterSpacing(width),
-            StyleProperty::Brush(TextBrush {
-                id,
-                generated: edge,
-            }),
-            StyleProperty::VerticalAlign(parley::VerticalAlign::BASELINE),
-        ]);
-        let mut placeholder = [0u8; 4];
-        let placeholder = match edge {
-            GeneratedText::EndEdge => INLINE_END_EDGE,
-            _ => INLINE_START_EDGE,
-        }
-        .encode_utf8(&mut placeholder);
-        builder.push_text(placeholder);
-        builder.pop_style_span();
+        self.push_placeholder(builder, id, width, edge, c.encode_utf8(&mut [0; 4]));
     }
 
     fn push_start(&mut self, builder: &mut TreeBuilder<TextBrush>, id: NodeId, width: f32) {
+        self.push_scopes(builder);
         // A pending space before the element is committed before its edge,
         // and white space at the start of its content then collapses into it.
         let after_space = builder.has_pending_whitespace() || !self.content_started;
-        self.push_edge(builder, id, width, GeneratedText::StartEdge);
+        self.push_edge(
+            builder,
+            id,
+            width,
+            GeneratedText::StartEdge,
+            INLINE_START_EDGE,
+        );
         self.skip_leading_space |= after_space;
     }
 
     fn push_end(&mut self, builder: &mut TreeBuilder<TextBrush>, id: NodeId, width: f32) {
-        self.push_edge(builder, id, width, GeneratedText::EndEdge);
+        self.push_scopes(builder);
+        self.push_edge(builder, id, width, GeneratedText::EndEdge, INLINE_END_EDGE);
+    }
+
+    fn push_controls(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        id: NodeId,
+        controls: &'static str,
+    ) {
+        if controls.is_empty() || self.scopes.groups == MAX_BIDI_CONTROL_GROUPS {
+            return;
+        }
+        self.scopes.groups += 1;
+        self.push_placeholder(builder, id, 0.0, GeneratedText::BidiControl, controls);
+    }
+
+    /// Enters the scopes around the content that comes next: those of elements
+    /// that start with it, and those that a forced break before it ended.
+    fn push_scopes(&mut self, builder: &mut TreeBuilder<TextBrush>) {
+        if !self.scopes.after_break && self.scopes.entered == self.scopes.around.len() {
+            return;
+        }
+        self.flush_held_space(builder);
+        // The controls are content to Parley, so white space that collapses
+        // into a space before them, or goes at the start of a line, is skipped.
+        self.skip_leading_space |= builder.has_pending_whitespace()
+            || !self.content_started
+            || builder.text().ends_with('\n');
+        if std::mem::take(&mut self.scopes.after_break) {
+            self.push_controls(builder, self.scopes.root, self.scopes.mark);
+        }
+        while let Some(&BidiScope { id, open, .. }) = self.scopes.around.get(self.scopes.entered) {
+            self.scopes.entered += 1;
+            self.push_controls(builder, id, open);
+        }
+    }
+
+    /// Leaves the scopes that are inside the `outer` outermost ones.
+    fn leave_scopes(&mut self, builder: &mut TreeBuilder<TextBrush>, outer: usize) {
+        while self.scopes.entered > outer {
+            self.scopes.entered -= 1;
+            let BidiScope { id, close, .. } = self.scopes.around[self.scopes.entered];
+            self.push_controls(builder, id, close);
+        }
+    }
+
+    /// Leaves the innermost scope, whose element ends here.
+    fn end_scope(&mut self, builder: &mut TreeBuilder<TextBrush>) {
+        self.leave_scopes(builder, self.scopes.around.len() - 1);
+        self.scopes.around.pop();
+    }
+
+    /// Leaves every scope before a forced break, to enter them again after it
+    /// (CSS Writing Modes 4 section 2.4.4).
+    fn end_bidi_paragraph(&mut self, builder: &mut TreeBuilder<TextBrush>) {
+        // A collapsible space before the break goes.
+        self.held_space = false;
+        self.leave_scopes(builder, 0);
+        self.scopes.after_break = true;
+    }
+
+    /// Text without a preserved line break where [`BidiScopes::matter`] tells
+    /// those apart.
+    fn push_line(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        text: &str,
+        collapse: WhiteSpaceCollapse,
+        tab_size: usize,
+    ) {
+        // Parley has no tab stops and draws a preserved tab as a missing
+        // glyph. A tab advances to the next multiple of `tab-size` columns from
+        // the line's start (CSS Text 3 section 4.2), which in a monospace font,
+        // as `<pre>` has, is that many spaces, so it becomes them.
+        if !matches!(
+            collapse,
+            WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
+        ) || !text.contains('\t')
+        {
+            self.push_text(builder, text, collapse);
+            return;
+        }
+        // Layout placeholders take no text columns.
+        let start = builder.text().rfind('\n').map_or(0, |i| i + 1);
+        let first = self.generated.partition_point(|&i| i < start);
+        let column = builder.text()[start..].chars().count() - self.generated[first..].len();
+        let (expanded, tabs) = expand_tabs(text, column, tab_size);
+        self.push_text(builder, &expanded, collapse);
+        // Preserved text is pushed whole, so it ends the text.
+        if let Some(start) = builder.text().len().checked_sub(expanded.len()) {
+            self.tabs.extend(
+                tabs.into_iter()
+                    .map(|tab| start + tab.start..start + tab.end),
+            );
+        }
     }
 
     fn push_text(
@@ -2168,6 +2465,9 @@ impl InlineEdges {
             WhiteSpaceCollapse::PreserveBreaks => matches!(c, ' ' | '\t'),
             _ => false,
         };
+        if text.contains(|c: char| !collapsible(c)) {
+            self.push_scopes(builder);
+        }
         if !self.held_space && !self.skip_leading_space && self.end_depth == 0 {
             // Preserved white space is content too.
             if !self.content_started && text.contains(|c: char| !collapsible(c)) {

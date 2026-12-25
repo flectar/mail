@@ -651,7 +651,8 @@ fn run(
             _ => 0,
         });
         for action in actions {
-            if let Taken::Done(_) = apply(tx, thread_id, message_id, action)? {
+            if let Taken::Done(queued) = apply(tx, thread_id, message_id, action)? {
+                repo::actions::note_automatic(tx, &queued)?;
                 match action {
                     RuleAction::MarkRead => sorted.read = true,
                     RuleAction::Trash | RuleAction::Junk => {
@@ -762,13 +763,7 @@ fn apply(tx: &Transaction, thread_id: i64, message_id: i64, action: &RuleAction)
             );
             Ok(Taken::NotAllowed)
         }
-        Ok(applied) => Ok(Taken::Done(
-            applied
-                .actions
-                .into_iter()
-                .map(|(action_id, _)| action_id)
-                .collect(),
-        )),
+        Ok(applied) => Ok(Taken::Done(applied.ids())),
         Err(error @ (CoreError::Db(_) | CoreError::Io(_))) => Err(error),
         Err(error) => {
             tracing::warn!(message_id, %error, "a rule's action couldn't be taken");

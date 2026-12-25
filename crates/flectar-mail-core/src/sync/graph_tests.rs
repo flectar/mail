@@ -417,6 +417,8 @@ async fn a_graph_deletion_waits_for_the_move_before_it() {
     let id = f.message_id("stable").await.unwrap();
     f.act(id, ActionKind::Trash, None).await;
     f.act(id, ActionKind::DeletePermanently, None).await;
+    // The first turn ends with the move that failed.
+    f.actions().await;
     f.actions().await;
     // Until then, the server has the message in the Inbox.
     let waiting = f.waiting().await;

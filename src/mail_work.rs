@@ -1954,6 +1954,76 @@ mod tests {
             archive(102),
             shows("{} conversations archived.", "", "undo")
         );
+
+        // A server that refuses later what the notice told of as done has
+        // that said in its place, once for all of it (#1407).
+        let mut pending = crate::startup::PendingCoreUpdates::default();
+        for id in 5..8 {
+            pending.record_failed_change(id, format!("imap error: no {id}"));
+        }
+        let failed = pending.failed_changes.take().unwrap();
+        assert_eq!(failed.action_ids.len(), 3);
+        let refused = || {
+            let message = notice.get_message();
+            assert!(notice.get_shown());
+            assert_eq!(message.key, "Message action failed: {}");
+            assert_eq!(message.argument, "imap error: no 7");
+            assert_eq!(notice.get_action(), "");
+        };
+        assert_eq!(archive(102).2, "undo");
+        crate::undo::changes_failed(&app, failed);
+        refused();
+        // Nor does it say so when the refusal came first.
+        assert_eq!(archive(102).2, "");
+        refused();
+        notice.invoke_dismiss();
+        assert!(!notice.get_shown());
+
+        // Undo still takes back the part that the server did.
+        let fail = |id: i64, error: &str| {
+            let mut pending = crate::startup::PendingCoreUpdates::default();
+            pending.record_failed_change(id, error.to_owned());
+            crate::undo::changes_failed(&app, pending.failed_changes.take().unwrap());
+        };
+        let failure = "Message action failed: {}";
+        let state = || {
+            let message = notice.get_message().key;
+            let note = notice.get_note_message();
+            (message, note.key, notice.get_action())
+        };
+        let moved = "Rule applied to {} messages.";
+        let ruled = |changed, action_ids| {
+            let run = flectar_mail_core::rules::RuleRun {
+                action_ids,
+                changed,
+                ..Default::default()
+            };
+            crate::undo::ruled(&app, run);
+        };
+        ruled(2, vec![20, 21]);
+        fail(21, "no\u{202e}\r\n21");
+        assert_eq!(state(), (moved.into(), failure.into(), "undo".into()));
+        assert_eq!(notice.get_note_message().argument, "no  21");
+        fail(20, "no 20");
+        assert_eq!(state(), (failure.into(), "".into(), "".into()));
+        notice.invoke_dismiss();
+        // Also when the refusal came first.
+        fail(31, "no 31");
+        ruled(2, vec![30, 31]);
+        assert_eq!(state(), (moved.into(), failure.into(), "undo".into()));
+        notice.invoke_dismiss();
+        assert!(!notice.get_shown());
+
+        // A notice of something else, and its Undo, stays. The failure shows
+        // once it is gone.
+        ruled(1, vec![40]);
+        fail(50, "no 50");
+        assert_eq!(state(), (moved.into(), "".into(), "undo".into()));
+        notice.invoke_dismiss();
+        assert_eq!(state(), (failure.into(), "".into(), "".into()));
+        assert!(notice.get_shown());
+        notice.invoke_dismiss();
+        assert!(!notice.get_shown());
     }
 
     /// The user moves a draft that waits in Scheduled on an IMAP account.
