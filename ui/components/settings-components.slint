@@ -273,6 +273,7 @@ export component SettingsSidebarViewRow inherits Rectangle {
             alignment: center;
             select := SettingsSelect {
                 // Room for the name beside it on a phone.
+                measures: true;
                 min-width: max(root.compact ? 150px : 210px, self.content-width);
                 max-width: self.min-width;
                 compact: root.compact;
@@ -347,7 +348,9 @@ export component SettingsSelectRow inherits Rectangle {
             }
         }
         select := SettingsSelect {
-            // As wide as its values.
+            // As wide as its values. Only the one of the two that shows
+            // measures them.
+            measures: !root.compact;
             width: clamp(self.content-width, 210px, 480px);
             accessible-label: root.title;
             choices: root.choices;
@@ -381,6 +384,7 @@ export component SettingsSelectRow inherits Rectangle {
             height: LayoutMetrics.medium-control-height + self.more-height;
             horizontal-stretch: 1;
             wrap-value: true;
+            measures: root.stacked;
             accessible-label: root.title;
             choices: root.choices;
             selected-index <=> root.selected-index;

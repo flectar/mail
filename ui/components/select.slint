@@ -31,7 +31,10 @@ export component Select inherits Rectangle {
     // its other lines. Each row of the list then has room for two.
     in property <bool> wrap-value: false;
     out property <length> more-height: chosen.preferred-height - line.preferred-height;
-    // The width that shows the longest of the values whole.
+    // The width that shows the longest of the values whole, where it `measures`
+    // them. That makes a hidden text of each, so only a select sized to its
+    // values asks for it.
+    in property <bool> measures: false;
     out property <length> content-width: values.preferred-width + face.text-room;
     callback selected(current-value: string);
 
@@ -190,7 +193,7 @@ export component Select inherits Rectangle {
         x: 0px;
         y: 0px;
         visible: false;
-        for value in root.model : Text { text: value; font-size: TypeScale.body; accessible-role: none; }
+        for value in root.measures ? root.model : [] : Text { text: value; font-size: TypeScale.body; accessible-role: none; }
         Text { text: root.placeholder; font-size: TypeScale.body; accessible-role: none; }
     }
     chosen := Text {
