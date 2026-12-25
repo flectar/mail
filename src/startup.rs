@@ -1378,6 +1378,8 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     );
     app.set_download_directory_available(cfg!(desktop));
     app.set_notifications_enabled(settings.notifications_enabled);
+    #[cfg(any(mobile, test))]
+    crate::notifications::ui::settings_applied(app);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
     crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
@@ -1737,6 +1739,78 @@ mod warm_start_tests {
             !app.get_startup_ready(),
             "rendering cached mail must not unlock storage actions"
         );
+    }
+
+    /// The accounts of the last run show before the stored settings are read,
+    /// and the system's question about notifications waits for those (#1647).
+    #[test]
+    fn a_launch_asks_about_notifications_only_once_it_knows_they_are_on() {
+        use crate::notifications::{Alert, AlertId, Availability, Failure, HostFuture};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Host(AtomicUsize);
+
+        impl crate::notifications::NotificationHost for Host {
+            fn show(&self, alerts: Vec<Alert>) -> HostFuture<Vec<Result<(), Failure>>> {
+                Box::pin(std::future::ready(vec![Ok(()); alerts.len()]))
+            }
+
+            fn withdraw(&self, _ids: Vec<AlertId>) -> HostFuture<()> {
+                Box::pin(std::future::ready(()))
+            }
+
+            fn availability(&self) -> HostFuture<Availability> {
+                Box::pin(std::future::ready(Availability::NotAsked))
+            }
+
+            fn request_permission(&self) -> HostFuture<Availability> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                self.availability()
+            }
+        }
+
+        let harness = Harness::new();
+        let app = &harness.app;
+        let host = Arc::new(Host::default());
+        let today = chrono::Local::now().date_naive();
+        let calendar = crate::calendar::LocalCalendarState::new(today);
+        crate::notifications::ui::attach(
+            app,
+            &harness.state,
+            &Rc::new(RefCell::new(calendar)),
+            harness.runtime.handle(),
+            Some(host.clone()),
+        );
+        let asked = || {
+            harness.runtime.block_on(async {
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+            });
+            host.0.swap(0, Ordering::Relaxed) > 0
+        };
+        let off = Settings {
+            notifications_enabled: false,
+            ..Settings::default()
+        };
+
+        harness.apply_single_account_snapshot();
+        assert!(!asked(), "the stored settings aren't read yet");
+        harness.apply(&off, SettingsChange::Startup);
+        harness.apply_single_account_snapshot();
+        assert!(!asked(), "notifications are off");
+
+        // On, it asks for the accounts that show already.
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert!(asked());
+
+        // Without an account there is nothing to tell of, until the first.
+        apply_connected_account_rows(app, Vec::new());
+        harness.apply(&Settings::default(), SettingsChange::Startup);
+        assert!(!asked());
+        harness.apply_single_account_snapshot();
+        assert!(asked());
     }
 
     /// The mail kept from the last run looks ready while nothing takes a
