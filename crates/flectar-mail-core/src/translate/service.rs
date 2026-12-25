@@ -588,28 +588,25 @@ fn answer_entries(content: &str) -> Vec<(usize, String)> {
     // scanner steps over every JSON string, so a pair written in a translated
     // text stays part of that text and is never taken for an entry.
     let mut at = 0;
-    while at < content.len() {
-        let byte = content.as_bytes()[at];
-        if byte == b'"' {
-            if let Some((literal, next)) = json_literal(&content, at) {
-                if literal == "id" {
-                    if let Some((id, after_id)) = json_digits_after(&content[next..], ':')
-                        && let Some((key, after_key)) =
-                            json_string_after(&content[next + after_id..], ',')
-                        && key == "text"
-                        && let Some((text, after_text)) =
-                            json_string_after(&content[next + after_id + after_key..], ':')
-                        && let Ok(id) = id.parse::<usize>()
-                        && seen.insert(id)
-                    {
-                        entries.push((id, text));
-                        at = next + after_id + after_key + after_text;
-                        continue;
-                    }
-                }
-                at = next;
+    while let Some(byte) = content.as_bytes().get(at) {
+        if *byte == b'"'
+            && let Some((literal, next)) = json_literal(&content, at)
+        {
+            if literal == "id"
+                && let Some((id, after_id)) = json_digits_after(&content[next..], ':')
+                && let Some((key, after_key)) = json_string_after(&content[next + after_id..], ',')
+                && key == "text"
+                && let Some((text, after_text)) =
+                    json_string_after(&content[next + after_id + after_key..], ':')
+                && let Ok(id) = id.parse::<usize>()
+                && seen.insert(id)
+            {
+                entries.push((id, text));
+                at = next + after_id + after_key + after_text;
                 continue;
             }
+            at = next;
+            continue;
         }
         at += 1;
     }
