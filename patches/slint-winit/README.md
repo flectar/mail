@@ -434,6 +434,20 @@ the end of the text it could stop one letter before it. Korean syllables fell
 apart there. The limit is winit 0.31's, for Wayland, and macOS has none. With
 1 MB of Korean text, copying and counting for one key take about 3 ms.
 
+`0029-replace-text-in-one-edit.patch` gives the text field one edit where winit
+gives `Ime::DeleteSurrounding` and then `Ime::Commit`. As two edits, bold
+chosen right before a Korean word was gone after its first letter, because the
+composer takes the style of the text before the cursor after a deletion, and
+undo stopped at a text without the syllable. The deletion waits for the commit
+in `surrounding_deletion.rs`. Any other event, or the end of the events at
+hand, does it alone, as before. In the message each edit is one step of undo.
+In the subject and the other line fields Slint takes two for any text that
+replaces some, also typed over a selection, and that is unchanged. An input
+method also puts a finished syllable in again, unchanged, before the key that
+ends it, and that is no edit. The deletion isn't done once the field, its text
+or its selection changed. On Wayland winit 0.30 doesn't pass deletions on. Its
+tests are `tests/surrounding_deletion.rs`.
+
 `0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
 between two updates of the tree. The first change after a pause is sent at once.
 So are a change of focus, coming back to the window, and what changes in the
@@ -476,6 +490,7 @@ cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
 cargo test --locked --test accesskit_pace
+cargo test --locked --test surrounding_deletion
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -527,7 +542,8 @@ Patch 0024 stays until a Slint release takes the space key's text, and its test,
 `tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
 KDE's setting. Patch 0026 stays until one reads both settings. With winit 0.31
 the number of lines on Windows would count twice. Its tests are
-`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0031 stays until
+`tests/wheel_step.rs` and one in `tests/kde_settings.rs`. Patch 0029 stays until
+a Slint release replaces the text in one edit. Patch 0031 stays until
 a Slint release no longer builds the tree in every frame. Its tests in
 `tests/accesskit_pace.rs` use the patched module directly.
 Patch 0032 goes with the first Slint release that has #14852.
