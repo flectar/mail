@@ -584,7 +584,6 @@ mod tests {
         assert_eq!((thread_id, first, reply), (1, 1, 2));
         conn.execute_batch(
             "UPDATE messages SET thread_id = 1;
-             DELETE FROM threads WHERE id = 2;
              INSERT INTO message_refs (message_id, ref_message_id) VALUES (2, 'mid-1');",
         )
         .unwrap();
@@ -594,7 +593,7 @@ mod tests {
     /// Mail that answers `answered`, in conversation `thread_id` or in one of
     /// its own.
     fn answer(conn: &Connection, answered: &str, thread_id: Option<i64>) -> i64 {
-        let (own, message_id) = testutil::seed_message(conn, "sam@example.com", "News", false);
+        let (_, message_id) = testutil::seed_message(conn, "sam@example.com", "News", false);
         conn.execute(
             "INSERT INTO message_refs (message_id, ref_message_id) VALUES (?1, ?2)",
             params![message_id, answered],
@@ -606,15 +605,13 @@ mod tests {
                 [message_id, thread_id],
             )
             .unwrap();
-            conn.execute("DELETE FROM threads WHERE id = ?1", [own])
-                .unwrap();
         }
         message_id
     }
 
+    /// The conversations stay, as the names of the next messages count them.
     fn delete_all(conn: &Connection) {
-        conn.execute_batch("DELETE FROM messages; DELETE FROM threads;")
-            .unwrap();
+        conn.execute("DELETE FROM messages", []).unwrap();
     }
 
     fn ignore(conn: &mut Connection, thread_id: i64) -> Ignoring {
@@ -748,7 +745,6 @@ mod tests {
                 testutil::seed_message(conn, "ana@example.com", "Plans", false);
                 testutil::seed_message(conn, "sam@example.com", "Plans", false);
                 conn.execute("UPDATE messages SET thread_id = 1", [])?;
-                conn.execute("DELETE FROM threads WHERE id = 2", [])?;
                 Ok(())
             })
             .await

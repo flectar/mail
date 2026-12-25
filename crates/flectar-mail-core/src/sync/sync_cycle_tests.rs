@@ -5124,6 +5124,13 @@ impl Shelves {
                 }
                 format!("{reply}{tag} OK fetched\r\n")
             }
+            // What the app marks as read, one message at a time.
+            ("UID", Some("STORE")) if command.contains(" +FLAGS.SILENT (\\Seen)") => {
+                let uid: u32 = fields[3].parse().unwrap();
+                let mail = &mut self.folder(selected).3;
+                mail.iter_mut().find(|mail| mail.uid == uid).unwrap().flags = "\\Seen";
+                format!("{tag} OK stored\r\n")
+            }
             // The app's own moves, one message at a time.
             ("UID", Some("MOVE")) => {
                 let uid: u32 = fields[3].parse().unwrap();
@@ -6064,6 +6071,12 @@ async fn ignored_mail_is_quiet_in_every_folder() {
     }
 }
 
+/// The check that reads the flags in every folder again, which each fifth is.
+async fn check_all(account: &mut ShelvedAccount) {
+    account.cycle = 5;
+    account.check().await.unwrap();
+}
+
 /// What another program does with `$muted` counts here, but not what merely
 /// loses it.
 #[tokio::test]
@@ -6072,19 +6085,19 @@ async fn muted_on_the_server_is_ignored_here_until_it_is_taken_off() {
     account.server().put("INBOX", "plans", "\\Seen");
     account.check().await.unwrap();
     account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
-    account.check().await.unwrap();
+    check_all(&mut account).await;
     assert!(is_quiet(&mut account, "Lists", "plans").await);
     account.server().folder("INBOX").3[0].flags = "\\Seen";
-    account.check().await.unwrap();
+    check_all(&mut account).await;
     assert!(!is_quiet(&mut account, "Lists", "plans").await);
 
     // Moved by a program that drops keywords.
     account.server().folder("INBOX").3[0].flags = "\\Seen $Muted";
-    account.check().await.unwrap();
+    check_all(&mut account).await;
     account.server().folder("INBOX").3[0].flags = "\\Seen";
     account.server().shift("plans", "INBOX", "Lists");
     account.check().await.unwrap();
-    account.check().await.unwrap();
+    check_all(&mut account).await;
     assert!(is_quiet(&mut account, "Lists", "plans").await);
 }
 
@@ -6248,9 +6261,7 @@ async fn real_imap_server_keeps_ignored_conversations_muted() {
             .await
             .unwrap();
     }
-    // Every folder's flags are read again now and then.
-    account.cycle = 5;
-    account.check().await.unwrap();
+    check_all(&mut account).await;
     put(&mut other, "Lists", "two", "<one@example.test>", false).await;
     account.check().await.unwrap();
     assert!(!account.row("two").await.is_read);
