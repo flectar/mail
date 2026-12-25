@@ -185,8 +185,11 @@ def main():
         system.stop()
         # Then on the demo's day, whose mail the app calls today's.
         system.clock(demo.TODAY)
+        # The app takes no icon from its cache that is newer than the clock, and
+        # every photograph sets the clock back to the same minute.
+        earlier = demo.TODAY.timestamp() - 3600
         for icon in icons.iterdir():
-            os.utime(icon)
+            os.utime(icon, (earlier, earlier))
         fetch_mail(system, box.count)
         system.stop()
         demo.snooze(system.DATA / "flectar-mail.db")
