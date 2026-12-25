@@ -2259,6 +2259,17 @@ async fn persist_emails(
                     }
                     continue;
                 }
+                // Sent or scheduled elsewhere, the Email becomes a message of its
+                // own beside a draft that says something else here by now.
+                let goes_out = !is_draft
+                    || primary_folder.role.as_deref() == Some(roles::SCHEDULED);
+                let existing = match existing {
+                    Some(row) if same_email && goes_out && kept_as_draft(&tx, row.id)? => {
+                        changed_threads.extend(row.thread_id);
+                        None
+                    }
+                    existing => existing,
+                };
                 let inserted = existing.is_none();
                 let is_junk = folders.iter().any(|folder| {
                     matches!(folder.role.as_deref(), Some(roles::SPAM) | Some(roles::TRASH))
@@ -2298,7 +2309,31 @@ async fn persist_emails(
                 // its notification may play a sound.
                 let mut announce = None;
 
-                if let Some(existing) = existing {
+                if let Some(existing) = &existing
+                    && same_email
+                    && changed_here(&tx, existing.id)?
+                {
+                    // Its text, subject and recipients are only here (#1632).
+                    (pending_keywords, _) =
+                        repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
+                    folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
+                    local_id = existing.id;
+                    tx.prepare_cached(
+                        "UPDATE messages SET thread_id=?2, folder_id=?3,
+                           is_read=CASE WHEN ?6 THEN is_read ELSE ?4 END,
+                           is_starred=CASE WHEN ?6 THEN is_starred ELSE ?5 END
+                         WHERE id=?1",
+                    )?
+                    .execute(params![
+                        local_id,
+                        thread_id,
+                        folder_ids.first(),
+                        is_read,
+                        is_starred,
+                        pending_keywords,
+                    ])?;
+                    changed_threads.extend(existing.thread_id);
+                } else if let Some(existing) = existing {
                     (pending_keywords, _) =
                         repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
                     folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
@@ -2663,16 +2698,21 @@ async fn finish_email_sync(
     Ok(())
 }
 
-/// Whether the message, whose Email is gone, stays as a draft that is only
-/// here: one changed since its last version, whose save failed or couldn't be
-/// queued.
-fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
-    let changed = tx
+/// Whether the message is a draft that was changed here since its last version
+/// on the server, as its save failed or couldn't be queued.
+fn changed_here(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
+    Ok(tx
         .prepare_cached(
             "SELECT is_draft = 1 AND body_state = 'cached' AND internal_date IS NOT date
              FROM messages WHERE id = ?1",
         )?
-        .query_row([id], |row| row.get(0))?;
+        .query_row([id], |row| row.get(0))?)
+}
+
+/// Whether the message, whose Email is gone or went out, stays as a draft that
+/// is only here (see [`changed_here`]).
+fn kept_as_draft(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<bool> {
+    let changed = changed_here(tx, id)?;
     if changed {
         repo::messages::forget_jmap_remote(tx, id)?;
     }

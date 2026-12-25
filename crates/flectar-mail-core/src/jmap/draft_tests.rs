@@ -1331,3 +1331,91 @@ async fn an_agents_draft_goes_when_the_users_version_is_here() {
     assert_eq!((messages[0].0, threads), (copy, 1));
     mock.task.abort();
 }
+
+/// The draft was changed here and its save failed for good. Another device
+/// then stars and moves the version on the server, which has the old text: the
+/// draft here takes the star and the folder alone (#1632). When that version
+/// goes out, it becomes a message of its own, and the draft stays one.
+#[tokio::test]
+async fn a_change_elsewhere_leaves_the_text_that_is_only_here() {
+    let starred = json!({"$draft": true, "$seen": true, "$flagged": true});
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    for (place, goes_out) in [
+        (
+            json!({"mailboxIds": {"inbox-remote": true}, "keywords": starred}),
+            false,
+        ),
+        (sent, true),
+        (waiting(), true),
+    ] {
+        for changed in [false, true] {
+            let case = format!("{place}, changed: {changed}");
+            let change = json!({"created": [], "updated": ["E1"], "destroyed": []});
+            let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+                emails: vec![plans_draft("E1")],
+                changes: Some(change),
+                places: draft_e1(),
+                ..MockJmap::default()
+            })
+            .await;
+            let written = ctx.db.write(move |conn| {
+                repo::messages::store_body(conn, draft, Some("Lunch?"), None, None, false, None)?;
+                conn.execute("UPDATE messages SET internal_date = date", [])?;
+                if changed {
+                    conn.execute("UPDATE messages SET subject = 'Newer plans', date = 2", [])?;
+                }
+                Ok(())
+            });
+            written.await.unwrap();
+            put(&mock, "E1", place.clone());
+            sync_again(&ctx, &config, &mock).await;
+            let rows = ctx.db.read(|conn| {
+                let mut rows = conn.prepare(
+                    "SELECT m.id, m.jmap_id, m.subject, m.is_draft, m.is_starred, f.role
+                     FROM messages m JOIN folders f ON f.id = m.folder_id ORDER BY m.id",
+                )?;
+                let rows = rows.query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, bool>(3)?,
+                        row.get::<_, bool>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            });
+            let rows = rows.await.unwrap();
+            let email = Some("E1".to_owned());
+            let (id, linked, subject, is_draft, is_starred, role) = &rows[0];
+            assert_eq!(*id, draft, "{case}");
+            if !changed {
+                assert_eq!(rows.len(), 1, "{case}");
+                assert_eq!(
+                    (linked, subject.as_str()),
+                    (&email, "Conversation"),
+                    "{case}"
+                );
+            } else if goes_out {
+                assert_eq!(rows.len(), 2, "{case}");
+                assert_eq!((linked, subject.as_str()), (&None, "Newer plans"), "{case}");
+                assert!(*is_draft && role == roles::DRAFTS, "{case}");
+                assert_eq!(
+                    (&rows[1].1, rows[1].2.as_str()),
+                    (&email, "Conversation"),
+                    "{case}"
+                );
+            } else {
+                assert_eq!(rows.len(), 1, "{case}");
+                assert_eq!(
+                    (linked, subject.as_str()),
+                    (&email, "Newer plans"),
+                    "{case}"
+                );
+                assert!(*is_draft && *is_starred && role == roles::INBOX, "{case}");
+            }
+            mock.task.abort();
+        }
+    }
+}
