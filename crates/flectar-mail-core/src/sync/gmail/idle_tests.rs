@@ -30,6 +30,9 @@ struct Seen {
     connections: usize,
     /// The server closes this many of the first connections at once.
     turn_away: usize,
+    /// The first connection goes unanswered from now on, as one from before
+    /// a sleep does.
+    dead: bool,
     /// The server keeps its answer to EXAMINE back while this is true.
     hold_examine: bool,
 }
@@ -170,6 +173,10 @@ async fn serve(
                             if read? == 0 {
                                 return Ok(());
                             }
+                            if seen.lock().unwrap().dead {
+                                seen.lock().unwrap().dead = false;
+                                std::future::pending::<()>().await;
+                            }
                             seen.lock().unwrap().commands.push(done.trim_end().to_owned());
                             break;
                         }
@@ -200,6 +207,7 @@ struct Signal {
     signed_in: watch::Sender<bool>,
     in_front: watch::Sender<bool>,
     wakes: mpsc::Receiver<()>,
+    returns: pacing::Pace,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -259,11 +267,14 @@ impl Signal {
         let (signed_in, signed_in_rx) = watch::channel(signed_in);
         let (in_front, in_front_rx) = watch::channel(in_front);
         let (wake, wakes) = mpsc::channel(8);
+        let returns = pacing::Pace::default();
         let actor = Actor {
             wake,
             signed_in: signed_in_rx,
             in_front: in_front_rx,
             catch_up: false,
+            returned: returns.returned(1),
+            back: false,
         };
         let task = tokio::spawn(run_with(
             ctx.clone(),
@@ -280,6 +291,7 @@ impl Signal {
             signed_in,
             in_front,
             wakes,
+            returns,
             task,
         }
     }
@@ -667,4 +679,57 @@ fn waits_after_failures_grow_to_a_limit() {
 fn only_gmail_s_own_server_receives_the_token() {
     assert_eq!((GMAIL.host, GMAIL.port), ("imap.gmail.com", 993));
     assert_eq!(GMAIL.trusted_certificate_pem, "");
+}
+
+#[tokio::test]
+async fn a_connection_that_lives_is_kept_once_the_network_is_back() {
+    let server = Server::start(false).await;
+    let mut signal = Signal::start(&server, |_| {}).await;
+    server.idling(1).await;
+    signal.returns.note_return(1);
+    server.idling(2).await;
+    assert_eq!(server.connections(), 1);
+    server.send("* 4 EXISTS");
+    assert_eq!(signal.wakes_in(Duration::from_secs(2)).await, 1);
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn a_dead_connection_is_replaced_once_the_network_is_back() {
+    use crate::sync::outage::{settle, until};
+    let server = Server::start(false).await;
+    // As after an hour in IDLE.
+    let timing = Timing {
+        steady: Duration::ZERO,
+        ..FAST
+    };
+    let signal = Signal::start_with(&server, |_| {}, true, timing).await;
+    server.idling(1).await;
+    server.seen.lock().unwrap().dead = true;
+    tokio::time::pause();
+    signal.returns.note_return(1);
+    until(|| !server.seen.lock().unwrap().dead).await;
+    tokio::time::advance(Duration::from_millis(5_100)).await;
+    // The wait before the next connection.
+    settle().await;
+    tokio::time::advance(Duration::from_millis(200)).await;
+    until(|| server.connections() == 2).await;
+    signal.task.abort();
+}
+
+#[tokio::test]
+async fn the_network_s_return_does_not_try_a_refused_sign_in_again() {
+    let server = Server::start(true).await;
+    let mut signal = Signal::start(&server, |_| {}).await;
+    let tried = tokio::time::timeout(Duration::from_secs(5), async {
+        while server.connections() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    tried.await.unwrap();
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 0);
+    signal.returns.note_return(1);
+    assert_eq!(signal.wakes_in(Duration::from_millis(500)).await, 0);
+    assert_eq!(server.connections(), 1);
+    signal.task.abort();
 }

@@ -5655,7 +5655,7 @@ async fn run_actor(
                     }
                 }
                 SyncCmd::Shutdown => return,
-                SyncCmd::RunActions | SyncCmd::FetchBody { .. } => {}
+                SyncCmd::RunActions | SyncCmd::NetworkBack | SyncCmd::FetchBody { .. } => {}
             }
         }
         // A signal that came before this pass reads Gmail's history is
@@ -5778,7 +5778,7 @@ async fn run_actor(
                 }
                 // A reauth nudge invalidates the old access-token state and
                 // immediately retries. There is no pointless timed auth loop.
-                match rx.recv().await {
+                match super::engine::recv_while_refused(&mut rx).await {
                     None | Some(SyncCmd::Shutdown) => return,
                     Some(SyncCmd::SyncNow { complete }) => {
                         refresh_settings = true;
@@ -5842,6 +5842,9 @@ async fn run_actor(
                     waiters.extend(complete);
                 }
                 Ok(Woke::Signal) => signal_woke = true,
+                // An account that checks only when asked goes on waiting.
+                Ok(Woke::Command(Some(SyncCmd::NetworkBack))) if due.is_none() => continue,
+                Ok(Woke::Command(Some(SyncCmd::NetworkBack))) => {}
                 Ok(Woke::Command(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. }))) => {}
             }
             // After a pass that failed, what wants the next one waits a moment.
@@ -9365,6 +9368,60 @@ mod body_retry_tests {
         let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
         server
             .passes(|| commands.try_send(SyncCmd::RunActions).unwrap())
+            .await;
+        worker.abort();
+    }
+
+    #[tokio::test]
+    async fn a_gmail_account_tries_once_the_network_is_back() {
+        use crate::net::proxy;
+        let server = crate::sync::outage::Outage::start().await;
+        let (_dir, ctx, mut config) = gmail_account().await;
+        // Its requests go to a proxy that is away, so none leaves this
+        // computer. Proxies are kept by account for the whole process, hence
+        // the id of its own.
+        config.id = 9_502;
+        config.auth_kind = AuthKind::Oauth2;
+        let manual = proxy::ManualProxy {
+            kind: proxy::ProxyKind::Http,
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: String::new(),
+            bypass: String::new(),
+        };
+        proxy::set_account(
+            config.id,
+            Some(proxy::AccountOverride::Own(proxy::Manual::new(
+                &manual, None,
+            ))),
+        );
+        config.settings.connection.proxy = proxy::AccountProxy::Own(manual);
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "token".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (commands, rx) = mpsc::channel(8);
+        let (_settings, settings) = watch::channel(config.settings.clone());
+        let (prefetch, _prefetch) = mpsc::channel(1);
+        let (signed_in, _signed_in) = watch::channel(false);
+        let (_signal, signal) = mpsc::channel(1);
+        let (_send, send) = mpsc::channel(1);
+        let wakes = Wakes {
+            prefetch,
+            signed_in,
+            signal,
+            send,
+        };
+        let worker = tokio::spawn(run_actor(ctx.clone(), config, rx, settings, wakes));
+        server
+            .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
             .await;
         worker.abort();
     }

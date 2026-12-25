@@ -17,7 +17,10 @@
 //! Nothing runs here while the system reports nothing.
 
 use crate::Core;
+use crate::db::repo;
 use crate::net::slept;
+use crate::sync::engine::SyncCmd;
+use crate::sync::pacing;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -322,6 +325,35 @@ impl Connectivity {
     }
 }
 
+/// Tells one worker that the network came back.
+pub(crate) struct Returned(pub(crate) watch::Receiver<u64>);
+
+impl Returned {
+    /// Once the network came back since the last look.
+    pub(crate) async fn wait(&mut self) {
+        if self.0.changed().await.is_err() {
+            std::future::pending().await
+        }
+    }
+
+    /// Whether the network came back since the last look.
+    pub(crate) fn take(&mut self) -> bool {
+        let returned = self.0.has_changed().unwrap_or(false);
+        self.0.mark_unchanged();
+        returned
+    }
+}
+
+/// An account to wake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asleep {
+    id: i64,
+    /// Its last pass couldn't reach the server.
+    offline: bool,
+    /// Its server refused its sign-in, which another network doesn't change.
+    refused: bool,
+}
+
 impl Core {
     /// The system told of the network: at the start, and whenever something
     /// about it changed. Whether it is metered holds from here on, before
@@ -339,24 +371,97 @@ impl Core {
         self.connectivity.woke();
     }
 
-    /// Acts on what the system told of the network.
+    /// Wakes the accounts when the network came back or changed.
     pub(crate) async fn connectivity_loop(self) {
         let connectivity = Arc::clone(&self.connectivity);
+        let mut returning: Option<tokio::task::JoinHandle<()>> = None;
         connectivity
             .run(
                 crate::foreground::watch(),
                 Addresses::now,
-                |_, unmetered| {
+                |verdict, unmetered| {
                     let core = self.clone();
-                    tokio::spawn(async move {
-                        // It may be metered again since.
-                        if unmetered && !core.metered.is_metered() {
-                            core.downloads_may_go_on().await;
+                    match verdict {
+                        Verdict::Returned => {
+                            // Accounts of the last time that still wait for
+                            // their turn get it now.
+                            if let Some(previous) = returning.take() {
+                                previous.abort();
+                            }
+                            returning = Some(tokio::spawn(async move {
+                                core.wake_accounts(true, unmetered).await;
+                            }));
                         }
-                    });
+                        Verdict::Changed => {
+                            tokio::spawn(async move { core.wake_accounts(false, unmetered).await });
+                        }
+                    }
                 },
             )
             .await;
+    }
+
+    /// Have every account check its connection and look for mail, or only
+    /// those that couldn't reach their server unless `returned`. A few go at
+    /// once and the rest in turns, as at the start.
+    pub(crate) async fn wake_accounts(&self, returned: bool, unmetered: bool) {
+        if returned {
+            self.pace.note_network_return();
+        }
+        // It may be metered again since.
+        let unmetered = unmetered && !self.metered.is_metered();
+        if unmetered {
+            self.prefetch.notify_one();
+        }
+        let accounts = match self.accounts_to_wake().await {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                tracing::warn!(%error, "network: the accounts couldn't be read");
+                return;
+            }
+        };
+        let started = Instant::now();
+        let mut turn = 0;
+        for account in accounts {
+            let checks = returned || account.offline;
+            let id = account.id;
+            let resumes = unmetered && !account.refused;
+            if !(checks || resumes) {
+                continue;
+            }
+            let delay = pacing::start_delay_with(turn, rand::random());
+            tokio::time::sleep_until(started + delay).await;
+            turn += 1;
+            if checks {
+                self.pace.note_return(id);
+            }
+            if let Some(handle) = self.handles.read().await.get(&id) {
+                if checks {
+                    handle.send(SyncCmd::NetworkBack);
+                }
+                if resumes {
+                    handle.send(SyncCmd::SyncNow { complete: None });
+                }
+            }
+        }
+    }
+
+    /// The accounts with a server, those that are offline first.
+    async fn accounts_to_wake(&self) -> crate::error::Result<Vec<Asleep>> {
+        self.db
+            .read(|conn| {
+                let mut accounts = repo::accounts::sync_states(conn)?
+                    .into_iter()
+                    .map(|(id, state)| Asleep {
+                        id,
+                        offline: state == "offline",
+                        refused: state == "needs_reauth",
+                    })
+                    .collect::<Vec<_>>();
+                accounts.sort_by_key(|account| !account.offline);
+                Ok(accounts)
+            })
+            .await
     }
 }
 

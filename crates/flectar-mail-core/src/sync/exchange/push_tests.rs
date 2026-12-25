@@ -55,6 +55,8 @@ impl Signal {
             signed_in: signed_in_rx,
             in_front: in_front_rx,
             catch_up: false,
+            returned: fixture.ctx.pace.returned(1),
+            back: false,
         };
         let task = tokio::spawn(run_with(
             fixture.ctx.clone(),
@@ -377,4 +379,40 @@ fn scopes_join() {
     assert!(inbox.covers("f-inbox") && !inbox.covers("f-junk"));
     assert!(!inbox.tree() && Scope::Everything.tree());
     assert!(pushed(&[], false).is_empty() && !Scope::Everything.is_empty());
+}
+
+#[tokio::test]
+async fn once_the_network_is_back_the_server_s_next_word_is_waited_for() {
+    use crate::sync::outage::{settle, until as at_once};
+    let mailbox = Mailbox::new();
+    // The connection may stay silent for longer than the test waits.
+    let timing = Timing {
+        stall: Duration::from_secs(90),
+        ..FAST
+    };
+    let mut signal = Signal::start_with(&mailbox, true, timing).await;
+    listening(&mailbox, 1).await;
+    assert_eq!(signal.woken().await, Scope::Everything);
+    let opened = || mailbox.requests("GetStreamingEvents").len();
+    tokio::time::pause();
+
+    // It says something in time, so the connection stays.
+    signal.fixture.ctx.pace.note_return(1);
+    settle().await;
+    tokio::time::advance(Duration::from_secs(45)).await;
+    mailbox.heartbeat();
+    settle().await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    settle().await;
+    assert_eq!(opened(), 1);
+
+    // Nothing comes: a new subscription over a new connection.
+    signal.fixture.ctx.pace.note_return(1);
+    settle().await;
+    tokio::time::advance(NEXT_WORD + Duration::from_secs(1)).await;
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    at_once(|| opened() == 2).await;
+    assert_eq!(mailbox.requests("Subscribe").len(), 2);
+    signal.task.abort();
 }

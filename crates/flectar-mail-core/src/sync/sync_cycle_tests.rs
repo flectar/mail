@@ -53,7 +53,7 @@ where
     }
 }
 
-fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+pub(super) fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -548,7 +548,9 @@ async fn an_inbox_count_taken_after_new_mail_arrived_is_not_kept() {
     assert_eq!((server_only, told), (None, false));
 }
 
-async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, AccountConfig, Folder) {
+pub(super) async fn deleted_mail_context(
+    port: u16,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Folder) {
     let dir = tempfile::tempdir().unwrap();
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
@@ -4596,7 +4598,9 @@ async fn without_subscriptions_on_the_server_every_folder_is_listed() {
 }
 
 /// A server that turns down every sign-in with `reply`, counting them.
-async fn refusing_server(reply: &'static str) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+pub(super) async fn refusing_server(
+    reply: &'static str,
+) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let sign_ins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -4667,7 +4671,7 @@ async fn throttled(
 }
 
 /// The sync actor of `config`, with channels to it.
-fn spawn_actor(
+pub(super) fn spawn_actor(
     ctx: &SyncCtx,
     config: &AccountConfig,
 ) -> (mpsc::Sender<SyncCmd>, tokio::task::JoinHandle<()>) {
@@ -4687,7 +4691,7 @@ fn spawn_actor(
     (tx, actor)
 }
 
-async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String> {
+pub(super) async fn check_now(tx: &mpsc::Sender<SyncCmd>) -> std::result::Result<(), String> {
     let (done, answer) = oneshot::channel();
     tx.send(SyncCmd::SyncNow {
         complete: Some(done),
@@ -4707,6 +4711,17 @@ async fn an_imap_account_is_back_soon_after_its_server() {
     let (tx, actor) = spawn_actor(&ctx, &config);
     server
         .passes(|| tx.try_send(SyncCmd::RunActions).unwrap())
+        .await;
+    actor.abort();
+}
+
+#[tokio::test]
+async fn an_imap_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let (_dir, ctx, config, _) = deleted_mail_context(server.port).await;
+    let (tx, actor) = spawn_actor(&ctx, &config);
+    server
+        .is_tried_once_the_network_is_back(|| tx.try_send(SyncCmd::NetworkBack).unwrap())
         .await;
     actor.abort();
 }

@@ -1,5 +1,10 @@
 //! What signs of the system wake, on a clock that only the tests move.
 use super::*;
+use crate::accounts::credentials::DevelopmentFileCredentialStore;
+use crate::config::Paths;
+use crate::models::{AuthKind, MailProtocol, Provider};
+use crate::sync::engine::AccountHandle;
+use crate::sync::outage::settle;
 use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::mpsc;
 
@@ -218,4 +223,151 @@ async fn an_app_behind_others_waits_until_it_is_in_front() {
     device.within(1).await;
     device.front.send_replace(true);
     assert_eq!(device.within(2).await, [Verdict::Returned]);
+}
+
+/// A core whose accounts have the states given, and what their workers are
+/// told.
+async fn core(
+    states: &[&'static str],
+) -> (
+    tempfile::TempDir,
+    Core,
+    Vec<i64>,
+    mpsc::UnboundedReceiver<(i64, SyncCmd, Instant)>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        directory.path().join("credentials.json"),
+    ));
+    let core =
+        Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), credentials)
+            .await
+            .unwrap();
+    let (told, heard) = mpsc::unbounded_channel();
+    let mut ids = Vec::new();
+    for (number, state) in states.iter().copied().enumerate() {
+        let id = core
+            .db
+            .write(move |conn| {
+                let id = repo::accounts::insert(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: &format!("me{number}@example.test"),
+                        display_name: None,
+                        avatar_url: None,
+                        provider: Provider::Generic,
+                        auth_kind: AuthKind::Password,
+                        mail_protocol: MailProtocol::Imap,
+                        username: "me",
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        ews_url: "",
+                        incoming_host: "127.0.0.1",
+                        incoming_port: 1,
+                        smtp_host: "127.0.0.1",
+                        smtp_port: 1,
+                    },
+                    &crate::db::testutil::account_settings(),
+                )?;
+                repo::accounts::set_sync_state(conn, id, state)?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        core.handles
+            .write()
+            .await
+            .insert(id, AccountHandle::for_test(id, tx));
+        let told = told.clone();
+        tokio::spawn(async move {
+            while let Some(command) = rx.recv().await {
+                let _ = told.send((id, command, Instant::now()));
+            }
+        });
+        ids.push(id);
+    }
+    (directory, core, ids, heard)
+}
+
+fn drained(heard: &mut mpsc::UnboundedReceiver<(i64, SyncCmd, Instant)>) -> Vec<(i64, Instant)> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .map(|(id, command, at)| {
+            assert!(matches!(command, SyncCmd::NetworkBack), "{command:?}");
+            (id, at)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_change_wakes_only_accounts_that_are_offline() {
+    let (_directory, core, ids, mut heard) =
+        core(&["idle", "offline", "needs_reauth", "idle"]).await;
+    let mut offline = core.pace.returned(ids[1]);
+    let mut idle = core.pace.returned(ids[0]);
+    let mut any = core.pace.network_returned();
+    core.wake_accounts(false, false).await;
+    settle().await;
+    let woken = drained(&mut heard);
+    assert_eq!(
+        woken.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [ids[1]]
+    );
+    assert!(offline.take() && !offline.take());
+    assert!(!idle.take() && !any.take());
+}
+
+/// Many accounts don't connect in the same second, and those that are
+/// offline go first.
+#[tokio::test]
+async fn a_return_wakes_many_accounts_in_turns() {
+    let (_directory, core, ids, mut heard) = core(&[
+        "idle", "idle", "idle", "idle", "idle", "idle", "idle", "offline",
+    ])
+    .await;
+    let mut returned = core.pace.network_returned();
+    let mut last = core.pace.returned(ids[6]);
+    tokio::time::pause();
+    let waking = tokio::spawn({
+        let core = core.clone();
+        async move { core.wake_accounts(true, false).await }
+    });
+    // The first go at once. A timer due now fires at the next millisecond.
+    let mut woken = Vec::new();
+    let started = std::time::Instant::now();
+    while woken.len() < 3 && started.elapsed() < Duration::from_secs(60) {
+        settle().await;
+        tokio::time::advance(Duration::from_millis(2)).await;
+        woken.extend(drained(&mut heard));
+    }
+    settle().await;
+    woken.extend(drained(&mut heard));
+    // What people open doesn't wait for the account's turn.
+    assert!(returned.take() && !last.take());
+    assert_eq!(woken.len(), 3, "{woken:?}");
+    assert_eq!(woken[0].0, ids[7]);
+    for _ in 0..30 {
+        tokio::time::advance(Duration::from_millis(500)).await;
+        settle().await;
+        let now = drained(&mut heard);
+        assert!(now.len() <= 1, "{now:?}");
+        woken.extend(now);
+    }
+    assert_eq!(woken.len(), ids.len());
+    waking.await.unwrap();
+}
+
+/// From mobile data every pass must know already that it costs.
+#[tokio::test]
+async fn whether_it_is_metered_holds_before_an_account_wakes() {
+    let (_directory, core, _ids, mut heard) = core(&["idle"]).await;
+    core.metered.set_pause(true);
+    assert!(!core.downloads_wait());
+    core.network_report(Report {
+        available: Some(true),
+        metered: Some(true),
+        network: Some(2),
+    });
+    assert!(core.downloads_wait());
+    assert!(drained(&mut heard).is_empty());
 }

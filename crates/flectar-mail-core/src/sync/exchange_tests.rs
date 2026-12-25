@@ -1346,6 +1346,30 @@ async fn an_exchange_account_is_back_soon_after_its_server() {
     }
 }
 
+#[tokio::test]
+async fn an_exchange_account_tries_once_the_network_is_back() {
+    let server = crate::sync::outage::Outage::start().await;
+    let fixture = fixture(&Mailbox::new()).await;
+    let config = at_port(&fixture.config, server.port);
+    let (commands, rx) = mpsc::channel(8);
+    let (_bodies, body_rx) = mpsc::channel(8);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let tasks = spawn(
+        fixture.ctx.clone(),
+        config,
+        rx,
+        body_rx,
+        settings_rx,
+        FolderChecks::default(),
+    );
+    server
+        .is_tried_once_the_network_is_back(|| commands.try_send(SyncCmd::NetworkBack).unwrap())
+        .await;
+    for task in tasks {
+        task.abort();
+    }
+}
+
 /// More than a busy machine takes for anything here.
 const A_LONG_TIME: Duration = Duration::from_secs(60);
 

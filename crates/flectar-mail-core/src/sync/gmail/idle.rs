@@ -20,6 +20,7 @@
 //! filters move past the Inbox.
 
 use crate::accounts::providers;
+use crate::connectivity::Returned;
 use crate::error::{CoreError, Result};
 use crate::imap::{self, IdleOutcome, ImapCredentials, Session};
 use crate::models::{AccountConfig, AccountSettings, Provider};
@@ -106,6 +107,8 @@ enum Interrupt {
     /// The account's settings changed, whether it is signed in, or whether
     /// the app is in front.
     Changed,
+    /// The network came back: the connection may be dead.
+    Returned,
     /// The account's sync stopped.
     Stop,
 }
@@ -123,6 +126,10 @@ struct Actor {
     /// connection broke, or the app left the front. The next wait in IDLE
     /// starts with a pass.
     catch_up: bool,
+    /// Tells that the network came back, and whether it did since that was
+    /// last looked at.
+    returned: Returned,
+    back: bool,
 }
 
 impl Actor {
@@ -156,7 +163,8 @@ fn on(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> boo
 }
 
 /// Once the settings, whether the account is signed in, or whether the app
-/// is in front changed. False when the sync stopped.
+/// is in front changed, or the network came back. False when the sync
+/// stopped.
 async fn changed(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Actor) -> bool {
     tokio::select! {
         changed = settings.changed() => changed.is_ok(),
@@ -164,6 +172,10 @@ async fn changed(settings: &mut watch::Receiver<AccountSettings>, actor: &mut Ac
         changed = actor.in_front.changed() => {
             actor.catch_up = true;
             changed.is_ok()
+        }
+        () = actor.returned.wait() => {
+            actor.back = true;
+            true
         }
     }
 }
@@ -186,6 +198,8 @@ pub(super) async fn run(
         signed_in,
         in_front: crate::foreground::watch(),
         catch_up: false,
+        returned: ctx.pace.returned(config.id),
+        back: false,
     };
     run_with(ctx, config, settings, actor, GMAIL, TIMING).await
 }
@@ -206,6 +220,9 @@ async fn run_with(
             return;
         }
         let started = Instant::now();
+        // A return during the attempt has the next one made at once.
+        actor.returned.take();
+        actor.back = false;
         let end = match open(&ctx, &config, server).await {
             Ok(session) => {
                 tracing::debug!(account_id, "Gmail IDLE: waiting for new mail");
@@ -213,6 +230,7 @@ async fn run_with(
             }
             Err(error) => End::Failed(error),
         };
+        let turned_down = matches!(&end, End::Failed(error) if refused(error));
         let wait = match end {
             End::Stopped => return,
             End::Off => {
@@ -244,7 +262,7 @@ async fn run_with(
         };
         // Accounts that failed together don't try again together.
         let wait = pacing::spread(wait, rand::random());
-        if !pause(wait, &mut settings, &mut actor).await {
+        if !pause(wait, turned_down, &mut settings, &mut actor).await {
             return;
         }
     }
@@ -276,10 +294,11 @@ async fn wait_until_on(settings: &mut watch::Receiver<AccountSettings>, actor: &
 
 /// Wait `wait`, or less when the push setting goes off or the account needs
 /// a new sign-in. The app leaving the front doesn't cut the wait short:
-/// each return to it would try a refused sign-in again. False when the sync
-/// stopped.
+/// each return to it would try a refused sign-in again. The network's return
+/// does, unless Gmail `turned_down` the sign-in. False when the sync stopped.
 async fn pause(
     wait: Duration,
+    turned_down: bool,
     settings: &mut watch::Receiver<AccountSettings>,
     actor: &mut Actor,
 ) -> bool {
@@ -291,7 +310,8 @@ async fn pause(
                 if !more {
                     return false;
                 }
-                if !wanted(settings, actor) {
+                let back = std::mem::take(&mut actor.back) && !turned_down;
+                if back || !wanted(settings, actor) {
                     return true;
                 }
             }
@@ -374,10 +394,12 @@ async fn listen(
         let interrupt = async {
             let why = tokio::select! {
                 () = tokio::time::sleep_until(due) => Interrupt::Due,
-                more = changed(settings, actor) => if more {
-                    Interrupt::Changed
-                } else {
+                more = changed(settings, actor) => if !more {
                     Interrupt::Stop
+                } else if std::mem::take(&mut actor.back) {
+                    Interrupt::Returned
+                } else {
+                    Interrupt::Changed
                 },
             };
             let _ = interrupt_tx.send(why).await;
@@ -386,7 +408,12 @@ async fn listen(
         // Past `due`, so the interrupt ends the wait, not the timer.
         let most = due.saturating_duration_since(Instant::now()) + Duration::from_secs(1);
         let waited = tokio::select! {
-            waited = imap::idle_wait(session, &mut interrupts, most) => waited,
+            waited = imap::idle_wait(
+                session,
+                &mut interrupts,
+                most,
+                |why| matches!(why, Interrupt::Returned),
+            ) => waited,
             never = interrupt => match never {},
         };
         let outcome = match waited {
@@ -413,7 +440,7 @@ async fn listen(
             }
             // The check at the top of the loop ends the connection if it
             // must.
-            IdleOutcome::Command(Interrupt::Changed) => {}
+            IdleOutcome::Command(Interrupt::Changed | Interrupt::Returned) => {}
             IdleOutcome::Command(Interrupt::Stop) | IdleOutcome::ChannelClosed => {
                 imap::logout(session).await;
                 return End::Stopped;
