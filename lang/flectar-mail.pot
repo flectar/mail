@@ -2367,6 +2367,10 @@ msgid "Could not save the message: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "This name is too long. Use up to {} characters."
+msgstr ""
+
+#: ui/app.slint
 msgid "Copies saved."
 msgstr ""
 
@@ -3522,6 +3526,21 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not open draft: {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/account-status.slint
+msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
 #: ui/app.slint
@@ -5369,10 +5388,12 @@ msgid "alias@example.com"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/new-sender-name.slint
 msgid "Sender name"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/new-sender-name.slint
 msgid "Name shown to recipients (optional)"
 msgstr ""
 
@@ -5714,10 +5735,6 @@ msgstr ""
 
 #: ui/components/account-status.slint
 msgid "Checking again {}"
-msgstr ""
-
-#: ui/components/account-status.slint
-msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
 #: ui/components/account-status.slint
@@ -17276,14 +17293,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Reload message"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded. Check the connection and try again."
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

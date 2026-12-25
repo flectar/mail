@@ -1,13 +1,13 @@
-//! Screenshots of the integrated window frame on each desktop platform.
+//! Screenshots of the integrated window frame on Linux and in Settings. Those
+//! on macOS and Windows are photographs of the released app
+//! (`scripts/photographs`).
 //!
 //! `scripts/generate-screenshots.sh` runs this ignored test with
 //! `FLECTAR_FRAMELESS_SCREENSHOTS` set to the output directory. The real
 //! application window loads the same prepared Cloudflare fixture as the normal
 //! screenshots and is rendered offscreen, so the images
 //! follow the shipping layout. The message body is rendered by the reader for
-//! each theme and window size. macOS keeps AppKit's native traffic lights,
-//! which an offscreen renderer cannot draw; `screenshot_traffic_lights` paints
-//! them where macOS 26 has them.
+//! each theme and window size.
 use super::*;
 use screenshot_fixture::ScreenshotWindow;
 
@@ -15,7 +15,10 @@ const SCALE: f32 = 2.0;
 const WIDTH: u32 = 1320;
 const HEIGHT: u32 = 800;
 
-/// Paint the lights where macOS 26 has them, which `WindowChrome` defaults to.
+/// macOS keeps AppKit's native traffic lights, which an offscreen renderer
+/// cannot draw. Paint them for `screenshot_looks` where macOS 26 has them, which
+/// `WindowChrome` defaults to.
+#[cfg(system_symbols)]
 pub(super) fn paint_traffic_lights(app: &AppWindow, image: &mut image::RgbImage) {
     let chrome = app.global::<WindowChrome>();
     screenshot_traffic_lights::paint(
@@ -47,12 +50,10 @@ fn frameless_screenshots() {
         // and the message colors of the current theme.
         screen.capture(width, height);
         screenshot_email::show(app, SCALE);
-        let mut image = screen.capture(width, height);
-        let chrome = app.global::<WindowChrome>();
-        if chrome.get_platform() == "macos" && chrome.get_controls_visible() {
-            paint_traffic_lights(app, &mut image);
-        }
-        image.save(out.join(format!("{name}.png"))).unwrap();
+        screen
+            .capture(width, height)
+            .save(out.join(format!("{name}.png")))
+            .unwrap();
     };
     let chrome = app.global::<WindowChrome>();
     let controls = |names: &[&str]| {
@@ -90,10 +91,6 @@ fn frameless_screenshots() {
         draw(&format!("linux-kde-{suffix}"), WIDTH, HEIGHT);
         linux("adwaita", &["close", "minimize", "maximize"], &[]);
         draw(&format!("linux-buttons-left-{suffix}"), WIDTH, HEIGHT);
-        chrome.set_platform("windows".into());
-        draw(&format!("windows-{suffix}"), WIDTH, HEIGHT);
-        chrome.set_platform("macos".into());
-        draw(&format!("macos-{suffix}"), WIDTH, HEIGHT);
     }
 
     app.set_theme_mode("light".into());

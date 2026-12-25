@@ -266,6 +266,22 @@ impl<T> Fixture<T> {
             .unwrap()
     }
 
+    /// The user writes the draft `id` on this device.
+    async fn write_draft(&self, id: i64, subject: &'static str) {
+        self.ctx
+            .db
+            .write(move |conn| {
+                conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [id])?;
+                conn.execute(
+                    "UPDATE messages SET subject = ?2 WHERE id = ?1",
+                    params![id, subject],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
     /// Takes `kind` on the message `message_id` as the user does: here at
     /// once, and queued for the server.
     async fn act(&self, message_id: i64, kind: ActionKind, folder: Option<i64>) {
