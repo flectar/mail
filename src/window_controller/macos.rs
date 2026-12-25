@@ -84,7 +84,7 @@ pub(super) fn set_dock_icon_visible(visible: bool) {
     } else {
         NSApplicationActivationPolicy::Accessory
     };
-    if app.activationPolicy() != desired {
-        app.setActivationPolicy(desired);
+    if app.activationPolicy() != desired && !app.setActivationPolicy(desired) {
+        tracing::warn!(visible, "macOS did not change the Dock icon");
     }
 }
