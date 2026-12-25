@@ -900,8 +900,9 @@ export component FilesView inherits Rectangle {
             property <bool> composing: false;
 
             private property <string> step: FilesUi.dialog;
-            // Each step of it replaces the controls.
-            changed step => { self.start(); }
+            // Each step of it replaces the controls. Closing takes the form
+            // away, which must not take the focus once more as it goes.
+            changed step => { if self.step != "" && self.step != "delete" { self.start(); } }
             name: FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file");
             typing: self.step == "folder";
             enter => { if self.step != "manage" { self.enter-first(); } }
