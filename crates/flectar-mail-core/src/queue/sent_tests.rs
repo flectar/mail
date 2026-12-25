@@ -1232,6 +1232,28 @@ async fn a_send_goes_on_when_its_accounts_connection_starts_over() {
     }
 }
 
+/// The server took the message, and this device can't store that it went out,
+/// as when its disk is full. It isn't sent a second time.
+#[tokio::test]
+async fn a_message_the_server_took_is_not_sent_again_when_it_cant_be_filed() {
+    let (port, mut seen) = stopping_server(Stops::Never).await;
+    let (_temp, core, send) = waiting_large_send(port).await;
+    core.db
+        .write(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER refuse_filing BEFORE UPDATE OF is_draft ON messages
+                 WHEN NEW.is_draft = 0
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.restart_actor(1).await;
+    assert_eq!(next_seen(&mut seen).await, Seen::Message);
+    assert_asks_to_check_sent(&core, send, &mut seen).await;
+}
+
 /// Another device moved the account to another server while a send was under
 /// way. That one can't tell whether the message went out, so nothing sends it
 /// there, and the app asks to check Sent (#1443).
