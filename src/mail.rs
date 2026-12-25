@@ -5990,7 +5990,9 @@ pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<
         .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
 }
 
-fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
+/// The HTML a message shows as: its own, or its text's, or its preview's
+/// while neither is here.
+pub(crate) fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
     own_html(html, text)
         .map(str::to_owned)
         .or_else(|| {

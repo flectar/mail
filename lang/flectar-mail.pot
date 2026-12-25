@@ -17175,6 +17175,30 @@ msgid "View plain text"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "Text encoding"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "As the message says"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Unicode (UTF-8)"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Western European (Windows-1252)"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Central European (Windows-1250)"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Central European (ISO-8859-2)"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Use message appearance"
 msgstr ""
 

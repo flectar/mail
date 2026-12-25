@@ -41,6 +41,7 @@ import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
 import { MessageSource } from "../message-source.slint";
+import { TextEncoding } from "../text-encoding.slint";
 import { DialogSurface, FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
@@ -909,6 +910,12 @@ export component MailReadingPane inherits FocusScope {
         { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? Icons.browser : Icons.code, group: 2 },
         { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
         { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? Icons.browser : Icons.file, group: 2, disabled: !EmailReader.html-part },
+        { id: "encoding", title: @tr("Text encoding"), icon: Icons.languages, submenu: "encoding", group: 2, hidden: root.menu-draft, disabled: root.body-missing },
+        { id: "own-encoding", title: @tr("As the message says"), parent: "encoding" },
+        { id: "utf-8", title: @tr("Unicode (UTF-8)"), group: 1, parent: "encoding" },
+        { id: "windows-1252", title: @tr("Western European (Windows-1252)"), group: 1, parent: "encoding" },
+        { id: "windows-1250", title: @tr("Central European (Windows-1250)"), group: 1, parent: "encoding" },
+        { id: "iso-8859-2", title: @tr("Central European (ISO-8859-2)"), group: 1, parent: "encoding" },
         { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2, disabled: root.body-missing },
         { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
@@ -1660,6 +1667,10 @@ export component MailReadingPane inherits FocusScope {
                                     if root.source_mode { root.text_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false; }
                                 } else if action == "message_source" {
                                     MessageSource.show();
+                                } else if action == "own-encoding" {
+                                    TextEncoding.read-in("");
+                                } else if action == "utf-8" || action == "windows-1252" || action == "windows-1250" || action == "iso-8859-2" {
+                                    TextEncoding.read-in(action);
                                 } else if action == "plain_text" {
                                     root.text_mode = false; root.source_mode = false; EmailReader.reader-mode = false; MessageSource.shown = false;
                                     EmailReader.command("plain-text");

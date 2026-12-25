@@ -83,6 +83,7 @@ pub mod signatures;
 pub mod smtp;
 pub mod start_over;
 pub mod sync;
+mod text_encoding;
 mod transfer;
 pub mod translate;
 pub mod unsubscribe;
