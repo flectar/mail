@@ -2041,13 +2041,16 @@ It is in `flectar-mail.log`, with the part before that in
   set, and `~/.var/app/com.flectar.mail/.local/state/flectar-mail` for the
   Flatpak
 - **macOS**: `~/Library/Logs/Flectar Mail`
-- **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`
+- **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`, or
+  `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\flectar-mail\logs`
+  for a new install from the Microsoft Store
 
 Each file holds up to 512 KB and about a week. Deleting all data in Settings →
-Storage deletes them as well. Started from a terminal, the app shows warnings
-and errors there too. Only the file and **Copy diagnostics** leave private
-things out, the terminal can show more. The `RUST_LOG` environment variable sets
-another level for both, such as `RUST_LOG=debug`.
+Storage deletes them as well. On Linux and macOS, the app shows warnings and
+errors in the terminal it is started from, too. Only the file and **Copy
+diagnostics** leave private things out, the terminal can show more. The
+`RUST_LOG` environment variable sets another level for both, such as
+`RUST_LOG=debug`.
 
 ## Network and proxies
 
