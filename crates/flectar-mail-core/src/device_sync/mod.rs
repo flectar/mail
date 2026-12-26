@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use store::RecordId;
+pub(crate) use store::forget_sends_of_others;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
@@ -65,6 +66,13 @@ pub(crate) struct GroupView {
     me: Option<String>,
     reach: scheduled::Reach,
     others: bool,
+}
+
+impl GroupView {
+    /// This device's id in hex, while it syncs.
+    pub(crate) fn me(&self) -> Option<&str> {
+        self.me.as_deref()
+    }
 }
 
 /// Cancel on every device the shared send, if any, that the user stopped
@@ -1368,6 +1376,13 @@ impl Core {
         } else if !applied.threads_changed.is_empty() {
             self.bus.emit(CoreEvent::MailUpdated {
                 thread_ids: applied.threads_changed,
+            });
+        }
+        for action_id in applied.maybe_sent {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id,
+                state: "uncertain".into(),
+                error: None,
             });
         }
 
