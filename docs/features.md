@@ -1063,6 +1063,8 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
+In the week view, a line across today shows the current time.
+
 **Create event…** in a message's **More** menu opens the event editor with the
 message's subject as the title, the sender and the other people it went to as
 attendees, and what the sender wrote, without the messages it quotes, as the
