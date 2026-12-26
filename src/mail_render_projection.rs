@@ -357,6 +357,7 @@ pub(super) fn apply_email(
     block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
     block.set_blocked(email.sender_blocked);
     crate::sender_contact::project(host, &email, withheld, &own);
+    crate::text_encoding::project(host, &email);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
     crate::translation::project(host, &email);

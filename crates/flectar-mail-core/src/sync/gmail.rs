@@ -19,8 +19,8 @@ use crate::error::{CoreError, LimitKind, Result};
 use crate::events::{CoreEvent, SyncProgress};
 use crate::http_body;
 use crate::models::{
-    AccountConfig, AccountSettings, Address, AuthKind, AutoReply, LabelListVisibility, MailHistory,
-    Provider, ServerSearchCursor, now_ms, roles,
+    AccountConfig, AccountSettings, Address, AuthKind, AutoReply, DownloadPolicy,
+    LabelListVisibility, MailHistory, Provider, ServerSearchCursor, now_ms, roles,
 };
 use crate::waiting::large_step;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -2693,12 +2693,18 @@ async fn store_resources(
                         old_threads.push(old_thread);
                     }
                     // The files read with a body say exactly whether it
-                    // carries any, and a Gmail message never changes.
+                    // carries any, and a Gmail message never changes. What
+                    // was read from the message itself stays.
+                    let own_header = repo::text_readings::has_own_header(&tx, existing.id)?;
                     tx.prepare_cached(
                         "UPDATE messages SET
                              thread_id = ?2, folder_id = ?3, uid = NULL,
-                             gm_thrid = ?4, subject = ?5, from_name = ?6,
-                             from_addr = ?7, to_json = ?8, cc_json = ?9,
+                             gm_thrid = ?4,
+                             subject = CASE WHEN ?29 THEN subject ELSE ?5 END,
+                             from_name = CASE WHEN ?29 THEN from_name ELSE ?6 END,
+                             from_addr = ?7,
+                             to_json = CASE WHEN ?29 THEN to_json ELSE ?8 END,
+                             cc_json = CASE WHEN ?29 THEN cc_json ELSE ?9 END,
                              bcc_json = ?10, date = ?11, internal_date = ?12,
                              is_read = ?13, is_starred = ?14, is_draft = ?15,
                              is_outgoing = ?16, is_automated = ?17,
@@ -2745,6 +2751,7 @@ async fn store_resources(
                         resource.headers.list_id,
                         repo::messages::addresses_or_null(&resource.headers.reply_to)?,
                         resource.headers.list_post,
+                        own_header,
                     ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
@@ -2815,7 +2822,7 @@ async fn store_resources(
                         &tx,
                         local_message_id,
                         crate::rules::Arrival {
-                            headers: Some(crate::mime::header_fields(&resource.raw_headers)),
+                            headers: Some(sorter.header_fields(&resource.raw_headers)),
                             text: None,
                             // Metadata lists no parts; the body tells.
                             attachments_known: false,
@@ -3317,6 +3324,18 @@ struct HydratedBody {
     /// The original the body was read from, kept on this device, when it was
     /// read whole.
     raw_path: Option<String>,
+    /// The subject and the names, when the original says them better than
+    /// Gmail's list of them.
+    headers: Option<crate::mime::ParsedHeaders>,
+    /// A repair of its text encoding may show it another way.
+    repairable: bool,
+    /// It's as a repair reads it.
+    repaired: bool,
+    /// Gmail lost letters of its text in converting it.
+    broken: bool,
+    /// Its original says what Gmail lost. It's read once the message is
+    /// opened.
+    read_again: bool,
 }
 
 /// A message's body: from its parts as Gmail gives them, or from its
@@ -3330,27 +3349,77 @@ async fn hydrate(
     api: &GmailApi,
     resource: &Value,
 ) -> Result<HydratedBody> {
-    hydrate_at(ctx, config, api, GMAIL_API, resource).await
+    hydrate_at(ctx, config, api, GMAIL_API, resource, true).await
 }
 
 /// [`hydrate`] with the mailbox API at `base`.
+///
+/// `asked` is whether someone waits for the message. Gmail converts text to
+/// UTF-8 by the encoding it names, so what names a wrong one, or none, can
+/// come with letters lost. Then the original says them, for a message that is
+/// opened or new, up to the size that downloads ahead of time. Other mail
+/// keeps Gmail's text until it's opened, so a first sync doesn't read each
+/// message twice.
 async fn hydrate_at(
     ctx: &SyncCtx,
     config: &AccountConfig,
     api: &GmailApi,
     base: &str,
     resource: &Value,
+    asked: bool,
 ) -> Result<HydratedBody> {
-    if !shows_messages(resource.get("payload").unwrap_or(&Value::Null)) {
-        return hydrate_parts(api, base, resource).await;
-    }
     let provider_message_id = required_string(resource, "id")?;
     let size = resource
         .get("sizeEstimate")
         .and_then(Value::as_u64)
         .unwrap_or_default();
-    let raw = api.raw_message_at(base, provider_message_id, size).await?;
+    let (account_id, id) = (config.id, provider_message_id.to_owned());
+    let known = ctx
+        .db
+        .read(move |conn| {
+            let local = conn
+                .query_row(
+                    "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
+                    params![account_id, id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let since = now_ms() - crate::sync::ingest::CHIME_RECENT_MS;
+            local.map_or(Ok(Default::default()), |local| {
+                repo::text_readings::server_text(conn, local, since)
+            })
+        })
+        .await?;
+    let mut from_parts = None;
+    if !known.repaired && !shows_messages(resource.get("payload").unwrap_or(&Value::Null)) {
+        let mut body = hydrate_parts(api, base, resource).await?;
+        let lost = body.broken || known.broken_header;
+        if !lost || size > DownloadPolicy::LARGEST_ATTACHMENT as u64 {
+            return Ok(body);
+        }
+        body.read_again = true;
+        if !asked && !known.new {
+            return Ok(body);
+        }
+        from_parts = Some(body);
+    }
+    let raw = match (
+        api.raw_message_at(base, provider_message_id, size).await,
+        from_parts,
+    ) {
+        (Ok(raw), _) => raw,
+        (Err(error), Some(body)) => {
+            tracing::debug!(account_id, %error, "a message Gmail lost letters of stays as it gave it");
+            return Ok(body);
+        }
+        (Err(error), None) => return Err(error),
+    };
     let parsed = crate::sync::ingest::parse_or_text(&raw);
+    let repairable = parsed.repaired.is_some();
+    let parsed = match parsed.repaired {
+        Some(other) if known.repaired => *other,
+        repaired => crate::mime::ParsedBody { repaired, ..parsed },
+    };
     let name: String = provider_message_id
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -3387,6 +3456,11 @@ async fn hydrate_at(
             .collect(),
         disposition_report: parsed.disposition_report,
         raw_path: Some(path.to_string_lossy().into_owned()),
+        headers: (known.repaired || parsed.headers.reread).then_some(parsed.headers),
+        repairable,
+        repaired: known.repaired,
+        broken: false,
+        read_again: false,
     })
 }
 
@@ -3412,6 +3486,9 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
     collect_part_specs(resource.get("payload").unwrap_or(&Value::Null), &mut specs)?;
     let mut hydrated = HydratedBody::default();
     let mut calendars = crate::mime::Calendars::default();
+    let country = part_headers(resource.get("payload").unwrap_or(&Value::Null))
+        .remove("from")
+        .and_then(|from| crate::mime::country_of(from.trim_end_matches(['>', ' '])));
     for spec in specs {
         let is_text_body = !spec.is_attachment && is_text_body_type(&spec.mime_type);
         let is_report = hydrated.disposition_report.is_none()
@@ -3434,15 +3511,20 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
             ),
             (None, _) => (Vec::new(), true),
         };
+        let charset = spec.charset.as_deref();
         let text = || {
-            if inline {
-                decode_inline_text(&bytes, spec.charset.as_deref())
-            } else {
-                decode_text_part(&bytes, spec.charset.as_deref())
+            // Gmail converts inline text to UTF-8, whatever its header names.
+            if inline && let Ok(text) = std::str::from_utf8(&bytes) {
+                return text.to_owned();
             }
+            let html = spec.mime_type == "text/html";
+            let found = crate::mime::encoding_of(&bytes, charset, html, country.as_deref());
+            decode_text_part(&bytes, found.as_deref().or(charset))
         };
         if is_text_body {
             let decoded = text();
+            hydrated.repairable |= crate::mime::may_be_misread(&decoded, charset);
+            hydrated.broken |= inline && decoded.contains(char::REPLACEMENT_CHARACTER);
             match spec.mime_type.as_str() {
                 "text/plain" if hydrated.text.is_none() => {
                     hydrated.text = Some(spec.format.read(&decoded).into_owned())
@@ -3519,17 +3601,6 @@ fn returned_receipt(resource: &Value, report: &[u8]) -> Option<crate::mime::Disp
     )
 }
 
-/// Text a part carries inline. Gmail's `format=full` converts it to UTF-8
-/// but leaves the part's header naming the charset the sender used, so
-/// decoding it again as, say, ISO-8859-1 turns "ç" into "Ã§". The named
-/// charset only applies to bytes that aren't UTF-8.
-fn decode_inline_text(bytes: &[u8], charset: Option<&str>) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => decode_text_part(bytes, charset),
-    }
-}
-
 /// Text in the charset its part names, as a part downloaded on its own
 /// (`messages.attachments.get`) comes: the sender's own bytes. Those of
 /// ISO-2022-JP, Japanese mail's charset, are all ASCII, so they would pass
@@ -3573,6 +3644,9 @@ async fn store_hydrated_body(
     let calendar_parts = body.calendar_parts;
     let disposition_report = body.disposition_report;
     let raw_path = body.raw_path;
+    let headers = body.headers;
+    let (repairable, repaired) = (body.repairable, body.repaired);
+    let read_again = body.read_again;
     let (local_message_id, thread_ids, cached_inline, fresh) = ctx
         .db
         .write(move |conn| {
@@ -3599,6 +3673,20 @@ async fn store_hydrated_body(
                     params![local_message_id],
                 )?;
             }
+            if let Some(headers) = &headers {
+                repo::text_readings::store_header(&tx, local_message_id, headers)?;
+            }
+            let own_header =
+                headers.is_some() || repo::text_readings::has_own_header(&tx, local_message_id)?;
+            repo::text_readings::note(
+                &tx,
+                local_message_id,
+                repo::text_readings::TextReading {
+                    repairable,
+                    repaired,
+                    own_header,
+                },
+            )?;
             repo::messages::store_body(
                 &tx,
                 local_message_id,
@@ -3610,6 +3698,9 @@ async fn store_hydrated_body(
             )?;
             if let Some(written) = &written {
                 repo::messages::store_written_body(&tx, local_message_id, written)?;
+            }
+            if read_again {
+                repo::messages::read_body_again_later(&tx, local_message_id)?;
             }
 
             let mut seen_ids = Vec::<i64>::new();
@@ -3815,7 +3906,7 @@ async fn hydrate_now_at(
         }
         let stored = async {
             let resource = api.message_full_at(base, &provider_message_id).await?;
-            let body = hydrate_at(ctx, config, api, base, &resource).await?;
+            let body = hydrate_at(ctx, config, api, base, &resource, true).await?;
             store_hydrated_body(ctx, config, provider_message_id.clone(), body).await
         }
         .await;
@@ -6496,23 +6587,40 @@ async fn fetch_attachment(ctx: &SyncCtx, api: &GmailApi, attachment_id: i64) -> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn text_part_gmail_already_converted_is_not_decoded_twice() {
-        // Gmail sends a part declared ISO-8859-1 as UTF-8 bytes.
-        let bytes = "Atualizações está 🤩".as_bytes();
-        assert_eq!(
-            decode_inline_text(bytes, Some("iso-8859-1")),
-            "Atualizações está 🤩"
-        );
-        assert_eq!(
-            decode_inline_text("こんにちは".as_bytes(), Some("iso-2022-jp")),
-            "こんにちは"
-        );
-        // Bytes that are not UTF-8 still use the declared charset.
-        assert_eq!(
-            decode_inline_text(b"Atualiza\xe7\xf5es", Some("iso-8859-1")),
-            "Atualizações"
-        );
+    /// Gmail's `format=full` converts text to UTF-8 but leaves the part's
+    /// header naming the charset the sender used.
+    #[tokio::test]
+    async fn text_part_gmail_already_converted_is_not_decoded_twice() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        for (charset, bytes, text) in [
+            (
+                "iso-8859-1",
+                "Atualizações está 🤩".as_bytes(),
+                "Atualizações está 🤩",
+            ),
+            ("iso-2022-jp", "こんにちは".as_bytes(), "こんにちは"),
+            // Bytes that are not UTF-8 still use the declared charset.
+            (
+                "iso-8859-1",
+                b"Atualiza\xe7\xf5es".as_slice(),
+                "Atualizações",
+            ),
+        ] {
+            let resource = json!({
+                "id": "converted",
+                "payload": {
+                    "partId": "", "mimeType": "text/plain", "filename": "",
+                    "headers": [{
+                        "name": "Content-Type",
+                        "value": format!("text/plain; charset={charset}"),
+                    }],
+                    "body": {"size": bytes.len(), "data": URL_SAFE_NO_PAD.encode(bytes)},
+                }
+            });
+            let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+            assert_eq!(body.text.as_deref(), Some(text), "{charset}");
+        }
     }
 
     #[tokio::test]
@@ -9874,6 +9982,7 @@ mod forwarded_message_tests {
             &api,
             &format!("{origin}/gmail/v1/users/me"),
             &resource,
+            true,
         )
         .await
         .unwrap();
@@ -9921,6 +10030,10 @@ mod forwarded_message_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "gmail/text_encoding_tests.rs"]
+mod text_encoding_tests;
 
 #[cfg(test)]
 mod label_list_tests {

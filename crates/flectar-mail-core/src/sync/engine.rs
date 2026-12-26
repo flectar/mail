@@ -4324,7 +4324,17 @@ async fn store_headers(
                     continue;
                 }
 
-                let parsed = match crate::mime::parse_header_block(&fh.header_bytes) {
+                // A sender or a subject that names no encoding is in that of
+                // the text, which the plan may name.
+                let named = fh
+                    .mime_plan
+                    .as_ref()
+                    .and_then(|plan| plan.text_sections.first()?.charset.as_deref())
+                    .and_then(crate::mime::TextEncoding::named);
+                let parsed = match crate::mime::parse_header_block_with(
+                    &fh.header_bytes,
+                    named.as_ref(),
+                ) {
                     Ok(p) => p,
                     Err(_) if new_headers == NewHeaders::Skip => continue,
                     Err(e) => {
@@ -4449,6 +4459,17 @@ async fn store_headers(
                     },
                 )?;
                 let msg_id = imported.message_id;
+                let repaired = repo::text_readings::was_repaired(
+                    &tx,
+                    account_id,
+                    parsed.message_id.as_deref(),
+                )?;
+                let repairable = parsed.repair_differs
+                    && crate::mime::repaired_header_block(&fh.header_bytes, None)
+                        .is_ok_and(|other| !other.reads_as(&parsed));
+                if repaired || repairable || parsed.reread && named.is_none() {
+                    repo::text_readings::hold_header(&tx, msg_id, &fh.header_bytes)?;
+                }
                 if let Some(plan) = fh.mime_plan.as_ref() {
                     repo::messages::set_mime_plan(&tx, msg_id, Some(plan))?;
                     repo::messages::upsert_planned_attachments(&tx, msg_id, &plan.attachments)?;
@@ -4469,7 +4490,7 @@ async fn store_headers(
                         &tx,
                         msg_id,
                         crate::rules::Arrival {
-                            headers: Some(crate::mime::header_fields(&fh.header_bytes)),
+                            headers: Some(sorter.header_fields(&fh.header_bytes)),
                             text: None,
                             // The attachments are known with the body.
                             attachments_known: false,
@@ -4956,18 +4977,90 @@ struct PlannedBodyFetch {
     message_id: i64,
     uid: u32,
     plan: crate::mime::MimePlan,
+    /// The sender's country ([`crate::mime::country_of`]).
+    country: Option<String>,
 }
 
 struct DecodedSelectiveContent {
     message_id: i64,
     uid: u32,
     plan: crate::mime::MimePlan,
+    text: SelectiveText,
+    /// The text as a repair of its encoding reads it, when that's another way.
+    repaired: Option<SelectiveText>,
+    calendar_parts: Vec<String>,
+}
+
+/// The text of a message, from its sections.
+struct SelectiveText {
     text_body: Option<String>,
     html_body: Option<String>,
     /// See [`crate::mime::ParsedBody::written`].
     written: Option<crate::mime::WrittenBody>,
-    calendar_parts: Vec<String>,
     snippet: String,
+    /// The encoding the message's own text is in, when that shows.
+    encoding: Option<crate::mime::TextEncoding>,
+    /// The one its letters show, for a repair.
+    encoding_shown: Option<crate::mime::TextEncoding>,
+}
+
+impl SelectiveText {
+    /// `sections` hold each text with the message of the plan it is in, if
+    /// it's in one the message carries. `repaired` takes them as a repair of
+    /// their encoding reads them.
+    fn of(
+        plan: &crate::mime::MimePlan,
+        sections: &[(Option<u16>, crate::mime::DecodedTextSection)],
+        repaired: bool,
+    ) -> Self {
+        let mut plain = Vec::new();
+        let mut html = Vec::new();
+        let (mut encoding, mut encoding_shown) = (None, None);
+        // The text of each message the body shows (#455), as `plain` and
+        // `html` are the message's own.
+        let mut shown = vec![(Vec::new(), Vec::new()); plan.messages.len()];
+        for (message, section) in sections {
+            let section = match &section.repaired {
+                Some(other) if repaired => other.as_ref(),
+                _ => section,
+            };
+            let (texts, htmls) = match message.and_then(|index| shown.get_mut(usize::from(index))) {
+                Some((texts, htmls)) => (texts, htmls),
+                None => {
+                    let found = section.encoding.as_ref();
+                    encoding = encoding.or_else(|| found.cloned());
+                    encoding_shown =
+                        encoding_shown.or_else(|| found.filter(|found| found.is_shown()).cloned());
+                    (&mut plain, &mut html)
+                }
+            };
+            match section.kind {
+                crate::mime::TextSectionKind::Plain => texts.push(section.content.clone()),
+                crate::mime::TextSectionKind::Html => htmls.push(section.content.clone()),
+                crate::mime::TextSectionKind::Calendar => {}
+            }
+        }
+        let html_body = (!html.is_empty()).then(|| html.join("\n"));
+        // Mail without a plain part reads as its HTML, as a whole message does.
+        let text_body = (!plain.is_empty())
+            .then(|| plain.join("\n\n"))
+            .or_else(|| html_body.as_deref().map(crate::mime::html_to_text));
+        let messages = crate::mime::planned_messages(&plan.messages, shown);
+        let written = (!messages.is_empty()).then(|| crate::mime::WrittenBody {
+            text: text_body.clone(),
+            html: html_body.clone(),
+        });
+        let (text_body, html_body) = crate::mime::with_messages(text_body, html_body, &messages);
+        let snippet = crate::mime::make_body_snippet(text_body.as_deref(), html_body.as_deref());
+        Self {
+            text_body,
+            html_body,
+            written,
+            snippet,
+            encoding,
+            encoding_shown,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -5116,6 +5209,7 @@ mod content_batch_tests {
                 message_id: 1,
                 uid: 7,
                 plan,
+                country: None,
             },
             vec![
                 section("1", "Content-Type: text/plain", "Outer body."),
@@ -5134,7 +5228,7 @@ mod content_batch_tests {
         )
         .unwrap();
         assert_eq!(
-            content.text_body.as_deref(),
+            content.text.text_body.as_deref(),
             Some(
                 "Outer body.\n\n---------- Forwarded message ----------\n\
                  From: original@example.com\n\
@@ -5143,14 +5237,14 @@ mod content_batch_tests {
                  Forwarded body."
             )
         );
-        let html = content.html_body.unwrap();
+        let html = content.text.html_body.unwrap();
         let outer = html.find("Outer body.").unwrap();
         let block = html.find("flectar-embedded-message").unwrap();
         let body = html.find("<p>Forwarded <b>body</b>.</p>").unwrap();
         assert!(outer < block && block < body, "{html}");
-        assert!(content.snippet.starts_with("Outer body."));
+        assert!(content.text.snippet.starts_with("Outer body."));
         // What a reply quotes, and what a forward and a draft take (#257).
-        let written = content.written.unwrap();
+        let written = content.text.written.unwrap();
         assert_eq!(written.text.as_deref(), Some("Outer body."));
         assert_eq!(written.html, None);
     }
@@ -5167,6 +5261,7 @@ mod content_batch_tests {
                 message_id: 1,
                 uid: 7,
                 plan,
+                country: None,
             },
             vec![imap::FetchedSection {
                 section,
@@ -5177,10 +5272,10 @@ mod content_batch_tests {
         .unwrap();
         // Search reads all of it, not just the preview.
         assert_eq!(
-            content.text_body.as_deref(),
+            content.text.text_body.as_deref(),
             Some("Your order\nhas shipped\n")
         );
-        assert_eq!(content.snippet, "Your order has shipped");
+        assert_eq!(content.text.snippet, "Your order has shipped");
     }
 
     #[test]
@@ -5210,6 +5305,7 @@ mod content_batch_tests {
                 message_id: 1,
                 uid: 7,
                 plan,
+                country: None,
             },
             vec![
                 section(
@@ -5228,10 +5324,10 @@ mod content_batch_tests {
             ],
         )
         .unwrap();
-        assert_eq!(content.text_body.as_deref(), Some("Your order."));
+        assert_eq!(content.text.text_body.as_deref(), Some("Your order."));
         assert_eq!(content.calendar_parts, [ticket]);
         // Its body shows no message, and is as it was written.
-        assert_eq!(content.written, None);
+        assert_eq!(content.text.written, None);
     }
 
     #[test]
@@ -5466,6 +5562,7 @@ mod content_batch_tests {
                 attachments: Vec::new(),
                 messages: Vec::new(),
             },
+            country: None,
         }
     }
 
@@ -6214,19 +6311,23 @@ async fn prepare_body_fetches(
 
     // Plan discovery is a network round trip. Re-check every row afterward so
     // moved, expunged, reset, or priority-claimed messages are silent skips.
-    loaded = ctx
+    let (loaded, mut countries) = ctx
         .db
         .read(move |conn| {
+            let mut countries = std::collections::HashMap::new();
             let mut current_rows = Vec::with_capacity(loaded.len());
             for (message_id, uid, plan) in loaded {
                 let Some(current) = current_body_row(conn, message_id)? else {
                     continue;
                 };
                 if is_current_background_row(&current, folder_id, uid) {
+                    if let Some(country) = repo::messages::sender_country(conn, message_id)? {
+                        countries.insert(message_id, country);
+                    }
                     current_rows.push((message_id, uid, plan));
                 }
             }
-            Ok(current_rows)
+            Ok((current_rows, countries))
         })
         .await?;
 
@@ -6242,6 +6343,7 @@ async fn prepare_body_fetches(
                 message_id,
                 uid,
                 plan,
+                country: countries.remove(&message_id),
             }),
             None => failures.push((
                 message_id,
@@ -6376,12 +6478,8 @@ fn decode_selective_content(
         .into_iter()
         .map(|section| (section.section.clone(), section))
         .collect();
-    let mut plain = Vec::new();
-    let mut html = Vec::new();
+    let mut sections = Vec::new();
     let mut calendars = crate::mime::Calendars::default();
-    // The text of each message the body shows (#455), as `plain` and `html`
-    // are the message's own.
-    let mut shown = vec![(Vec::new(), Vec::new()); item.plan.messages.len()];
     for planned in &item.plan.text_sections {
         let section = fetched_by_section.get(&planned.section).ok_or_else(|| {
             CoreError::Mime(format!(
@@ -6398,6 +6496,7 @@ fn decode_selective_content(
             planned,
             &section.mime_header,
             &section.body,
+            item.country.as_deref(),
         ) {
             Ok(decoded) => decoded,
             // A file that can't be decoded is no calendar, and leaves the
@@ -6412,42 +6511,19 @@ fn decode_selective_content(
             calendars.add(calendar, decoded.content);
             continue;
         }
-        let (texts, htmls) = match planned
-            .message
-            .and_then(|index| shown.get_mut(usize::from(index)))
-        {
-            Some((texts, htmls)) => (texts, htmls),
-            None => (&mut plain, &mut html),
-        };
-        match decoded.kind {
-            crate::mime::TextSectionKind::Plain => texts.push(decoded.content),
-            crate::mime::TextSectionKind::Html => htmls.push(decoded.content),
-            crate::mime::TextSectionKind::Calendar => {}
-        }
+        sections.push((planned.message, decoded));
     }
-    let calendar_parts = calendars.into_vec();
-
-    let html_body = (!html.is_empty()).then(|| html.join("\n"));
-    // Mail without a plain part reads as its HTML, as a whole message does.
-    let text_body = (!plain.is_empty())
-        .then(|| plain.join("\n\n"))
-        .or_else(|| html_body.as_deref().map(crate::mime::html_to_text));
-    let messages = crate::mime::planned_messages(&item.plan.messages, shown);
-    let written = (!messages.is_empty()).then(|| crate::mime::WrittenBody {
-        text: text_body.clone(),
-        html: html_body.clone(),
-    });
-    let (text_body, html_body) = crate::mime::with_messages(text_body, html_body, &messages);
-    let snippet = crate::mime::make_body_snippet(text_body.as_deref(), html_body.as_deref());
+    let repaired = sections
+        .iter()
+        .any(|(_, section)| section.repaired.is_some())
+        .then(|| SelectiveText::of(&item.plan, &sections, true));
     Ok(DecodedSelectiveContent {
         message_id: item.message_id,
         uid: item.uid,
+        text: SelectiveText::of(&item.plan, &sections, false),
+        repaired,
         plan: item.plan,
-        text_body,
-        html_body,
-        written,
-        calendar_parts,
-        snippet,
+        calendar_parts: calendars.into_vec(),
     })
 }
 
@@ -6579,11 +6655,16 @@ async fn fetch_selective_content(
         let fetched =
             imap::fetch_content_sections(session.as_mut().ok_or(CoreError::Offline)?, uid, &parts)
                 .await?;
+        let country = ctx
+            .db
+            .read(move |conn| repo::messages::sender_country(conn, message_id))
+            .await?;
         decode_selective_content(
             PlannedBodyFetch {
                 message_id,
                 uid,
                 plan: plan.clone(),
+                country,
             },
             fetched,
         )
@@ -6715,16 +6796,49 @@ async fn persist_selective_batch(
                     message_id,
                     &content.plan.attachments,
                 )?;
+                let repaired = repo::text_readings::is_repaired(&tx, message_id)?;
+                let as_repaired = content.repaired.as_ref().unwrap_or(&content.text);
+                let text = if repaired { as_repaired } else { &content.text };
+                // Its header came first, and couldn't say which encoding it
+                // is in.
+                let mut header = None;
+                let mut repairable = content.repaired.is_some();
+                if let Some(held) = repo::text_readings::held_header(&tx, message_id)? {
+                    let named =
+                        crate::mime::parse_header_block_with(&held, content.text.encoding.as_ref());
+                    let other = crate::mime::repaired_header_block(
+                        &held,
+                        as_repaired.encoding_shown.as_ref(),
+                    );
+                    if let (Ok(named), Ok(other)) = (named, other) {
+                        repairable |= !other.reads_as(&named);
+                        header = Some(if repaired { other } else { named });
+                    }
+                }
+                if let Some(headers) = &header {
+                    repo::text_readings::store_header(&tx, message_id, headers)?;
+                }
+                let own_header =
+                    header.is_some() || repo::text_readings::has_own_header(&tx, message_id)?;
+                repo::text_readings::note(
+                    &tx,
+                    message_id,
+                    repo::text_readings::TextReading {
+                        repairable,
+                        repaired,
+                        own_header,
+                    },
+                )?;
                 repo::messages::store_body(
                     &tx,
                     message_id,
-                    content.text_body.as_deref(),
-                    content.html_body.as_deref(),
+                    text.text_body.as_deref(),
+                    text.html_body.as_deref(),
                     None,
                     content.plan.has_file_attachments(),
-                    Some(&content.snippet),
+                    Some(&text.snippet),
                 )?;
-                if let Some(written) = &content.written {
+                if let Some(written) = &text.written {
                     repo::messages::store_written_body(&tx, message_id, written)?;
                 }
                 repo::search::index_message(&tx, message_id)?;

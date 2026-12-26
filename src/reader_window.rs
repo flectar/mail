@@ -925,6 +925,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::sender_contact::attach(&host);
     crate::ignored_mail::attach(&host);
     crate::label_keys::attach(&host, &windows.state);
+    crate::text_encoding::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);

@@ -351,6 +351,14 @@ struct Compiled {
 }
 
 impl Compiled {
+    /// The headers it tests.
+    fn header_names(&self) -> impl Iterator<Item = &str> {
+        let conditions = self.rule.conditions.iter();
+        conditions
+            .filter(|condition| condition.field == RuleField::Header)
+            .map(|condition| condition.header.as_str())
+    }
+
     fn new(rule: MailRule) -> Self {
         let tests = rule.conditions.iter().map(Test::new).collect();
         Self { rule, tests }
@@ -570,6 +578,17 @@ impl Sorter {
                 .map(Compiled::new)
                 .collect(),
         })
+    }
+
+    /// The fields of the header `raw`, for [`Arrival::headers`].
+    pub(crate) fn header_fields(&self, raw: &[u8]) -> Vec<(String, String)> {
+        let names: Vec<String> = self
+            .rules
+            .iter()
+            .flat_map(Compiled::header_names)
+            .map(str::to_owned)
+            .collect();
+        crate::mime::header_fields(raw, &names)
     }
 
     /// Sort `message_id`, which sync just stored as new mail, when it is
@@ -891,6 +910,7 @@ pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxM
             .any(|condition| condition.field == field)
     };
     let (needs_body, needs_headers) = (uses(RuleField::Body), uses(RuleField::Header));
+    let tested: Vec<String> = compiled.header_names().map(str::to_owned).collect();
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.account_id, m.body_state, m.raw_path, a.mail_protocol
          FROM messages m JOIN accounts a ON a.id = m.account_id
@@ -939,7 +959,8 @@ pub(crate) fn inbox_matches(conn: &Connection, rule: &MailRule) -> Result<InboxM
             });
         }
         if needs_headers && let Some(path) = raw_path {
-            facts.headers = header_block(&path).map(|block| crate::mime::header_fields(&block));
+            facts.headers =
+                header_block(&path).map(|block| crate::mime::header_fields(&block, &tested));
         }
         match compiled.matches(&facts) {
             Some(true) => found.message_ids.push(message_id),

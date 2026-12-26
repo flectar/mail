@@ -17,6 +17,7 @@ pub mod msg;
 mod nesting;
 mod rtf;
 mod seven_bit;
+mod text_encoding;
 pub mod tnef;
 
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
@@ -27,6 +28,9 @@ pub use embedded::{
 };
 pub(crate) use embedded::{message_text, planned_messages, with_messages};
 pub(crate) use html_text::{description_is_html, html_description, html_to_text};
+pub use text_encoding::TextEncoding;
+use text_encoding::{ReadPart, Reading};
+pub(crate) use text_encoding::{country_of, encoding_of, may_be_misread};
 
 /// Retains our submission identity when a provider replaces Message-ID.
 pub const SUBMISSION_ID_HEADER: &str = "X-Flectar-Submission-ID";
@@ -57,6 +61,12 @@ pub struct ParsedHeaders {
     /// section 3.6.4).
     pub reference_chain: Vec<String>,
     pub is_automated: bool,
+    /// It held text in no encoding it named, which was worked out. Someone
+    /// else who read it may have read it otherwise.
+    pub reread: bool,
+    /// Of a header read alone: a repair of the text encoding would read
+    /// something of it in another one, which may show the same.
+    pub repair_differs: bool,
     /// Raw List-Unsubscribe header value, e.g. "<https://…>, <mailto:…>".
     pub list_unsubscribe: Option<String>,
     /// Raw List-Unsubscribe-Post header value; "List-Unsubscribe=One-Click"
@@ -1034,6 +1044,11 @@ pub struct DecodedTextSection {
     pub kind: TextSectionKind,
     /// Plain/calendar text, or sanitized HTML for `Html`.
     pub content: String,
+    /// The encoding the text is read in, when its name or its letters say.
+    pub encoding: Option<TextEncoding>,
+    /// The section as a repair of its encoding reads it, when that's
+    /// another way.
+    pub repaired: Option<Box<DecodedTextSection>>,
 }
 
 fn section_entity(mime_header: &[u8], encoded_body: &[u8]) -> Vec<u8> {
@@ -1176,10 +1191,11 @@ fn header_with_8bit_cte(
             TextSectionKind::Calendar => "text/calendar",
         };
         let mime_type = declared_mime_type.unwrap_or(default_mime);
-        let charset = declared_charset.unwrap_or("utf-8");
-        out.extend_from_slice(
-            format!("Content-Type: {mime_type}; charset=\"{charset}\"\r\n").as_bytes(),
-        );
+        out.extend_from_slice(format!("Content-Type: {mime_type}").as_bytes());
+        if let Some(charset) = declared_charset {
+            out.extend_from_slice(format!("; charset=\"{charset}\"").as_bytes());
+        }
+        out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(b"Content-Transfer-Encoding: 8bit\r\n\r\n");
     out
@@ -1299,107 +1315,187 @@ pub fn decode_text_section(
     mime_header: &[u8],
     encoded_body: &[u8],
 ) -> Result<DecodedTextSection> {
-    decode_text_section_inner(
+    TextSection {
         kind,
         declared_encoding,
-        None,
-        None,
+        declared_mime_type: None,
+        declared_charset: None,
         mime_header,
         encoded_body,
-    )
+        country: None,
+    }
+    .decode()
+}
+
+/// Decode one text part from its own bytes, by the fields of its header.
+/// `country` is the sender's ([`country_of`]).
+pub(crate) fn decode_part_text(
+    html: bool,
+    mime_header: &[u8],
+    encoded_body: &[u8],
+    country: Option<&str>,
+) -> Result<DecodedTextSection> {
+    TextSection {
+        kind: if html {
+            TextSectionKind::Html
+        } else {
+            TextSectionKind::Plain
+        },
+        declared_encoding: None,
+        declared_mime_type: None,
+        declared_charset: None,
+        mime_header,
+        encoded_body,
+        country,
+    }
+    .decode()
 }
 
 /// Decode a fetched text part using the complete BODYSTRUCTURE plan as the
 /// authoritative fallback when Outlook omits `BODY[section.MIME]` or returns
-/// it without Content-Transfer-Encoding.
+/// it without Content-Transfer-Encoding. `country` is the sender's
+/// ([`country_of`]), for text that names no encoding.
 pub fn decode_planned_text_section(
     planned: &PlannedTextSection,
     mime_header: &[u8],
     encoded_body: &[u8],
+    country: Option<&str>,
 ) -> Result<DecodedTextSection> {
-    decode_text_section_inner(
-        planned.kind,
-        Some(&planned.transfer_encoding),
-        Some(&planned.mime_type),
-        planned.charset.as_deref(),
+    TextSection {
+        kind: planned.kind,
+        declared_encoding: Some(&planned.transfer_encoding),
+        declared_mime_type: Some(&planned.mime_type),
+        declared_charset: planned.charset.as_deref(),
         mime_header,
         encoded_body,
-    )
+        country,
+    }
+    .decode()
 }
 
-fn parse_text_entity(mime_header: &[u8], body: &[u8]) -> Result<String> {
-    let raw = section_entity(mime_header, body);
-    let msg = mail_parser::MessageParser::default()
-        .parse(&raw)
-        .ok_or_else(|| CoreError::Mime("unparseable MIME section".into()))?;
-    let root = msg.root_part();
-    let text = root
-        .text_contents()
-        .map(std::borrow::Cow::Borrowed)
-        .unwrap_or_else(|| String::from_utf8_lossy(root.contents()));
-    Ok(flowed::Format::of(root.content_type())
-        .read(&text)
-        .into_owned())
-}
-
-fn decode_text_section_inner(
+/// A text part as a server hands it over on its own.
+#[derive(Clone, Copy)]
+struct TextSection<'a> {
     kind: TextSectionKind,
-    declared_encoding: Option<&str>,
-    declared_mime_type: Option<&str>,
-    declared_charset: Option<&str>,
-    mime_header: &[u8],
-    encoded_body: &[u8],
-) -> Result<DecodedTextSection> {
-    let base64_declared = header_declares_base64(mime_header)
-        || declared_encoding.is_some_and(|value| value.eq_ignore_ascii_case("base64"));
-    let decoded_base64 = if base64_declared {
-        Some(
-            decode_base64_transfer(encoded_body)
-                .ok_or_else(|| CoreError::Mime("invalid Base64 selective MIME section".into()))?,
-        )
-    } else {
-        // Legacy callers may not yet pass BODYSTRUCTURE metadata. Infer only
-        // strong structured signatures; never guess for arbitrary plain text.
-        decode_base64_transfer(encoded_body).filter(|decoded| decoded_matches_kind(kind, decoded))
-    };
+    declared_encoding: Option<&'a str>,
+    declared_mime_type: Option<&'a str>,
+    declared_charset: Option<&'a str>,
+    mime_header: &'a [u8],
+    encoded_body: &'a [u8],
+    country: Option<&'a str>,
+}
 
-    let mut content = if let Some(decoded) = decoded_base64.as_deref() {
-        let fixed_header =
-            header_with_8bit_cte(mime_header, kind, declared_mime_type, declared_charset);
-        parse_text_entity(&fixed_header, decoded)?
-    } else {
-        parse_text_entity(mime_header, encoded_body)?
-    };
+/// The text of a [`TextSection`], read one way.
+struct SectionText {
+    content: String,
+    encoding: Option<TextEncoding>,
+    repair_differs: bool,
+}
 
-    let qp_declared = header_declares_qp(mime_header)
-        || declared_encoding.is_some_and(|value| value.eq_ignore_ascii_case("quoted-printable"));
-    if decoded_base64.is_none() && qp_declared && looks_like_undecoded_quoted_printable(&content) {
-        let decoded = lenient_qp_decode(encoded_body);
-        let fixed_header =
-            header_with_8bit_cte(mime_header, kind, declared_mime_type, declared_charset);
-        if let Ok(reparsed) = parse_text_entity(&fixed_header, &decoded) {
-            content = reparsed;
-        }
+impl TextSection<'_> {
+    fn decode(self) -> Result<DecodedTextSection> {
+        let read = self.read(Reading::AsNamed)?;
+        let repaired = if read.repair_differs {
+            Some(self.read(Reading::Repaired)?).filter(|repaired| repaired.content != read.content)
+        } else {
+            None
+        };
+        let section = |read: SectionText| DecodedTextSection {
+            kind: self.kind,
+            content: if self.kind == TextSectionKind::Html {
+                sanitize_html(&read.content)
+            } else {
+                read.content
+            },
+            encoding: read.encoding,
+            repaired: None,
+        };
+        Ok(DecodedTextSection {
+            repaired: repaired.map(|repaired| Box::new(section(repaired))),
+            ..section(read)
+        })
     }
 
-    Ok(DecodedTextSection {
-        kind,
-        content: if kind == TextSectionKind::Html {
-            sanitize_html(&content)
-        } else {
-            content
-        },
-    })
+    fn read(&self, reading: Reading) -> Result<SectionText> {
+        let base64_declared = header_declares_base64(self.mime_header)
+            || self
+                .declared_encoding
+                .is_some_and(|value| value.eq_ignore_ascii_case("base64"));
+        let decoded_base64 =
+            if base64_declared {
+                Some(decode_base64_transfer(self.encoded_body).ok_or_else(|| {
+                    CoreError::Mime("invalid Base64 selective MIME section".into())
+                })?)
+            } else {
+                // Legacy callers may not yet pass BODYSTRUCTURE metadata. Infer only
+                // strong structured signatures; never guess for arbitrary plain text.
+                decode_base64_transfer(self.encoded_body)
+                    .filter(|decoded| decoded_matches_kind(self.kind, decoded))
+            };
+        let fixed_header = || {
+            header_with_8bit_cte(
+                self.mime_header,
+                self.kind,
+                self.declared_mime_type,
+                self.declared_charset,
+            )
+        };
+
+        let mut text = match decoded_base64.as_deref() {
+            Some(decoded) => self.parse(&fixed_header(), decoded, reading)?,
+            None => self.parse(self.mime_header, self.encoded_body, reading)?,
+        };
+
+        let qp_declared = header_declares_qp(self.mime_header)
+            || self
+                .declared_encoding
+                .is_some_and(|value| value.eq_ignore_ascii_case("quoted-printable"));
+        if decoded_base64.is_none()
+            && qp_declared
+            && looks_like_undecoded_quoted_printable(&text.content)
+        {
+            let decoded = lenient_qp_decode(self.encoded_body);
+            if let Ok(reparsed) = self.parse(&fixed_header(), &decoded, reading) {
+                text = reparsed;
+            }
+        }
+        Ok(text)
+    }
+
+    fn parse(&self, mime_header: &[u8], body: &[u8], reading: Reading) -> Result<SectionText> {
+        let raw = section_entity(mime_header, body);
+        let part = ReadPart::Section {
+            country: self.country,
+        };
+        let read = text_encoding::parsed(&raw, reading, part, |msg| {
+            let root = msg.root_part();
+            let text = root
+                .text_contents()
+                .map(std::borrow::Cow::Borrowed)
+                .unwrap_or_else(|| String::from_utf8_lossy(root.contents()));
+            flowed::Format::of(root.content_type())
+                .read(&text)
+                .into_owned()
+        })
+        .ok_or_else(|| CoreError::Mime("unparseable MIME section".into()))?;
+        Ok(SectionText {
+            encoding: text_encoding::section_encoding(&raw, &read.value, reading, self.country),
+            content: read.value,
+            repair_differs: read.repair_differs,
+        })
+    }
 }
 
 /// Decode one on-demand attachment MIME entity without parsing or retaining a
 /// complete RFC 5322 message.
 pub fn decode_attachment_section(mime_header: &[u8], encoded_body: &[u8]) -> Result<Vec<u8>> {
     let raw = section_entity(mime_header, encoded_body);
-    let msg = mail_parser::MessageParser::default()
-        .parse(&raw)
-        .ok_or_else(|| CoreError::Mime("unparseable attachment MIME section".into()))?;
-    Ok(msg.root_part().contents().to_vec())
+    let part = ReadPart::Section { country: None };
+    text_encoding::parsed(&raw, Reading::AsNamed, part, |msg| {
+        msg.root_part().contents().to_vec()
+    })
+    .map(|read| read.value)
+    .ok_or_else(|| CoreError::Mime("unparseable attachment MIME section".into()))
 }
 
 #[cfg(test)]
@@ -2156,7 +2252,7 @@ mod selective_section_tests {
 
         // Office 365 occasionally returns no BODY[1.MIME] data even though
         // BODYSTRUCTURE correctly reports BASE64. The plan must win.
-        let decoded = decode_planned_text_section(&planned, b"", encoded.as_bytes()).unwrap();
+        let decoded = decode_planned_text_section(&planned, b"", encoded.as_bytes(), None).unwrap();
         assert!(decoded.content.contains("Hello from Outlook"));
         assert!(!decoded.content.contains("PGh0bWw"));
         assert!(!decoded.content.contains("<script"));
@@ -2240,6 +2336,33 @@ pub struct ParsedBody {
     pub calendar_parts: Vec<String>,
     /// The message is a read receipt that came back.
     pub disposition_report: Option<DispositionReport>,
+    /// The message as a repair of its text encoding reads it, when that's
+    /// another way.
+    pub repaired: Option<Box<ParsedBody>>,
+}
+
+impl ParsedBody {
+    /// Whether it shows the same as `other`.
+    fn reads_as(&self, other: &Self) -> bool {
+        let names = |body: &Self| -> Vec<Option<String>> {
+            let files = body.attachments.iter();
+            files.map(|file| file.filename.clone()).collect()
+        };
+        self.text == other.text
+            && self.html == other.html
+            && self.headers.reads_as(&other.headers)
+            && names(self) == names(other)
+    }
+}
+
+impl ParsedHeaders {
+    /// Whether it shows the same as `other`.
+    pub(crate) fn reads_as(&self, other: &Self) -> bool {
+        self.subject == other.subject
+            && self.from == other.from
+            && self.to == other.to
+            && self.cc == other.cc
+    }
 }
 
 /// A body as it was written, without the messages it carries that show
@@ -4424,6 +4547,8 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         references: refs,
         reference_chain,
         is_automated,
+        reread: false,
+        repair_differs: false,
         // mail-parser types List-Unsubscribe as an Address header, so as_text()
         // is always None; read the raw value and unfold it ourselves.
         list_unsubscribe: raw_header(msg, "List-Unsubscribe"),
@@ -4834,16 +4959,27 @@ pub(crate) fn first_body_text(message: &mail_parser::Message<'_>) -> Option<Stri
 }
 
 pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
-    let msg = mail_parser::MessageParser::default()
-        .parse(raw)
+    let read = text_encoding::parsed(raw, Reading::AsNamed, ReadPart::Whole, parsed_body)
         .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
+    let mut parsed = read.value;
+    parsed.headers.reread = read.header_reread;
+    if read.repair_differs {
+        parsed.repaired =
+            text_encoding::parsed(raw, Reading::Repaired, ReadPart::Whole, parsed_body)
+                .map(|read| read.value)
+                .filter(|repaired| !repaired.reads_as(&parsed))
+                .map(Box::new);
+    }
+    Ok(parsed)
+}
 
-    let headers = parse_headers(&msg);
+fn parsed_body(msg: &mail_parser::Message<'_>) -> ParsedBody {
+    let headers = parse_headers(msg);
 
-    let text = first_body_text(&msg);
+    let text = first_body_text(msg);
     let html = msg.body_html(0).map(|h| sanitize_html(&h));
     // The messages it carries show below its own text (#455, #257).
-    let shown = embedded::shown_in(&msg, 0);
+    let shown = embedded::shown_in(msg, 0);
     let written = (!shown.is_empty()).then(|| WrittenBody {
         text: text.clone(),
         html: html.clone(),
@@ -4854,8 +4990,8 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
 
     let mut attachments = Vec::new();
     let mut calendars = Calendars::default();
-    collect_attachments(&msg, "", 0, &mut attachments, Some(&mut calendars));
-    let disposition_report = returned_receipt(&msg, &headers);
+    collect_attachments(msg, "", 0, &mut attachments, Some(&mut calendars));
+    let disposition_report = returned_receipt(msg, &headers);
     // Invites are often an *alternative* body part rather than an attachment.
     for part in msg.text_bodies() {
         let is_cal = part.content_type().is_some_and(|ct| {
@@ -4870,7 +5006,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
         }
     }
 
-    Ok(ParsedBody {
+    ParsedBody {
         headers,
         text,
         html,
@@ -4879,18 +5015,20 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
         attachments,
         calendar_parts: calendars.into_vec(),
         disposition_report,
-    })
+        repaired: None,
+    }
 }
 
 /// The files of a whole message as [`parse_message`] lists them, without
 /// reading its text. Sending stores these for the message it sent.
 pub(crate) fn attachments_of(raw: &[u8]) -> Result<Vec<ParsedAttachment>> {
-    let msg = mail_parser::MessageParser::default()
-        .parse(raw)
-        .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
-    let mut attachments = Vec::new();
-    collect_attachments(&msg, "", 0, &mut attachments, None);
-    Ok(attachments)
+    text_encoding::parsed(raw, Reading::AsNamed, ReadPart::Whole, |msg| {
+        let mut attachments = Vec::new();
+        collect_attachments(msg, "", 0, &mut attachments, None);
+        attachments
+    })
+    .map(|read| read.value)
+    .ok_or_else(|| CoreError::Mime("unparseable message".into()))
 }
 
 /// The files of `message`, each by its index among the message's
@@ -4982,48 +5120,82 @@ fn returned_receipt(
 
 /// Every header field in `raw`, a header block or a whole message, by name
 /// and value: text as decoded, any other value as written, unfolded. For
-/// rules on any header (#238).
-pub fn header_fields(raw: &[u8]) -> Vec<(String, String)> {
-    let Some(message) = mail_parser::MessageParser::default().parse_headers(raw) else {
-        return Vec::new();
+/// rules on any header (#238), which test the fields `tested`.
+pub fn header_fields(raw: &[u8], tested: &[String]) -> Vec<(String, String)> {
+    text_encoding::parsed(raw, Reading::AsNamed, ReadPart::Tested(tested), |message| {
+        let raw = message.raw_message();
+        let headers = message.headers().iter();
+        headers.map(|header| header_field(raw, header)).collect()
+    })
+    .map(|read| read.value)
+    .unwrap_or_default()
+}
+
+fn header_field(raw: &[u8], header: &mail_parser::Header<'_>) -> (String, String) {
+    let value = match header.value() {
+        mail_parser::HeaderValue::Text(text) => text.to_string(),
+        mail_parser::HeaderValue::TextList(list) => list.join(", "),
+        _ => {
+            let (start, end) = (header.offset_start() as usize, header.offset_end() as usize);
+            let written = raw.get(start..end.max(start)).unwrap_or_default();
+            String::from_utf8_lossy(written).into_owned()
+        }
     };
-    message
-        .headers()
-        .iter()
-        .map(|header| {
-            let value = match header.value() {
-                mail_parser::HeaderValue::Text(text) => text.to_string(),
-                mail_parser::HeaderValue::TextList(list) => list.join(", "),
-                _ => {
-                    let (start, end) =
-                        (header.offset_start() as usize, header.offset_end() as usize);
-                    let written = raw.get(start..end.max(start)).unwrap_or_default();
-                    String::from_utf8_lossy(written).into_owned()
-                }
-            };
-            // Unfolded, as a header of no known kind keeps its line breaks.
-            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            (header.name().to_owned(), value)
-        })
-        .collect()
+    // Unfolded, as a header of no known kind keeps its line breaks.
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    (header.name().to_owned(), value)
 }
 
 /// Parse only headers (from a HEADER.FIELDS fetch).
 pub fn parse_header_block(raw: &[u8]) -> Result<ParsedHeaders> {
-    let msg = mail_parser::MessageParser::default()
-        .parse_headers(raw)
+    parse_header_block_with(raw, None)
+}
+
+/// [`parse_header_block`] of a message whose text is in `encoding`, as far as
+/// that's known: a sender or a subject that names no encoding is in the same.
+pub(crate) fn parse_header_block_with(
+    raw: &[u8],
+    encoding: Option<&TextEncoding>,
+) -> Result<ParsedHeaders> {
+    read_header_block(raw, encoding, Reading::AsNamed)
+}
+
+/// [`parse_header_block_with`] as a repair of the text encoding reads it.
+pub(crate) fn repaired_header_block(
+    raw: &[u8],
+    encoding: Option<&TextEncoding>,
+) -> Result<ParsedHeaders> {
+    read_header_block(raw, encoding, Reading::Repaired)
+}
+
+fn read_header_block(
+    raw: &[u8],
+    encoding: Option<&TextEncoding>,
+    reading: Reading,
+) -> Result<ParsedHeaders> {
+    let read = text_encoding::parsed(raw, reading, ReadPart::Header(encoding), parse_headers)
         .ok_or_else(|| CoreError::Mime("unparseable headers".into()))?;
-    Ok(parse_headers(&msg))
+    let mut headers = read.value;
+    headers.reread = read.header_reread;
+    headers.repair_differs = read.repair_differs;
+    Ok(headers)
 }
 
 /// Extract one attachment's bytes from a raw message by its part id: its
 /// index among the message's attachments, after those of the messages it is
 /// inside of, as [`parse_message`] numbers them.
 pub fn extract_attachment(raw: &[u8], part_id: &str) -> Result<(Vec<u8>, Option<String>)> {
-    let msg = mail_parser::MessageParser::default()
-        .parse(raw)
-        .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
-    let mut message = &msg;
+    text_encoding::parsed(raw, Reading::AsNamed, ReadPart::Whole, |msg| {
+        attachment_in(msg, part_id)
+    })
+    .ok_or_else(|| CoreError::Mime("unparseable message".into()))?
+    .value
+}
+
+fn attachment_in<'a>(
+    mut message: &'a mail_parser::Message<'a>,
+    part_id: &str,
+) -> Result<(Vec<u8>, Option<String>)> {
     let mut indexes = part_id.split('.').peekable();
     while let Some(index) = indexes.next() {
         let index: usize = index
@@ -6302,7 +6474,7 @@ mod tests {
     #[test]
     fn header_fields_list_every_header_unfolded_and_decoded() {
         let raw = b"Subject: =?utf-8?q?R=C3=A9sum=C3=A9?=\r\nX-Spam-Flag: YES\r\nX-Folded: one\r\n two\r\nTo: Ana <ana@test.dev>\r\n\r\nbody";
-        let fields = header_fields(raw);
+        let fields = header_fields(raw, &[]);
         let value = |name: &str| {
             fields
                 .iter()

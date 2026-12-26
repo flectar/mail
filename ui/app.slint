@@ -48,6 +48,7 @@ export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
 export { SenderContact } from "sender-contact.slint";
 export { IgnoreMail } from "ignored-mail.slint";
+export { TextEncoding } from "text-encoding.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
 export { ContactEditor, ContactNameForm }
@@ -856,6 +857,7 @@ export global I18n {
         if (key == "Could not save the read receipt preference: {}") { return @tr("Could not save the read receipt preference: {}", argument); }
         if (key == "Could not answer the read receipt request: {}") { return @tr("Could not answer the read receipt request: {}", argument); }
         if (key == "Could not show the message: {}") { return @tr("Could not show the message: {}", argument); }
+        if (key == "No better text encoding was found.") { return @tr("No better text encoding was found."); }
         if (key == "Could not load the message: {}") { return @tr("Could not load the message: {}", argument); }
         if (key == "Could not save the translation setting: {}") { return @tr("Could not save the translation setting: {}", argument); }
         if (key == "Could not remove the key: {}") { return @tr("Could not remove the key: {}", argument); }

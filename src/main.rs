@@ -214,6 +214,7 @@ pub mod system_look;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
+mod text_encoding;
 mod text_links;
 mod text_size;
 mod theme;
@@ -8342,6 +8343,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ignored_mail::install(&app, &state, &runtime);
     label_keys::register(&app, &state);
     label_keys::attach(&ReaderRef::main(&app), &state);
+    text_encoding::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,

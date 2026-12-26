@@ -2404,12 +2404,18 @@ async fn persist_emails(
                     // arrives: a code comes only from a confirmed sender, and
                     // the server's verdict comes with the body.
                     let verification_code: Option<String> = None;
+                    // What was read from the message itself stays, unless the
+                    // message is another one now.
+                    let own_header = existing.jmap_blob_id == blob_id
+                        && repo::text_readings::has_own_header(&tx, existing.id)?;
                     // JMAP messages carry no IMAP UID; an adopted one drops
                     // the UID its earlier copy had in another folder.
                     tx.prepare_cached(
                         "UPDATE messages SET uid=NULL, thread_id=?2, folder_id=?3,
-                           message_id=?4, subject=?5, from_name=?6, from_addr=?7, to_json=?8,
-                           cc_json=?9, bcc_json=?10, date=?11, internal_date=?11,
+                           message_id=?4, subject=CASE WHEN ?24 THEN subject ELSE ?5 END,
+                           from_name=CASE WHEN ?24 THEN from_name ELSE ?6 END, from_addr=?7,
+                           to_json=CASE WHEN ?24 THEN to_json ELSE ?8 END,
+                           cc_json=CASE WHEN ?24 THEN cc_json ELSE ?9 END, bcc_json=?10, date=?11, internal_date=?11,
                            is_read=CASE WHEN ?21 THEN is_read ELSE ?12 END,
                            is_starred=CASE WHEN ?21 THEN is_starred ELSE ?13 END,
                            is_draft=?14, is_outgoing=?15, is_automated=?16,
@@ -2447,6 +2453,7 @@ async fn persist_emails(
                         pending_keywords as i64,
                         verification_code,
                         repo::messages::addresses_or_null(&reply_to)?,
+                        own_header,
                     ])?;
                     local_id = existing.id;
                     repo::messages::set_jmap_remote(
@@ -3183,6 +3190,11 @@ struct DownloadedBody {
     headers: Option<crate::mime::ParsedHeaders>,
     attachments: Vec<jmap_client::email::EmailBodyPart>,
     calendar_parts: Vec<String>,
+    /// A repair of its text encoding may show it another way.
+    repairable: bool,
+    /// The server lost letters of it, which the message itself says. It's
+    /// read once the message is opened.
+    read_again: bool,
 }
 
 /// Keeps what the server sent for `batch`. A message whose text didn't all
@@ -3190,6 +3202,12 @@ struct DownloadedBody {
 /// that carries one its body shows download whole instead, as when they're
 /// opened. One the server didn't send as it is here waits as a body that
 /// failed does, while header sync catches up with it.
+///
+/// Where the server lost letters in decoding a text, that part's own bytes
+/// say them (RFC 8621, section 4.1.4), and for a subject or a sender the
+/// message itself. Only new mail is read so at once, and only up to the size
+/// that downloads ahead of time: a first sync doesn't fetch each such message
+/// twice.
 async fn store_bodies(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -3200,7 +3218,23 @@ async fn store_bodies(
     let mut bodies = Vec::new();
     let mut whole = Vec::new();
     let mut failed = Vec::new();
+    let ids: Vec<i64> = batch.iter().map(|message| message.message_id).collect();
+    let mut known: HashMap<i64, _> = ctx
+        .db
+        .read(move |conn| {
+            let since = now_ms() - crate::sync::ingest::CHIME_RECENT_MS;
+            ids.into_iter()
+                .map(|id| {
+                    let text = repo::text_readings::server_text(conn, id, since)?;
+                    let country = repo::messages::sender_country(conn, id)?;
+                    Ok((id, (text, country)))
+                })
+                .collect()
+        })
+        .await?;
     for message in batch {
+        let (known, country) = known.remove(&message.message_id).unwrap_or_default();
+        let small = message.size <= DownloadPolicy::LARGEST_ATTACHMENT;
         let Some(email) = emails
             .iter()
             .find(|email| email.id() == Some(message.remote_id.as_str()))
@@ -3225,15 +3259,42 @@ async fn store_bodies(
                 .is_some_and(crate::mime::is_message_type)
         });
         let text = if shows_message
+            || known.repaired
+            || known.broken_header && known.new && small
             || receipt
                 && u64::try_from(message.size)
                     .is_ok_and(|size| size <= crate::sync::engine::WHOLE_RECEIPT_LIMIT)
         {
             None
         } else {
-            body_text(email)
+            let mut own = HashMap::new();
+            if known.new && small {
+                for part in broken_text_parts(email) {
+                    let Some((id, blob)) = part.part_id().zip(part.blob_id()) else {
+                        continue;
+                    };
+                    match download_message_bounded(c, blob).await {
+                        Ok(bytes) => {
+                            own.extend(
+                                own_text(part, &bytes, country.as_deref())
+                                    .map(|text| (id.to_owned(), text)),
+                            );
+                        }
+                        Err(error) => {
+                            tracing::debug!(message_id = message.message_id, %error, "a text the server lost letters of stays as it gave it");
+                        }
+                    }
+                }
+            }
+            body_text(email, &own)
         };
-        let Some((text, html)) = text else {
+        let Some(BodyText {
+            text,
+            html,
+            repairable,
+            lost,
+        }) = text
+        else {
             whole.push(message.message_id);
             continue;
         };
@@ -3278,6 +3339,8 @@ async fn store_bodies(
             headers,
             attachments: attachments.to_vec(),
             calendar_parts,
+            repairable,
+            read_again: small && (lost || known.broken_header),
         });
     }
     persist_bodies(ctx, config.id, bodies).await?;
@@ -3305,15 +3368,69 @@ fn part_format(part: &jmap_client::email::EmailBodyPart) -> crate::mime::flowed:
     }
 }
 
+/// The text parts of an email that its server lost letters of.
+fn broken_text_parts(email: &Email) -> Vec<&jmap_client::email::EmailBodyPart> {
+    let mut parts: Vec<&jmap_client::email::EmailBodyPart> = Vec::new();
+    let text = email.text_body().unwrap_or_default().iter();
+    for part in text.chain(email.html_body().unwrap_or_default()) {
+        let broken = matches!(part.content_type(), Some("text/plain" | "text/html"))
+            && part
+                .part_id()
+                .and_then(|id| email.body_value(id))
+                .is_some_and(lost_letters);
+        if broken && !parts.iter().any(|seen| seen.part_id() == part.part_id()) {
+            parts.push(part);
+        }
+    }
+    parts
+}
+
+/// Whether the server couldn't decode all of a text. It says so, or leaves
+/// the replacement character in place of what it couldn't (RFC 8621, section
+/// 4.1.4).
+fn lost_letters(value: &jmap_client::email::EmailBodyValue) -> bool {
+    value.is_encoding_problem() || value.value().contains(char::REPLACEMENT_CHARACTER)
+}
+
+/// The text of a part from its own bytes, which come without its transfer
+/// encoding.
+fn own_text(
+    part: &jmap_client::email::EmailBodyPart,
+    bytes: &[u8],
+    country: Option<&str>,
+) -> Option<crate::mime::DecodedTextSection> {
+    let content_type = match part.header(&content_type_header()) {
+        Some(HeaderValue::AsText(value)) => value.trim().to_owned(),
+        _ => part.content_type().unwrap_or("text/plain").to_owned(),
+    };
+    let html = part.content_type() == Some("text/html");
+    let header = format!("Content-Type: {content_type}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n");
+    crate::mime::decode_part_text(html, header.as_bytes(), bytes, country).ok()
+}
+
+/// What [`body_text`] reads.
+struct BodyText {
+    text: Option<String>,
+    html: Option<String>,
+    /// A repair of its encoding may show it another way.
+    repairable: bool,
+    /// The server lost letters of it.
+    lost: bool,
+}
+
 /// An email's text as its body parts give it, plain and sanitized HTML, each
 /// part joined as IMAP's background download joins them; None when a text
 /// part didn't come whole. A format=flowed part's paragraphs are each back
 /// on one line (RFC 3676), and an email without a plain part reads as its
-/// HTML.
-fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
+/// HTML. `own` holds the parts read from their own bytes, by part id.
+fn body_text(
+    email: &Email,
+    own: &HashMap<String, crate::mime::DecodedTextSection>,
+) -> Option<BodyText> {
     let mut seen = HashSet::new();
     let mut plain = Vec::new();
     let mut html = Vec::new();
+    let (mut repairable, mut lost) = (false, false);
     let parts = email.text_body().unwrap_or_default();
     for part in parts.iter().chain(email.html_body().unwrap_or_default()) {
         let Some(part_id) = part.part_id() else {
@@ -3332,6 +3449,15 @@ fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
         if value.is_truncated() {
             return None;
         }
+        if let Some(section) = own.get(part_id) {
+            repairable |= section.repaired.is_some();
+            let texts = if is_html { &mut html } else { &mut plain };
+            texts.push(section.content.clone());
+            continue;
+        }
+        let broken = lost_letters(value);
+        lost |= broken;
+        repairable |= broken || crate::mime::may_be_misread(value.value(), part_charset(part));
         if is_html {
             html.push(crate::mime::sanitize_html(value.value()));
         } else {
@@ -3342,7 +3468,26 @@ fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
     let plain = (!plain.is_empty())
         .then(|| plain.join("\n\n"))
         .or_else(|| html.as_deref().map(crate::mime::html_to_text));
-    Some((plain, html))
+    Some(BodyText {
+        text: plain,
+        html,
+        repairable,
+        lost,
+    })
+}
+
+/// The encoding a body part names, from the Content-Type field
+/// [`content_type_header`] asks for.
+fn part_charset(part: &jmap_client::email::EmailBodyPart) -> Option<&str> {
+    let Some(HeaderValue::AsText(value)) = part.header(&content_type_header()) else {
+        return None;
+    };
+    value.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches(['\'', '"']))
+    })
 }
 
 /// Stores downloaded bodies whose messages still wait for them, as a
@@ -3380,13 +3525,22 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                 // First, as a code in the body is offered only from a
                 // confirmed sender.
                 if let Some(headers) = &body.headers {
-                    let verification = repo::messages::vouched_for_message(
-                        &tx,
-                        message_id,
-                        headers.authentication_stamp.as_ref(),
-                        headers.sender_verification,
-                    )?;
+                    let verification =
+                        repo::messages::vouched_for_message(&tx, message_id, headers)?;
                     repo::messages::set_sender_verification(&tx, message_id, verification)?;
+                }
+                let own_header = repo::text_readings::has_own_header(&tx, message_id)?;
+                repo::text_readings::note(
+                    &tx,
+                    message_id,
+                    repo::text_readings::TextReading {
+                        repairable: body.repairable,
+                        repaired: false,
+                        own_header,
+                    },
+                )?;
+                if body.read_again {
+                    repo::messages::read_body_again_later(&tx, message_id)?;
                 }
                 // The files listed with the body decide the paperclip, as
                 // when the attachments are listed on their own.

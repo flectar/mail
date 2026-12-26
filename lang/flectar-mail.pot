@@ -2712,6 +2712,10 @@ msgid "Could not show the message: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "No better text encoding was found."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not load the message: {}"
 msgstr ""
 
@@ -17344,6 +17348,14 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "View plain text"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Undo text encoding repair"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Repair text encoding"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
