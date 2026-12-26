@@ -1941,9 +1941,17 @@ mod tests {
             .unwrap();
         crate::db::repo::sync_failures::record_content(&conn, received, None, "no body").unwrap();
 
+        // A server's draft written on here waits for its copy, too.
+        let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "Plan", false);
+        for id in [draft, local] {
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [id])
+                .unwrap();
+        }
+
         reset_uid_mappings(&conn, 1).unwrap();
         assert!(relink_pending(&conn, received));
         assert!(relink_pending(&conn, filed));
+        assert!(relink_pending(&conn, draft));
         assert!(!relink_pending(&conn, local));
         let uids = conn
             .prepare("SELECT uid FROM messages ORDER BY id")
@@ -1952,7 +1960,7 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(uids, [None, None, None]);
+        assert_eq!(uids, [None; 4]);
         assert_eq!(header_failures(&conn, 1), 0);
         let content_failures: i64 = conn
             .query_row(

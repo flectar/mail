@@ -994,3 +994,42 @@ async fn a_message_another_device_scheduled_goes_out_from_here_as_it_is() {
     assert!(!is_draft);
     assert_eq!(role, roles::SENT);
 }
+
+/// A new account sends with the name typed for it (#1483). Adding it again
+/// edits it, and leaves the name chosen for it since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_account_sends_with_the_name_typed_for_it() {
+    use flectar_mail_core::db::repo;
+    let (pop3_port, _) = pop3_server(Vec::new()).await;
+    let (smtp_port, _delivered) = smtp_server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    let args = || AddPasswordAccountArgs {
+        display_name: None,
+        ..pop3_args(pop3_port, smtp_port)
+    };
+    let too_long = Some("x".repeat(257));
+    assert!(
+        core.add_account_password_named(args(), too_long)
+            .await
+            .is_err()
+    );
+    for name in [" Alex\nRivera ", "Someone Else"] {
+        let account = core
+            .add_account_password_named(args(), Some(name.into()))
+            .await
+            .unwrap();
+        let config = core
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account.id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.settings.sender_name.as_deref(), Some("Alex Rivera"));
+    }
+}

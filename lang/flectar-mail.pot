@@ -113,37 +113,6 @@ msgid "Address books"
 msgstr ""
 
 #: ui/address-books.slint
-#: ui/calendars.slint
-#: ui/components/account-mail-preferences.slint
-#: ui/components/calendar.slint
-#: ui/components/composer-fields.slint
-#: ui/components/email-templates.slint
-#: ui/components/notice-toast.slint
-#: ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint
-#: ui/components/search-picker.slint
-#: ui/device-sync.slint
-#: ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/company-directory-dialog.slint
-#: ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint
-#: ui/dialogs/store-damage-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint
-#: ui/folder-visibility.slint
-#: ui/shared-mailboxes.slint
-#: ui/views/files-view.slint
-#: ui/window-chrome.slint
-msgid "Close"
-msgstr ""
-
-#: ui/address-books.slint
 msgid ""
 "The address books shared along with this mailbox. Contacts only in address "
 "books that don't sync stay on the server."
@@ -165,6 +134,15 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-visibility.slint
 msgid "Sync"
+msgstr ""
+
+#: ui/address-books.slint
+msgid "No address books"
+msgstr ""
+
+#: ui/address-books.slint
+#: ui/dialogs/folder-dialog.slint
+msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
@@ -194,15 +172,6 @@ msgstr ""
 #: ui/address-books.slint
 #: ui/calendars.slint
 msgid "Actions for {}"
-msgstr ""
-
-#: ui/address-books.slint
-msgid "No address books"
-msgstr ""
-
-#: ui/address-books.slint
-#: ui/dialogs/folder-dialog.slint
-msgid "New address book"
 msgstr ""
 
 #: ui/address-books.slint
@@ -2367,6 +2336,10 @@ msgid "Could not save the message: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "This name is too long. Use up to {} characters."
+msgstr ""
+
+#: ui/app.slint
 msgid "Copies saved."
 msgstr ""
 
@@ -2587,10 +2560,70 @@ msgid "Local calendar"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Import events"
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Export a calendar"
+msgstr ""
+
+#: ui/app.slint
+msgid "Calendar files"
+msgstr ""
+
+#: ui/app.slint
+msgid "No new events to import."
+msgstr ""
+
+#: ui/app.slint
+msgid "Imported one event."
+msgid_plural "Imported {0} events."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't be read and is left out"
+msgid_plural "{n} events can't be read and are left out"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "No events found in this file."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is larger than {} MB."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not read the calendar file: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "This calendar has no events."
+msgstr ""
+
+#: ui/app.slint
+msgid "Calendar exported."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not import events: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not export the calendar: {}"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/calendar.slint
 #: ui/components/tab-overview.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
 msgid "Calendar"
@@ -3522,6 +3555,21 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not open draft: {}"
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr ""
+
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/account-status.slint
+msgid "Sign in again on this device to keep getting mail."
 msgstr ""
 
 #: ui/app.slint
@@ -4912,17 +4960,17 @@ msgid "Reading the calendars…"
 msgstr ""
 
 #: ui/calendars.slint
-msgctxt "calendar"
-msgid "Default"
-msgstr ""
-
-#: ui/calendars.slint
 msgid "No calendars"
 msgstr ""
 
 #: ui/calendars.slint
 #: ui/dialogs/folder-dialog.slint
 msgid "New calendar"
+msgstr ""
+
+#: ui/calendars.slint
+msgctxt "calendar"
+msgid "Default"
 msgstr ""
 
 #: ui/calendars.slint
@@ -4953,6 +5001,7 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/calendar-files-dialog.slint
 #: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint
 #: ui/dialogs/folder-dialog.slint
@@ -5191,6 +5240,34 @@ msgstr ""
 msgid "Add CalDAV calendar"
 msgstr ""
 
+#: ui/components/account-list-card.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/calendar.slint
+#: ui/components/composer-fields.slint
+#: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
+#: ui/components/picker-card.slint
+#: ui/components/profile-controls.slint
+#: ui/components/rule-editor.slint
+#: ui/device-sync.slint
+#: ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/rendering-info-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint
+#: ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint
+#: ui/shared-mailboxes.slint
+#: ui/views/files-view.slint
+#: ui/window-chrome.slint
+msgid "Close"
+msgstr ""
+
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-fields.slint
 #: ui/views/mail-reading-pane.slint
@@ -5369,10 +5446,12 @@ msgid "alias@example.com"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/new-sender-name.slint
 msgid "Sender name"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/new-sender-name.slint
 msgid "Name shown to recipients (optional)"
 msgstr ""
 
@@ -5717,10 +5796,6 @@ msgid "Checking again {}"
 msgstr ""
 
 #: ui/components/account-status.slint
-msgid "Sign in again on this device to keep getting mail."
-msgstr ""
-
-#: ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint
 msgctxt "two parts of a status line"
 msgid "{0} · {1}"
@@ -5994,6 +6069,7 @@ msgstr ""
 
 #: ui/components/calendar-agenda.slint
 #: ui/components/calendar.slint
+#: ui/dialogs/calendar-files-dialog.slint
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] ""
@@ -6591,6 +6667,10 @@ msgid "Agenda"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "More calendar actions"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Local time · {}"
 msgstr ""
 
@@ -6600,6 +6680,14 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "No events for this date"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Import events…"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Export a calendar…"
 msgstr ""
 
 #. One event of a repeating series goes alone, or with all the others.
@@ -8056,6 +8144,15 @@ msgstr ""
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Print Screen"
+msgstr ""
+
+#: ui/components/label-row.slint
+msgid "Smart category"
+msgstr ""
+
+#: ui/components/label-row.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Edit label"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
@@ -10303,6 +10400,52 @@ msgstr ""
 msgid "Events changed on their own keep those changes."
 msgstr ""
 
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Importing…"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint
+#: ui/dialogs/import-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Import"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "Exporting…"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Export"
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid "{n} event can't go to Outlook and stays on this device"
+msgid_plural "{n} events can't go to Outlook and stay on this device"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"Events the calendar already has stay as they are. Guests aren't imported, so "
+"nobody gets an email."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"This device has an Outlook calendar's events from about 3 months before you "
+"added it to about a year ahead. These are saved to an ICS file, with their "
+"guests and notes."
+msgstr ""
+
+#: ui/dialogs/calendar-files-dialog.slint
+msgid ""
+"The events of this calendar are saved to an ICS file, with their guests and "
+"notes."
+msgstr ""
+
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Copy the sign-in link and open it in your browser."
 msgstr ""
@@ -10446,16 +10589,6 @@ msgstr ""
 
 #: ui/dialogs/contact-import-dialog.slint
 msgid "New contacts are saved on this device."
-msgstr ""
-
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Importing…"
-msgstr ""
-
-#: ui/dialogs/contact-import-dialog.slint
-#: ui/dialogs/import-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Import"
 msgstr ""
 
 #: ui/dialogs/delete-question.slint
@@ -11225,9 +11358,15 @@ msgstr ""
 msgid "Move to"
 msgstr ""
 
+#. Many folders are found by searching, as the Move to list finds them.
 #: ui/dialogs/move-dialog.slint
 #: ui/folder-visibility.slint
 msgid "Search folders"
+msgstr ""
+
+#: ui/dialogs/move-dialog.slint
+#: ui/folder-visibility.slint
+msgid "No matching folders"
 msgstr ""
 
 #: ui/dialogs/move-dialog.slint
@@ -11235,11 +11374,6 @@ msgstr ""
 #: ui/folder-visibility.slint
 #: ui/views/files-view.slint
 msgid "Folders"
-msgstr ""
-
-#: ui/dialogs/move-dialog.slint
-#: ui/folder-visibility.slint
-msgid "No matching folders"
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -13579,10 +13713,6 @@ msgstr[1] ""
 msgid ""
 "Passwords and OAuth tokens stay in the system keyring. A restored device "
 "asks you to sign in securely."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Export"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -17239,14 +17369,6 @@ msgid "Available labels"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Smart category"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Edit label"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
 msgid "No matching labels"
 msgstr ""
 
@@ -17276,14 +17398,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Reload message"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded. Check the connection and try again."
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "This message couldn't be downloaded."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

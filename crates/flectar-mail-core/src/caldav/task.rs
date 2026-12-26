@@ -964,7 +964,7 @@ impl Cycle<'_> {
             self.db
                 .write(move |conn| {
                     for event_id in &discard {
-                        repo::calendar::hard_delete(conn, *event_id)?;
+                        repo::calendar::deleted_on_server(conn, *event_id)?;
                     }
                     Ok(())
                 })

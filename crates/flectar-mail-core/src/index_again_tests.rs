@@ -180,6 +180,61 @@ async fn it_waits_for_the_foreground_and_ends() {
     assert_eq!((left, found.len()), (None, 1));
 }
 
+/// A message scheduled for next week, an account that is offline and bodies no
+/// one downloads all last for days, and hold nothing up.
+#[tokio::test]
+async fn mail_is_indexed_to_the_end_while_a_message_is_scheduled() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(crate::config::Paths::for_tests(root.path()))
+        .await
+        .unwrap();
+    core.db
+        .write(|conn| {
+            testutil::seed_account(conn);
+            conn.execute_batch(
+                "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                   incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json,
+                   sync_state)
+                 SELECT 2, 'two@test.dev', provider, auth_kind, username, incoming_host,
+                   incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json,
+                   'offline'
+                 FROM accounts WHERE id = 1;",
+            )?;
+            let mut last = 0;
+            for _ in 0..120 {
+                last = seed(conn, "十二月会议安排", "", "会议.txt", "").1;
+            }
+            start(conn);
+            let payload = serde_json::json!({ "scheduled": true });
+            let next_week = crate::models::now_ms() + 7 * 24 * 60 * 60 * 1000;
+            repo::actions::enqueue(conn, 1, "send", Some(last), None, &payload, Some(next_week))?;
+            let payload = serde_json::json!({});
+            repo::actions::enqueue(conn, 2, "mark_read", None, None, &payload, None)?;
+            let waiting: i64 = conn.query_row(
+                "SELECT count(*) FROM messages WHERE body_state = 'none'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(waiting, 120);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            core.index_messages_again(true).await.unwrap(),
+            Turn::Indexed
+        );
+    }
+    assert_eq!(core.index_messages_again(true).await.unwrap(), Turn::Done);
+    let found = core
+        .db
+        .read(|conn| Ok(threads(conn, "会议").len()))
+        .await
+        .unwrap();
+    assert_eq!(found, 120);
+}
+
 /// The search table's own copy of a file's text is all there is of it, so a
 /// repair takes it as it is, cut up or not, with how far this is.
 #[test]
