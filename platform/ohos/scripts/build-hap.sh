@@ -1,9 +1,21 @@
 #!/bin/sh
 # Build an OHOS hap for this repo: Rust cdylib -> ArkTS shell abc -> staging -> sign.
+# PACKAGE=app builds AppGallery's package instead.
 #
 # APP=demo (default) builds the Slint backend demo; APP=mail builds the
 # flectar-mail shell (both share the ArkTS project; the XComponent page
 # template selects the native library).
+#
+# Packages:
+#   PACKAGE=hap     The hap for a device (default), assembled below by hand.
+#   PACKAGE=app     The .app AppGallery takes, assembled by hvigor and Huawei's
+#                   packing tool. It needs the complete HarmonyOS Command Line
+#                   Tools (HARMONY_CLT_ROOT), which run on Linux, macOS and
+#                   Windows computers, and it is always a release build. The
+#                   hap inside it is left next to it, unsigned, for a test on
+#                   a device. AppGallery takes no test versions, so its version
+#                   is without -beta.2 and the like, and it takes AI features
+#                   only with a Chinese filing, so they are left out.
 #
 # Signing modes:
 #   default         Debug signing. Explicit material is required: set
@@ -15,6 +27,10 @@
 #                   passwords) and applied by hap-sign-tool directly.
 #   SKIP_SIGN=1     Stop at the unsigned hap (build-only CI and pull-request
 #                   checks, which must never touch signing material).
+#   SIGN_ONLY=1     Sign the package an earlier run with SKIP_SIGN=1 left in
+#                   build/, and build nothing. The workflow for AppGallery
+#                   signs in a job of its own this way, where no code of a
+#                   dependency runs.
 #
 # Scanner modes:
 #   SCAN_KIT=auto   HarmonyOS when the HarmonyOS tools with Scan Kit are found
@@ -44,13 +60,23 @@ SDK="$OHOS_SDK_ROOT"
 SHELL_DIR="$PLATFORM_DIR/shell"
 BUILD_DIR="$PLATFORM_DIR/build"
 STAGE="$BUILD_DIR/hap-stage"
-# The hap carries the application version: versionName is the root crate
+PACKAGE="${PACKAGE:-hap}"
+case "$PACKAGE" in
+    hap) ;;
+    app) [ "${PROFILE:-release}" = release ] || die "PACKAGE=app is always a release build" ;;
+    *) die "PACKAGE must be hap or app (got: $PACKAGE)" ;;
+esac
+# The package carries the application version: versionName is the root crate
 # version and versionCode follows the Android sequence (alpha < beta < rc <
 # release < the next patch), so store uploads stay monotonic.
 # VERSION_NAME/VERSION_CODE override.
 APP_VERSION="$(sed -n '/^\[package\]$/,/^\[/s/^version = "\([^"]*\)"/\1/p' "$REPO_DIR/Cargo.toml" | head -n 1)"
 [ -n "$APP_VERSION" ] || die "cannot read the application version from Cargo.toml"
-VERSION_NAME="${VERSION_NAME:-$APP_VERSION}"
+if [ "$PACKAGE" = app ]; then
+    VERSION_NAME="${VERSION_NAME:-${APP_VERSION%%-*}}"
+else
+    VERSION_NAME="${VERSION_NAME:-$APP_VERSION}"
+fi
 if [ -z "${VERSION_CODE:-}" ]; then
     VERSION_CODE=$(python3 "$REPO_DIR/scripts/android-version-code.py" "$APP_VERSION") \
         || die "unsupported application version: $APP_VERSION"
@@ -73,8 +99,8 @@ else
     BUNDLE="${BUNDLE:-com.flectar.mail}"
 fi
 log "bundle: $BUNDLE"
-UNSIGNED="$BUILD_DIR/$LIB-unsigned.hap"
-SIGNED="$BUILD_DIR/$LIB-signed.hap"
+UNSIGNED="$BUILD_DIR/$LIB-unsigned.$PACKAGE"
+SIGNED="$BUILD_DIR/$LIB-signed.$PACKAGE"
 
 # HarmonyOS command-line tools (DevEco/CLT) for the HarmonyOS flavour. Their
 # SDK has its own layout, sdk/default/{openharmony,hms}, and the hms tree holds
@@ -96,9 +122,19 @@ fi
 HARMONY_CLT_ROOT="${HARMONY_CLT_ROOT%/}"
 if [ -n "$HARMONY_CLT_ROOT" ]; then
     HARMONY_SDK_ROOT="${HARMONY_SDK_ROOT:-$HARMONY_CLT_ROOT/sdk}"
-    HARMONY_NODE_HOME="${HARMONY_NODE_HOME:-$HARMONY_CLT_ROOT/node/bin}"
+    if [ -z "${HARMONY_NODE_HOME:-}" ]; then
+        # The device's tools keep node at the top, Huawei's download for
+        # computers under tool/.
+        HARMONY_NODE_HOME="$HARMONY_CLT_ROOT/node/bin"
+        [ -d "$HARMONY_NODE_HOME" ] || HARMONY_NODE_HOME="$HARMONY_CLT_ROOT/tool/node/bin"
+    fi
     HARMONY_HVIGOR="${HARMONY_HVIGOR:-$HARMONY_CLT_ROOT/hvigor/bin/hvigorw}"
-    HARMONY_HAP_SIGN_TOOL="${HARMONY_HAP_SIGN_TOOL:-$HARMONY_SDK_ROOT/default/openharmony/toolchains/lib/hap-sign-tool}"
+    HARMONY_TOOL_LIB="$HARMONY_SDK_ROOT/default/openharmony/toolchains/lib"
+    if [ -z "${HARMONY_HAP_SIGN_TOOL:-}" ]; then
+        # A program of its own on the device, a jar on computers.
+        HARMONY_HAP_SIGN_TOOL="$HARMONY_TOOL_LIB/hap-sign-tool"
+        [ -e "$HARMONY_HAP_SIGN_TOOL" ] || HARMONY_HAP_SIGN_TOOL="$HARMONY_TOOL_LIB/hap-sign-tool.jar"
+    fi
 fi
 
 # SCAN_KIT selects both the ArkTS scanner module and the SDK/toolchain. A
@@ -131,6 +167,11 @@ else
     FEATURE_ARGS="--no-default-features"
 fi
 log "scan kit: $SCAN_KIT"
+if [ "$PACKAGE" = app ]; then
+    [ "$SCAN_KIT" = harmony ] || die "PACKAGE=app needs SCAN_KIT=harmony: AppGallery takes HarmonyOS apps"
+    [ -f "$HARMONY_TOOL_LIB/app_packing_tool.jar" ] \
+        || die "app_packing_tool.jar not found under $HARMONY_TOOL_LIB; PACKAGE=app needs the complete Command Line Tools"
+fi
 # The HarmonyOS mail hap keeps its established name and the OpenHarmony one
 # gets its own, so neither build overwrites the other's hap. The demo has no
 # scanner, so both of its flavours are the same app and keep the name
@@ -155,6 +196,13 @@ DEBUG_STORE_PWD="${DEBUG_STORE_PWD:-}"
 DEBUG_PWD_FILE="${DEBUG_PWD_FILE:-}"
 HVIGOR_LOG="$BUILD_DIR/hvigor.log"
 
+sign_tool() {
+    case "$HAP_SIGN_TOOL" in
+        *.jar) "$JAVA_HOME/bin/java" -jar "$HAP_SIGN_TOOL" "$@" ;;
+        *) "$HAP_SIGN_TOOL" "$@" ;;
+    esac
+}
+
 # Print the bundle name, type and not-after of a signed profile. The tool
 # writes the profile to -outFile once its signature verifies: the native
 # hap-sign-tool writes the profile itself, the Java one wraps it as
@@ -164,7 +212,7 @@ profile_fields() {
     PROFILE_JSON="$BUILD_DIR/.profile-check.json"
     rm -f "$PROFILE_JSON"
     PROFILE_STATUS=1
-    if "$HAP_SIGN_TOOL" verify-profile -inFile "$1" -outFile "$PROFILE_JSON" >/dev/null 2>&1 \
+    if sign_tool verify-profile -inFile "$1" -outFile "$PROFILE_JSON" >/dev/null 2>&1 \
         && python3 - "$PROFILE_JSON" <<'PY'
 import json
 import sys
@@ -212,14 +260,65 @@ validate_profile() {
     esac
 }
 
+# Sign $UNSIGNED as $SIGNED. SKIP_SIGN=1 keeps the unsigned package (build-only
+# CI; pull request checks never touch signing material). RELEASE_SIGN=1 uses
+# the AGC release material:
+#   RELEASE_P12 (keystore) RELEASE_CERT (app certificate) RELEASE_PROFILE (signed .p7b)
+#   RELEASE_KEY_ALIAS RELEASE_KEY_PWD RELEASE_STORE_PWD
+# Otherwise explicit DEBUG_* material signs a debug hap. Both profiles are
+# checked before the build; debug signing is local-only, so the password never
+# reaches CI.
+sign_package() {
+    if [ "${SKIP_SIGN:-0}" = "1" ]; then
+        log "SKIP_SIGN=1: keeping the unsigned $PACKAGE"
+        SIGNED="$UNSIGNED"
+        return 0
+    fi
+    if [ "${RELEASE_SIGN:-0}" = "1" ]; then
+        SIGN_KIND=release
+        set -- -keyAlias "$RELEASE_KEY_ALIAS" -keyPwd "$RELEASE_KEY_PWD" \
+            -keystoreFile "$RELEASE_P12" -keystorePwd "$RELEASE_STORE_PWD" \
+            -appCertFile "$RELEASE_CERT" -profileFile "$RELEASE_PROFILE"
+    else
+        if [ -z "$DEBUG_KEY_PWD" ] && [ -z "$DEBUG_STORE_PWD" ] && [ -n "$DEBUG_PWD_FILE" ]; then
+            DEBUG_KEY_PWD="$(tr -d '\r\n' < "$DEBUG_PWD_FILE")"
+            DEBUG_STORE_PWD="$DEBUG_KEY_PWD"
+        fi
+        [ -n "$DEBUG_KEY_PWD" ] || DEBUG_KEY_PWD="$DEBUG_STORE_PWD"
+        [ -n "$DEBUG_STORE_PWD" ] || DEBUG_STORE_PWD="$DEBUG_KEY_PWD"
+        SIGN_KIND=debug
+        set -- -keyAlias "$DEBUG_KEY_ALIAS" -keyPwd "$DEBUG_KEY_PWD" \
+            -keystoreFile "$DEBUG_P12" -keystorePwd "$DEBUG_STORE_PWD" \
+            -appCertFile "$DEBUG_CERT" -profileFile "$DEBUG_PROFILE"
+    fi
+    log "signing with the $SIGN_KIND material (bundle $BUNDLE)"
+    sign_tool sign-app "$@" -signAlg SHA256withECDSA -mode localSign -signCode 1 \
+        -inFile "$UNSIGNED" -outFile "$SIGNED" >/dev/null \
+        || die "$SIGN_KIND signing failed"
+    sign_tool verify-app -inFile "$SIGNED" \
+        -outCertChain "$BUILD_DIR/.verify-cert.cer" -outProfile "$BUILD_DIR/.verify-profile.p7b" \
+        2>&1 | grep -q "verify-app success" || die "$SIGN_KIND signature verification failed"
+    rm -f "$BUILD_DIR/.verify-cert.cer" "$BUILD_DIR/.verify-profile.p7b"
+}
+
+# Read AppGallery's package back before it is signed.
+check_app() {
+    python3 "$HERE/check-app.py" "$UNSIGNED" "$BUNDLE" "$VERSION_NAME" "$VERSION_CODE" \
+        "lib$LIB.so" libpdfium.so || die "the package isn't what AppGallery should get"
+}
+
 if [ "$SCAN_KIT" = openharmony ]; then
     [ -f "$HVIGOR_JS" ] || die "hvigor not found: $HVIGOR_JS"
 fi
 [ -d "$JAVA_HOME" ] || die "JAVA_HOME not found: $JAVA_HOME"
 
+if [ "$PACKAGE" = app ] && [ "${SKIP_SIGN:-0}" != 1 ] && [ "${RELEASE_SIGN:-0}" != 1 ]; then
+    die "PACKAGE=app needs RELEASE_SIGN=1, or SKIP_SIGN=1 for an unsigned package"
+fi
+
 # Check signing material before the long Rust build, not after it.
 if [ "${SKIP_SIGN:-0}" != "1" ]; then
-    [ -x "$HAP_SIGN_TOOL" ] || die "hap-sign-tool not found: $HAP_SIGN_TOOL"
+    [ -f "$HAP_SIGN_TOOL" ] || die "hap-sign-tool not found: $HAP_SIGN_TOOL"
     if [ "${RELEASE_SIGN:-0}" = "1" ]; then
         : "${RELEASE_P12:?RELEASE_SIGN=1 needs RELEASE_P12 (AGC keystore .p12)}"
         : "${RELEASE_CERT:?RELEASE_SIGN=1 needs RELEASE_CERT (AGC app certificate)}"
@@ -245,6 +344,15 @@ if [ "${SKIP_SIGN:-0}" != "1" ]; then
     fi
 fi
 
+if [ "${SIGN_ONLY:-0}" = 1 ]; then
+    [ "${SKIP_SIGN:-0}" != 1 ] || die "SIGN_ONLY=1 and SKIP_SIGN=1 leave nothing to do"
+    [ -f "$UNSIGNED" ] || die "SIGN_ONLY=1 found no package to sign: $UNSIGNED"
+    [ "$PACKAGE" = hap ] || check_app
+    sign_package
+    log "signed: $SIGNED"
+    exit 0
+fi
+
 mkdir -p "$BUILD_DIR"
 
 # hvigor builds a copy of the shell project, made fresh for each build. The
@@ -255,7 +363,7 @@ WORK_SHELL="$BUILD_DIR/shell"
 rm -rf "$WORK_SHELL"
 mkdir -p "$WORK_SHELL"
 cp -R "$SHELL_DIR/." "$WORK_SHELL/"
-rm -rf "$WORK_SHELL/entry/build" "$WORK_SHELL/.hvigor"
+rm -rf "$WORK_SHELL/build" "$WORK_SHELL/entry/build" "$WORK_SHELL/entry/libs" "$WORK_SHELL/.hvigor"
 # The pages folder only holds the pages generated below, so a fresh checkout
 # has none, and an IDE build's copies must not come along.
 rm -f "$WORK_SHELL/entry/src/main/ets/pages/Index.ets" \
@@ -295,14 +403,66 @@ PROFILE="${PROFILE:-release}"
 if [ "$PROFILE" = debug ]; then
     CARGO_PROFILE_ARG=""
     SO_DIR="debug"
+elif [ "$PACKAGE" = app ]; then
+    CARGO_PROFILE_ARG="--profile store --locked"
+    SO_DIR="store"
+    export FLECTAR_VERSION_NAME="$VERSION_NAME" FLECTAR_AI=off
 else
     CARGO_PROFILE_ARG="--release"
     SO_DIR="release"
 fi
-log "cargo build $PROFILE -p $CRATE $FEATURE_ARGS"
-( cd "$PLATFORM_DIR" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build $CARGO_PROFILE_ARG -p "$CRATE" $FEATURE_ARGS )
+# A device builds for itself. A computer cross-compiles with the SDK's clang,
+# which also links and builds the C code of the dependencies.
+RUST_TARGET=aarch64-unknown-linux-ohos
+if [ "$(rustc -vV | sed -n 's/^host: //p')" = "$RUST_TARGET" ]; then
+    CARGO_TARGET_ARG=""
+else
+    CARGO_TARGET_ARG="--target $RUST_TARGET"
+    SO_DIR="$RUST_TARGET/$SO_DIR"
+    LLVM_BIN="$OHOS_SDK_NATIVE/llvm/bin"
+    [ -x "$LLVM_BIN/$RUST_TARGET-clang" ] || die "no clang for $RUST_TARGET under $LLVM_BIN"
+    export CC_aarch64_unknown_linux_ohos="$LLVM_BIN/$RUST_TARGET-clang"
+    export CXX_aarch64_unknown_linux_ohos="$LLVM_BIN/$RUST_TARGET-clang++"
+    export AR_aarch64_unknown_linux_ohos="$LLVM_BIN/llvm-ar"
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$CC_aarch64_unknown_linux_ohos"
+fi
+log "cargo build $PROFILE -p $CRATE $CARGO_TARGET_ARG $FEATURE_ARGS"
+( cd "$PLATFORM_DIR" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" \
+    cargo build $CARGO_PROFILE_ARG $CARGO_TARGET_ARG -p "$CRATE" $FEATURE_ARGS )
 SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 [ -f "$SO" ] || die "cdylib not found: $SO"
+
+# Put the native libraries into $1: the app's own and the prebuilt ones
+# (libpdfium.so, fetching: scripts/fetch-pdfium.sh). The hap signing
+# (signCode 1) covers every libs/** entry, so they ride along.
+stage_libs() {
+    mkdir -p "$1"
+    cp "$SO" "$1/"
+    [ -d "$PLATFORM_DIR/prebuilt/arm64" ] || return 0
+    for lib in "$PLATFORM_DIR"/prebuilt/arm64/*.so; do
+        [ -e "$lib" ] && cp "$lib" "$1/"
+    done
+    # The OHOS PDFium archive is distributed unstripped. Strip the staged
+    # copy for release haps; the source archive stays untouched so its pinned
+    # checksum remains meaningful.
+    if [ "$PROFILE" = release ] && [ -x "$SDK/native/llvm/bin/llvm-strip" ]; then
+        for lib in "$1"/*.so; do
+            [ -e "$lib" ] && "$SDK/native/llvm/bin/llvm-strip" --strip-unneeded "$lib"
+        done
+    fi
+}
+
+# Put the notices and the PDFium license into $1, the package's
+# `resources/rawfile`, the standard location for arbitrary packaged files.
+stage_notices() {
+    mkdir -p "$1/LICENSES"
+    cp "$REPO_DIR/THIRD_PARTY_NOTICES.md" "$1/"
+    cp "$REPO_DIR"/LICENSES/*.txt "$1/LICENSES/"
+    if [ -f "$PLATFORM_DIR/prebuilt/PDFium-LICENSE" ]; then
+        cp "$PLATFORM_DIR/prebuilt/PDFium-LICENSE" "$1/LICENSES/PDFium-source-LICENSE.txt"
+    fi
+    cp "$PLATFORM_DIR/prebuilt/README.md" "$1/pdfium-README.md"
+}
 
 # 2. ArkTS shell -> modules.abc ----------------------------------------------
 # hvigor's own PackageHap step needs the packing tool jar the SDK mirror lacks;
@@ -333,17 +493,29 @@ fi
 sed -i "s/bundleName: '[^']*'/bundleName: '$BUNDLE'/" "$APP_JSON5"
 sed -i "s/versionCode: [0-9]*/versionCode: $VERSION_CODE/" "$APP_JSON5"
 sed -i "s/versionName: '[^']*'/versionName: '$VERSION_NAME'/" "$APP_JSON5"
-log "hvigor assembleHap (compile step; PackageHap failure is tolerated)"
+HVIGOR_ARGS="assembleHap -m module -p module=entry@default -p product=default -p buildMode=$PROFILE"
+if [ "$PACKAGE" = app ]; then
+    # hvigor packs the project whole, so everything goes in first. It takes the
+    # real device types here, since only OpenHarmony builds check them against
+    # the SDK (see module.json5).
+    stage_libs "$SHELL_DIR/entry/libs/arm64-v8a"
+    stage_notices "$SHELL_DIR/entry/src/main/resources/rawfile"
+    sed -i "s/deviceTypes: \['default'\]/deviceTypes: ['phone', 'tablet', '2in1']/" \
+        "$SHELL_DIR/entry/src/main/module.json5"
+    HVIGOR_ARGS="assembleApp -m project -p product=default -p buildMode=release --no-daemon"
+    log "hvigor assembleApp"
+else
+    log "hvigor assembleHap (compile step; PackageHap failure is tolerated)"
+fi
+HVIGOR_STATUS=0
 if [ "$SCAN_KIT" = harmony ]; then
     ( cd "$SHELL_DIR" && \
       env -i PATH="$HARMONY_NODE_HOME:$JAVA_HOME/bin:/usr/bin:/bin" HOME="$HOME" \
-          NODE_HOME="$HARMONY_NODE_HOME" \
+          NODE_HOME="$(dirname "$HARMONY_NODE_HOME")" \
           JAVA_HOME="$JAVA_HOME" \
           OHOS_BASE_SDK_HOME="$HARMONY_SDK_ROOT" DEVECO_SDK_HOME="$HARMONY_SDK_ROOT" \
           externalApiPaths="$HARMONY_SDK_ROOT/default/hms/ets" \
-          "$HARMONY_HVIGOR" \
-            assembleHap -m module -p module=entry@default -p product=default -p buildMode="$PROFILE" \
-            > "$HVIGOR_LOG" 2>&1 ) || true
+          "$HARMONY_HVIGOR" $HVIGOR_ARGS > "$HVIGOR_LOG" 2>&1 ) || HVIGOR_STATUS=$?
 else
     ( cd "$SHELL_DIR" && \
       env -i PATH="$(dirname "$NODE_BIN"):$JAVA_HOME/bin:/usr/bin:/bin" HOME="$HOME" \
@@ -352,16 +524,18 @@ else
           JAVA_HOME="$JAVA_HOME" \
           OHOS_BASE_SDK_HOME="$SDK" DEVECO_SDK_HOME="$SDK" \
           externalApiPaths="$SDK/ets/api:$SDK/ets/kits:$SDK/ets/arkts" \
-          "$NODE_BIN" "$HVIGOR_JS" \
-            assembleHap -m module -p module=entry@default -p product=default -p buildMode="$PROFILE" \
-            > "$HVIGOR_LOG" 2>&1 ) || true
+          "$NODE_BIN" "$HVIGOR_JS" $HVIGOR_ARGS > "$HVIGOR_LOG" 2>&1 ) || HVIGOR_STATUS=$?
 fi
 
+# Stop with the end of hvigor's log, all that a build on GitHub keeps of it.
+hvigor_failed() {
+    tail -40 "$HVIGOR_LOG" | sed 's/^/    /'
+    die "$1 (see $HVIGOR_LOG)"
+}
+
 ABC="$(find "$SHELL_DIR/entry/build" -name modules.abc -path '*loader_out*' 2>/dev/null | head -1)"
-[ -n "$ABC" ] || die "modules.abc not produced (see $HVIGOR_LOG)"
-if grep -q 'Failed :entry:default@CompileArkTS' "$HVIGOR_LOG"; then
-    tail -20 "$HVIGOR_LOG" | sed 's/^/    /'
-    die "ArkTS compilation failed (see $HVIGOR_LOG)"
+if [ -z "$ABC" ] || grep -q 'Failed :entry:default@CompileArkTS' "$HVIGOR_LOG"; then
+    hvigor_failed "ArkTS compilation failed"
 fi
 # The module table is the runtime contract: an OpenHarmony hap must not
 # depend on any HMS module at startup, and the HarmonyOS mail hap must carry
@@ -379,28 +553,29 @@ if flavour == "harmony" and app == "mail" and b"@hms:core.scan" not in data:
 PY
 log "modules.abc: $ABC"
 
+# AppGallery's package is complete here. The store only takes the .app signed;
+# the hap inside it goes unsigned, as DevEco Studio packs it.
+if [ "$PACKAGE" = app ]; then
+    [ "$HVIGOR_STATUS" -eq 0 ] || hvigor_failed "hvigor failed"
+    rm -f "$BUILD_DIR/$LIB-unsigned.app" "$BUILD_DIR/$LIB-signed.app"
+    APP_OUT="$(find "$SHELL_DIR/build/outputs" -name '*-unsigned.app' | head -1)"
+    HAP_OUT="$(find "$SHELL_DIR/entry/build" -name '*-unsigned.hap' | head -1)"
+    [ -n "$APP_OUT" ] && [ -n "$HAP_OUT" ] || hvigor_failed "hvigor made no package"
+    cp "$APP_OUT" "$UNSIGNED"
+    cp "$HAP_OUT" "$BUILD_DIR/$LIB-app-unsigned.hap"
+    check_app
+    log "unsigned: $UNSIGNED ($(stat -c%s "$UNSIGNED") bytes)"
+    sign_package
+    log "app: $SIGNED"
+    exit 0
+fi
+
 # 3. hap staging -------------------------------------------------------------
 log "staging hap layout"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/ets" "$STAGE/libs/arm64-v8a"
+mkdir -p "$STAGE/ets"
 cp "$ABC" "$STAGE/ets/modules.abc"
-cp "$SO" "$STAGE/libs/arm64-v8a/"
-
-# Prebuilt native libraries (libpdfium.so, fetching: scripts/fetch-pdfium.sh).
-# The hap signing (signCode 1) covers every libs/** entry, so they ride along.
-if [ -d "$PLATFORM_DIR/prebuilt/arm64" ]; then
-    for lib in "$PLATFORM_DIR"/prebuilt/arm64/*.so; do
-        [ -e "$lib" ] && cp "$lib" "$STAGE/libs/arm64-v8a/"
-    done
-    # The OHOS PDFium archive is distributed unstripped. Strip the staged
-    # copy for release haps; the source archive stays untouched so its pinned
-    # checksum remains meaningful.
-    if [ "$PROFILE" = release ] && [ -x "$SDK/native/llvm/bin/llvm-strip" ]; then
-        for lib in "$STAGE"/libs/arm64-v8a/*.so; do
-            [ -e "$lib" ] && "$SDK/native/llvm/bin/llvm-strip" --strip-unneeded "$lib"
-        done
-    fi
-fi
+stage_libs "$STAGE/libs/arm64-v8a"
 
 MERGED_JSON="$(find "$SHELL_DIR/entry/build" -name module.json -path '*merge_profile*' 2>/dev/null | head -1)"
 if [ -n "$MERGED_JSON" ]; then
@@ -464,17 +639,7 @@ head -c 10 "$RES_OUT/resources.index" | grep -q "RestoolV2" \
 cp "$RES_OUT/resources.index" "$STAGE/resources.index"
 rm -rf "$STAGE/resources"
 cp -r "$RES_OUT/resources" "$STAGE/resources"
-# Ship the notices and the PDFium license inside the hap. `resources/rawfile`
-# is the standard location for arbitrary packaged files and is included by the
-# zip step below.
-mkdir -p "$STAGE/resources/rawfile/LICENSES"
-cp "$REPO_DIR/THIRD_PARTY_NOTICES.md" "$STAGE/resources/rawfile/"
-cp "$REPO_DIR"/LICENSES/*.txt "$STAGE/resources/rawfile/LICENSES/"
-if [ -f "$PLATFORM_DIR/prebuilt/PDFium-LICENSE" ]; then
-    cp "$PLATFORM_DIR/prebuilt/PDFium-LICENSE" \
-        "$STAGE/resources/rawfile/LICENSES/PDFium-source-LICENSE.txt"
-fi
-cp "$PLATFORM_DIR/prebuilt/README.md" "$STAGE/resources/rawfile/pdfium-README.md"
+stage_notices "$STAGE/resources/rawfile"
 
 # 3c. module.json injections -------------------------------------------------
 # The device loads the ability from `ets/modules.abc` only when the manifest
@@ -600,48 +765,6 @@ PY
 log "unsigned: $UNSIGNED ($(stat -c%s "$UNSIGNED") bytes)"
 
 # 5. sign --------------------------------------------------------------------
-# SKIP_SIGN=1 stops at the unsigned hap (build-only CI; pull request checks
-# never touch signing material). RELEASE_SIGN=1 uses the AGC release material:
-#   RELEASE_P12 (keystore) RELEASE_CERT (app certificate) RELEASE_PROFILE (signed .p7b)
-#   RELEASE_KEY_ALIAS RELEASE_KEY_PWD RELEASE_STORE_PWD
-# Otherwise explicit DEBUG_* material signs a debug hap. Both profiles were
-# checked before the build; debug signing is local-only, so the password never
-# reaches CI.
-if [ "${SKIP_SIGN:-0}" = "1" ]; then
-    log "SKIP_SIGN=1: keeping the unsigned hap"
-    SIGNED="$UNSIGNED"
-elif [ "${RELEASE_SIGN:-0}" = "1" ]; then
-    log "signing with the AGC release material (bundle $BUNDLE)"
-    "$HAP_SIGN_TOOL" sign-app -keyAlias "$RELEASE_KEY_ALIAS" -signAlg SHA256withECDSA \
-        -mode localSign -signCode 1 \
-        -appCertFile "$RELEASE_CERT" -profileFile "$RELEASE_PROFILE" \
-        -inFile "$UNSIGNED" -outFile "$SIGNED" \
-        -keystoreFile "$RELEASE_P12" \
-        -keyPwd "$RELEASE_KEY_PWD" -keystorePwd "$RELEASE_STORE_PWD" >/dev/null \
-        || die "release signing failed"
-    "$HAP_SIGN_TOOL" verify-app -inFile "$SIGNED" \
-        -outCertChain "$BUILD_DIR/.verify-cert.cer" -outProfile "$BUILD_DIR/.verify-profile.p7b" \
-        2>&1 | grep -q "verify-app success" || die "release signature verification failed"
-    rm -f "$BUILD_DIR/.verify-cert.cer" "$BUILD_DIR/.verify-profile.p7b"
-else
-    if [ -z "$DEBUG_KEY_PWD" ] && [ -z "$DEBUG_STORE_PWD" ] && [ -n "$DEBUG_PWD_FILE" ]; then
-        DEBUG_KEY_PWD="$(tr -d '\r\n' < "$DEBUG_PWD_FILE")"
-        DEBUG_STORE_PWD="$DEBUG_KEY_PWD"
-    fi
-    [ -n "$DEBUG_KEY_PWD" ] || DEBUG_KEY_PWD="$DEBUG_STORE_PWD"
-    [ -n "$DEBUG_STORE_PWD" ] || DEBUG_STORE_PWD="$DEBUG_KEY_PWD"
-    log "signing with the debug material (bundle $BUNDLE)"
-    "$HAP_SIGN_TOOL" sign-app -keyAlias "$DEBUG_KEY_ALIAS" -signAlg SHA256withECDSA \
-        -mode localSign -signCode 1 \
-        -appCertFile "$DEBUG_CERT" -profileFile "$DEBUG_PROFILE" \
-        -inFile "$UNSIGNED" -outFile "$SIGNED" \
-        -keystoreFile "$DEBUG_P12" \
-        -keyPwd "$DEBUG_KEY_PWD" -keystorePwd "$DEBUG_STORE_PWD" >/dev/null \
-        || die "debug signing failed"
-    "$HAP_SIGN_TOOL" verify-app -inFile "$SIGNED" \
-        -outCertChain "$BUILD_DIR/.verify-cert.cer" -outProfile "$BUILD_DIR/.verify-profile.p7b" \
-        2>&1 | grep -q "verify-app success" || die "debug signature verification failed"
-    rm -f "$BUILD_DIR/.verify-cert.cer" "$BUILD_DIR/.verify-profile.p7b"
-fi
+sign_package
 
 log "hap: $SIGNED"

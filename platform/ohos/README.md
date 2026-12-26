@@ -41,7 +41,9 @@ must use the aliases.
 | `demo/` | `slint-ohos-demo`: minimal cdylib used as a smoke target for backend changes. |
 | `shell/` | DevEco shell project (ArkTS). `page-templates/Index.mail.ets` is the real app page and `page-templates/Index.demo.ets` the demo page; `page-templates/ScanQr.harmony.ets` and `ScanQr.openharmony.ets` are the scanner implementations, and `FileStaging.ets` is the shared bounded copy helper. `build-hap.sh` copies the selected templates to `shell/entry/src/main/ets/pages/`. |
 | `scripts/env.sh` | Environment: SDK paths, `hdc`, `hap-sign-tool`, `LD_LIBRARY_PATH` for lld. Source it before any `cargo` command in this workspace. |
-| `scripts/build-hap.sh` | End-to-end build: Rust cdylib → ArkTS `modules.abc` → hap staging → resources → signing. `APP=mail` or `APP=demo`; `SCAN_KIT=harmony`, `openharmony` or `auto`. |
+| `scripts/build-hap.sh` | End-to-end build: Rust cdylib → ArkTS `modules.abc` → hap staging → resources → signing. `APP=mail` or `APP=demo`; `SCAN_KIT=harmony`, `openharmony` or `auto`; `PACKAGE=app` for AppGallery's package. |
+| `scripts/check-app.py` | Reads AppGallery's package back before it is signed. |
+| `scripts/fetch-tools.sh` | Fetches Huawei's Command Line Tools for the workflow that builds AppGallery's package. |
 | `scripts/run-device.sh` | Installs the built hap, starts it and streams filtered logs (demo by default). |
 | `scripts/fetch-pdfium.sh` | Fetches the prebuilt `libpdfium.so` used by the PDF preview. |
 | `prebuilt/arm64/` | Prebuilt native libraries that ride inside the hap (signature covers `libs/**`). |
@@ -84,6 +86,11 @@ Paths come from `scripts/env.sh` unless a step says otherwise.
 The x64 `command-line-tools` archive cannot run its native tools on an arm64
 device; use the DevEco Studio / HNP CLT installed for the device (the HNP
 `node`, `es2abc`, `restool` and `hap-sign-tool` are arm64).
+
+An x64 Linux computer builds with that archive instead, and the SDK's clang
+cross-compiles the Rust library. Set `HARMONY_CLT_ROOT` to the unpacked
+`command-line-tools`, `OHOS_SDK_ROOT` to `sdk/default/openharmony` in it, and
+`JAVA_HOME` to JDK 21.
 
 ## Flavours
 
@@ -174,7 +181,8 @@ signing instead of producing a hap the device rejects with
 
 Debug signing is for local device testing only: CI builds with `SKIP_SIGN=1`
 and never receives the keystore or its password. The password comes from
-`DEBUG_KEY_PWD`/`DEBUG_STORE_PWD` or `DEBUG_PWD_FILE`.
+`DEBUG_KEY_PWD`/`DEBUG_STORE_PWD` or `DEBUG_PWD_FILE`. `SIGN_ONLY=1` signs the
+package such a build left in `build/` and builds nothing.
 
 `bm install -r -d` is deliberate: `hdc install` rejects the hap ("install
 version downgrade") because the shared bundle name carries the DevEco
@@ -202,10 +210,11 @@ release signing stays the local `RELEASE_SIGN=1` step above.
 
 ## Why the hap is re-packed by hand
 
-DevEco's `PackageHap` step needs the packing-tool jar, so `build-hap.sh`
-builds the payload with hvigor only up to `modules.abc` and assembles the hap
-itself. Three device-side quirks make the hand packing necessary — they are
-handled (and asserted) in the script, do not "simplify" them away:
+DevEco's `PackageHap` step needs the packing-tool jar, which the tools on a
+device lack, so `build-hap.sh` builds the payload with hvigor only up to
+`modules.abc` and assembles the hap itself. Three device-side quirks make the
+hand packing necessary — they are handled (and asserted) in the script, do not
+"simplify" them away:
 
 1. **Resources index.** hvigor's resource compile passes a `compression`
    option and emits a legacy `resources.index` this device cannot load; every
