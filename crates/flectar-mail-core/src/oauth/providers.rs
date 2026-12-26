@@ -1,6 +1,9 @@
 use crate::error::{CoreError, Result};
 use crate::models::{MailProtocol, Provider};
 
+/// Reading, changing and sending a Google account's mail.
+pub(crate) const GMAIL_SCOPE: &str = "https://mail.google.com/";
+
 /// Incremental-consent scope for Google Calendar (CalDAV access). Not in
 /// the default GOOGLE scopes: mail-only accounts should not be asked for it.
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
@@ -64,7 +67,7 @@ pub const GOOGLE: OAuthProviderConfig = OAuthProviderConfig {
     token_url: "https://oauth2.googleapis.com/token",
     // Gmail's permanent-delete endpoint requires the full mail scope. Existing
     // gmail.modify grants must be reauthorized before deletion can succeed.
-    scopes: &["https://mail.google.com/", "openid", "email", "profile"],
+    scopes: &[GMAIL_SCOPE, "openid", "email", "profile"],
     client_id_env: "FLECTAR_GOOGLE_DESKTOP_CLIENT_ID",
     client_secret_env: "FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET",
 };

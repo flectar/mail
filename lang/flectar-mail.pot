@@ -11610,6 +11610,12 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint
+msgid ""
+"To connect your calendar, enable the Google Calendar API and the CalDAV API "
+"too."
+msgstr ""
+
+#: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
 msgstr ""
 
@@ -13344,6 +13350,10 @@ msgid "Cancel sign-in"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Mail synchronization error: {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Couldn't check mail · Retrying automatically"
 msgstr ""
 
@@ -13414,10 +13424,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show account settings"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail synchronization error: {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

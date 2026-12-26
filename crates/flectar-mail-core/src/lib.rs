@@ -1105,6 +1105,16 @@ pub struct OAuthAccountAdded {
     /// The person signed in with an account that was here already, which
     /// signed in again instead of being added a second time.
     pub already_added: bool,
+    /// Why the calendar that the sign-in asked for as well isn't connected.
+    /// The account is there all the same.
+    pub calendar_error: Option<String>,
+}
+
+fn calendar_left_out() -> CoreError {
+    CoreError::CalDav(
+        "Google didn't let this app reach your calendar; connect it again and allow access on Google's page"
+            .into(),
+    )
 }
 
 /// Whether an account stored as `stored` takes the address `signed_in` that
@@ -1507,6 +1517,107 @@ mod calendar_oauth_scope_tests {
         let microsoft = oauth_calendar_scopes(Provider::Microsoft, true);
         assert!(microsoft.contains(&oauth::providers::MS_CALENDARS_SCOPE));
         assert!(microsoft.contains(&oauth::providers::MS_ONLINE_MEETINGS_SCOPE));
+    }
+
+    async fn gmail_account(dir: &tempfile::TempDir) -> (Core, Account) {
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(dir.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        let servers = &accounts::providers::GMAIL;
+        let account = core
+            .db
+            .write(move |conn| {
+                let id = repo::accounts::insert(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: "person@example.test",
+                        display_name: None,
+                        avatar_url: None,
+                        provider: Provider::Gmail,
+                        auth_kind: AuthKind::Oauth2,
+                        mail_protocol: servers.mail_protocol,
+                        username: "person@example.test",
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        ews_url: "",
+                        incoming_host: servers.incoming_host,
+                        incoming_port: servers.incoming_port,
+                        smtp_host: servers.smtp_host,
+                        smtp_port: servers.smtp_port,
+                    },
+                    &AccountSettings::new(servers.connection()),
+                )?;
+                repo::accounts::get(conn, id)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        (core, account)
+    }
+
+    // The account has no tokens here, which stops its calendar before
+    // anything is asked of Google.
+    #[tokio::test]
+    async fn an_account_stays_when_its_calendar_cannot_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, account) = gmail_account(&dir).await;
+        let added = OAuthAccountAdded {
+            account,
+            already_added: false,
+            calendar_error: None,
+        };
+        let added = core
+            .with_calendar(added, |_| panic!("no page opens for Google"))
+            .await;
+        assert_eq!(added.account.email, "person@example.test");
+        assert!(added.calendar_error.is_some());
+        assert_eq!(core.list_accounts().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_account_signs_in_without_the_calendar_that_was_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, account) = gmail_account(&dir).await;
+        // A worker that asks nothing of Google.
+        let (commands, _asked) = tokio::sync::mpsc::channel(4);
+        core.handles
+            .write()
+            .await
+            .insert(account.id, AccountHandle::for_test(account.id, commands));
+        let outcome = oauth::flow::OAuthOutcome {
+            email: account.email.clone(),
+            display_name: None,
+            avatar_url: None,
+            microsoft_tenant: None,
+            access_token: "unused-token".into(),
+            expires_in: Some(3600),
+            refresh_token: Some("unused-refresh".into()),
+            client_id: "oauth-client".into(),
+            client_secret: None,
+            granted: Some(format!("openid {}", oauth::providers::GMAIL_SCOPE)),
+        };
+        let added = core
+            .keep_sign_in(
+                Provider::Gmail,
+                &accounts::providers::GMAIL,
+                oauth_calendar_scopes(Provider::Gmail, true),
+                outcome,
+            )
+            .await
+            .unwrap();
+        let added = core
+            .with_calendar(added, |_| panic!("no page opens for Google"))
+            .await;
+        assert_eq!(added.account.id, account.id);
+        assert_eq!(added.account.sync_state, "idle");
+        let reason = added.calendar_error.unwrap();
+        assert!(reason.contains("reach your calendar"), "{reason}");
+        assert!(core.list_calendar_connections().await.unwrap().is_empty());
     }
 }
 
@@ -4327,23 +4438,37 @@ impl Core {
         let added = self
             .start_oauth_with_scopes(provider, consent_extra, open_url.clone())
             .await?;
-        let account = &added.account;
-        if connect_calendar {
-            match provider {
-                Provider::Gmail => {
-                    self.attach_google_calendar(account.id).await?;
-                }
-                Provider::Microsoft => {
-                    // The initial consent already included Calendars.ReadWrite;
-                    // this retrieves its Graph-audience token without showing a
-                    // second prompt, then discovers Outlook calendars.
-                    self.connect_microsoft_calendar(account.id, open_url)
-                        .await?;
-                }
-                Provider::Generic => {}
-            }
+        if !connect_calendar {
+            return Ok(added);
         }
-        Ok(added)
+        Ok(self.with_calendar(added, open_url).await)
+    }
+
+    /// Connect the calendar of an account that just signed in. The account is
+    /// stored by now, so what stops its calendar doesn't fail the sign-in. One
+    /// that the person left out on the sign-in page isn't tried.
+    async fn with_calendar(
+        &self,
+        mut added: OAuthAccountAdded,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> OAuthAccountAdded {
+        if added.calendar_error.is_some() {
+            return added;
+        }
+        let id = added.account.id;
+        let connected = match added.account.provider {
+            Provider::Gmail => self.attach_google_calendar(id).await.map(drop),
+            // The initial consent already included Calendars.ReadWrite; this
+            // retrieves its Graph-audience token without showing a second
+            // prompt, then discovers Outlook calendars.
+            Provider::Microsoft => self
+                .connect_microsoft_calendar(id, open_url)
+                .await
+                .map(drop),
+            Provider::Generic => Ok(()),
+        };
+        added.calendar_error = connected.err().map(|error| error.to_string());
+        added
     }
 
     async fn start_oauth_with_scopes(
@@ -4376,6 +4501,23 @@ impl Core {
                 return Err(CoreError::Auth("sign-in cancelled".into()));
             }
         };
+        self.keep_sign_in(provider, servers, consent_extra, outcome)
+            .await
+    }
+
+    /// Store the account that signed in with `outcome`, or the new sign-in of
+    /// one that is here already.
+    async fn keep_sign_in(
+        &self,
+        provider: Provider,
+        servers: &'static accounts::providers::ProviderServers,
+        consent_extra: &[&str],
+        outcome: oauth::flow::OAuthOutcome,
+    ) -> Result<OAuthAccountAdded> {
+        let calendar_error = consent_extra
+            .iter()
+            .any(|scope| outcome.left_out(scope))
+            .then(|| calendar_left_out().to_string());
         let email = outcome.email.clone();
         let existing = self
             .db
@@ -4406,6 +4548,7 @@ impl Core {
             return Ok(OAuthAccountAdded {
                 account: self.reconnect(existing, outcome).await?,
                 already_added: true,
+                calendar_error,
             });
         }
 
@@ -4480,6 +4623,7 @@ impl Core {
         Ok(OAuthAccountAdded {
             account,
             already_added: false,
+            calendar_error,
         })
     }
 
@@ -14528,7 +14672,11 @@ impl Core {
                 return Err(CoreError::Auth("sign-in cancelled".into()));
             }
         };
+        let left_out = outcome.left_out(oauth::providers::GOOGLE_CALENDAR_SCOPE);
         self.store_sign_in(&account, outcome).await?;
+        if left_out {
+            return Err(calendar_left_out());
+        }
 
         self.attach_google_calendar(account_id).await
     }
@@ -27314,6 +27462,7 @@ mod calendar_connection_tests {
             refresh_token: Some("unused-refresh".into()),
             client_id: "oauth-client".into(),
             client_secret: None,
+            granted: None,
         };
         let _removing = RemovingAccount::mark(&core.removing_account, account.id);
         let refused = core.store_sign_in(&account, outcome).await;

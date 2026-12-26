@@ -5,6 +5,7 @@
 //! page.
 
 use crate::error::{CoreError, Result};
+use crate::oauth::redirect;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -30,6 +31,16 @@ impl std::fmt::Debug for AuthCode {
             .finish()
     }
 }
+
+/// What the browser shows once the provider sent the person back. The app
+/// still redeems the answer and saves the account, so the page promises no more
+/// than the sign-in itself.
+const SIGNED_IN: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Flectar Mail</title></head>\
+    <body style=\"font-family:sans-serif;padding:4rem;text-align:center\">\
+    <h2>You're signed in.</h2><p>Return to Flectar Mail to finish. You can close this tab.</p></body></html>";
+const FAILED: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Flectar Mail</title></head>\
+    <body style=\"font-family:sans-serif;padding:4rem;text-align:center\">\
+    <h2>Sign-in failed.</h2><p>Return to Flectar Mail and try again.</p></body></html>";
 
 impl LoopbackServer {
     pub async fn bind() -> Result<Self> {
@@ -103,7 +114,7 @@ impl LoopbackServer {
 }
 
 /// Parse one loopback request. Returns `Ok(Some(code))` on a callback carrying
-/// a code, `Err` if the provider redirected back with an error, and `Ok(None)`
+/// a code, `Err` if the provider redirected back without one, and `Ok(None)`
 /// for connections we should ignore (dropped/speculative/stray requests).
 async fn handle_connection(
     stream: &mut TcpStream,
@@ -156,13 +167,8 @@ async fn handle_connection(
         let _ = stream.shutdown().await;
         return Ok(None);
     }
-    let body = if code.is_some() {
-        "<html><body style=\"font-family:sans-serif;padding:4rem;text-align:center\">\
-         <h2>Flectar Mail is connected.</h2><p>You can close this tab.</p></body></html>"
-    } else {
-        "<html><body style=\"font-family:sans-serif;padding:4rem;text-align:center\">\
-         <h2>Sign-in failed.</h2><p>Return to Flectar Mail and try again.</p></body></html>"
-    };
+    let answer = redirect::answer(error, code, state).map(Some);
+    let body = if answer.is_ok() { SIGNED_IN } else { FAILED };
     let resp = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
@@ -170,15 +176,7 @@ async fn handle_connection(
     );
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.shutdown().await;
-
-    if let Some(e) = error {
-        tracing::warn!(error = %e, "oauth: provider redirected back with an error");
-        return Err(CoreError::Auth(format!("oauth error: {e}")));
-    }
-    if let Some(code) = code {
-        return Ok(Some(AuthCode { code, state }));
-    }
-    Ok(None)
+    answer
 }
 
 fn urldecode(s: &str) -> String {
@@ -213,13 +211,58 @@ fn urldecode(s: &str) -> String {
 mod tests {
     use super::*;
 
-    async fn request(port: u16, target: &str) {
+    async fn request(port: u16, target: &str) -> String {
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         tcp.write_all(format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
             .await
             .unwrap();
         let mut reply = Vec::new();
         let _ = tcp.read_to_end(&mut reply).await;
+        String::from_utf8(reply).unwrap()
+    }
+
+    /// What the browser and the app are told when the provider sends the
+    /// person back with `answer`.
+    async fn sent_back(answer: &str) -> (String, Result<AuthCode>) {
+        let server = LoopbackServer::bind().await.unwrap();
+        let port = server.port;
+        let waiting = tokio::spawn(async move {
+            server
+                .wait_for_code("expected", std::time::Duration::from_secs(10))
+                .await
+        });
+        let page = request(port, &format!("/?{answer}&state=expected")).await;
+        (page, waiting.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_page_says_no_more_than_that_the_person_signed_in() {
+        let (page, answer) = sent_back("code=real").await;
+        assert_eq!(answer.unwrap().code, "real");
+        assert!(page.contains("You're signed in."), "{page}");
+        assert!(page.contains("Return to Flectar Mail to finish."), "{page}");
+        assert!(!page.contains("connected"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn an_error_beside_a_code_shows_the_page_of_a_failed_sign_in() {
+        for answer in ["error=access_denied", "code=real&error=access_denied"] {
+            let (page, answer) = sent_back(answer).await;
+            assert!(page.contains("Sign-in failed."), "{page}");
+            assert_eq!(
+                answer.unwrap_err().to_string(),
+                "auth failed: access wasn't allowed on the sign-in page: access_denied"
+            );
+        }
+    }
+
+    // Waiting on would leave the window at "Complete sign-in in your browser".
+    #[tokio::test]
+    async fn coming_back_without_an_answer_ends_the_sign_in() {
+        let (page, answer) = sent_back("session_state=1").await;
+        assert!(page.contains("Sign-in failed."), "{page}");
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("without an answer"), "{error}");
     }
 
     #[tokio::test]
@@ -234,6 +277,7 @@ mod tests {
         // Another program's requests neither end the sign-in nor finish it.
         request(port, "/?error=access_denied&state=other").await;
         request(port, "/?error=access_denied").await;
+        request(port, "/?session_state=1&state=other").await;
         request(port, "/?code=forged&state=other").await;
         request(port, "/elsewhere?code=forged&state=expected").await;
         request(port, "/?code=real&state=expected").await;

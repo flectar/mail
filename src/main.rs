@@ -6877,6 +6877,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 refresh_connected_accounts(&app, &ui_task_state);
             }
             if update.clear_account_form {
+                oauth_browser::account_added(&app);
                 app.set_account_form_open(false);
                 app.set_incoming_security("tls".into());
                 app.set_smtp_security("tls".into());
@@ -8796,6 +8797,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
+        app.set_sign_in_failed(None, UiMessage::EMPTY);
         // Outlook sign-in only asks for mail. Connecting a calendar in
         // Settings requests its additional permissions when the user asks.
         let connect_calendar = provider == Provider::Gmail && app.get_connect_calendar_on_add();
@@ -8804,6 +8806,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         ));
         let updates = ui_task_tx_for_oauth.clone();
         let browser_app = app.as_weak();
+        let failed_app = app.as_weak();
         let opener = opener_for_oauth.clone();
         runtime_for_oauth.spawn(async move {
             let result = core
@@ -8814,6 +8817,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .inspect_err(|error| tracing::warn!(%error, "signing in with the browser failed"));
             let update = match result {
                 Ok(added) => {
+                    if let Some(error) = &added.calendar_error {
+                        tracing::warn!(%error, "the calendar of a new account could not be connected");
+                        oauth_browser::failed(
+                            &failed_app,
+                            None,
+                            error,
+                            |reason| UiMessage::detail("Could not connect calendar: {}", reason),
+                        );
+                    }
                     let accounts = core.load_account_snapshot().await.ok();
                     UiTaskUpdate {
                         // Picking an account that is here already signs it
@@ -8829,7 +8841,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         accounts,
                         calendar_connections: core.load_calendar_connections().await.ok(),
                         carddav_connections: core.load_carddav_connections().await.ok(),
-                        calendar_error: None,
+                        calendar_error: connect_calendar
+                            .then_some((added.account.id, added.calendar_error)),
                         account_removal: None,
                         clear_account_form: false,
                         finishes_account_setup: false,
@@ -8837,7 +8850,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                 }
                 Err(error) => UiTaskUpdate {
-                    message: UiMessage::detail("OAuth failed: {}", error),
+                    message: oauth_browser::failed(&failed_app, None, &error, |reason| {
+                        UiMessage::detail("OAuth failed: {}", reason)
+                    }),
                     accounts: None,
                     calendar_connections: None,
                     carddav_connections: None,
@@ -8892,11 +8907,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
+        app.set_sign_in_failed(None, UiMessage::EMPTY);
         app.set_sync_status(UiMessage::plain(
             "Complete sign-in in your browser, or choose Cancel here.",
         ));
         let updates = ui_task_tx_for_reauth.clone();
         let browser_app = app.as_weak();
+        let failed_app = app.as_weak();
         let opener = opener_for_reauth.clone();
         runtime_for_reauth.spawn(async move {
             let result = core
@@ -8926,7 +8943,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                 }
                 Err(error) => UiTaskUpdate {
-                    message: UiMessage::detail("Reconnection failed: {}", error),
+                    message: oauth_browser::failed(
+                        &failed_app,
+                        Some(account_id),
+                        &error,
+                        |reason| UiMessage::detail("Reconnection failed: {}", reason),
+                    ),
                     accounts: None,
                     calendar_connections: None,
                     carddav_connections: None,
@@ -8991,6 +9013,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_oauth_authorization_url("".into());
         app.set_oauth_browser_error(false);
         app.set_oauth_in_progress(true);
+        app.set_sign_in_failed(None, UiMessage::EMPTY);
         app.set_sync_status(UiMessage::plain(
             "Authorize calendar access in your browser.",
         ));

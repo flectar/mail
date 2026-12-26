@@ -216,7 +216,7 @@ fn accept(pending: &mut Pending, uri: &str) -> Result<AuthCode> {
             "sign-in returned to an unexpected address".into(),
         ));
     }
-    pending.guard.accept(uri)
+    pending.guard.accept(uri)?
 }
 
 #[async_trait]
