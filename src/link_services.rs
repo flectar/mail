@@ -262,11 +262,31 @@ pub(super) fn install(
         let (Some(app), Some(core)) = (weak.upgrade(), remove_core()) else {
             return;
         };
-        if let Err(error) = remove_runtime.block_on(core.remove_link_service(i64::from(id))) {
-            app.global::<LinkServices>().set_error(error.into());
-        }
-        refresh(&app, &core, &remove_runtime, &accounts());
-        services_changed();
+        let ui = app.global::<LinkServices>();
+        ui.set_removing(id);
+        ui.set_error("".into());
+        let gone_core = core.clone();
+        // The keyring may ask for the password first, for as long as nobody answers.
+        let request: DocumentFuture<_> =
+            Box::pin(async move { gone_core.remove_link_service(i64::from(id)).await });
+        let weak = app.as_weak();
+        let runtime = remove_runtime.clone();
+        let accounts = accounts.clone();
+        crate::documents::run_request(&remove_runtime, request, move |removed| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let ui = app.global::<LinkServices>();
+            // Another one may be on its way out by now.
+            if ui.get_removing() == id {
+                ui.set_removing(0);
+            }
+            if let Err(error) = removed {
+                ui.set_error(error.into());
+            }
+            refresh(&app, &core, &runtime, &accounts());
+            services_changed();
+        });
     });
 
     let weak = app.as_weak();
