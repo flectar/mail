@@ -368,7 +368,12 @@ back to the control that had it when it is called off. This follows the
 Each window connects `FormFocus` (`src/form_focus.rs`) for it. A form of Settings
 gives the focus back to the control that opened it, and so do the import and the
 company directory, which the app's window has (`shared-form-open` in
-`ui/app.slint`).
+`ui/app.slint`). The OpenPGP message and the attachment preview do it by
+themselves, with `gives-back` and a `FormReturn`
+(`ui/components/form-return.slint`) around the form.
+
+Build a dialog, or a view that shows now and then, with `if` rather than hide it
+with `visible`. A hidden one takes its memory from the start of the app.
 
 Add a new form to `FORMS` in `tests/form_keyboard.rs`, which opens each and goes
 round it with Tab. `scripts/check-looks.py` asks for a `FormSurface` where it sees
