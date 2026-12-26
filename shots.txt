@@ -1,0 +1,48 @@
+
+#[test]
+fn ci_pictures_of_a_tall_image() {
+    use base64::Engine as _;
+    let png = std::fs::read("tall.png").unwrap();
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::load_from_memory(&png).unwrap().to_rgb8()
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let mut larger = std::io::Cursor::new(Vec::new());
+    image::GrayImage::new(1080, 17_000).write_to(&mut larger, image::ImageFormat::Png).unwrap();
+    let out = std::path::PathBuf::from(std::env::var("SHOTS").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    for (name, bytes) in [("png", png), ("jpeg", jpeg.into_inner()), ("larger", larger.into_inner())] {
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let tall = if name == "larger" { 17_000 } else { 13_968 };
+        let kind = if name == "jpeg" { "jpeg" } else { "png" };
+        let html = format!(
+            "<body style='font-family:Google Sans Flex,sans-serif;font-size:15px;line-height:1.5'><p>Hi Zoë,</p><p>here is the whole page as one picture. The opening hours are near the top, \
+             the rooms further down.</p><p><img width='1080' height='{tall}' alt='' src='data:image/{kind};base64,{data}'></p><p>See you on Monday,<br>Noor</p></body>");
+        for (place, width, height, scale) in [("wide", 593_u32, 800_u32, 2.0_f32), ("phone", 364, 780, 3.0)] {
+            let mut r = GpuEmailRenderer::default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let provider = crate::remote::email_image_provider_tracked(
+                Arc::new(move |_| { let _ = tx.send(()); }), false, r.resources.clone()).unwrap();
+            r.set_email(prepare_email_html_with_provider(&html, Some(provider)).unwrap());
+            r.render_cpu_if_needed(width, height, scale).unwrap();
+            rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            r.render_cpu_if_needed(width, height, scale).unwrap();
+            for item in r.image_placeholders() {
+                println!("SHOT {name} {place} box {} {} {} {} {}", item.x, item.y, item.width, item.height, item.state);
+            }
+            let email = r.email.as_mut().unwrap();
+            let whole = content_surface_height(&email.document);
+            println!("SHOT {name} {place} height {whole}");
+            for (part, top) in [("top", 0.0), ("middle", (whole / 2.0 - height as f32 / 2.0).max(0.0).floor())] {
+                let (w, h) = ((width as f32 * scale) as u32, (height as f32 * scale) as u32);
+                email.document.set_viewport_scroll(blitz_dom::Point { x: 0.0, y: f64::from(top) });
+                let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+                    |scene| paint_scene(scene, &mut email.document, f64::from(scale), w, h, 0, 0), w, h);
+                image::RgbaImage::from_raw(w, h, pixels).unwrap()
+                    .save(out.join(format!("{name}-{place}-{part}.png"))).unwrap();
+            }
+        }
+    }
+}
