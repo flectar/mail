@@ -220,6 +220,7 @@ mod tabs;
 mod tall_surface_tests;
 mod text_encoding;
 mod text_links;
+mod text_search;
 mod text_size;
 mod theme;
 mod tile_rows;

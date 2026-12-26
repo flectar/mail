@@ -18,6 +18,7 @@ use std::rc::Weak;
 #[cfg(all(test, desktop))]
 mod cursor_tests;
 mod draft_text;
+mod find;
 #[cfg(all(test, desktop))]
 mod foreign_draft_tests;
 mod forward;
@@ -2331,6 +2332,7 @@ impl ComposeSession {
         self.reset_send_checks();
         self.opened_subject.borrow_mut().clear();
         *self.opened_draft.borrow_mut() = None;
+        Self::reset_find(host);
         ui.set_send_check_open(false);
         ui.set_editor_tiles(ModelRc::default());
         apply_compose_files(&ui, &[]);
@@ -2866,6 +2868,7 @@ impl ComposeSession {
         let Some(host) = self.host() else {
             return;
         };
+        self.connect_find(&host);
         let ui = host.ui();
         let weak = self.reference();
         ui.on_changed(move || {

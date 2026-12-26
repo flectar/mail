@@ -4,6 +4,7 @@ import { FontPicker, InstalledFonts } from "font-picker.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
+import { ComposerFind, FindInText } from "composer-find.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
@@ -408,6 +409,8 @@ export component EmailComposer inherits Rectangle {
             root.apply-format(MenuCommands.argument);
         } else if MenuCommands.command == "fonts" {
             root.open-font-picker();
+        } else if MenuCommands.command == "find-in-text" {
+            FindInText.show();
         } else if MenuCommands.command == "send" && root.can-send {
             root.submit(true);
         }
@@ -493,6 +496,8 @@ export component EmailComposer inherits Rectangle {
         } else if root.contact-menu-shown {
             root.contact-suggestions-dismissed = true;
             root.contact-menu-open = false;
+        } else if FindInText.open {
+            root.close-find();
         } else {
             root.request-close();
         }
@@ -505,6 +510,11 @@ export component EmailComposer inherits Rectangle {
         InstalledFonts.current = root.active-family;
         InstalledFonts.search("");
         root.font-picker-open = true;
+    }
+
+    function close-find() {
+        FindInText.open = false;
+        body-input.focus();
     }
 
     // Leaves the font picker without a font, back at the text it was for.
@@ -671,11 +681,13 @@ export component EmailComposer inherits Rectangle {
     private property <length> toolbar-height: root.short ? 1px : 44px;
     // What a phone's page leaves the rows and the text, with Send right above the keyboard.
     // On one too low for a row and a line, the text has the room to itself while the cursor
-    // is in there. While it is in a row, that row comes first, and the bar with Send goes
+    // is in there, or in the find bar above it. While it is in a row, that row comes first, and the bar with Send goes
     // where it would leave less than 24 px of the text to tap (WCAG 2.5.8).
-    private property <length> writing-room: max(0px, root.compact-height - root.toolbar-height - notes.preferred-height - footer.bar-height);
+    private property <length> writing-room: max(0px, root.compact-height - root.toolbar-height - finder.preferred-height
+        - notes.preferred-height - footer.bar-height);
     private property <bool> crowded: root.compact && root.writing-room < 42px + 36px;
-    private property <bool> text-alone: root.crowded && body-input.has-focus;
+    private property <bool> text-alone: root.crowded
+        && (body-input.has-focus || (FindInText.open && FindInText.has-cursor));
     private property <bool> bar-away: root.crowded && root.writing-room < 42px + 24px
         && TextInputInterface.text-input-focused && !body-input.has-focus;
     // As the rows or the room for them change, the one with the cursor stays in view,
@@ -952,6 +964,16 @@ export component EmailComposer inherits Rectangle {
             }
         }
 
+        finder := VerticalLayout {
+            if FindInText.open : ComposerFind {
+                compact: root.compact;
+                // Its second row has room beside a phone's keyboard on one held upright.
+                short: root.compact && root.compact-height < 300px;
+                sending: root.sending;
+                closed => { root.close-find(); }
+            }
+        }
+
         editor-surface := Rectangle {
             vertical-stretch: 1;
             // Beside a phone's keyboard a few lines have to do, or one on a small phone
@@ -1105,6 +1127,13 @@ export component EmailComposer inherits Rectangle {
                         }
                         if ((event.modifiers.control || event.modifiers.meta) && event.text == "\\") {
                             root.apply-format("clear");
+                            return accept;
+                        }
+                        // Ctrl+F, as for a message being read. A Mac's own Control+F moves
+                        // the caret.
+                        if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
+                            && event.text.to-lowercase() == "f") {
+                            FindInText.show();
                             return accept;
                         }
                         // Pasting keeps the clipboard's formatting, and with Shift as well pastes
