@@ -22,6 +22,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailTemplates } from "../ui/components/email-templates.slint";
     import { ImageAltEditor, LayoutHtmlEditor, LinkEditor } from "../ui/components/composer-actions.slint";
+    import { CalendarFilesDialog } from "../ui/dialogs/calendar-files-dialog.slint";
     import { ContactImportDialog } from "../ui/dialogs/contact-import-dialog.slint";
     import { FolderDialog } from "../ui/dialogs/folder-dialog.slint";
     import { AccountImport, ImportAccountRow, ImportDialog, ImportFailureRow, ImportMailRow, ImportProfileRow } from "../ui/dialogs/import-dialog.slint";
@@ -30,6 +31,7 @@ slint::slint! {
     import { UnsubscribeDialog } from "../ui/dialogs/unsubscribe-dialog.slint";
     import { WhenChoice, WhenDialog, WhenUi } from "../ui/dialogs/when-dialog.slint";
     import { AddressBookRow, AddressBooksDialog, AddressBooksUi } from "../ui/address-books.slint";
+    import { CalendarFiles } from "../ui/calendar-files.slint";
     import { CalendarColorDialog, CalendarRow, CalendarsDialog, CalendarsUi } from "../ui/calendars.slint";
     import { ContactImport } from "../ui/contact-import.slint";
     import { FolderShownRow, FolderVisibility, FoldersDialog } from "../ui/folder-visibility.slint";
@@ -37,7 +39,7 @@ slint::slint! {
     import { Unsubscribe } from "../ui/unsubscribe.slint";
     import { AppIcon } from "../ui/app-icon.slint";
     import { FilesUi, FilesView } from "../ui/views/files-view.slint";
-    export { AddressBookRow, AddressBooksUi, CalendarRow, CalendarsUi, ContactImport, FolderShownRow, FolderVisibility }
+    export { AddressBookRow, AddressBooksUi, CalendarFiles, CalendarRow, CalendarsUi, ContactImport, FolderShownRow, FolderVisibility }
     export { AccountImport, ImportAccountRow, ImportFailureRow, ImportMailRow, ImportProfileRow }
     export { AppIcon, FilesUi, Unsubscribe, WhenChoice, WhenUi }
 
@@ -58,6 +60,7 @@ slint::slint! {
         if root.form == "templates" : EmailTemplates { y: 0px; height: root.page; compact: true; open: true; }
         if root.form == "unsubscribe" : UnsubscribeDialog { y: 0px; height: root.page; }
         if root.form == "contact import" : ContactImportDialog { y: 0px; height: root.page; }
+        if root.form == "calendar import" : CalendarFilesDialog { y: 0px; height: root.page; }
         if root.form == "calendar color" : CalendarColorDialog { y: 0px; height: root.page; name: "Family"; }
         if root.form == "import" : ImportDialog { y: 0px; height: root.page; compact: true; }
         if root.form == "import on a computer" : ImportDialog { y: 0px; height: root.page; }
@@ -167,6 +170,13 @@ impl Phone {
         contacts.set_duplicate_count(3);
         contacts.set_unreadable_count(1);
         contacts.set_stage("confirm".into());
+        let events = ui.global::<CalendarFiles>();
+        events.set_calendars(ModelRc::new(VecModel::from(vec!["Work".into()])));
+        events.set_in_outlook(ModelRc::new(VecModel::from(vec![true])));
+        events.set_event_count(12);
+        events.set_unreadable_count(1);
+        events.set_not_in_outlook_count(3);
+        events.set_stage("import".into());
         let names = || (1..=20).map(|row| slint::format!("Row {row}"));
         let folders = ui.global::<FolderVisibility>();
         folders.set_account_id(1);
@@ -549,6 +559,7 @@ fn every_answer_can_be_reached_with_large_text_on_a_turned_phone() {
     for (form, parts) in [
         ("unsubscribe", ["Cancel", "Review email", "Unsubscribe"]),
         ("contact import", ["Import contacts", "Cancel", "Import"]),
+        ("calendar import", ["Import events", "Cancel", "Import"]),
         ("calendar color", ["Calendar color", "Cancel", "Save"]),
         (
             "import",
