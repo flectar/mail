@@ -1979,6 +1979,23 @@ fn delete_in_scheduled_takes_each_scheduled_message() {
     assert_eq!(homes(&inbox), [1, 4, 4]);
 }
 
+/// A row in Drafts or Scheduled counts the messages it stands for, as Delete
+/// takes them, and a row of another list all of its conversation.
+#[test]
+fn drafts_and_scheduled_count_what_their_rows_stand_for() {
+    let inbox = inbox();
+    add_two_drafts(&inbox);
+    let drafts = Scope::Unified(StandardMailbox::Drafts);
+    let count = |scope| list(&inbox, scope).message_count;
+    assert_eq!((count(Scope::UNIFIED_INBOX), count(drafts)), (3, 2));
+    schedule(&inbox, 3, 2);
+    assert_eq!((count(Scope::Scheduled), count(drafts)), (1, 2));
+    schedule(&inbox, 4, 5);
+    assert_eq!(count(Scope::Scheduled), 2);
+    inbox.state.borrow_mut().query = "plan".into();
+    assert_eq!(count(Scope::Scheduled), 3);
+}
+
 /// Scheduled offers neither Archive nor Spam, and in Gmail no other folder.
 /// The keys for them do nothing there. Marks are the conversation's.
 #[test]

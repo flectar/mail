@@ -2084,7 +2084,7 @@ export component MailListPane inherits FocusScope {
                                                     background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                         ? MailListMetrics.selected-chip-fill : root.accent-soft;
                                                     accessible-role: text;
-                                                    accessible-label: @tr("{} messages in this conversation", mail-data.message_count);
+                                                    accessible-label: @tr("{} messages", mail-data.message_count);
 
                                                     HorizontalBox {
                                                         padding-left: 7px;

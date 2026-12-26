@@ -1728,7 +1728,7 @@ impl CoreMailSource {
         let archive_list = ArchiveList::of(query, resolved);
         // A search there finds mail of every folder.
         let in_scheduled = resolved.view == View::Scheduled && query.trim().is_empty();
-        let rows = rows
+        let mut rows: Vec<_> = rows
             .into_iter()
             .map(|mut message| {
                 if in_drafts {
@@ -1743,7 +1743,24 @@ impl CoreMailSource {
                 }
             })
             .collect();
+        if in_drafts || in_scheduled {
+            Box::pin(self.count_unsent(&mut rows)).await?;
+        }
         Ok((rows, next_cursor))
+    }
+
+    /// Counts for each conversation of Drafts or Scheduled the messages its
+    /// row stands for, rather than all it has.
+    async fn count_unsent(&self, rows: &mut [MailMessage]) -> Result<(), String> {
+        let scheduled = rows.first().is_some_and(|row| row.in_scheduled);
+        let threads = rows.iter().filter_map(|row| row.thread_id).collect();
+        let counts = self.core.unsent_counts(threads, scheduled).await;
+        let counts = counts.map_err(|error| error.to_string())?;
+        for row in rows.iter_mut().filter(|row| row.message_id.is_none()) {
+            let count = row.thread_id.and_then(|id| counts.get(&id)).copied();
+            row.message_count = count.map_or(1, |count| count.max(1) as i64);
+        }
+        Ok(())
     }
 
     /// The reader's conversation `id` as [`Self::listed_row`] finds it.
@@ -1829,7 +1846,7 @@ impl CoreMailSource {
         };
         let from_trash = shows_only_trash(list.query, list.resolved.view);
         let in_drafts = shows_only_drafts(list.query, list.resolved.view);
-        Ok(row.map(|mut message| {
+        let mut row = row.map(|mut message| {
             if in_drafts {
                 message.list_in_drafts();
             }
@@ -1838,7 +1855,11 @@ impl CoreMailSource {
                 archive_list: ArchiveList::of(list.query, list.resolved),
                 ..shown_times(message, list.resolved.view, list.sends)
             }
-        }))
+        });
+        if in_drafts {
+            self.count_unsent(row.as_mut_slice()).await?;
+        }
+        Ok(row)
     }
 
     /// One page of the mailbox or search as conversations.
