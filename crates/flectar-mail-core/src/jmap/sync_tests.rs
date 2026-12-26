@@ -9059,6 +9059,7 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
         .unwrap();
     config.settings.mail_history = MailHistory::All;
     config.settings.check_interval = crate::models::CheckInterval::Manual;
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
 
     let (commands, rx) = mpsc::channel(4);
     let (_contacts, contacts_rx) = mpsc::channel(1);
@@ -9133,6 +9134,7 @@ async fn a_jmap_account_is_back_soon_after_its_server() {
     .unwrap();
     config.jmap_url = format!("http://127.0.0.1:{}", server.port);
     config.settings.push = false;
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
     let (commands, rx) = mpsc::channel(8);
     let (_contacts, contacts_rx) = mpsc::channel(1);
     let (_settings, settings) = watch::channel(config.settings.clone());
@@ -9167,6 +9169,7 @@ async fn a_jmap_account_tries_once_the_network_is_back() {
     .unwrap();
     config.jmap_url = format!("http://127.0.0.1:{}", server.port);
     config.settings.push = false;
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
     let (commands, rx) = mpsc::channel(8);
     let (_contacts, contacts_rx) = mpsc::channel(1);
     let (_settings, settings) = watch::channel(config.settings.clone());

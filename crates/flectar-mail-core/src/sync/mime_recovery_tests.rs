@@ -679,10 +679,13 @@ async fn the_foreground_is_busy_only_while_bodies_download() {
     let drained = |settings: crate::models::AccountSettings| {
         let f = &f;
         async move {
+            let mut config = f.config.clone();
+            config.settings = settings.clone();
+            crate::db::testutil::store_settings(&f.ctx.db, &config).await;
             let (_settings, mut rx) = watch::channel(settings);
             tokio::time::timeout(
                 std::time::Duration::from_secs(20),
-                drain_missing_bodies(&f.ctx, &f.config, &mut rx),
+                drain_missing_bodies(&f.ctx, &config, &mut rx),
             )
             .await
             .unwrap()

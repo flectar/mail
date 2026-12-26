@@ -151,6 +151,7 @@ async fn a_shared_mailbox_brings_its_calendars_and_contacts() {
     .await
     .unwrap();
     config.settings.check_interval = crate::models::CheckInterval::Manual;
+    crate::db::testutil::store_settings(&ctx.db, &config).await;
 
     let mut nudges = ctx.calendars.watch(1).await;
     let (_commands, rx) = mpsc::channel(4);

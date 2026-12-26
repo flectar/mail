@@ -1063,7 +1063,7 @@ async fn the_end_of_a_move_wakes_the_sends() {
     let mailbox = Mailbox::new();
     let (fixture, draft) = draft_in_trash(&mailbox).await;
     let mut events = fixture.ctx.bus.subscribe();
-    let mut worker = Worker::start(&fixture);
+    let mut worker = Worker::start(&fixture).await;
     a_pass(&mut events, true).await;
     while worker.sends.try_recv().is_ok() {}
     to_drafts(&fixture, draft).await;
