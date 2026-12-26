@@ -19,10 +19,9 @@ pub(super) fn begin(
 }
 
 /// The `message` for a sign-in that `error` ended, and the same one where the
-/// person looks for the account, while it still says why the account isn't
-/// there or doesn't work. The status line is at the top of the page and soon
-/// says something else. It is enough for a sign-in that the person cancelled,
-/// and for an account that works all the same.
+/// person looks for the account, until it is no news any more. The status
+/// line is at the top of the page and soon says something else. It is enough
+/// for a sign-in that the person cancelled.
 pub(super) fn failed(
     app: &slint::Weak<AppWindow>,
     account_id: Option<i32>,
@@ -37,25 +36,15 @@ pub(super) fn failed(
     let message = message(reason);
     if !error.ends_with("sign-in cancelled") && !error.ends_with("sign-in was cancelled") {
         let shown = message.clone();
-        let _ = app.upgrade_in_event_loop(move |app| show_failure(&app, account_id, shown));
+        let _ = app.upgrade_in_event_loop(move |app| app.set_sign_in_failed(account_id, shown));
     }
     message
 }
 
-fn show_failure(app: &AppWindow, account_id: Option<i32>, message: UiMessage) {
-    let needs_sign_in = |id| {
-        connected_account_rows(app)
-            .iter()
-            .any(|account| account.id == id && account.status == "needs_reauth")
-    };
-    if account_id.is_none_or(needs_sign_in) {
-        app.set_sign_in_failed(account_id, message);
-    }
-}
-
 /// The accounts changed from `before` to what the window has now. A failed
-/// sign-in is no news once its account works again, says something newer or
-/// is gone, and the next account may get the number of the one that went.
+/// sign-in is no news once its account was checked and works, says something
+/// newer or is gone, and the next account may get the number of the one that
+/// went.
 pub(super) fn accounts_changed(app: &AppWindow, before: &[AccountRow]) {
     if app.get_sign_in_failure().key.is_empty() {
         return;
@@ -68,16 +57,15 @@ pub(super) fn accounts_changed(app: &AppWindow, before: &[AccountRow]) {
             .iter()
             .all(|account| now.iter().any(|other| other.id == account.id))
     } else {
-        now.iter()
-            .find(|account| account.id == failed)
-            .is_some_and(|account| {
-                // Each check tries the old sign-in once more.
-                matches!(account.status.as_str(), "needs_reauth" | "syncing")
-                    && (account.sync_error.is_empty()
-                        || before.iter().any(|earlier| {
-                            earlier.id == failed && earlier.sync_error == account.sync_error
-                        }))
-            })
+        let of_failed = |account: &&AccountRow| account.id == failed;
+        let earlier = before.iter().find(of_failed);
+        now.iter().find(of_failed).is_some_and(|account| {
+            // Each check tries the old sign-in once more.
+            (matches!(account.status.as_str(), "needs_reauth" | "syncing")
+                || earlier.is_some_and(|earlier| earlier.status == account.status))
+                && (account.sync_error.is_empty()
+                    || earlier.is_some_and(|earlier| earlier.sync_error == account.sync_error))
+        })
     };
     if !stands {
         forget_failure(app);
@@ -186,7 +174,7 @@ mod tests {
         let fail = |account_id| {
             let message = UiMessage::detail("Reconnection failed: {}", "no answer");
             app.set_sync_status(message.clone());
-            show_failure(&app, account_id, message);
+            app.set_sign_in_failed(account_id, message);
         };
         let shown = || !app.get_sign_in_failure().key.is_empty();
         let refused = || account(1, "needs_reauth", "");
@@ -235,11 +223,16 @@ mod tests {
         accounts(vec![shared()]);
         assert!(shown());
 
-        // An account that works has nothing wrong to show in its card.
-        accounts(vec![account(1, "idle", "")]);
+        // An account that works says it until its next check ends well.
+        let works = || account(1, "idle", "");
+        accounts(vec![works()]);
         fail(Some(1));
+        accounts(vec![works()]);
+        assert!(shown());
+        accounts(vec![account(1, "syncing", "")]);
+        assert!(shown());
+        accounts(vec![works()]);
         assert!(!shown());
-        assert!(!app.get_sync_message().key.is_empty());
     }
 
     #[test]
