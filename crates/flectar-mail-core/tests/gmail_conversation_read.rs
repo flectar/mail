@@ -7,7 +7,8 @@
 
 use flectar_mail_core::Core;
 use flectar_mail_core::models::{
-    Address, DownloadPolicy, QueueSendArgs, SaveDraftArgs, View, now_ms,
+    ActionKind, ActionTarget, Address, DownloadPolicy, DraftAttachmentIn, PerformActionArgs,
+    QueueSendArgs, SaveDraftArgs, View, now_ms,
 };
 use futures::FutureExt;
 use gmail_support::{Gmail, Held, start_core, start_gmail, subjects, sync, trust_server};
@@ -90,6 +91,15 @@ impl Case {
 
     /// Save the reply `draft_id`, or a new one, with `text`.
     async fn save(&self, draft_id: Option<i64>, text: &str) -> i64 {
+        self.save_with(draft_id, text, Vec::new()).await
+    }
+
+    async fn save_with(
+        &self,
+        draft_id: Option<i64>,
+        text: &str,
+        attachments: Vec<DraftAttachmentIn>,
+    ) -> i64 {
         let reply = SaveDraftArgs {
             draft_id,
             account_id: 1,
@@ -106,7 +116,7 @@ impl Case {
             mode: "reply".into(),
             in_reply_to_message_id: Some(self.offer),
             in_reply_to_header: None,
-            attachments: Vec::new(),
+            attachments,
             request_read_receipt: false,
             importance: Default::default(),
         };
@@ -128,6 +138,58 @@ impl Case {
             remind_at: None,
         };
         self.core.queue_send(send).await.unwrap().action_id
+    }
+
+    async fn write(&self, sql: &'static str) {
+        let written = self.core.db.write(|conn| Ok(conn.execute_batch(sql)?));
+        written.await.unwrap();
+    }
+
+    /// Saves from here on wait, before they prepare what they upload.
+    async fn hold_saves(&self) {
+        self.write(
+            "CREATE TRIGGER hold_saves AFTER INSERT ON pending_actions
+             WHEN NEW.kind = 'save_draft'
+             BEGIN
+               UPDATE pending_actions SET not_before = 99999999999999 WHERE id = NEW.id;
+             END;",
+        )
+        .await;
+    }
+
+    async fn release_saves(&self) {
+        self.write(
+            "DROP TRIGGER hold_saves;
+             UPDATE pending_actions SET not_before = NULL
+             WHERE kind = 'save_draft' AND state = 'pending';",
+        )
+        .await;
+        sync(&self.core).await;
+    }
+
+    /// Read the whole conversation, which has another message after the draft.
+    async fn read_past_the_draft(&self) {
+        let more = "Subject: Re: offer\r\nFrom: ann@mail.example\r\n\r\nWell?";
+        self.gmail().receive("offer3", "offer", more);
+        sync(&self.core).await;
+        let last = self.rows().await.last().unwrap().0;
+        let release = self.read().await;
+        self.answer(release).await;
+        wait_for("got the text after the draft", async || {
+            self.core.get_body(last).await.unwrap().body_state == "cached"
+        })
+        .await;
+    }
+
+    async fn text(&self, id: i64) -> String {
+        let body = self.core.get_body(id).await.unwrap();
+        body.text_body.unwrap().trim().to_owned()
+    }
+
+    async fn send_now(&self, send: i64) {
+        assert!(self.core.send_now(send).await.unwrap());
+        let sent = tokio::time::timeout(LONG, self.core.wait_for_send(send));
+        sent.await.expect("the send waits").unwrap();
     }
 
     /// Open the conversation. Gmail lists it as it is now, and answers only
@@ -184,9 +246,7 @@ async fn a_send() {
     let draft = case.uploaded().await;
     let release = case.read().await;
     let send = case.send(draft, None).await;
-    assert!(case.core.send_now(send).await.unwrap());
-    let sent = tokio::time::timeout(LONG, case.core.wait_for_send(send));
-    sent.await.expect("the send waits").unwrap();
+    case.send_now(send).await;
     case.answer(release).await;
 
     let rows = case.rows().await;
@@ -354,9 +414,7 @@ async fn a_scheduled_send_of_a_draft_changed_elsewhere() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!((rows[1].0, rows[1].2), (draft, true));
 
-    assert!(case.core.send_now(send).await.unwrap());
-    let sent = tokio::time::timeout(LONG, case.core.wait_for_send(send));
-    sent.await.expect("the send waits").unwrap();
+    case.send_now(send).await;
     let rows = case.rows().await;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[1], (draft, Some("offer2-sent".into()), false));
@@ -364,6 +422,97 @@ async fn a_scheduled_send_of_a_draft_changed_elsewhere() {
     assert_eq!(calls, ["create offer2", "update offer2", "send offer2"]);
     assert!(case.gmail().drafts["offer2"].mime.contains("First"));
     assert!(subjects(&case.core, View::Drafts).await.is_empty());
+}
+
+/// The draft changes here and is scheduled before that is on Gmail, which
+/// still has the text before. That one must not go out.
+async fn a_scheduled_send_of_a_newer_text() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    case.hold_saves().await;
+    case.save(Some(draft), "Second").await;
+    let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+    case.read_past_the_draft().await;
+    assert_eq!(case.text(draft).await, "Second");
+
+    case.send_now(send).await;
+    let sent = case.gmail().drafts["offer2"].mime.clone();
+    assert!(sent.contains("Second") && !sent.contains("First"), "{sent}");
+}
+
+/// The same for a save that waits.
+async fn a_save_of_a_newer_text() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    case.hold_saves().await;
+    case.save(Some(draft), "Second").await;
+    case.read_past_the_draft().await;
+    assert_eq!(case.text(draft).await, "Second");
+
+    case.release_saves().await;
+    wait_for("saved the draft on Gmail", async || {
+        case.gmail().calls.last().unwrap() == "update offer2"
+    })
+    .await;
+    let saved = case.gmail().drafts["offer2"].mime.clone();
+    assert!(saved.contains("Second"), "{saved}");
+}
+
+/// The same for a file that was taken out of the draft.
+async fn a_scheduled_send_without_a_file() {
+    let case = Case::start().await;
+    let path = case._dir.path().join("plan.txt");
+    std::fs::write(&path, "The plan").unwrap();
+    let file = DraftAttachmentIn {
+        file_path: path.to_str().unwrap().into(),
+        filename: "plan.txt".into(),
+        mime_type: None,
+    };
+    let draft = case.save_with(None, "First", vec![file]).await;
+    sync(&case.core).await;
+    let uploaded = case.gmail().drafts["offer2"].mime.clone();
+    assert!(uploaded.contains("plan.txt"), "{uploaded}");
+    case.hold_saves().await;
+    case.save(Some(draft), "Second").await;
+    let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+    case.read_past_the_draft().await;
+
+    case.send_now(send).await;
+    let sent = case.gmail().drafts["offer2"].mime.clone();
+    assert!(!sent.contains("plan.txt"), "{sent}");
+}
+
+/// The message is archived and marked read, and a pass has read that from
+/// Gmail before the older list comes.
+async fn an_archived_message() {
+    let case = Case::start().await;
+    let release = case.read().await;
+    for kind in [ActionKind::Archive, ActionKind::MarkRead] {
+        let args = PerformActionArgs {
+            kind,
+            target: ActionTarget::Messages(vec![case.offer]),
+            params: None,
+        };
+        case.core.perform_action(args).await.unwrap();
+    }
+    wait_for("archived the message on Gmail", async || {
+        case.gmail().drafts["offer"].labels.is_empty()
+    })
+    .await;
+    sync(&case.core).await;
+    case.answer(release).await;
+
+    let offer = case.offer;
+    let stored = case.core.db.read(move |conn| {
+        Ok(conn.query_row(
+            "SELECT m.is_read, f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.id = ?1",
+            [offer],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?)),
+        )?)
+    });
+    assert_eq!(stored.await.unwrap(), (true, "archive".to_owned()));
+    assert!(subjects(&case.core, View::Inbox).await.is_empty());
 }
 
 /// A message goes from Gmail before its text is read. It comes before the
@@ -409,6 +558,10 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_save_that_waits_for_a_draft_changed_elsewhere,
         a_save_that_waits_over_a_pass,
         a_scheduled_send_of_a_draft_changed_elsewhere,
+        a_scheduled_send_of_a_newer_text,
+        a_save_of_a_newer_text,
+        a_scheduled_send_without_a_file,
+        an_archived_message,
         a_message_that_is_gone,
     ];
     assert!(failed.is_empty(), "failed: {failed:?}");
