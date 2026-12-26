@@ -787,7 +787,7 @@ impl Undo {
         let core = core.file_core();
         self.take_back(app, async move {
             let undone = core.undo_ignore(done).await;
-            undone.map(|()| true).map_err(|error| error.to_string())
+            undone.map(|()| true).map_err(|error| not_undone(&error))
         });
     }
 
