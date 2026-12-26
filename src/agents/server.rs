@@ -1726,7 +1726,7 @@ async fn mark_messages(
 
 /// Why Archive leaves messages where they are.
 const NOT_ARCHIVED: &str = "only mail in the Inbox or in a folder of the user's own goes to the archive, and drafts stay in Drafts. \
-     Gmail mail outside the Inbox is archived already.";
+     Gmail mail outside the Inbox is archived already. Mail kept on this device has no archive.";
 
 /// Those of `messages` that Archive has something to do with.
 async fn archivable(

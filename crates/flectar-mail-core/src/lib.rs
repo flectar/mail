@@ -5,6 +5,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod ai;
+pub mod archive_by_date;
 mod auto_replies;
 pub mod autolabel;
 mod body_requests;
@@ -2265,6 +2266,7 @@ impl Core {
             calendars: self.cal_tasks.clone(),
             body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
+            workers: Arc::downgrade(&self.handles),
             open_drafts: self.open_drafts.clone(),
         }
     }
@@ -19540,16 +19542,22 @@ fn mailboxes_after_move(
     source: Option<i64>,
     target: i64,
 ) -> Result<Vec<i64>> {
-    use roles::{ARCHIVE, INBOX, SPAM, TRASH};
+    use roles::{INBOX, SPAM, TRASH};
 
-    let target_role = repo::folders::get(tx, target)?.and_then(|folder| folder.role);
+    let folder = repo::folders::get(tx, target)?;
+    let archived = match &folder {
+        Some(folder) => repo::folders::archived(tx, folder.account_id)?,
+        None => Default::default(),
+    };
+    let target_role = folder.and_then(|folder| folder.role);
     let mut after = vec![target];
     for (id, role) in repo::messages::filed_in(tx, message_id)? {
         let ruled_out = match (target_role.as_deref(), role.as_deref()) {
             // Mail thrown away is nowhere else (RFC 8621 section 4.6).
             (Some(TRASH | SPAM), _) | (_, Some(TRASH | SPAM)) => true,
             // Archiving gets mail out of the Inbox.
-            (Some(ARCHIVE), Some(INBOX)) | (Some(INBOX), Some(ARCHIVE)) => true,
+            (_, Some(INBOX)) => archived.contains(&target),
+            (Some(INBOX), _) => archived.contains(&id),
             _ => false,
         };
         if id != target && Some(id) != source && !ruled_out {
@@ -19565,10 +19573,12 @@ type Filed = Vec<(i64, Option<String>)>;
 /// The folder Archive takes a message out of, one of those it is in, or none
 /// if it stays. It goes on its own (`chosen`) or with its conversation, of
 /// which other mail is in the Inbox (`inbox_first`). `own_folders` are the
-/// user's own (see [`repo::folders::own`]).
+/// user's own (see [`repo::folders::own`]), and `archived` those with archived
+/// mail (see [`repo::folders::archived`]).
 fn archived_from(
     filed: &Filed,
     own_folders: &std::collections::HashSet<i64>,
+    archived: &std::collections::HashSet<i64>,
     from: ArchiveFrom,
     chosen: bool,
     inbox_first: bool,
@@ -19596,11 +19606,12 @@ fn archived_from(
     };
     match from {
         ArchiveFrom::Folder(id) if protocol != MailProtocol::Gmail => {
-            filed_by_user(&|folder| folder == id)
+            filed_by_user(&|folder| folder == id && !archived.contains(&folder))
         }
         ArchiveFrom::Wherever => inbox().or_else(|| drafts().filter(|_| chosen)).or_else(|| {
             filed_by_user(&|folder| own_folders.contains(&folder))
-                .filter(|_| !inbox_first && with_role(roles::ARCHIVE).is_none())
+                .filter(|_| !inbox_first)
+                .filter(|_| !filed.iter().any(|(folder, _)| archived.contains(folder)))
         }),
         ArchiveFrom::Inbox | ArchiveFrom::Folder(_) => {
             inbox().or_else(|| drafts().filter(|_| chosen))
@@ -20110,6 +20121,14 @@ pub(crate) fn apply_thread_action_in(
             };
             let only_drafts = msgs.iter().all(|(id, ..)| drafts.contains(id));
             let mut stayed = Vec::new();
+            let (by_date, archived) = if kind == ActionKind::Archive {
+                (
+                    archive_by_date::Filing::of(tx, account_id)?,
+                    repo::folders::archived(tx, account_id)?,
+                )
+            } else {
+                Default::default()
+            };
             let mut places = Vec::with_capacity(msgs.len());
             for (id, f, u, _r, _s, role) in &msgs {
                 if stays_in_drafts(*id, role, Some(target_role)) {
@@ -20137,6 +20156,7 @@ pub(crate) fn apply_thread_action_in(
                     ActionKind::Archive => archived_from(
                         filed,
                         &own_folders,
+                        &archived,
                         from,
                         message_only,
                         inbox_first,
@@ -20156,6 +20176,14 @@ pub(crate) fn apply_thread_action_in(
                     applied.kept.push(*id);
                     continue;
                 }
+                // Mail in several mailboxes can be in one with archived mail
+                // already, and stays in that one.
+                let there = filed.iter().find(|(folder, _)| archived.contains(folder));
+                let (target, wanted) = match (there, &by_date) {
+                    (Some((folder, _)), _) => (*folder, Vec::new()),
+                    (None, Some(by_date)) => by_date.place(tx, *id)?,
+                    (None, None) => (target, Vec::new()),
+                };
                 let aid = enqueue_move(
                     tx,
                     account_id,
@@ -20168,6 +20196,9 @@ pub(crate) fn apply_thread_action_in(
                     mail_protocol,
                     one_by_one,
                 )?;
+                if let Some(aid) = aid.filter(|_| !wanted.is_empty()) {
+                    archive_by_date::want(tx, aid, &wanted)?;
+                }
                 applied.moved(*id, aid, account_id);
             }
             // They stay without a word when other mail of their conversation is
@@ -20199,11 +20230,16 @@ pub(crate) fn apply_thread_action_in(
             } else {
                 roles::SPAM
             };
+            let archived = match kind {
+                ActionKind::Unarchive => repo::folders::archived(tx, account_id)?,
+                _ => Default::default(),
+            };
             for (id, f, u, _r, _s, role) in &msgs {
                 let filed = filed_in(*id, *f, role)?;
-                let source = filed.iter().find(|(_, role)| {
+                let source = filed.iter().find(|(folder, role)| {
                     let role = role.as_deref();
                     role == Some(from_role)
+                        || archived.contains(folder)
                         || (kind == ActionKind::Unarchive && role == Some(roles::ALL))
                 });
                 let Some((source, _)) = source else {
