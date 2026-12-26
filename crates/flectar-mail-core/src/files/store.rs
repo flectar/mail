@@ -17,7 +17,9 @@ pub struct Operation {
     /// The file or folder it is about.
     pub name: String,
 }
-/// Why nobody knows whether a change went through after the app was closed.
+/// Why nobody knows whether a change went through that was cut off.
+pub(super) const CANCELLED: &str = "Cancelled before the server answered.";
+/// The same after the app was closed.
 pub(super) const CLOSED: &str = "The app was closed before the server answered.";
 /// Why an upload can't go on whose file wasn't kept yet.
 pub(super) const NOT_COMPLETE: &str =
@@ -270,6 +272,25 @@ pub async fn finish(db: &Db, id: i64, state: &str, error: Option<String>) -> Res
             "UPDATE operations SET state=?2,error=?3,updated_at=?4,progress_bytes=MAX(progress_bytes,?5) WHERE id=?1",
             params![id, state, error, chrono::Utc::now().timestamp_millis(),bytes],
         )?;
+        Ok(())
+    })
+    .await
+}
+/// Settles the changes that were cut off, such as by Cancel or another choice of
+/// accounts. Only for whoever holds `Core::file_work_lock`, so that nothing is
+/// being sent now.
+pub async fn interrupted(db: &Db) -> Result<()> {
+    db.write(|c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE operations SET state='failed',error=?1 WHERE state='preparing'",
+            [NOT_COMPLETE],
+        )?;
+        tx.execute(
+            "UPDATE operations SET state='uncertain',error=?1,updated_at=?2 WHERE state='running'",
+            params![CANCELLED, chrono::Utc::now().timestamp_millis()],
+        )?;
+        tx.commit()?;
         Ok(())
     })
     .await

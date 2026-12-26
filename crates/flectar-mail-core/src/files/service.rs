@@ -99,7 +99,6 @@ pub struct FilesService {
     pub offline: bool,
     pub cached_space: Option<i64>,
     pub cached_spaces: Vec<(i64, String, String)>,
-    pub active_operation: Option<i64>,
     pub accounts: Vec<(i64, String)>,
     pub account: usize,
     /// The account has a OneDrive that Files can open, connected or not.
@@ -491,19 +490,7 @@ impl FilesService {
             Some(core.file_work_lock.lock().await)
         };
         if !metadata_only {
-            core.files_db
-                .write(|c| {
-                    c.execute(
-                        "UPDATE operations SET state='failed',error=?1 WHERE state='preparing'",
-                        [super::store::NOT_COMPLETE],
-                    )?;
-                    Ok(())
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(id) = self.active_operation.take() {
-            super::store::finish(&core.files_db, id, "uncertain", Some(CANCELLED.into()))
+            super::store::interrupted(&core.files_db)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -535,7 +522,6 @@ impl FilesService {
                     super::store::finish(&core.files_db, id, "running", None)
                         .await
                         .map_err(|e| e.to_string())?;
-                    self.active_operation = Some(id);
                     let node = pending.selection(0);
                     let result = perform(
                         &mut pending,
@@ -560,15 +546,11 @@ impl FilesService {
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                    self.active_operation = None;
                     // The entry has the reason, and keeps the upload.
                     if result.is_err() {
                         return self.listed(core, account).await;
                     }
                 } else {
-                    if state == "running" {
-                        return Err("Cancel the active operation first.".into());
-                    }
                     super::store::finish(
                         &core.files_db,
                         id,
@@ -732,7 +714,6 @@ impl FilesService {
             super::store::finish(&core.files_db, id, "running", None)
                 .await
                 .map_err(|e| e.to_string())?;
-            self.active_operation = Some(id);
             Some(id)
         } else {
             None
@@ -756,7 +737,6 @@ impl FilesService {
             )
             .await
             .map_err(|e| e.to_string())?;
-            self.active_operation = None;
             if result.is_ok()
                 && let Some(account) = self.account_id()
             {
@@ -1177,11 +1157,10 @@ impl FilesService {
 pub const REASONS: [&str; 5] = [
     CHANGED_SINCE,
     CANNOT_TELL,
-    CANCELLED,
+    super::store::CANCELLED,
     super::store::CLOSED,
     super::store::NOT_COMPLETE,
 ];
-const CANCELLED: &str = "Cancelled before the server answered.";
 /// Why a waiting change isn't sent any more.
 const CHANGED_SINCE: &str =
     "The storage has changed in the meantime. Dismiss this and make the change again.";
