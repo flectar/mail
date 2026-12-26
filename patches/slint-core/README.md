@@ -371,6 +371,14 @@ not for one followed by U+FE0E
 The fonts for text were asked first. Segoe UI and Arial have a heart of their
 own, DejaVu Sans has faces, and these stayed black.
 
+`0042-supplied-images.patch` adds `Image::from_supplied_rgb8()`. The image holds a
+size and a closure, and a renderer that draws it gets the pixels from the closure
+each time, so the app can keep them packed in between without the image changing.
+It rides on `ImageInner::BackendStorage`, in a type of its own, so no enum and no
+renderer changes. The software and the FemtoVG renderer show such an image. The
+Skia renderer keeps its own type there and shows nothing, so the app makes none on
+Android and iOS.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

@@ -774,6 +774,64 @@ fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
     assert_eq!(pixels(&r), painted);
 }
 
+/// Whatever comes after a rest, a message whose tiles were packed shows the
+/// same pictures as one whose tiles weren't, and paints no tile more.
+#[cfg(desktop)]
+#[test]
+fn packed_tiles_show_the_same_after_a_rest() {
+    type Step = fn(&mut GpuEmailRenderer);
+    const STEPS: [(&str, Step, f32); 7] = [
+        ("the same view", |_| {}, 1.0),
+        (
+            "a scroll",
+            |r| assert!(r.set_visible_region(700.0, 600.0)),
+            1.0,
+        ),
+        ("a selection", |r| assert!(r.select_all()), 1.0),
+        ("find", |r| assert!(r.find("linked", 1).1 > 0), 1.0),
+        ("a zoom", |r| r.set_zoom(1.5), 1.0),
+        ("another scale", |_| {}, 2.0),
+        (
+            "another message",
+            |r| r.set_email(prepare_email_html("<body>Another <b>one</b></body>").unwrap()),
+            2.0,
+        ),
+    ];
+    let html = format!(
+        "<body style='margin:0'>{}</body>",
+        "<p style='font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p>".repeat(60)
+    );
+    // Whether tiles are packed is up to the thread, so each has its own.
+    let pictures = |packed: bool| {
+        let html = html.clone();
+        std::thread::spawn(move || {
+            if packed {
+                crate::packed_tiles::enable();
+            }
+            let mut r = renderer(&html);
+            r.set_visible_region(0.0, 600.0);
+            r.render_cpu_if_needed(520, 600, 1.0).unwrap();
+            STEPS.map(|(step, take, scale)| {
+                crate::packed_tiles::pack_all();
+                take(&mut r);
+                r.render_cpu_if_needed(520, 600, scale).unwrap();
+                let tiles: Vec<_> = r
+                    .retained_tiles()
+                    .iter()
+                    .map(|tile| tile.image.to_rgb8().unwrap().as_bytes().to_vec())
+                    .collect();
+                assert!(!tiles.is_empty(), "{step}");
+                (step, tiles, r.tile_count)
+            })
+        })
+        .join()
+        .unwrap()
+    };
+    for (kept, packed) in pictures(false).into_iter().zip(pictures(true)) {
+        assert!(kept == packed, "{} differs", kept.0);
+    }
+}
+
 /// Tiles meet on whole device pixels whatever the display scale and the zoom,
 /// so none is resampled and no seam shows between two.
 #[test]

@@ -176,6 +176,13 @@ notices and license texts; the Apache-2.0 license is also included in
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
 
+## Message tile packing
+
+On Linux, Windows and macOS, Flectar Mail packs the painted tiles of a message
+in memory with the published [`lz4_flex`](https://github.com/PSeitz/lz4_flex)
+0.13.1 crate, used under the MIT license. Its source distribution retains the
+author's copyright notice and license text.
+
 ## OpenHarmony local agent dependencies
 
 On OpenHarmony, Flectar Mail serves the local AI agent endpoint over MCP's
