@@ -182,22 +182,20 @@ impl Mail {
             }
         }
 
-        // Marking one of these read could send its receipt. Until the server
-        // is known to keep such a request, it is asked to take back only that.
+        // Marking one of these read could send its receipt, so the server is
+        // asked to take back only that first.
         let mut last = Vec::new();
-        if !self.keeps_receipts.load(Relaxed) {
-            let request = json!({"isReadReceiptRequested": false});
-            let changes = asking.iter().map(|&at| (at, request.clone()));
-            let answers = self.change(folder, messages, changes.collect()).await?;
-            asking.clear();
-            for (at, answer) in answers {
-                match answer {
-                    Ok(answer) if answer.status == StatusCode::BAD_REQUEST => asking.push(at),
-                    answer => match answer.and_then(done) {
-                        Ok(_) => last.push(without(at)),
-                        Err(error) => results[at] = Err(error),
-                    },
-                }
+        let request = json!({"isReadReceiptRequested": false});
+        let changes = asking.iter().map(|&at| (at, request.clone()));
+        let answers = self.change(folder, messages, changes.collect()).await?;
+        asking.clear();
+        for (at, answer) in answers {
+            match answer {
+                Ok(answer) if answer.status == StatusCode::BAD_REQUEST => asking.push(at),
+                answer => match answer.and_then(done) {
+                    Ok(_) => last.push(without(at)),
+                    Err(error) => results[at] = Err(error),
+                },
             }
         }
         for &at in &asking {
@@ -254,9 +252,6 @@ impl Mail {
     /// refuses that keeps the request, and its message stays unread there
     /// (see [`Marked::LeftUnread`]).
     pub(crate) async fn decline_receipt(&self, id: &str) -> Result<()> {
-        if self.keeps_receipts.load(Relaxed) {
-            return Ok(());
-        }
         let url = self.endpoint(&["messages", id])?;
         let change = json!({"isReadReceiptRequested": false});
         let request = Request::change(Method::PATCH, url, change);

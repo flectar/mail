@@ -862,7 +862,7 @@ async fn mark_read_retries_without_read_receipt_field_on_400() {
 }
 
 #[tokio::test]
-async fn a_mailbox_that_keeps_receipt_requests_is_asked_to_drop_one_only_once() {
+async fn a_mailbox_that_refused_the_request_gets_the_next_marks_without_it() {
     let ok = || (200, Value::Null);
     let batch = |of: Vec<(u16, Value)>| {
         let of = of.into_iter().enumerate();
@@ -889,6 +889,7 @@ async fn a_mailbox_that_keeps_receipt_requests_is_asked_to_drop_one_only_once() 
             ),
         ]),
         batch(vec![ok(), ok()]),
+        status(400),
         status(200),
     ])
     .await;
@@ -920,8 +921,8 @@ async fn a_mailbox_that_keeps_receipt_requests_is_asked_to_drop_one_only_once() 
     };
     assert_eq!(
         requests.iter().filter(|it| named(it)).count(),
-        2,
-        "the first change and the batch that asks"
+        3,
+        "the first change, the batch that asks, and the one that asks for a receipt"
     );
     assert_eq!(requests[4].body, json!({"isRead":true}));
     assert_eq!(requests[5].body, json!({"isRead":false}));
@@ -933,8 +934,8 @@ async fn a_mailbox_that_keeps_receipt_requests_is_asked_to_drop_one_only_once() 
         ]
     );
     // The flag goes to the one that stays unread, too.
-    assert_eq!(requests[8].path, "/v1.0/me/messages/d");
-    assert_eq!(requests[8].body, json!({"flag":{"flagStatus":"flagged"}}));
+    assert_eq!(requests[9].path, "/v1.0/me/messages/d");
+    assert_eq!(requests[9].body, json!({"flag":{"flagStatus":"flagged"}}));
 }
 
 /// Marking it read could send the receipt, so nothing does.
@@ -996,6 +997,32 @@ async fn a_message_is_marked_once_its_receipt_request_or_its_unread_state_is_gon
     assert_eq!(requests[6].body, json!({"isRead":true}));
 }
 
+/// One message proves nothing about the next, as on a work account.
+#[tokio::test]
+async fn a_receipt_request_is_taken_back_even_after_another_message_kept_its_own() {
+    let (_dir, mut mock, mail) = mailbox(vec![
+        status(400),
+        Reply::json(receipt("odd", false)),
+        status(200),
+        Reply::json(receipt("a", true)),
+        status(200),
+        status(200),
+        status(200),
+    ])
+    .await;
+    for id in ["odd", "a"] {
+        let marked = mail.mark(&[(id.into(), Marks::READ)]).await.unwrap();
+        assert_eq!(only(marked).unwrap(), Marked::Done);
+    }
+    mail.decline_receipt("b").await.unwrap();
+    let requests = mock.finish().await;
+    let dropped = json!({"isReadReceiptRequested":false});
+    assert_eq!(requests[4].body, dropped);
+    assert_eq!(requests[5].body, json!({"isRead":true}));
+    assert_eq!(requests[6].path, "/v1.0/me/messages/b");
+    assert_eq!(requests[6].body, dropped);
+}
+
 #[tokio::test]
 async fn a_refusal_for_another_reason_stays_one_and_changes_nothing_for_the_next() {
     let (_dir, mut mock, mail) = mailbox(vec![
@@ -1043,7 +1070,7 @@ async fn mail_left_unread_does_not_hold_up_the_rest_of_its_folder() {
         replies.extend([refused(part.clone()), asks(part.clone()), refused(part)]);
     }
     replies.extend([page(0..50), page(50..61)]);
-    replies.extend([refused(50..61), asks(50..61), status(200)]);
+    replies.extend([refused(50..61), asks(50..61), status(200), refused(50..60)]);
     replies.extend([page(0..50), page(50..60), page(0..0)]);
     let (_dir, mut mock, mail) = mailbox(replies).await;
     let left = mail.mark_folder_read("inbox", 1000).await.unwrap();

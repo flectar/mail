@@ -64,8 +64,9 @@ pub(crate) struct Mail {
     tokens: TokenProvider,
     submission: Option<crate::SendPermission>,
     deadline: Option<i64>,
-    /// Whether the mailbox was seen to refuse a change to
-    /// `isReadReceiptRequested`, as personal accounts do.
+    /// Whether a message was seen to be marked read only without a change to
+    /// `isReadReceiptRequested`, as on personal accounts. That saves the first
+    /// try for the next ones, and says nothing certain about them.
     keeps_receipts: AtomicBool,
 }
 
