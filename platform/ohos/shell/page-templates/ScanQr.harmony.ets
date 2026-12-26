@@ -1,20 +1,23 @@
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { UIContext } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { ScanOutcome, ScanTexts } from '../common/QrScan';
 
 const LOG_TAG = 'FlectarOhos';
 // Scan Kit rejects with this when the person closes the scanner.
 const SCAN_CANCELED = 1000500002;
 
-export interface ScanOutcome {
-  code: string;
-  error: string;
-}
-
 // Scan a QR code on Scan Kit's own screen, which needs no camera permission.
-// An empty code and error means the person closed the scanner.
-export async function scanQr(context: common.UIAbilityContext): Promise<ScanOutcome> {
+// An empty code and error means the person closed the scanner. The other
+// arguments are for the menu and the pictures of OpenHarmony's scanner.
+export async function scanQr(
+  context: common.UIAbilityContext,
+  _uiContext: UIContext,
+  _texts: ScanTexts,
+  _closed: () => void,
+): Promise<ScanOutcome> {
   try {
     const result = await scanBarcode.startScanForResult(context, {
       scanTypes: [scanCore.ScanType.QR_CODE],

@@ -14,8 +14,8 @@ path = "src/lib.rs"
 
 [features]
 default = ["scan-kit"]
-# Scan Kit is a HarmonyOS kit. OpenHarmony builds disable this feature and pair
-# devices through codes and displayed QR codes instead of scanning.
+# Scan Kit is a HarmonyOS kit. OpenHarmony builds disable this feature and find
+# the QR code in a picture from the system's camera or gallery instead.
 scan-kit = []
 
 [dependencies]
@@ -24,6 +24,8 @@ libc = "0.2"
 flectar-mail = { path = "../../..", default-features = false, features = ["remote-content", "gpu-renderer"] }
 slint-ohos-backend = { path = "../backend" }
 serde_json = "1"
+# Finds the QR code in a picture on OpenHarmony, which has no Scan Kit.
+rqrr = { version = "0.10", default-features = false }
 tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 url = "2"
@@ -34,4 +36,5 @@ rustls-platform-verifier = "0.7"
 webpki-roots = "1"
 
 [dev-dependencies]
+qrcode = { version = "0.14", default-features = false }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

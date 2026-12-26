@@ -146,7 +146,9 @@ pub mod platform;
 mod popup_back;
 mod preview_controls;
 pub mod qr_scanner;
-pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
+pub use qr_scanner::{
+    QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
+};
 mod read_marking;
 mod read_receipts;
 mod remote_images;
