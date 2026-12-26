@@ -45,13 +45,13 @@ function preferredCameraPosition(context: common.UIAbilityContext): camera.Camer
 
 // Decode the picture at `uri` with Image Kit, which does the work off the UI
 // thread, no larger than the search needs. A picture that can't be decoded
-// comes back empty, and the search then finds no code in it.
+// comes back empty, and the search then finds no code in it. One that can't be
+// opened says nothing about codes, so that error goes to the caller.
 async function decode(uri: string): Promise<ScanPicture> {
-  let file: fileIo.File | undefined = undefined;
+  const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
   let source: image.ImageSource | undefined = undefined;
   let pixelMap: image.PixelMap | undefined = undefined;
   try {
-    file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
     source = image.createImageSource(file.fd);
     const full = (await source.getImageInfo()).size;
     if (full.width * full.height > MOST_PIXELS) {
@@ -76,11 +76,9 @@ async function decode(uri: string): Promise<ScanPicture> {
     return { pixels: new ArrayBuffer(0), width: 0, height: 0 };
   } finally {
     // Let go of the picture now rather than at garbage collection.
-    pixelMap?.release();
-    source?.release();
-    if (file !== undefined) {
-      fileIo.close(file).catch((): void => {});
-    }
+    pixelMap?.release().catch((): void => {});
+    source?.release().catch((): void => {});
+    fileIo.close(file).catch((): void => {});
   }
 }
 
@@ -153,10 +151,10 @@ export async function scanQr(
     });
     choice = menu.index;
   } catch (error) {
-    // Closing the menu ends here as well.
-    const failure = error as BusinessError;
-    hilog.info(0x0000, LOG_TAG, 'QR scan menu closed: %{public}s',
-      failure.message ?? String(error));
+    // Closing the menu ends here as well, with this message.
+    if ((error as BusinessError).message !== 'cancel') {
+      throw error as Error;
+    }
   }
   if (choice === 0) {
     return scanPhoto(context, closed);
