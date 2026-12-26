@@ -1267,6 +1267,32 @@ fn a_reply_quotes_the_chosen_message() {
     app.hide().unwrap();
 }
 
+/// The first words of a message that is still loading would pass for all of it on paper.
+#[test]
+fn a_message_prints_once_its_body_is_here() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.choose(Scope::UNIFIED_INBOX);
+    let print_after = |failure: &str| {
+        {
+            let mut state = mail.state.borrow_mut();
+            state.selected_id = Some(29);
+            state.conversation_owner_id = None;
+            let message = state.messages.iter_mut().find(|message| message.id == 29);
+            let message = message.unwrap();
+            message.html = None;
+            message.body_pending = true;
+            message.body_failure = failure.into();
+        }
+        let reader = crate::reader_host::ReaderKey::Main;
+        crate::account_controller::print_shown_message(&mail.app, &mail.state, reader)
+    };
+    let loading = UiMessage::plain("This message is still loading. Print it again in a moment.");
+    assert_eq!(print_after(""), Err(loading));
+    let failed = UiMessage::plain("This message couldn't be downloaded.");
+    assert_eq!(print_after("unreachable"), Err(failed));
+    mail.app.hide().unwrap();
+}
+
 /// Select all takes in the rows the list hasn't loaded, but neither those
 /// unchecked nor mail that arrives before the action (#710).
 #[test]
@@ -1354,6 +1380,30 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
     ui.set_asking(false);
     ui.invoke_cancel();
 
+    // So does the key of a label.
+    let label = flectar_mail_core::models::Label {
+        id: 90,
+        name: "Receipts".into(),
+        color: "#6b7280".into(),
+        keyword: "Receipts".into(),
+        position: 0,
+        owner_account_id: Some(1),
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    crate::label_keys::register(&app, &state);
+    state.borrow_mut().labels = vec![label.clone()];
+    let label_keys = app.global::<LabelKeys>();
+    label_keys.invoke_press(1, -1);
+    assert!(ui.get_asking());
+    assert_eq!(i64::from(ui.get_asked_count()), all);
+    assert_eq!(
+        (ui.get_action().as_str(), ui.get_destination().as_str()),
+        ("label", "Receipts")
+    );
+    ui.set_asking(false);
+    ui.invoke_cancel();
+
     // One is unchecked, and another arrives while the question shows.
     let kept = loaded[3];
     state.borrow_mut().uncheck(kept);
@@ -1401,6 +1451,38 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
     assert_eq!(notice.get_message().key, "Working…");
     crate::undo::worked();
     assert!(!notice.get_shown());
+
+    // A key that can't change the labels says why.
+    let row = row_ids(&state)[0];
+    let press = |set_keywords| {
+        {
+            let mut state = state.borrow_mut();
+            state.labels = vec![label.clone()];
+            state.messages[0].rights.set_keywords = set_keywords;
+        }
+        label_keys.invoke_press(1, row);
+        assert!(notice.get_shown());
+        notice.get_message().key.to_string()
+    };
+    let refused = "You don't have permission to change this mail.";
+    assert_eq!(press(false), refused);
+    state.borrow_mut().core = None;
+    assert_eq!(press(true), "Could not update label: {}");
+
+    // One that is held down does it once, in the list and in the reader.
+    crate::label_keys::attach(&crate::reader_host::ReaderRef::main(&app), &state);
+    state.borrow_mut().selected_id = Some(row);
+    let in_list = || label_keys.invoke_press(1, row);
+    let in_reader = || label_keys.invoke_press_shown(1);
+    for press in [&in_list as &dyn Fn(), &in_reader] {
+        for held in [true, false] {
+            notice.invoke_dismiss();
+            assert!(!notice.get_shown());
+            crate::label_keys::HELD.set(held);
+            press();
+            assert_eq!(notice.get_shown(), !held);
+        }
+    }
 }
 
 /// The question before a block, the notices after it and the list in Settings

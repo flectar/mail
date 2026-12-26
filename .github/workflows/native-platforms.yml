@@ -58,6 +58,7 @@ on:
       - "scripts/build-flatpak.sh"
       - "scripts/build-rpm-repo.sh"
       - "scripts/build-rpm.sh"
+      - "scripts/check-expected-memory.py"
       - "scripts/check-release.sh"
       - "scripts/ci-build-scope.sh"
       - "scripts/ci-protect-runner.sh"
@@ -367,6 +368,11 @@ jobs:
             target/deb/*.deb
             target/startup-benchmark/*.json
           if-no-files-found: error
+
+      # Only warns, and must never stop a build.
+      - name: Compare the memory with what is expected
+        continue-on-error: true
+        run: python3 scripts/check-expected-memory.py --arch ${{ matrix.arch }} target/startup-benchmark/startup-benchmark.json
 
   rpm:
     needs: metadata

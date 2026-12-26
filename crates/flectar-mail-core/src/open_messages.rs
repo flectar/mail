@@ -409,6 +409,7 @@ impl Core {
             any_sender: what_for != OpenSave::ToSend,
             open: Some((key.to_owned(), closes)),
             upload_in,
+            to_send: what_for == OpenSave::ToSend,
         };
         let draft_id = self.save_draft_with(message.draft, save).await?;
         if !closes {

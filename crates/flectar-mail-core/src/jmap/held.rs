@@ -136,20 +136,37 @@ async fn submissions(c: &ConnectedClient, ids: &[String]) -> Result<HashMap<Stri
         .collect())
 }
 
-/// A submission of the Email that sends or sent it. A cancelled one never
+/// The submissions of the Email that send or sent it. A cancelled one never
 /// went out, so the Email may still be sent.
-pub(super) async fn live_submission(c: &ConnectedClient, email_id: &str) -> Result<Option<String>> {
+async fn live_submissions(
+    c: &ConnectedClient,
+    email_id: &str,
+) -> Result<HashMap<String, Submission>> {
     let ids = c
         .email_submission_query(Filter::email_ids([email_id.to_owned()]))
         .await
         .map_err(client::map_error)?
         .ids()
         .to_vec();
-    Ok(submissions(c, &ids)
-        .await?
-        .into_iter()
-        .find(|(_, submission)| submission.undo != UndoStatus::Canceled)
-        .map(|(id, _)| id))
+    let mut live = submissions(c, &ids).await?;
+    live.retain(|_, submission| submission.undo != UndoStatus::Canceled);
+    Ok(live)
+}
+
+/// One of [`live_submissions`].
+pub(super) async fn live_submission(c: &ConnectedClient, email_id: &str) -> Result<Option<String>> {
+    Ok(live_submissions(c, email_id).await?.into_keys().next())
+}
+
+/// Whether the Email went out though it is still in Scheduled. A final
+/// submission can't be cancelled any more, and one may stay pending after its
+/// message went out (RFC 8621 section 7).
+async fn went_from_scheduled(c: &ConnectedClient, email_id: &str) -> Result<bool> {
+    let now = now_ms();
+    let live = live_submissions(c, email_id).await?;
+    Ok(live
+        .values()
+        .any(|submission| submission.undo != UndoStatus::Pending || submission.send_at <= now))
 }
 
 /// The account's EmailSubmission state, for a submission that must fail if
@@ -224,8 +241,8 @@ pub(super) enum Standing {
     Draft,
     /// It waits in Scheduled (RFC 9979). A server that sends it from there
     /// moves it out, as Cyrus does, or leaves it for [`reconcile`] to file in
-    /// Sent, as Stalwart does, so what stays there never went out as far as
-    /// a draft is concerned.
+    /// Sent, as Stalwart does. Until then its submission shows that it went
+    /// out, and it counts as [`Self::Sent`].
     Scheduled,
     /// It left Drafts as no draft: it went out. A submission's
     /// `onSuccessUpdateEmail` moves it out of Drafts and takes its `$draft`
@@ -249,7 +266,11 @@ pub(super) async fn standing(
         None => Standing::Gone,
         Some(place) if place.in_mailbox(drafts) => Standing::Draft,
         Some(place) if scheduled.as_deref().is_some_and(|id| place.in_mailbox(id)) => {
-            Standing::Scheduled
+            if went_from_scheduled(c, email_id).await? {
+                Standing::Sent
+            } else {
+                Standing::Scheduled
+            }
         }
         Some(place) if place.draft => Standing::Draft,
         Some(_) => Standing::Sent,
@@ -548,7 +569,16 @@ async fn settle(
     let scheduled = scheduled_mailbox(ctx, config.id).await?;
     let drafts =
         ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
-    let place = place(c, email_id).await?;
+    let place = match place(c, email_id).await {
+        Ok(place) => place,
+        // The server has cancelled it, whatever becomes of this question.
+        // The cancel itself put the message in Drafts.
+        Err(error) if ended == Ended::CancelledHere => {
+            tracing::info!(account_id = config.id, %error, "the JMAP server didn't say where a cancelled message is");
+            None
+        }
+        Err(error) => return Err(error),
+    };
     let due = ended == Ended::Forgotten && now_ms() >= send_at;
     let went_out = match &place {
         _ if ended == Ended::CancelledHere => false,
@@ -583,7 +613,8 @@ async fn back_to_drafts(
     place: Option<Place>,
 ) -> Result<()> {
     let in_drafts = match place {
-        // Gone: the next sync takes it away here too.
+        // Gone, so the next sync takes it away here too, or its cancel put it
+        // there and the server didn't say more.
         None => true,
         Some(place) if place.draft && place.in_mailbox(&drafts) => true,
         Some(_) => {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::accounts::credentials::{self, DevelopmentFileCredentialStore, Slot};
 use crate::config::Paths;
 use crate::mail_import::{
     Destination, MailImportProgress, MailImportRequest, MailSource, scan_folder,
@@ -6,7 +7,7 @@ use crate::mail_import::{
 use crate::models::{AuthKind, Provider};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::{broadcast, watch};
 
 fn message(id: &str, subject: &str, status: &str) -> String {
@@ -50,7 +51,9 @@ async fn import(core: &crate::Core, source: &MailSource, destination: Destinatio
 /// A POP3 account with a read and starred receipt and an unread itinerary
 /// in its Inbox, and no local mail yet.
 async fn pop3_mail(directory: &tempfile::TempDir) -> (crate::Core, i64) {
-    let core = crate::Core::start_mail_ui(Paths::for_tests(directory.path()))
+    let paths = Paths::for_tests(directory.path());
+    let credentials = Arc::new(DevelopmentFileCredentialStore::for_profile(&paths));
+    let core = crate::Core::start_mail_ui_with_credentials(paths, credentials)
         .await
         .unwrap();
     let pop3 = core
@@ -756,6 +759,503 @@ async fn a_message_shows_its_original_with_every_header_field() {
         original
     );
     assert!(accounts.core.message_original(i64::MAX).await.is_err());
+}
+
+/// Where this app keeps the original of `message`.
+async fn original_path(core: &crate::Core, message: i64) -> std::path::PathBuf {
+    core.db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message)?.unwrap().raw_path))
+        .await
+        .unwrap()
+        .unwrap()
+        .into()
+}
+
+/// The names in `folder`, in order.
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A saved message is the file that arrived: still encrypted if it was, and
+/// with the Bcc of mail sent from here. It replaces nothing (#1672).
+#[tokio::test]
+async fn messages_save_as_they_arrived_and_replace_nothing() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let encrypted = b"Bcc: secret@example.org\r\nSubject: Receipt\r\n\
+        Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b\r\n\r\n\
+        --b\r\nContent-Type: application/octet-stream\r\n\r\n\
+        -----BEGIN PGP MESSAGE-----\r\n\xff\x00\r\n-----END PGP MESSAGE-----\r\n--b--\r\n";
+    std::fs::write(original_path(&accounts.core, receipt).await, encrypted).unwrap();
+    let other = std::fs::read(original_path(&accounts.core, itinerary).await).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("Invoice.eml"), "mine").unwrap();
+
+    // One name, in capitals too, and one that a number would make.
+    let saved = accounts
+        .core
+        .save_messages(
+            vec![
+                (receipt, "Invoice.eml".into()),
+                (itinerary, "INVOICE.eml".into()),
+                (receipt, "Trip.eml".into()),
+                (itinerary, "Trip (2).eml".into()),
+                (receipt, "Trip.eml".into()),
+            ],
+            folder.path(),
+            std::future::pending(),
+        )
+        .await;
+
+    assert!(saved.stopped.is_none(), "{:?}", saved.stopped);
+    assert!(saved.missing.is_empty());
+    let at = |name: &str| folder.path().join(name);
+    assert_eq!(
+        saved.files,
+        [
+            (receipt, at("Invoice (2).eml")),
+            (itinerary, at("INVOICE (3).eml")),
+            (receipt, at("Trip.eml")),
+            (itinerary, at("Trip (2).eml")),
+            (receipt, at("Trip (3).eml")),
+        ]
+    );
+    assert_eq!(std::fs::read(at("Invoice.eml")).unwrap(), b"mine");
+    for (id, file) in &saved.files {
+        let arrived: &[u8] = if *id == receipt { encrypted } else { &other };
+        assert_eq!(std::fs::read(file).unwrap(), arrived, "{}", file.display());
+    }
+    assert_eq!(names_in(folder.path()).len(), 6, "no temporary file stays");
+}
+
+#[tokio::test]
+async fn a_message_that_cannot_be_had_leaves_the_rest_saved() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    std::fs::remove_file(original_path(&accounts.core, receipt).await).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+
+    let messages = vec![
+        (receipt, "Receipt.eml".into()),
+        (i64::MAX, "Deleted.eml".into()),
+        (itinerary, "Itinerary.eml".into()),
+    ];
+    let saved = accounts
+        .core
+        .save_messages(messages, folder.path(), std::future::pending())
+        .await;
+
+    assert_eq!(saved.missing, [receipt, i64::MAX]);
+    assert!(saved.stopped.is_none());
+    assert_eq!(names_in(folder.path()), ["Itinerary.eml"]);
+}
+
+#[tokio::test]
+async fn a_folder_that_takes_no_files_ends_the_save() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let gone = folder.path().join("unplugged");
+
+    let messages = vec![
+        (receipt, "Receipt.eml".into()),
+        (i64::MAX, "Next.eml".into()),
+    ];
+    let saved = accounts
+        .core
+        .save_messages(messages, &gone, std::future::pending())
+        .await;
+
+    assert!(saved.stopped.is_some());
+    assert!(saved.files.is_empty());
+    assert!(saved.missing.is_empty(), "the next one was still tried");
+}
+
+/// A name of 200 Chinese letters is longer than file systems take, with a
+/// number behind it even more so.
+#[tokio::test]
+async fn messages_with_long_names_are_all_saved() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let long = format!("{}.eml", "\u{4fe1}".repeat(200));
+
+    let messages = vec![
+        (receipt, long.clone()),
+        (itinerary, long),
+        (receipt, "Receipt.eml".into()),
+    ];
+    let never = std::future::pending();
+    let saved = accounts
+        .core
+        .save_messages(messages, folder.path(), never)
+        .await;
+
+    assert!(saved.stopped.is_none(), "{:?}", saved.stopped);
+    assert_eq!(saved.files.len(), 3);
+    assert_eq!(names_in(folder.path()).len(), 3);
+}
+
+/// The mail of the POP3 account as if it were on the IMAP server at `port`,
+/// with no copy of `messages` on this device: they have the UIDs 1, 2 and so
+/// on there. The connection isn't encrypted, or its end would be the
+/// handshake's.
+async fn on_an_imap_server(accounts: &Accounts, port: u16, messages: Vec<i64>) {
+    let account = accounts.pop3;
+    credentials::store_async(
+        accounts.core.credentials.clone(),
+        account,
+        Slot::Password,
+        "secret".into(),
+    )
+    .await
+    .unwrap();
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'imap', incoming_host = '127.0.0.1',
+                        incoming_port = ?2, settings_json =
+                            json_set(settings_json, '$.connection.incomingSecurity', 'none')
+                 WHERE id = ?1",
+                params![account, port],
+            )?;
+            conn.execute(
+                "UPDATE folders SET uidvalidity = 7 WHERE account_id = ?1",
+                [account],
+            )?;
+            conn.execute(
+                "UPDATE messages SET uid = NULL WHERE account_id = ?1",
+                [account],
+            )?;
+            for (uid, message) in (1..).zip(messages) {
+                conn.execute(
+                    "UPDATE messages SET raw_path = NULL, uid = ?2 WHERE id = ?1",
+                    params![message, uid],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// An IMAP server that has the folder Inbox alone, and that ends the
+/// connection when it is asked for a message in `breaks`. Returns its port
+/// and how many times it was asked for a message.
+async fn imap_server(breaks: &'static [u32]) -> (u16, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&fetches);
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = listener.accept().await {
+            let counted = Arc::clone(&counted);
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(connection);
+                stream.write_all(b"* OK ready\r\n").await.unwrap();
+                let mut open = false;
+                loop {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let parts: Vec<_> = line.split_whitespace().collect();
+                    let tag = parts[0];
+                    let answer = match parts[1] {
+                        "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n"),
+                        // Whatever was open closes, also when it can't open
+                        // the other folder (RFC 9051 6.3.2).
+                        "SELECT" => {
+                            open = line.contains("Inbox");
+                            match open {
+                                true => format!(
+                                    "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK open\r\n"
+                                ),
+                                false => format!("{tag} NO [NONEXISTENT] no such folder\r\n"),
+                            }
+                        }
+                        "UID" if !open => format!("{tag} BAD no folder is open\r\n"),
+                        "UID" => {
+                            let uid: u32 = parts[3].parse().unwrap();
+                            counted.fetch_add(1, Ordering::SeqCst);
+                            if breaks.contains(&uid) {
+                                return;
+                            }
+                            let raw = format!("Subject: {uid}\r\n\r\nHello.\r\n");
+                            format!(
+                                "* {uid} FETCH (UID {uid} BODY[] {{{}}}\r\n{raw})\r\n{tag} OK done\r\n",
+                                raw.len()
+                            )
+                        }
+                        _ => format!("{tag} OK done\r\n"),
+                    };
+                    if stream.write_all(answer.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, fetches)
+}
+
+/// When the file this app keeps of a message is gone, its server is asked.
+#[tokio::test]
+async fn a_message_whose_file_is_gone_comes_from_its_server() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let kept = original_path(&accounts.core, receipt).await;
+    let (port, _) = imap_server(&[]).await;
+    on_an_imap_server(&accounts, port, vec![receipt]).await;
+    let path = kept.to_string_lossy().into_owned();
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                params![receipt, path],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    std::fs::remove_file(&kept).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+
+    let messages = vec![(receipt, "Receipt.eml".to_owned())];
+    let saved = accounts
+        .core
+        .save_messages(messages, folder.path(), std::future::pending())
+        .await;
+
+    let there = b"Subject: 1\r\n\r\nHello.\r\n";
+    assert!(saved.missing.is_empty(), "it wasn't asked for");
+    assert_eq!(
+        std::fs::read(folder.path().join("Receipt.eml")).unwrap(),
+        there
+    );
+    // Forward as attachment and Show original have it from there too.
+    assert_eq!(
+        accounts.core.message_original(receipt).await.unwrap(),
+        there
+    );
+}
+
+/// A folder that is gone from the server keeps its own messages from being
+/// saved, and not those of the folder that was open before.
+#[tokio::test]
+async fn a_folder_the_server_refuses_leaves_the_others_saved() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let (port, _) = imap_server(&[]).await;
+    on_an_imap_server(&accounts, port, vec![receipt, itinerary]).await;
+    let account = accounts.pop3;
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO folders (account_id, path, uidvalidity) VALUES (?1, 'Trips', 7)",
+                [account],
+            )?;
+            conn.execute(
+                "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+                params![itinerary, conn.last_insert_rowid()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let messages = [(receipt, "1.eml"), (itinerary, "2.eml"), (receipt, "3.eml")]
+        .map(|(id, name)| (id, name.to_owned()));
+    let saved = accounts
+        .core
+        .save_messages(messages.into(), folder.path(), std::future::pending())
+        .await;
+    assert_eq!(saved.missing, [itinerary]);
+    assert_eq!(names_in(folder.path()), ["1.eml", "3.eml"]);
+}
+
+/// A message its server fails at, as a large one that takes longer than the
+/// server timeout, doesn't keep the rest of the account's mail from being
+/// saved. A server that fails at one after the other is given up on.
+#[tokio::test]
+async fn a_message_the_server_fails_at_leaves_the_others_saved() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let (port, fetches) = imap_server(&[2]).await;
+    on_an_imap_server(&accounts, port, vec![receipt, itinerary]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let save = |messages| {
+        accounts
+            .core
+            .save_messages(messages, folder.path(), std::future::pending())
+    };
+
+    let messages = [(itinerary, "2.eml"), (receipt, "1.eml")];
+    let saved = save(messages.map(|(id, name)| (id, name.to_owned())).into()).await;
+    assert_eq!(saved.missing, [itinerary]);
+    assert_eq!(names_in(folder.path()), ["1.eml"]);
+    assert_eq!(fetches.swap(0, Ordering::SeqCst), 4);
+
+    let saved = save(vec![(itinerary, "2.eml".to_owned()); 20]).await;
+    assert_eq!(saved.missing.len(), 20);
+    assert_eq!(fetches.load(Ordering::SeqCst), 9);
+}
+
+/// Cancel ends the wait for a server that doesn't answer. What is saved by
+/// then stays.
+#[tokio::test]
+async fn a_stopped_save_keeps_what_it_has() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _silent = listener.accept().await;
+        drop(stop);
+        std::future::pending::<()>().await;
+    });
+    on_an_imap_server(&accounts, port, vec![receipt]).await;
+    let folder = tempfile::tempdir().unwrap();
+
+    let messages = vec![
+        (itinerary, "Itinerary.eml".into()),
+        (receipt, "Receipt.eml".into()),
+        (itinerary, "Next.eml".into()),
+    ];
+    let stop = async {
+        let _ = stopped.await;
+    };
+    let save = accounts.core.save_messages(messages, folder.path(), stop);
+    let saved = tokio::time::timeout(Duration::from_secs(20), save)
+        .await
+        .expect("it went on waiting");
+
+    assert_eq!(saved.files.len(), 1);
+    assert!(saved.missing.is_empty() && saved.stopped.is_none());
+    assert_eq!(names_in(folder.path()), ["Itinerary.eml"]);
+}
+
+/// With a lot of mail to save, a server that is away isn't waited for again
+/// for each message. What this device has is still saved.
+#[tokio::test]
+async fn a_server_that_is_away_is_given_up_on_once() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(connection);
+        }
+    });
+    on_an_imap_server(&accounts, port, vec![receipt]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let save = |messages| {
+        accounts
+            .core
+            .save_messages(messages, folder.path(), std::future::pending())
+    };
+
+    let saved = save(vec![(receipt, "Receipt.eml".into())]).await;
+    assert_eq!(saved.missing, [receipt]);
+    // It may be back in a moment.
+    assert_eq!(connections.swap(0, Ordering::SeqCst), 3);
+
+    let mut many = vec![(receipt, "Receipt.eml".to_owned()); 20];
+    many.push((itinerary, "Itinerary.eml".into()));
+    let saved = save(many).await;
+    assert_eq!(saved.missing.len(), 20);
+    assert_eq!(connections.load(Ordering::SeqCst), 3);
+    assert_eq!(names_in(folder.path()), ["Itinerary.eml"]);
+}
+
+/// Gmail is only connected to for a message, so it is out of reach after the
+/// tries at the first one, as other servers are.
+#[tokio::test]
+async fn gmail_out_of_reach_is_given_up_on_once() {
+    use crate::net::proxy;
+    // The proxy in force is the process's (`proxy::test_turns`).
+    let _turn = proxy::test_turns::take();
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let account = accounts.pop3;
+    let ctx = accounts.core.sync_ctx();
+    ctx.tokens
+        .store_initial(
+            account,
+            "token".into(),
+            Some(3600),
+            Some("refresh".into()),
+            "client".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail',
+                        auth_kind = 'oauth2' WHERE id = ?1",
+                [account],
+            )?;
+            conn.execute(
+                "UPDATE messages SET raw_path = NULL, gm_msgid = '1' WHERE id = ?1",
+                [receipt],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Its requests go to a proxy that is away, so none leaves this computer.
+    let server = crate::sync::outage::Outage::start().await;
+    let manual = proxy::ManualProxy {
+        kind: proxy::ProxyKind::Http,
+        host: "127.0.0.1".into(),
+        port: server.port,
+        user: String::new(),
+        bypass: String::new(),
+    };
+    let own = proxy::AccountOverride::Own(proxy::Manual::new(&manual, None));
+    proxy::set_account(account, Some(own));
+    let folder = tempfile::tempdir().unwrap();
+
+    let saved = accounts
+        .core
+        .save_messages(
+            vec![(receipt, "Receipt.eml".into()); 20],
+            folder.path(),
+            std::future::pending(),
+        )
+        .await;
+    proxy::set_account(account, None);
+
+    assert_eq!(saved.missing.len(), 20);
+    assert_eq!(server.connections(), 3);
 }
 
 /// Local mail with a message in Trash that is being copied to the POP3

@@ -8,7 +8,7 @@
 use super::discovery::{DiscoveredAddressBook, Discovery};
 use super::http::{DavResponse, HttpTransport, Transport};
 use super::xml;
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 
 /// Google's CardDAV host, where every peer client starts.
 const ORIGIN: &str = "https://www.googleapis.com";
@@ -71,11 +71,14 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
     Ok(Discovery {
         principal_url: None,
         home_set_url: base_url.into(),
+        is_own: false,
         addressbooks: vec![DiscoveredAddressBook {
             url: base_url.into(),
             display_name: item.display_name,
             read_only: item.can_write == Some(false),
+            shared: false,
         }],
+        unread: Vec::new(),
     })
 }
 
@@ -136,18 +139,31 @@ fn refusal(response: &DavResponse) -> Option<CoreError> {
             "The Google Contacts CardDAV API (carddav.googleapis.com) is off in the Google Cloud project of this app's keys. Turn it on there.",
         ));
     }
-    if response.status == 429
-        || has(&[
-            "RATE_LIMIT_EXCEEDED",
-            "rateLimitExceeded",
-            "userRateLimitExceeded",
-        ])
-    {
-        return Some(super::err(
-            "Google is limiting how often this account reaches its contacts. They sync again later.",
-        ));
+    if response.status == 429 || over_limit(&response.body) {
+        return Some(CoreError::RateLimited {
+            service: "Google".into(),
+            kind: LimitKind::Requests,
+            retry_after: None,
+            detail: "the contacts sync again later".into(),
+        });
     }
     None
+}
+
+/// Whether a refusal of Google's is for too many requests.
+pub(crate) fn over_limit(body: &str) -> bool {
+    reasons(body).iter().any(|reason| {
+        matches!(
+            reason.as_str(),
+            "RATE_LIMIT_EXCEEDED" | "rateLimitExceeded" | "userRateLimitExceeded"
+        )
+    })
+}
+
+/// [`over_limit`] of a calendar, which also has a limit to how many events are
+/// made in it over a longer time.
+pub(crate) fn over_calendar_limit(body: &str) -> bool {
+    over_limit(body) || reasons(body).iter().any(|reason| reason == "quotaExceeded")
 }
 
 /// The reasons of a Google JSON error, in its older `errors` list or its
@@ -209,6 +225,7 @@ mod tests {
                 url: url.clone(),
                 display_name: Some("Address Book".into()),
                 read_only: false,
+                shared: false,
             }]
         );
         {

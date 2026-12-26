@@ -46,10 +46,34 @@ keycap sequences, and grinning face. It reproduces issues #16/#23 without
 depending on fonts installed on the machine: when an email names an unavailable
 platform font, Parley can select
 this emoji font for plain digits before reaching its Latin/Common fallback.
-Vello CPU's current build lacks PNG glyph support, so these bitmap digits
-vanish; Vello GPU paints them with emoji metrics and excessive spacing.
+Both of the reader's renderers then paint these bitmap digits as emoji, with
+emoji metrics and excessive spacing.
 The tests verify that text uses the regular fallback while real emoji still
 select the emoji family.
+
+## The same font with vector colors
+
+`NotoColorEmoji-COLRv1.ttf` is a test-only subset of the Noto Color Emoji that
+has its colors in version 1 of the `COLR` table and no outlines or bitmaps of
+its own for them, under the same license. It holds the grinning face, the heart,
+and the woman and the laptop with the one emoji they join into. The heart is
+changed to use palette entry 0xFFFF, the color of the text, for all it draws.
+
+Source: https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/Noto-COLRv1.ttf
+
+Original SHA-256: `b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c`
+
+Reproduce with FontTools 4.59.1:
+
+```sh
+python3 scripts/make-colrv1-test-font.py Noto-COLRv1.ttf
+echo '61dfa9d2d4b9a2c499db8829f5aa452ef3b1860e5e9b8647e354694f6408fa11  NotoColorEmoji-COLRv1.ttf' | sha256sum --check
+```
+
+Some Linux systems have such a font as their only one for emoji. swash draws
+nothing for it, so an emoji was invisible in a message being written (#1388).
+The tests check that the composer draws it, and that the recipients and the
+subject use the outline font the app brings.
 
 # Bitmap strike regression fixtures
 
@@ -84,3 +108,23 @@ fallbacks map 漢 and 〇 to the E and F glyphs so the test needs no installed
 CJK fonts. One has outlines. The other is monospaced and has only Apple
 bitmap tables (`bhed`, `bloc`, `bdat`), like GB18030 Bitmap. The composer
 must skip that face while keeping the other two in the same collection.
+
+# Korean letters for the layout test
+
+`NotoSansKR-app.otf` is a test-only subset of [Noto Sans KR Regular
+2.004](https://github.com/notofonts/noto-cjk/tree/Sans2.004/Sans/SubsetOTF/KR),
+licensed under SIL OFL 1.1 (see `OFL-NotoSansKR.txt`). The app does not ship it.
+It has the letters of the app's own Korean texts, so that
+[`tests/text_fit.rs`](../../tests/text_fit.rs) measures those the same on every
+machine. A letter that a later translation adds is measured with a font of the
+machine until the subset is made again.
+
+Reproduce it from the repository's folder with FontTools 4.59.1.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004/Sans/SubsetOTF/KR/NotoSansKR-Regular.otf
+echo '69975a0ac8472717870aefeab0a4d52739308d90856b9955313b2ad5e0148d68  NotoSansKR-Regular.otf' | sha256sum --check
+grep -oP '[\x{AC00}-\x{D7A3}\x{3131}-\x{318E}]' lang/ko/LC_MESSAGES/flectar-mail.po | LC_ALL=C sort -u > letters.txt
+python3 -m fontTools.subset NotoSansKR-Regular.otf --text-file=letters.txt \
+  --unicodes=U+0020 --output-file=resources/test-fonts/NotoSansKR-app.otf
+```

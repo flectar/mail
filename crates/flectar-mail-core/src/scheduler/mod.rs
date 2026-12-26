@@ -314,7 +314,7 @@ pub fn spawn(
                     if let Some(handle) = handles.get(&account_id) {
                         handle.send(SyncCmd::RunActions);
                     }
-                    cal_tasks.nudge(Some(account_id)).await;
+                    cal_tasks.wake(account_id).await;
                 }
             }
             // A change this look saw may be a reply that ends a reminder.

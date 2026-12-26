@@ -108,7 +108,7 @@ impl Message<'_> {
         before: BeforeSend<'_>,
     ) -> Result<String> {
         if let Some(previous) = self.action.payload["graphDraftId"].as_str() {
-            mail.delete_draft(previous).await?;
+            mail.delete_draft("drafts", previous).await?;
         }
         let id = mail.create_upload_draft(self.raw, upload).await?;
         let saved = id.clone();
@@ -138,7 +138,7 @@ impl Message<'_> {
                 error,
                 CoreError::SendUncertain(_) | CoreError::RateLimited { .. }
             ) {
-                let _ = mail.delete_draft(&id).await;
+                let _ = mail.delete_draft("drafts", &id).await;
             }
             return Err(error);
         }

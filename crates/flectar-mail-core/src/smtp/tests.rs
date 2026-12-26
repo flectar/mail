@@ -604,7 +604,7 @@ async fn a_failure_tells_whether_a_connection_was_made() {
         .await
         .unwrap_err()
     };
-    let (closed, _port_in_use) = net::closed_loopback_port().await;
+    let (closed, _port_in_use) = net::closed_loopback_port();
     let error = failure(account(closed)).await;
     assert!(error.never_connected(), "{error:?}");
     assert_eq!(error.code(), "smtp");

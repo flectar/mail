@@ -374,13 +374,7 @@ impl SoftwareRenderer {
             let factor = ScaleFactor::new(window_inner.scale_factor());
             let size = LogicalSize::from_lengths(window_item.width(), window_item.height()).cast()
                 * factor;
-            render_window_frame_by_line(
-                window_inner,
-                window_item.background(),
-                size.cast(),
-                self,
-                line_buffer,
-            )
+            render_window_frame_by_line(window_inner, size.cast(), self, line_buffer)
         } else {
             PhysicalRegion { ..Default::default() }
         }

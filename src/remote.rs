@@ -5,7 +5,7 @@
 //! capability with strict byte/pixel budgets and public-address pinning.
 
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, NetWaker, Request};
-use image::{ImageReader, Limits};
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 #[cfg(feature = "remote-content")]
 use reqwest::redirect::Policy;
 use std::{
@@ -29,16 +29,18 @@ const MAX_REMOTE_RESOURCE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_EMBEDDED_RESOURCE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 4_096;
 const MAX_IMAGE_PIXELS: u64 = 8 * 1024 * 1024;
-// Modern phone JPEGs commonly exceed the generic raster limits. JPEG IDCT
-// scaling reduces these before allocating pixels, so larger sources remain
-// safe while PNG/GIF/WebP keep the stricter limits above.
-const MAX_JPEG_SOURCE_DIMENSION: u32 = 16_384;
-const MAX_JPEG_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
+// Photos from phones and tall pictures commonly exceed the general limits.
+// JPEGs and the PNGs that aren't interlaced are made smaller while they are
+// read, so larger ones are safe too.
+const MAX_REDUCED_SOURCE_DIMENSION: u32 = 16_384;
+const MAX_REDUCED_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
 // Decoded images keep at most this many pixels, the memory of a 2048 x 2048
-// image, so tall and wide images keep their detail. Their longer side stays
-// within the GPU renderer's image atlas.
-const MAX_DECODED_DIMENSION: u32 = 4096;
+// image, and a width that fits the GPU renderer's image atlas.
+const MAX_DECODED_WIDTH: u32 = 4096;
 const MAX_DECODED_PIXELS: u64 = 2048 * 2048;
+// A taller image is kept in strips of this many rows, about a screen, and only
+// those that show take room in the renderers' image caches.
+const MAX_STRIP_ROWS: u32 = 1024;
 const MAX_DOCUMENT_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_DOCUMENT_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_DOCUMENT_REQUESTS: u8 = 64;
@@ -48,11 +50,12 @@ pub(crate) fn image_decode_limits() -> blitz_dom::net::ImageDecodeLimits {
     blitz_dom::net::ImageDecodeLimits {
         max_source_dimension: MAX_IMAGE_DIMENSION,
         max_source_pixels: MAX_IMAGE_PIXELS,
-        max_jpeg_source_dimension: MAX_JPEG_SOURCE_DIMENSION,
-        max_jpeg_source_pixels: MAX_JPEG_SOURCE_PIXELS,
+        max_reduced_source_dimension: MAX_REDUCED_SOURCE_DIMENSION,
+        max_reduced_source_pixels: MAX_REDUCED_SOURCE_PIXELS,
         max_alloc: MAX_IMAGE_PIXELS * 4,
-        target_dimension: MAX_DECODED_DIMENSION,
+        target_dimension: MAX_DECODED_WIDTH,
         target_pixels: MAX_DECODED_PIXELS,
+        strip_rows: MAX_STRIP_ROWS,
     }
 }
 
@@ -195,14 +198,28 @@ impl NetProvider for LimitedImageProvider {
                 // deadline. A newsletter can use all 64 request slots.
                 let bytes = tokio::time::timeout(std::time::Duration::from_secs(16), async {
                     match request.url.scheme() {
-                        "data" => load_data_image(request.url.as_str()),
+                        "data" => load_data_image_checked(request.url.as_str()),
                         #[cfg(feature = "remote-content")]
                         "http" | "https" => load_http_image(&request).await,
-                        _ => None,
+                        _ => Err(ImageRejection::Failed),
                     }
                 })
                 .await
-                .ok()??;
+                .unwrap_or(Err(ImageRejection::Failed));
+                let bytes = match bytes {
+                    Ok(bytes) => bytes,
+                    Err(ImageRejection::Limited) => {
+                        record(
+                            &ledger,
+                            document_id,
+                            request.url.as_str(),
+                            ResourceState::Limited,
+                        );
+                        waker.wake(document_id);
+                        return None;
+                    }
+                    Err(ImageRejection::Failed) => return None,
+                };
                 if let (Some(start), Some(queued)) = (started, queued) {
                     eprintln!(
                         "email image: queue={:.2}ms transfer={:.2}ms bytes={}",
@@ -211,15 +228,19 @@ impl NetProvider for LimitedImageProvider {
                         bytes.len()
                     );
                 }
-                let Some(image_work) = validated_image_work(&bytes) else {
-                    record(
-                        &ledger,
-                        document_id,
-                        request.url.as_str(),
-                        ResourceState::Limited,
-                    );
-                    waker.wake(document_id);
-                    return None;
+                let image_work = match validated_image_work(&bytes) {
+                    Ok(work) => work,
+                    Err(ImageRejection::Limited) => {
+                        record(
+                            &ledger,
+                            document_id,
+                            request.url.as_str(),
+                            ResourceState::Limited,
+                        );
+                        waker.wake(document_id);
+                        return None;
+                    }
+                    Err(ImageRejection::Failed) => return None,
                 };
                 // The byte permit is acquired before the image decoder can
                 // allocate pixels. A cancelled waiter releases its slot; once
@@ -327,30 +348,37 @@ impl NetProvider for LimitedImageProvider {
 }
 
 #[cfg(feature = "remote-content")]
-async fn load_http_image(request: &Request) -> Option<Vec<u8>> {
+async fn load_http_image(request: &Request) -> Result<Vec<u8>, ImageRejection> {
     if request
         .signal
         .as_ref()
         .is_some_and(|signal| signal.aborted())
     {
-        return None;
+        return Err(ImageRejection::Failed);
     }
     let mut url = request.url.clone();
     let mut redirects = 0_u8;
     let response = loop {
-        let client = pinned_public_client(&url).await?;
-        let response = client.get(url.clone()).send().await.ok()?;
+        let client = pinned_public_client(&url)
+            .await
+            .ok_or(ImageRejection::Failed)?;
+        let response = client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|_| ImageRejection::Failed)?;
         if !response.status().is_redirection() {
             break response;
         }
         if redirects >= 3 {
-            return None;
+            return Err(ImageRejection::Failed);
         }
         let location = response
             .headers()
             .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())?;
-        url = url.join(location).ok()?;
+            .and_then(|value| value.to_str().ok())
+            .ok_or(ImageRejection::Failed)?;
+        url = url.join(location).map_err(|_| ImageRejection::Failed)?;
         redirects += 1;
     };
     consume_http_image(response, request.signal.as_ref()).await
@@ -358,23 +386,26 @@ async fn load_http_image(request: &Request) -> Option<Vec<u8>> {
 
 /// The picture at `url` on the web, loaded as remote images in mail are: from public addresses
 /// only, through the app's proxy, and within the same limits. For pictures a signature links,
-/// which it keeps (#549).
+/// which it keeps (#549), so those it can't show are left out.
 #[cfg(feature = "remote-content")]
 pub(crate) async fn load_picture(url: url::Url) -> Option<Vec<u8>> {
-    load_http_image(&Request::get(url)).await
+    let bytes = load_http_image(&Request::get(url)).await.ok()?;
+    composer_shows(&bytes).then_some(bytes)
 }
 
 #[cfg(feature = "remote-content")]
 async fn consume_http_image(
     mut response: reqwest::Response,
     signal: Option<&blitz_traits::net::AbortSignal>,
-) -> Option<Vec<u8>> {
-    if !response.status().is_success()
-        || response
-            .content_length()
-            .is_some_and(|length| length > MAX_REMOTE_RESOURCE_BYTES as u64)
+) -> Result<Vec<u8>, ImageRejection> {
+    if !response.status().is_success() {
+        return Err(ImageRejection::Failed);
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_REMOTE_RESOURCE_BYTES as u64)
     {
-        return None;
+        return Err(ImageRejection::Limited);
     }
 
     let content_type = response
@@ -391,7 +422,7 @@ async fn consume_http_image(
         || media_type == "application/octet-stream")
         || media_type.starts_with("image/svg")
     {
-        return None;
+        return Err(ImageRejection::Failed);
     }
 
     let mut bytes = Vec::with_capacity(
@@ -400,15 +431,21 @@ async fn consume_http_image(
             .unwrap_or(0)
             .min(MAX_REMOTE_RESOURCE_BYTES as u64) as usize,
     );
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if signal.is_some_and(|signal| signal.aborted())
-            || bytes.len().saturating_add(chunk.len()) > MAX_REMOTE_RESOURCE_BYTES
-        {
-            return None;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ImageRejection::Failed)?
+    {
+        if signal.is_some_and(|signal| signal.aborted()) {
+            return Err(ImageRejection::Failed);
+        }
+        if bytes.len().saturating_add(chunk.len()) > MAX_REMOTE_RESOURCE_BYTES {
+            return Err(ImageRejection::Limited);
         }
         bytes.extend_from_slice(&chunk);
     }
-    validated_pixel_count(&bytes).map(|_| bytes)
+    validated_image_work(&bytes)?;
+    Ok(bytes)
 }
 
 /// Resolve and pin public addresses before opening the connection. This
@@ -503,18 +540,47 @@ fn proxied_client(proxy: reqwest::Url) -> Option<reqwest::Client> {
     Some(client)
 }
 
-pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageRejection {
+    Failed,
+    Limited,
+}
+
+fn load_data_image_checked(url: &str) -> Result<Vec<u8>, ImageRejection> {
     // Base64 overhead is 4/3; this pre-check bounds allocation even before
     // the streaming decoder sees the data.
     if url.len() > MAX_EMBEDDED_RESOURCE_BYTES.saturating_mul(2) {
-        return None;
+        return Err(ImageRejection::Limited);
     }
-    let data = data_url::DataUrl::process(url).ok()?;
+    let data = data_url::DataUrl::process(url).map_err(|_| ImageRejection::Failed)?;
     if data.mime_type().type_ != "image" || data.mime_type().subtype == "svg+xml" {
-        return None;
+        return Err(ImageRejection::Failed);
     }
-    let (bytes, _) = data.decode_to_vec().ok()?;
-    (bytes.len() <= MAX_EMBEDDED_RESOURCE_BYTES).then_some(bytes)
+    let (bytes, _) = data.decode_to_vec().map_err(|_| ImageRejection::Failed)?;
+    if bytes.len() > MAX_EMBEDDED_RESOURCE_BYTES {
+        return Err(ImageRejection::Limited);
+    }
+    Ok(bytes)
+}
+
+/// The embedded picture at `url`, for the composer.
+pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
+    load_data_image_checked(url)
+        .ok()
+        .filter(|bytes| composer_shows(bytes))
+}
+
+/// The composer reads its pictures one after another as it draws, without the
+/// reader's budgets, so a PNG has to fit the general limits there.
+fn composer_shows(bytes: &[u8]) -> bool {
+    !blitz_dom::net::png_reads_in_rows(bytes)
+        || ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png)
+            .into_dimensions()
+            .is_ok_and(|(width, height)| {
+                width <= MAX_IMAGE_DIMENSION
+                    && height <= MAX_IMAGE_DIMENSION
+                    && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
+            })
 }
 
 #[derive(Clone, Copy)]
@@ -523,13 +589,14 @@ struct ImageWorkEstimate {
     estimated_bytes: u64,
 }
 
-fn validated_image_work(bytes: &[u8]) -> Option<ImageWorkEstimate> {
+fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejection> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .ok()?;
-    let format = reader.format();
-    let (max_dimension, max_pixels) = if format == Some(image::ImageFormat::Jpeg) {
-        (MAX_JPEG_SOURCE_DIMENSION, MAX_JPEG_SOURCE_PIXELS)
+        .map_err(|_| ImageRejection::Failed)?;
+    let is_jpeg = reader.format() == Some(ImageFormat::Jpeg);
+    let in_rows = blitz_dom::net::png_reads_in_rows(bytes);
+    let (max_dimension, max_pixels) = if is_jpeg || in_rows {
+        (MAX_REDUCED_SOURCE_DIMENSION, MAX_REDUCED_SOURCE_PIXELS)
     } else {
         (MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS)
     };
@@ -538,44 +605,52 @@ fn validated_image_work(bytes: &[u8]) -> Option<ImageWorkEstimate> {
     limits.max_image_height = Some(max_dimension);
     limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
     reader.limits(limits);
-    let (width, height) = reader.into_dimensions().ok()?;
-    let pixels = u64::from(width).checked_mul(u64::from(height))?;
-    (width > 0
-        && height > 0
-        && width <= max_dimension
-        && height <= max_dimension
-        && pixels <= max_pixels)
-        .then(|| {
-            // Charge the retained decoded pixels, rather than the source
-            // pixels discarded by downsampling.
-            let (width, height) = image_decode_limits().target_size(width, height);
-            u64::from(width) * u64::from(height)
-        })
-        .and_then(|retained_pixels| {
-            // The decoder may hold its source buffer, a resize intermediate,
-            // and RGBA output at once. Charge two RGBA buffers at both source
-            // and target sizes, plus the compressed input. For large JPEGs,
-            // native scaling bounds the decoded source allocation; the
-            // generic raster cap also covers the decoder's fallback limit.
-            let source_pixels = if format == Some(image::ImageFormat::Jpeg) {
-                pixels.min(MAX_IMAGE_PIXELS)
-            } else {
-                pixels
-            };
-            let estimated_bytes = source_pixels
-                .checked_add(retained_pixels)?
-                .checked_mul(8)?
-                .checked_add(u64::try_from(bytes.len()).ok()?)?;
-            Some(ImageWorkEstimate {
-                pixels: retained_pixels,
-                estimated_bytes,
-            })
-        })
+    let mut decoder = reader.into_decoder().map_err(|err| match err {
+        image::ImageError::Limits(_) => ImageRejection::Limited,
+        _ => ImageRejection::Failed,
+    })?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return Err(ImageRejection::Failed);
+    }
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or(ImageRejection::Limited)?;
+    if width > max_dimension || height > max_dimension || pixels > max_pixels {
+        return Err(ImageRejection::Limited);
+    }
+    // Charge the retained decoded pixels, rather than the source
+    // pixels discarded by downsampling.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let target = image_decode_limits().target_size_oriented((width, height), orientation);
+    let retained_pixels = u64::from(target.0) * u64::from(target.1);
+    // The decoder may hold its source buffer, a resize intermediate,
+    // and RGBA output at once. Charge two RGBA buffers at both source
+    // and target sizes, plus the compressed input. For large JPEGs, IDCT
+    // scaling bounds the working allocation; the general cap also covers
+    // fallbacks. A PNG reduced row by row never has a source buffer, only
+    // the reduced image and its copy in strips.
+    let source_pixels = if in_rows && target != (width, height) {
+        0
+    } else if is_jpeg {
+        pixels.min(MAX_IMAGE_PIXELS)
+    } else {
+        pixels
+    };
+    let estimated_bytes = source_pixels
+        .checked_add(retained_pixels)
+        .and_then(|total| total.checked_mul(8))
+        .and_then(|total| total.checked_add(u64::try_from(bytes.len()).ok()?))
+        .ok_or(ImageRejection::Limited)?;
+    Ok(ImageWorkEstimate {
+        pixels: retained_pixels,
+        estimated_bytes,
+    })
 }
 
-#[cfg(any(feature = "remote-content", test))]
+#[cfg(test)]
 fn validated_pixel_count(bytes: &[u8]) -> Option<u64> {
-    validated_image_work(bytes).map(|work| work.pixels)
+    validated_image_work(bytes).ok().map(|work| work.pixels)
 }
 
 fn reserve_request(
@@ -862,24 +937,143 @@ mod tests {
         assert!(work.estimated_bytes <= 128 * 1024 * 1024);
         let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
 
-        assert!(decoded.pixel_width <= MAX_DECODED_DIMENSION);
-        assert!(decoded.pixel_height <= MAX_DECODED_DIMENSION);
+        assert!(decoded.pixel_width <= MAX_DECODED_WIDTH);
         let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
         assert!(retained <= MAX_DECODED_PIXELS);
         assert!(budget >= retained);
     }
 
+    /// The same PNG with a header that says it is interlaced.
+    fn interlaced(mut png: Vec<u8>) -> Vec<u8> {
+        png[28] = 1;
+        let crc = !png[12..29].iter().fold(!0_u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        });
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn tall_png_and_jpeg_are_admitted_and_kept_in_strips() {
+        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+            let mut bytes = Cursor::new(Vec::new());
+            image::GrayImage::from_pixel(1047, 13_968, image::Luma([160]))
+                .write_to(&mut bytes, format)
+                .unwrap();
+
+            let work = validated_image_work(bytes.get_ref())
+                .expect("a tall PNG and a tall JPEG fit the limits");
+            assert!(work.pixels <= MAX_DECODED_PIXELS);
+            // The PNG is never held whole, the JPEG may be.
+            let source = match format {
+                image::ImageFormat::Png => 0,
+                _ => MAX_IMAGE_PIXELS,
+            };
+            assert_eq!(
+                work.estimated_bytes,
+                (source + work.pixels) * 8 + bytes.get_ref().len() as u64
+            );
+
+            let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
+            assert_eq!((decoded.width, decoded.height), (1047, 13_968));
+            assert!(
+                decoded.pixel_width > 500,
+                "{format:?} width {} should beat the old 307px clamp",
+                decoded.pixel_width
+            );
+            assert!(decoded.pixel_width <= MAX_DECODED_WIDTH);
+            assert_eq!(decoded.strips.len(), 8);
+            assert!(
+                decoded
+                    .strips
+                    .iter()
+                    .all(|strip| strip.height <= MAX_STRIP_ROWS)
+            );
+            let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
+            assert!(retained <= MAX_DECODED_PIXELS);
+            assert!(work.pixels >= retained);
+        }
+    }
+
     #[test]
     fn raster_limits_reject_oversized_dimensions_and_non_images() {
-        let mut bytes = Cursor::new(Vec::new());
+        let mut gif = Cursor::new(Vec::new());
         image::RgbaImage::new(1, MAX_IMAGE_DIMENSION + 1)
-            .write_to(&mut bytes, image::ImageFormat::Png)
+            .write_to(&mut gif, image::ImageFormat::Gif)
             .unwrap();
-        assert!(validated_pixel_count(bytes.get_ref()).is_none());
+        assert_eq!(
+            validated_image_work(gif.get_ref()).err(),
+            Some(ImageRejection::Limited)
+        );
+        assert!(validated_pixel_count(gif.get_ref()).is_none());
+
+        // A PNG over the larger limits, and an interlaced one over the general ones.
+        let png = |height| {
+            let mut png = Cursor::new(Vec::new());
+            image::GrayImage::new(1, height)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            png.into_inner()
+        };
+        for limited in [
+            png(MAX_REDUCED_SOURCE_DIMENSION + 1),
+            interlaced(png(MAX_IMAGE_DIMENSION + 1)),
+        ] {
+            assert_eq!(
+                validated_image_work(&limited).err(),
+                Some(ImageRejection::Limited)
+            );
+        }
+
+        assert_eq!(
+            validated_image_work(b"<html>error</html>").err(),
+            Some(ImageRejection::Failed)
+        );
         assert!(validated_pixel_count(b"<html>error</html>").is_none());
         assert_eq!(
             validated_pixel_count(&load_data_image(PIXEL).unwrap()),
             Some(1)
+        );
+    }
+    #[test]
+    fn the_composer_leaves_out_a_png_over_the_general_limits() {
+        use base64::Engine as _;
+        let shown = |width, height, format| {
+            let mut bytes = Cursor::new(Vec::new());
+            image::GrayImage::new(width, height)
+                .write_to(&mut bytes, format)
+                .unwrap();
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes.get_ref());
+            load_data_image(&format!("data:image/any;base64,{data}")).is_some()
+        };
+        use image::ImageFormat::{Jpeg, Png};
+        assert!(shown(1, MAX_IMAGE_DIMENSION, Png));
+        assert!(!shown(1, MAX_IMAGE_DIMENSION + 1, Png));
+        assert!(!shown(MAX_IMAGE_DIMENSION, 2049, Png));
+        // As before, photos are made smaller there too.
+        assert!(shown(8, MAX_IMAGE_DIMENSION + 1, Jpeg));
+    }
+    #[test]
+    fn a_file_over_the_byte_limit_is_limited_and_not_failed() {
+        use base64::Engine as _;
+        let mut bytes = load_data_image(PIXEL).unwrap();
+        let mut load = |length: usize| {
+            bytes.resize(length, 0);
+            let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            load_data_image_checked(&format!("data:image/png;base64,{data}")).map(|_| ())
+        };
+        assert_eq!(load(MAX_EMBEDDED_RESOURCE_BYTES), Ok(()));
+        for length in [
+            MAX_EMBEDDED_RESOURCE_BYTES + 1,
+            MAX_EMBEDDED_RESOURCE_BYTES * 2,
+        ] {
+            assert_eq!(load(length), Err(ImageRejection::Limited));
+        }
+        assert_eq!(
+            load_data_image_checked("data:image/png;base64,%"),
+            Err(ImageRejection::Failed)
         );
     }
     #[test]
@@ -968,33 +1162,35 @@ mod tests {
     #[cfg(feature = "remote-content")]
     fn http_body_checks_content_type_status_bytes_and_abort() {
         use std::io::{Read, Write};
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
         // Only this transport fixture uses localhost; the provider and its
         // production resolver are tested separately with their policy intact.
-        for (header, body, accepted) in [
+        let failed = Err(ImageRejection::Failed);
+        for (header, body, expected) in [
             (
                 "200 OK\r\nContent-Type: image/png",
                 load_data_image(PIXEL).unwrap(),
-                true,
+                Ok(()),
             ),
             (
                 "200 OK\r\nContent-Type: application/octet-stream",
                 load_data_image(PIXEL).unwrap(),
-                true,
+                Ok(()),
             ),
-            ("200 OK", load_data_image(PIXEL).unwrap(), true),
-            ("200 OK\r\nContent-Type: image/png", vec![1, 2, 3], false),
+            ("200 OK", load_data_image(PIXEL).unwrap(), Ok(())),
+            ("200 OK\r\nContent-Type: image/png", vec![1, 2, 3], failed),
             (
                 "200 OK\r\nContent-Type: application/octet-stream",
                 b"<svg/>".to_vec(),
-                false,
+                failed,
             ),
-            ("404 Not Found\r\nContent-Type: image/png", vec![1], false),
-            ("200 OK\r\nContent-Type: text/html", vec![1], false),
-            ("200 OK\r\nContent-Type: image/svg+xml", vec![1], false),
+            ("404 Not Found\r\nContent-Type: image/png", vec![1], failed),
+            ("200 OK\r\nContent-Type: text/html", vec![1], failed),
+            ("200 OK\r\nContent-Type: image/svg+xml", vec![1], failed),
+            (
+                "200 OK\r\nContent-Type: image/png",
+                vec![0; MAX_REMOTE_RESOURCE_BYTES + 1],
+                Err(ImageRejection::Limited),
+            ),
         ] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
@@ -1011,8 +1207,13 @@ mod tests {
                     body.len()
                 )
                 .unwrap();
-                stream.write_all(&body).unwrap();
+                // The client hangs up on one it finds too large.
+                let _ = stream.write_all(&body);
             });
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
             let actual = rt.block_on(async {
                 let response = flectar_mail_core::net::tls::client_builder()
                     .no_proxy()
@@ -1023,10 +1224,13 @@ mod tests {
                     .send()
                     .await
                     .unwrap();
-                consume_http_image(response, None).await.is_some()
+                consume_http_image(response, None).await.map(|_| ())
             });
+            // The connection closes with its runtime. Until then the server
+            // waits for a client that reads no more.
+            drop(rt);
             server.join().unwrap();
-            assert_eq!(actual, accepted);
+            assert_eq!(actual, expected, "{header}");
         }
     }
 }
