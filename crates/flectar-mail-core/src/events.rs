@@ -235,7 +235,7 @@ pub enum CoreEvent {
 
 /// Events the bus keeps for subscribers that fall behind. The channel
 /// allocates a slot for each of them up front, so large payloads go in a `Box`.
-const EVENT_BUS_CAPACITY: usize = 1024;
+const EVENT_BUS_CAPACITY: usize = 256;
 const _: () = assert!(
     std::mem::size_of::<CoreEvent>() <= 80,
     "box the large CoreEvent payload"
