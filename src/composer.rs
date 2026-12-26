@@ -168,6 +168,8 @@ pub(super) struct ComposeSession {
     field_behind: Cell<bool>,
     /// The draft another app wrote that this composer opened.
     foreign_draft: RefCell<Option<std::sync::Arc<draft_text::ForeignDraft>>>,
+    /// It opened with a draft as its IMAP server has it, never saved here.
+    servers_draft: Cell<bool>,
     /// Files dropped on the message, which go in together once the drop ends.
     dropped: RefCell<Vec<documents::ImportedDocument>>,
     /// The signature block this composer inserted, while the user has not
@@ -1262,6 +1264,7 @@ impl Composers {
             changing_elsewhere: Cell::new(false),
             field_behind: Cell::new(false),
             foreign_draft: RefCell::default(),
+            servers_draft: Cell::default(),
             dropped: RefCell::default(),
             signature: RefCell::default(),
             signatures: RefCell::default(),
@@ -2074,6 +2077,16 @@ impl Composers {
             .zip(self.core())
             .map(|(draft_id, core)| core.file_core().hold_draft(draft_id));
         session.show(mode, Some(draft_sender_email));
+        let servers = draft
+            .draft_id
+            .zip(self.core())
+            .is_some_and(|(draft_id, core)| {
+                self.runtime
+                    .block_on(core.file_core().draft_is_the_servers(draft_id))
+                    .inspect_err(|error| tracing::warn!(%error, "whose text a draft has"))
+                    .unwrap_or_default()
+            });
+        session.servers_draft.set(servers);
         let may_be_out = draft
             .draft_id
             .zip(self.core())
@@ -5287,15 +5300,20 @@ impl ComposeSession {
         // What is being written of it goes first, so that the save takes it over.
         self.settle_kept();
         // A draft of another app in which nothing changed stays as it is on its server.
-        let foreign = self.foreign_draft.borrow().is_some();
-        let draft_id = self.intent.borrow().draft_id.filter(|_| foreign && !send);
-        if let Some(draft_id) = draft_id
-            && self.is_as_opened(&host) == Some(true)
-        {
+        let servers = self.servers_draft.get();
+        let foreign = servers || self.foreign_draft.borrow().is_some();
+        let as_opened = foreign && self.is_as_opened(&host) == Some(true);
+        let draft_id = self.intent.borrow().draft_id;
+        if let Some(draft_id) = draft_id.filter(|_| as_opened && !send) {
             self.dispose();
             app.set_sync_status(UiMessage::detail("Draft saved locally (#{}).", draft_id));
             mailto_links::open_pending_soon(&app);
             return;
+        }
+        let as_opened = as_opened && servers;
+        if send && !as_opened {
+            // What is saved from now on is a text of its own.
+            self.servers_draft.set(false);
         }
         let kept = self.kept_key();
         let kept = kept.as_deref();
@@ -5335,7 +5353,7 @@ impl ComposeSession {
         if let Some(send_at) = send_at {
             match composers
                 .runtime
-                .block_on(core.schedule_new_message(message, send_at, remind_at, kept))
+                .block_on(core.schedule_new_message(message, send_at, remind_at, kept, as_opened))
             {
                 Ok(_) => {
                     self.kept_as_draft();
@@ -5365,7 +5383,7 @@ impl ComposeSession {
         if send {
             let queued = composers
                 .runtime
-                .block_on(core.send_new_message(message, remind_at, kept))
+                .block_on(core.send_new_message(message, remind_at, kept, as_opened))
                 .and_then(|queued| {
                     let held = crate::undo::holds(&queued);
                     // Without an undo delay the message leaves now, and the

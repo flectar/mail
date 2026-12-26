@@ -2718,6 +2718,69 @@ mod tests {
         assert_eq!(send.sending.as_deref(), Some(ORIGIN));
     }
 
+    /// Another app sends the draft that the IMAP server has. A text that was
+    /// changed here before it was scheduled still goes out, and one that wasn't
+    /// is out already. The composer saves both first.
+    #[tokio::test]
+    async fn an_imap_draft_changed_here_is_not_taken_for_the_version_sent_elsewhere() {
+        for changed in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = crate::config::Paths::for_tests(temp.path());
+            let core = crate::Core::start(paths).await.unwrap();
+            let seeded = core.db.write(|conn| {
+                testutil::seed_account(conn);
+                conn.execute_batch(
+                    "UPDATE accounts SET sync_id = '0123456789abcdef0123456789abcdef';
+                     INSERT INTO sender_identities (account_id, email, is_primary,
+                                                    is_provider_default, verification_status)
+                       VALUES (1, 'me@test.dev', 1, 1, 'accepted');
+                     INSERT INTO folders (id, account_id, path, role)
+                       VALUES (3, 1, 'Drafts', 'drafts');
+                     INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+                       VALUES (5, 1, 'plans', 1);
+                     INSERT INTO messages (id, thread_id, account_id, folder_id, message_id,
+                                           subject, from_addr, to_json, date, is_read, is_draft,
+                                           uid, size, body_state)
+                       VALUES (9, 5, 1, 3, 'plans@example.com', 'Plans', 'me@test.dev',
+                               '[{\"email\":\"ann@test.dev\"}]', 1, 1, 1, 3, 100, 'cached');
+                     INSERT INTO message_bodies (message_id, text_body) VALUES (9, 'Lunch?');",
+                )?;
+                Ok(())
+            });
+            seeded.await.unwrap();
+            let mut draft = core.get_draft(9).await.unwrap();
+            if changed {
+                draft.body_text = "Lunch on Friday?".into();
+            }
+            assert_eq!(core.save_draft(draft).await.unwrap(), 9);
+
+            let scheduled = core.db.write(move |conn| {
+                let left = repo::sent_drafts::leave_imap_version(conn, 9, !changed)?;
+                let draft = repo::messages::get_row(conn, 9)?.unwrap();
+                let policy = crate::mail_security::MailSecurity::default();
+                let action = crate::schedule_shared_send(conn, &draft, &policy, AT, ORIGIN, false)?;
+                repo::sent_drafts::note_imap_version(conn, action, left.as_ref())?;
+                conn.execute(
+                    "INSERT INTO messages (id, thread_id, account_id, folder_id, message_id,
+                                           subject, from_addr, date, uid)
+                     VALUES (10, 5, 1, 1, 'plans@example.com', 'Plans', 'me@test.dev', 1, 7)",
+                    [],
+                )?;
+                let sync_id = synced_sends::by_action(conn, action)?.unwrap().sync_id;
+                drive(conn, ORIGIN, AT - 10 * 60_000, Reach::Usable)?;
+                let send = synced_sends::get(conn, &sync_id)?.unwrap();
+                Ok((send.state, action_state(conn, action)))
+            });
+            let ends = if changed {
+                (SCHEDULED, "pending")
+            } else {
+                (SENT, "cancelled")
+            };
+            let (state, action) = scheduled.await.unwrap();
+            assert_eq!((state.as_str(), action.as_str()), ends);
+        }
+    }
+
     /// The first version of a draft may have gone out, and its copy is in
     /// Sent. Scheduled again, a draft that was changed goes out, and one that
     /// wasn't is out already.

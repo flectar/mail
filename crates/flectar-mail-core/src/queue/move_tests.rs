@@ -1599,9 +1599,11 @@ async fn send_out(core: &Core, config: &AccountConfig, draft_id: i64) {
                         to_json = '[{\"email\":\"alice@test.dev\"}]' WHERE id = ?1",
                 rusqlite::params![draft_id, config.email],
             )?;
+            let left = repo::sent_drafts::leave_imap_version(conn, draft_id, false)?;
             let payload = serde_json::json!({ "draftId": draft_id });
             let send =
                 repo::actions::enqueue(conn, 1, "send", Some(draft_id), None, &payload, None)?;
+            repo::sent_drafts::note_imap_version(conn, send, left.as_ref())?;
             Ok((AccountConfig { settings, ..config }, send))
         })
         .await
@@ -1684,6 +1686,35 @@ async fn a_sent_draft_goes_from_the_server_too() {
         run_queue(&core, &config, &mut session).await;
         assert_eq!(drafts_there(&server), left);
     }
+}
+
+/// So does the server's older version of a draft that was changed here, which has
+/// another Message-ID than what went out. The server gave its mail new UIDs since.
+#[tokio::test]
+async fn the_older_version_of_a_sent_draft_goes_from_the_server_too() {
+    let (_temp, core, config, server) = draft_account(with_draft_in("Drafts")).await;
+    let draft_id = synced_draft(&core, 2).await;
+    core.db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET size = 100 WHERE id = ?1", [draft_id])?;
+            conn.execute(
+                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                [draft_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    server.now(|ways| ways.uid_validity = 8);
+    send_out(&core, &config, draft_id).await;
+    let row = core
+        .db
+        .read(move |conn| repo::messages::get_row(conn, draft_id));
+    let sent = row.await.unwrap().unwrap().message_id;
+    assert!(sent.is_some_and(|id| id != "monday@mail.example"));
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+    assert!(drafts_there(&server).is_empty());
 }
 
 /// So does one whose move into Drafts was not over when it was sent, wherever
