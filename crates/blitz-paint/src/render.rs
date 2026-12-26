@@ -739,118 +739,78 @@ fn to_peniko_strip(
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct StripPaint {
-    pub(super) quality: peniko::ImageQuality,
-    pub(super) x_extend: peniko::Extend,
-    pub(super) snap_top: bool,
-    pub(super) snap_bottom: bool,
+struct StripPaint {
+    quality: peniko::ImageQuality,
+    x_extend: peniko::Extend,
+    /// The part of the scene that shows, `ElementCx::visible_scene`.
+    visible: Option<Rect>,
 }
 
-/// Paint `area` (in `0..pixel_width` by `0..pixel_height` image pixel space)
-/// across `image`'s horizontal strips without a visible seam.
+/// Paint `area`, in pixels of the image, from the strips that show.
 ///
-/// When `pixel_to_scene` is axis-aligned, internal strip boundaries (and shared
-/// background repeat edges) snap to whole device pixels so adjacent
-/// anti-aliased fills neither leak the backdrop between them nor
-/// double-composite translucent rows, while each strip's 1-row neighbour halo
-/// preserves bilinear filtering across the cut.
+/// Two smooth edges on one device pixel let what is behind them through, so
+/// strips meet between two device pixels. Each holds a row of its neighbour
+/// for the colours there. An image shown at less than half its size needs more
+/// rows than that at the edge, and gets the colour of a row or two away.
 fn paint_image_strips(
     scene: &mut impl PaintScene,
     image: &RasterImageData,
     style: StripPaint,
-    pixel_to_scene: Affine,
+    transform: Affine,
     area: Rect,
 ) {
-    if area.width() <= 0.0 || area.height() <= 0.0 {
+    let brush = |strip| to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
+    if let [strip] = &*image.strips {
+        scene.draw_image(brush(strip).as_ref(), transform);
         return;
     }
-    if let [strip] = &*image.strips
-        && !style.snap_top
-        && !style.snap_bottom
-    {
-        let brush = to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
-        let full_area = Rect::new(
-            0.0,
-            0.0,
-            f64::from(image.pixel_width),
-            f64::from(strip.height),
-        );
-        if style.x_extend == peniko::Extend::Pad && area == full_area {
-            scene.draw_image(brush.as_ref(), pixel_to_scene);
+
+    let [_, b, c, d, _, f] = transform.as_coeffs();
+    let upright = b == 0.0 && c == 0.0 && d != 0.0 && transform.is_finite();
+    // Edges of a turned image can't be moved to whole pixels. If it is opaque,
+    // each strip goes on for a pixel and a half under the next one instead.
+    let under = if !upright && image.opaque {
+        1.5 / c.hypot(d)
+    } else {
+        0.0
+    };
+    let visible = style.visible.map(|visible| visible.inflate(1.0, 1.0));
+    let ends = [d * area.y0 + f, d * area.y1 + f];
+    // Where `row` begins in the scene.
+    let edge = |row: f64| {
+        if row <= area.y0 {
+            ends[0]
+        } else if row >= area.y1 {
+            ends[1]
         } else {
-            scene.fill(Fill::NonZero, pixel_to_scene, brush.as_ref(), None, &area);
+            let inside = (d * row + f).round();
+            inside.max(ends[0].min(ends[1])).min(ends[0].max(ends[1]))
         }
-        return;
-    }
-
-    let [a, b, c, d, e, f] = pixel_to_scene.as_coeffs();
-    let axis_aligned = b == 0.0
-        && c == 0.0
-        && a != 0.0
-        && d != 0.0
-        && [a, d, e, f].into_iter().all(f64::is_finite);
-
-    if axis_aligned {
-        let x0 = (a * area.x0 + e).min(a * area.x1 + e);
-        let x1 = (a * area.x0 + e).max(a * area.x1 + e);
-        if x1 <= x0 {
-            return;
-        }
-        let y_at = |v: f64| d * v + f;
-        let y_min = y_at(area.y0).min(y_at(area.y1));
-        let y_max = y_at(area.y0).max(y_at(area.y1));
-        for strip in &*image.strips {
-            let v0 = f64::from(strip.y).max(area.y0);
-            let v1 = f64::from(strip.y + strip.paint_height).min(area.y1);
-            if v1 <= v0 {
-                continue;
-            }
-            let dy0 = if v0 > area.y0 {
-                y_at(v0).round().clamp(y_min, y_max)
-            } else if style.snap_top {
-                y_at(area.y0).round()
-            } else {
-                y_at(area.y0)
-            };
-            let dy1 = if v1 < area.y1 {
-                y_at(v1).round().clamp(y_min, y_max)
-            } else if style.snap_bottom {
-                y_at(area.y1).round()
-            } else {
-                y_at(area.y1)
-            };
-            let (top, bottom) = (dy0.min(dy1), dy0.max(dy1));
-            if bottom <= top {
-                continue;
-            }
-            let brush = to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
-            let brush_transform =
-                pixel_to_scene * Affine::translate((0.0, f64::from(strip.sample_y)));
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                brush.as_ref(),
-                Some(brush_transform),
-                &Rect::new(x0, top, x1, bottom),
-            );
-        }
-        return;
-    }
+    };
 
     for strip in &*image.strips {
-        let v0 = f64::from(strip.y).max(area.y0);
-        let v1 = f64::from(strip.y + strip.paint_height).min(area.y1);
-        if v1 <= v0 {
+        let first = f64::from(strip.y);
+        let last = first + f64::from(strip.paint_height);
+        let part = Rect::new(
+            area.x0,
+            first.max(area.y0),
+            area.x1,
+            (last + under).min(area.y1),
+        );
+        let on_scene = transform.transform_rect_bbox(part);
+        if part.y1 <= part.y0 || visible.is_some_and(|visible| !visible.overlaps(on_scene)) {
             continue;
         }
-        let brush = to_peniko_strip(image.pixel_width, strip, style.quality, style.x_extend);
-        scene.fill(
-            Fill::NonZero,
-            pixel_to_scene,
-            brush.as_ref(),
-            Some(Affine::translate((0.0, f64::from(strip.sample_y)))),
-            &Rect::new(area.x0, v0, area.x1, v1),
-        );
+        let brush = brush(strip);
+        let rows = Affine::translate((0.0, f64::from(strip.first_row())));
+        if upright {
+            let (y0, y1) = (edge(part.y0), edge(part.y1));
+            let rect = Rect::new(on_scene.x0, y0.min(y1), on_scene.x1, y0.max(y1));
+            let rows = Some(transform * rows);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, brush.as_ref(), rows, &rect);
+        } else {
+            scene.fill(Fill::NonZero, transform, brush.as_ref(), Some(rows), &part);
+        }
     }
 }
 
@@ -878,6 +838,30 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
 }
 
 impl ElementCx<'_, '_> {
+    /// The viewport in scene space, where a sub-document (an iframe) is
+    /// painted at its offset in the parent's scene.
+    ///
+    /// None if the element or an ancestor has a filter, which can bring
+    /// offscreen source pixels into the viewport.
+    fn visible_scene(&self) -> Option<Rect> {
+        let mut ancestor = Some(self.node.id);
+        while let Some(node) = ancestor.and_then(|id| self.context.dom.get_node(id)) {
+            if node.primary_styles().is_some_and(|style| {
+                let effects = style.get_effects();
+                !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty()
+            }) {
+                return None;
+            }
+            ancestor = node.parent;
+        }
+        Some(Rect::new(
+            self.context.initial_x,
+            self.context.initial_y,
+            self.context.initial_x + self.context.width as f64,
+            self.context.initial_y + self.context.height as f64,
+        ))
+    }
+
     /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
     /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
     /// which scroll only programmatically). Thumbs appear on scroll and fade
@@ -1020,30 +1004,7 @@ impl ElementCx<'_, '_> {
                 self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
 
             // Render text
-            // Filters can bring offscreen source pixels into the viewport.
-            // Keep their source intact, including filters on ancestor boxes.
-            let mut ancestor = Some(self.node.id);
-            // In scene space, like the glyphs: a sub-document (an iframe) is
-            // painted at its offset in the parent's scene.
-            let mut viewport = Some(Rect::new(
-                self.context.initial_x,
-                self.context.initial_y,
-                self.context.initial_x + self.context.width as f64,
-                self.context.initial_y + self.context.height as f64,
-            ));
-            while let Some(id) = ancestor {
-                let Some(node) = self.context.dom.get_node(id) else {
-                    break;
-                };
-                if node.primary_styles().is_some_and(|style| {
-                    let effects = style.get_effects();
-                    !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty()
-                }) {
-                    viewport = None;
-                    break;
-                }
-                ancestor = node.parent;
-            }
+            let viewport = self.visible_scene();
             let mut cached = self
                 .context
                 .paint_cache
@@ -1626,8 +1587,7 @@ impl ElementCx<'_, '_> {
                     let style = StripPaint {
                         quality,
                         x_extend: peniko::Extend::Pad,
-                        snap_top: false,
-                        snap_bottom: false,
+                        visible: self.visible_scene(),
                     };
                     paint_image_strips(scene, image, style, transform, area);
                 },
