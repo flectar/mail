@@ -79,6 +79,14 @@ app's release builds it still built the large ones on the stack and copied them.
 Now the generated code fills each component through a pointer to its final
 place, one field at a time, and does the same for the components in it.
 
+`0052-smaller-code-around-components.patch` moves a reference to a component
+into the reference to one of its parts, which counted up for a copy and down for
+the original. It hands a component to the functions that install its bindings
+as two pointers, and uses the component's one function table when its items are
+taken away, where the code kept a second table. Its part in Slint's core is
+`patches/slint-core/0050-bindings-through-one-call.patch`, so the two go
+together.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The application lockfiles
 resolve the patched crates, so the standalone lockfiles of `slint` and its
 compiler are omitted. The one of `vtable` stays for its tests, which CI runs.
