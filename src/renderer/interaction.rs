@@ -17,6 +17,18 @@ pub(crate) struct SelectionBookmark {
 /// selection extension begins (matches Android's 8dp touch slop).
 const LONG_PRESS_TOUCH_SLOP: f32 = 8.0;
 
+impl super::PreparedEmail {
+    /// `section` opens or closes. Whether the end that repeats an earlier
+    /// message is open is remembered by itself (renderer/quotes.rs).
+    fn section_changes(&mut self, section: NodeId) {
+        let repeated = self
+            .document
+            .get_node(section)
+            .is_some_and(super::quotes::is_repeated);
+        self.sections_changed |= !repeated;
+    }
+}
+
 impl GpuEmailRenderer {
     pub(super) fn pointer_input(
         &mut self,
@@ -226,8 +238,8 @@ impl GpuEmailRenderer {
         self.toggle_section_node(section);
         true
     }
-    /// Whether the user, or a link followed, opened or closed a section. The
-    /// message prepared again has them as it was sent.
+    /// Whether the user, find in page or a link followed opened or closed a
+    /// section. The message prepared again has them as it was sent.
     pub(crate) fn sections_changed(&self) -> bool {
         self.email
             .as_ref()
@@ -245,7 +257,7 @@ impl GpuEmailRenderer {
         self.long_press_origin = None;
         self.handle_drags_anchor = None;
         details::toggle(&mut email.document, section);
-        email.sections_changed = true;
+        email.section_changes(section);
         self.relayout_now();
     }
     pub fn take_activation(&mut self) -> Option<String> {
@@ -344,6 +356,7 @@ impl GpuEmailRenderer {
             let Some(email) = self.email.as_mut() else {
                 break;
             };
+            email.section_changes(section);
             details::open_section(&mut email.document, section);
             if !self.relayout_now() {
                 break;
