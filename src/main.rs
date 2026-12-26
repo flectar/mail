@@ -324,7 +324,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::error::TryRecvError;
-use ui_dispatch::{UiSender, UiWake, bounded_ui_channel, recv_within};
+use ui_dispatch::{UiReceiver, UiSender, UiWake, bounded_ui_channel, recv_within};
 use ui_message::{AppWindowMessages, UiMessage, translated};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,

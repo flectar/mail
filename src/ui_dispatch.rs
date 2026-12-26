@@ -16,8 +16,21 @@ const UI_UPDATE_QUEUE_CAPACITY: usize = 16;
 /// drains updates on the next event-loop turn; the bound prevents a suspended
 /// or blocked window from retaining an unlimited number of materialized
 /// models, images, or task results.
-pub(crate) fn bounded_ui_channel<T>() -> (mpsc::Sender<T>, mpsc::Receiver<T>) {
-    mpsc::channel(UI_UPDATE_QUEUE_CAPACITY)
+///
+/// The updates wait in boxes: tokio sets up room for 32 at a time in each
+/// queue, which took up to 27 KB for the largest ones without any waiting.
+pub(crate) fn bounded_ui_channel<T>() -> (mpsc::Sender<Box<T>>, UiReceiver<T>) {
+    let (sender, receiver) = mpsc::channel(UI_UPDATE_QUEUE_CAPACITY);
+    (sender, UiReceiver(receiver))
+}
+
+/// The UI thread's end of a [`bounded_ui_channel`].
+pub(crate) struct UiReceiver<T>(mpsc::Receiver<Box<T>>);
+
+impl<T> UiReceiver<T> {
+    pub(crate) fn try_recv(&mut self) -> Result<T, mpsc::error::TryRecvError> {
+        self.0.try_recv().map(|update| *update)
+    }
 }
 
 #[derive(Clone)]
@@ -59,7 +72,7 @@ impl UiWake {
 }
 
 pub(crate) struct UiSender<T> {
-    sender: mpsc::Sender<T>,
+    sender: mpsc::Sender<Box<T>>,
     wake: UiWake,
 }
 
@@ -73,12 +86,15 @@ impl<T> Clone for UiSender<T> {
 }
 
 impl<T> UiSender<T> {
-    pub(crate) fn new(sender: mpsc::Sender<T>, wake: UiWake) -> Self {
+    pub(crate) fn new(sender: mpsc::Sender<Box<T>>, wake: UiWake) -> Self {
         Self { sender, wake }
     }
 
     pub(crate) async fn send(&self, update: T) -> Result<(), mpsc::error::SendError<T>> {
-        self.sender.send(update).await?;
+        self.sender
+            .send(Box::new(update))
+            .await
+            .map_err(|refused| mpsc::error::SendError(*refused.0))?;
         self.wake.wake();
         Ok(())
     }
@@ -87,7 +103,7 @@ impl<T> UiSender<T> {
 /// Waits up to `longest` for the next update, None if it takes longer. The
 /// window stands still meanwhile, thus this is for what the user just asked
 /// to see and nearly always comes at once.
-pub(crate) fn recv_within<T>(updates: &mut mpsc::Receiver<T>, longest: Duration) -> Option<T> {
+pub(crate) fn recv_within<T>(updates: &mut UiReceiver<T>, longest: Duration) -> Option<T> {
     struct Unpark(Thread);
     impl Wake for Unpark {
         fn wake(self: Arc<Self>) {
@@ -98,8 +114,8 @@ pub(crate) fn recv_within<T>(updates: &mut mpsc::Receiver<T>, longest: Duration)
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     loop {
-        if let Poll::Ready(update) = updates.poll_recv(&mut context) {
-            return update;
+        if let Poll::Ready(update) = updates.0.poll_recv(&mut context) {
+            return update.map(|update| *update);
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -148,11 +164,11 @@ mod tests {
         let from = sender.clone();
         let answer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            from.try_send(1).unwrap();
+            from.try_send(Box::new(1)).unwrap();
         });
         assert_eq!(recv_within(&mut receiver, long), Some(1));
         answer.join().unwrap();
-        sender.try_send(2).unwrap();
+        sender.try_send(Box::new(2)).unwrap();
         assert_eq!(recv_within(&mut receiver, Duration::ZERO), Some(2));
         // Nothing more can come.
         drop(sender);
@@ -177,11 +193,13 @@ mod tests {
     fn ui_update_queue_has_a_hard_capacity() {
         let (sender, _receiver) = bounded_ui_channel();
         for update in 0..UI_UPDATE_QUEUE_CAPACITY {
-            sender.try_send(update).expect("queue has advertised room");
+            sender
+                .try_send(Box::new(update))
+                .expect("queue has advertised room");
         }
         assert!(matches!(
-            sender.try_send(UI_UPDATE_QUEUE_CAPACITY),
-            Err(TrySendError::Full(UI_UPDATE_QUEUE_CAPACITY))
+            sender.try_send(Box::new(UI_UPDATE_QUEUE_CAPACITY)),
+            Err(TrySendError::Full(refused)) if *refused == UI_UPDATE_QUEUE_CAPACITY
         ));
     }
 }
