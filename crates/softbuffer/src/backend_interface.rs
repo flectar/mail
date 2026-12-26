@@ -32,6 +32,10 @@ pub(crate) trait SurfaceInterface<D: HasDisplayHandle + ?Sized, W: HasWindowHand
     fn fetch(&mut self) -> Result<Vec<u32>, SoftBufferError> {
         Err(SoftBufferError::Unimplemented)
     }
+    /// Give back what only the next frames need. Returns whether the next one takes it again.
+    fn release_spare_memory(&mut self) -> bool {
+        false
+    }
 }
 
 pub(crate) trait BufferInterface {

@@ -1,0 +1,254 @@
+//! The software renderer draws a frame into the buffer that shows the last
+//! one, or into another that shows the one before it, whichever the
+//! compositor is done with. Every frame has to come out as if the whole
+//! window were drawn again.
+#[cfg(linux_desktop)]
+#[path = "../crates/softbuffer/src/backends/wayland/pages.rs"]
+mod pages;
+
+use slint::platform::{
+    Platform, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{Color, ComponentHandle, Rgb8Pixel};
+use std::{cell::RefCell, rc::Rc};
+
+const WIDTH: u32 = 200;
+const HEIGHT: u32 = 120;
+const BLACK: Rgb8Pixel = Rgb8Pixel::new(0, 0, 0);
+
+slint::slint! {
+    #[edition = "1.19"]
+    export component Moving inherits Window {
+        in property <length> across;
+        in property <length> down;
+        in property <color> tint;
+        in property <bool> shown;
+        background: white;
+
+        Rectangle {
+            x: root.across;
+            y: 4px;
+            width: 21px;
+            height: 13px;
+            background: root.tint;
+        }
+        Rectangle {
+            x: 110px;
+            y: root.down;
+            width: 30px;
+            height: 17px;
+            border-radius: 5px;
+            background: blue;
+            opacity: 0.4;
+        }
+        if root.shown: Rectangle {
+            x: 40px;
+            y: 50px;
+            width: 90px;
+            height: 24px;
+            background: green;
+        }
+    }
+}
+
+thread_local! {
+    static WINDOWS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Headless;
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        WINDOWS.with_borrow_mut(|windows| windows.push(window.clone()));
+        Ok(window)
+    }
+}
+
+/// Numbers that look random and are the same in every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % end
+    }
+}
+
+struct Buffer {
+    pixels: Vec<Rgb8Pixel>,
+    age: u8,
+}
+
+/// The two buffers of a window, chosen from as the patched softbuffer does.
+struct Surface {
+    front: Buffer,
+    back: Buffer,
+}
+
+impl Surface {
+    /// Draws a frame. Returns the age of the buffer it went into.
+    fn draw(&mut self, window: &MinimalSoftwareWindow, front_is_back: bool) -> u8 {
+        if !front_is_back && !matches!(self.back.age, 1 | 2) && self.front.age == 1 {
+            self.back.pixels.copy_from_slice(&self.front.pixels);
+            self.back.age = 1;
+        }
+        let buffer = if front_is_back {
+            &mut self.front
+        } else {
+            &mut self.back
+        };
+        let age = buffer.age;
+        let mut changed = false;
+        window.draw_if_needed(|renderer| {
+            renderer.set_repaint_buffer_type(match age {
+                1 => RepaintBufferType::ReusedBuffer,
+                2 => RepaintBufferType::SwappedBuffers,
+                _ => RepaintBufferType::NewBuffer,
+            });
+            let region = renderer.render(&mut buffer.pixels, WIDTH as usize);
+            changed = region.iter().next().is_some();
+        });
+        if changed {
+            if !front_is_back {
+                std::mem::swap(&mut self.front, &mut self.back);
+            }
+            self.front.age = 1;
+            if self.back.age != 0 {
+                self.back.age = self.back.age.saturating_add(1);
+            }
+        }
+        age
+    }
+}
+
+#[test]
+fn frames_in_either_buffer_show_the_same() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let drawn = Moving::new().unwrap();
+    let whole = Moving::new().unwrap();
+    drawn.show().unwrap();
+    whole.show().unwrap();
+    let windows = WINDOWS.take();
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let mut ages = [0; 3];
+
+    for scale_factor in [1.0, 1.25, 2.0] {
+        for window in &windows {
+            window.set_size(slint::PhysicalSize::new(WIDTH, HEIGHT));
+            window
+                .window()
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        }
+        let new = || Buffer {
+            pixels: vec![BLACK; (WIDTH * HEIGHT) as usize],
+            age: 0,
+        };
+        let mut surface = Surface {
+            front: new(),
+            back: new(),
+        };
+        for frame in 0..600 {
+            let change = numbers.below(6);
+            let value = numbers.below(97) as f32;
+            let shown = numbers.below(2) == 0;
+            for ui in [&drawn, &whole] {
+                match change {
+                    0 => ui.set_across(value),
+                    1 => ui.set_down(value),
+                    2 => ui.set_tint(Color::from_rgb_u8(value as u8 * 2, 90, 10)),
+                    3 => ui.set_shown(shown),
+                    4 => {
+                        ui.set_across(value / 2.0);
+                        ui.set_down(value);
+                    }
+                    // A frame in which nothing changes.
+                    _ => {}
+                }
+                ui.window().request_redraw();
+            }
+            // After a rest, the pages of the buffer that isn't shown are gone.
+            if numbers.below(12) == 0 {
+                surface.back.pixels.fill(BLACK);
+                surface.back.age = 0;
+            }
+            let age = surface.draw(&windows[0], numbers.below(2) == 0);
+            ages[usize::from(age).min(2)] += 1;
+
+            let mut expected = vec![BLACK; (WIDTH * HEIGHT) as usize];
+            windows[1].draw_if_needed(|renderer| {
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+                renderer.render(&mut expected, WIDTH as usize);
+            });
+            assert!(
+                surface.front.pixels == expected,
+                "frame {frame} at a scale of {scale_factor}, into a buffer of age {age}"
+            );
+        }
+    }
+    assert!(ages[1] > 200 && ages[2] > 200, "both kinds came: {ages:?}");
+}
+
+#[cfg(linux_desktop)]
+#[test]
+fn pages_go_and_come_back() {
+    use rustix::{
+        fs::{MemfdFlags, memfd_create},
+        mm::{MapFlags, ProtFlags, mmap, munmap},
+    };
+    use std::{fs::File, os::unix::fs::MetadataExt as _};
+
+    const SIZE: usize = 16 * 1024 * 1024;
+    let make = || {
+        let file = File::from(memfd_create("window", MemfdFlags::CLOEXEC).unwrap());
+        file.set_len(SIZE as u64).unwrap();
+        // SAFETY: a new mapping of a file that nothing else uses or shortens.
+        let map = unsafe {
+            let map = mmap(
+                std::ptr::null_mut(),
+                SIZE,
+                ProtFlags::READ | ProtFlags::WRITE,
+                MapFlags::SHARED,
+                &file,
+                0,
+            )
+            .unwrap();
+            std::slice::from_raw_parts_mut(map.cast::<u8>(), SIZE)
+        };
+        (file, map)
+    };
+    let held = |file: &File| file.metadata().unwrap().blocks() * 512;
+    let (front_file, front) = make();
+    let (back_file, back) = make();
+    for (at, byte) in front.iter_mut().enumerate() {
+        *byte = (at * 31 + at / 4096) as u8 | 1;
+    }
+
+    // Small enough for one thread, and large enough for two. None of them
+    // ends with a page.
+    for length in [4, 1320 * 800 * 4, 12 * 1024 * 1024 + 4] {
+        pages::copy(&mut back[..length], &front[..length]);
+        assert!(back[..length] == front[..length], "{length} bytes");
+        assert!(held(&back_file) < length as u64 + 8192, "no more than that");
+        pages::release(&back_file, 0, SIZE);
+        assert_eq!(held(&back_file), 0, "all pages of {length} bytes went");
+        assert!(back.iter().all(|byte| *byte == 0), "and it reads as empty");
+    }
+
+    // A picture that got smaller keeps all of itself.
+    let picture = 1320 * 800 * 4;
+    let shown = front[..picture].to_vec();
+    pages::release(&front_file, picture, SIZE);
+    assert!(front[..picture] == shown);
+    assert!(front[picture..].iter().all(|byte| *byte == 0));
+    assert!(held(&front_file) < picture as u64 + 4096);
+    assert_eq!(front_file.metadata().unwrap().len(), SIZE as u64);
+
+    for map in [front, back] {
+        // SAFETY: mapped above, with this size, and not used again.
+        unsafe { munmap(map.as_mut_ptr().cast(), SIZE).unwrap() };
+    }
+}

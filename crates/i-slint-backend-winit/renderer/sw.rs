@@ -452,6 +452,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         Ok(winit_window)
     }
 
+    fn release_spare_frames(&self) -> bool {
+        self.surface
+            .try_borrow_mut()
+            .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
+    }
+
     fn suspend(&self) -> Result<(), PlatformError> {
         #[cfg(target_os = "windows")]
         drop(self.swap_chain.borrow_mut().take());

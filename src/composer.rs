@@ -2654,7 +2654,9 @@ impl ComposeSession {
         let modifiers = std::cell::Cell::new(winit::keyboard::ModifiersState::empty());
         window.window().on_winit_window_event(move |native, event| {
             use winit::event::WindowEvent;
-            if !matches!(event, WindowEvent::RedrawRequested) {
+            if matches!(event, WindowEvent::RedrawRequested) {
+                crate::spare_frames::drawn();
+            } else {
                 crate::memory::release_free_heap_when_idle();
             }
             if let WindowEvent::KeyboardInput { event, .. } = event

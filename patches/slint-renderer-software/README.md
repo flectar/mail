@@ -95,6 +95,13 @@ the pixels stay the same. Slint 1.20 blends such rows with SIMD instructions
 the parts are created, for whole frames and line by line. Its test is
 `tests/background_turning_clear.rs`.
 
+`0041-frames-in-either-of-two-buffers.patch` is ours. A window can draw one
+frame over the last one and the next over the one before it, as Flectar Mail's
+does on Wayland with the patched softbuffer. The renderer keeps track of the
+changes across the two, where it drew the whole window for each switch and
+missed the changes of a frame drawn over the last one.
+`tests/window_buffers.rs` compares such frames with whole ones.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

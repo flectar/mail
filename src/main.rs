@@ -217,6 +217,8 @@ mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
+#[cfg(desktop)]
+mod spare_frames;
 mod startup;
 mod startup_metrics;
 mod store_damage;
@@ -10262,7 +10264,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         mail_view_model::release_sender_images();
         #[cfg(desktop)]
-        packed_tiles::pack_all();
+        {
+            packed_tiles::pack_all();
+            spare_frames::release_now(app.window());
+        }
         let core = state.borrow().core.clone();
         pressure_runtime.spawn(async move {
             if let Some(core) = core {
@@ -10273,6 +10278,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     memory::watch_pressure(&runtime);
     let idle_renderer = Rc::downgrade(&email_renderer);
+    #[cfg(desktop)]
+    let idle_app = app.as_weak();
     memory::on_ui_idle(move || {
         if let Some(renderer) = idle_renderer.upgrade()
             && let Ok(mut renderer) = renderer.try_borrow_mut()
@@ -10280,7 +10287,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             renderer.release_paint_buffers();
         }
         #[cfg(desktop)]
-        packed_tiles::pack_resting();
+        {
+            packed_tiles::pack_resting();
+            if let Some(app) = idle_app.upgrade() {
+                spare_frames::release_resting(app.window());
+            }
+        }
     });
 
     if start_hidden {

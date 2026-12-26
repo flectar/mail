@@ -494,6 +494,8 @@ roxmltree = "0.21.1"
 # the in-app MCP server too. Cargo cannot evaluate build.rs aliases; this is
 # `linux_desktop`.
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
+# The patched softbuffer's pages in tests/window_buffers.rs.
+rustix = { version = "1.0.1", features = ["fs", "mm"] }
 bytes = "1"
 http = "1"
 http-body-util = "0.1"
