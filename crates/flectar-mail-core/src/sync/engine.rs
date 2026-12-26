@@ -638,6 +638,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// From when a complete sync of each account counts for agents (#1025).
+    pub(crate) sync_baseline: Arc<crate::agents::sync::SyncBaseline>,
     /// The accounts' workers.
     pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
     /// The drafts that a composer or an agent's call has open.
@@ -694,6 +696,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            sync_baseline: Arc::new(crate::agents::sync::SyncBaseline::new()),
             workers: Default::default(),
             open_drafts: Default::default(),
             jmap_sends: Default::default(),
