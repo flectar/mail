@@ -345,6 +345,30 @@ pub(crate) fn set_local_hash(
     Ok(())
 }
 
+/// This device's id in the group, from its own record: the only one of them
+/// it keeps in step. `None` before it uploaded that.
+pub(crate) fn own_device(conn: &Connection) -> Result<Option<RecordId>> {
+    Ok(conn
+        .query_row(
+            "SELECT own.record_id FROM device_sync_local own
+             JOIN device_sync_mirror m ON m.record_id = own.record_id
+             WHERE m.collection = 'device' AND m.body IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Keep the latest stamp `clock` issued, for the next start to go on from.
+pub(crate) fn save_clock(conn: &Connection, clock: &Clock) -> Result<()> {
+    let floor = clock.floor();
+    conn.execute(
+        "UPDATE device_sync SET clock_ms = ?1, clock_counter = ?2 WHERE id = 1",
+        params![to_i64(floor.ms), i64::from(floor.counter)],
+    )?;
+    Ok(())
+}
+
 /// Forget that this device had the sends in the account that other devices
 /// scheduled, as the account goes from here, so that [`track`] doesn't upload
 /// their deletion: they are those devices' to send or cancel. This
@@ -565,6 +589,7 @@ pub(crate) struct RunStore {
     /// The newest change this run read, and the newest that it didn't get to
     /// see: the server gives only the last version of each record, so a
     /// sequence number it leaves out was that of an earlier one.
+    /// One that this device couldn't read is only remembered for the run.
     read: u64,
     left_out: u64,
     /// The mirror and outbox as loaded: [`RunStore::save`] writes only what

@@ -536,6 +536,7 @@ impl Core {
             return Err(error);
         }
         self.note_removals(vec![account_id]).await?;
+        self.queue_scheduled_changes(vec![account_id]).await?;
         self.remove_from_stores(account_id).await?;
         self.bus
             .emit(crate::events::CoreEvent::SendPermissionsChanged);

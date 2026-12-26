@@ -1191,6 +1191,18 @@ async fn laptop_and_phone(
 ) -> (Core, Core, i64) {
     let laptop = start_core(dirs[0]).await;
     let phone = start_core(dirs[1]).await;
+    let account = share_account(server, &laptop, &phone, account).await;
+    (laptop, phone, account)
+}
+
+/// Have both devices sync, with an account on which only the laptop is signed
+/// in. Returns the laptop's id of it.
+async fn share_account(
+    server: &Server,
+    laptop: &Core,
+    phone: &Core,
+    account: PortableAccountConfig,
+) -> i64 {
     laptop.import_account_configs(vec![account]).await.unwrap();
     let words = laptop
         .device_sync_turn_on(Some(server.url.clone()))
@@ -1210,7 +1222,57 @@ async fn laptop_and_phone(
         })
         .await
         .unwrap();
-    (laptop, phone, account)
+    account
+}
+
+/// Give the phone's account the folder that keeps the laptop's messages.
+async fn drafts_on(phone: &Core) {
+    let account = phone.list_accounts().await.unwrap()[0].id;
+    phone
+        .db
+        .write(move |conn| {
+            let drafts = Some(roles::DRAFTS);
+            flectar_mail_core::db::repo::folders::upsert(conn, account, "Drafts", None, drafts)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// The message that the phone shows of the laptop's send.
+async fn shown_on(phone: &Core) -> i64 {
+    phone
+        .db
+        .read(|conn| {
+            let sql = "SELECT message_id FROM pending_actions WHERE kind = 'send'";
+            Ok(conn.query_row(sql, [], |row| row.get(0))?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Have the phone delete the record of the one scheduled message, as an older
+/// version of the app does when it removes the account.
+async fn delete_as_an_older_version(phone: &Core) {
+    phone
+        .db
+        .write(|conn| {
+            let queued = conn.execute(
+                "INSERT INTO device_sync_outbox
+                   (record_id, base_seq, stamp_ms, stamp_counter, stamp_device, collection, schema)
+                 SELECT record_id, seq, ?1, 0,
+                        (SELECT own.record_id FROM device_sync_local own
+                         JOIN device_sync_mirror m ON m.record_id = own.record_id
+                         WHERE m.collection = 'device' AND m.body IS NOT NULL),
+                        collection, 0
+                 FROM device_sync_mirror WHERE collection = 'scheduled' AND body IS NOT NULL",
+                [now_ms()],
+            )?;
+            assert_eq!(queued, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 /// The phone removes the account, and the laptop, which keeps it, hears so.
@@ -1278,23 +1340,7 @@ async fn a_send_cancelled_on_a_device_that_then_removes_its_account_stays_cancel
     let paths = [dirs[0].path(), dirs[1].path()];
     let (laptop, phone, account) =
         laptop_and_phone(&server, paths, imap_account("me@example.com")).await;
-    // The phone keeps the laptop's message in Drafts.
-    let phone_account = phone.list_accounts().await.unwrap()[0].id;
-    phone
-        .db
-        .write(move |conn| {
-            let drafts = Some(roles::DRAFTS);
-            flectar_mail_core::db::repo::folders::upsert(
-                conn,
-                phone_account,
-                "Drafts",
-                None,
-                drafts,
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    drafts_on(&phone).await;
     schedule(&laptop, account, now_ms() + 3_600_000).await;
     // The laptop puts the message in the record, then uploads it.
     laptop.device_sync_run().await.unwrap();
@@ -1302,20 +1348,121 @@ async fn a_send_cancelled_on_a_device_that_then_removes_its_account_stays_cancel
     phone.device_sync_run().await.unwrap();
     assert_eq!(phone.scheduled_sends().await.unwrap().len(), 1);
 
-    let shown: i64 = phone
-        .db
-        .read(|conn| {
-            let sql = "SELECT message_id FROM pending_actions WHERE kind = 'send'";
-            Ok(conn.query_row(sql, [], |row| row.get(0))?)
-        })
-        .await
-        .unwrap();
+    let shown = shown_on(&phone).await;
     phone.cancel_scheduled_send(shown).await.unwrap();
     remove_on_the_phone(&laptop, &phone).await;
     assert_eq!(
         send_of(&laptop).await.map(|(state, _)| state),
         Some("cancelled".into())
     );
+}
+
+/// The phone has just started and hasn't read its sync keys yet.
+#[test]
+fn a_cancel_before_the_sync_keys_are_read_reaches_the_other_devices() {
+    let credentials = [(); 2].map(|()| Arc::new(MemoryCredentials::default()));
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let start = async || {
+        let laptop = start_core_with(dirs[0].path(), credentials[0].clone()).await;
+        let phone = start_core_with(dirs[1].path(), credentials[1].clone()).await;
+        (laptop, phone)
+    };
+    let first = runtime();
+    let Some(server) = first.block_on(start_server()) else {
+        return;
+    };
+    first.block_on(async {
+        let (laptop, phone) = start().await;
+        let config = imap_account("me@example.com");
+        let account = share_account(&server, &laptop, &phone, config).await;
+        drafts_on(&phone).await;
+        schedule(&laptop, account, now_ms() + 3_600_000).await;
+        laptop.device_sync_run().await.unwrap();
+        laptop.device_sync_run().await.unwrap();
+        phone.device_sync_run().await.unwrap();
+        assert_eq!(phone.scheduled_sends().await.unwrap().len(), 1);
+    });
+    drop(first);
+
+    runtime().block_on(async {
+        let (laptop, phone) = start().await;
+        let shown = shown_on(&phone).await;
+        phone.cancel_scheduled_send(shown).await.unwrap();
+        let account = phone.list_accounts().await.unwrap()[0].id;
+        phone.remove_account(account).await.unwrap();
+        for core in [&phone, &laptop] {
+            core.notify_ui_ready();
+            eventually(|| core.device_sync_status().state == DeviceSyncState::Idle).await;
+            core.device_sync_run().await.unwrap();
+        }
+        assert_eq!(
+            send_of(&laptop).await.map(|(state, _)| state),
+            Some("cancelled".into())
+        );
+    });
+}
+
+/// An older version on the phone takes the laptop's message out of the group
+/// as it removes the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_that_an_older_version_deletes_with_its_account_goes_out() {
+    let Some(server) = start_server().await else {
+        return;
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let paths = [dirs[0].path(), dirs[1].path()];
+    let (laptop, phone, account) =
+        laptop_and_phone(&server, paths, jmap_account("me@example.com")).await;
+    let send_at = now_ms() + 3_600_000;
+    schedule(&laptop, account, send_at).await;
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+
+    delete_as_an_older_version(&phone).await;
+    remove_on_the_phone(&laptop, &phone).await;
+    assert_eq!(send_of(&laptop).await, Some(("pending".into(), send_at)));
+}
+
+/// The phone has this version and removes the account. The laptop, with an
+/// older one, then deletes its own message for the group and holds it here
+/// for good. Days later it is updated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_that_an_older_version_held_doesnt_go_out_days_late() {
+    let Some(server) = start_server().await else {
+        return;
+    };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let paths = [dirs[0].path(), dirs[1].path()];
+    let (laptop, phone, account) =
+        laptop_and_phone(&server, paths, jmap_account("me@example.com")).await;
+    schedule(&laptop, account, now_ms() + 3_600_000).await;
+    laptop.device_sync_run().await.unwrap();
+    phone.device_sync_run().await.unwrap();
+    remove_on_the_phone(&laptop, &phone).await;
+
+    let days_ago = now_ms() - 3 * 86_400_000;
+    laptop
+        .db
+        .write(move |conn| {
+            let deleted = conn.execute(
+                "UPDATE device_sync_mirror SET schema = NULL, body = NULL
+                 WHERE collection = 'scheduled'",
+                [],
+            )?;
+            assert_eq!(deleted, 1);
+            conn.execute("UPDATE synced_sends SET send_at = ?1", [days_ago])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    laptop.device_sync_run().await.unwrap();
+    laptop.device_sync_run().await.unwrap();
+    assert_eq!(
+        send_of(&laptop).await.map(|(state, _)| state),
+        Some("failed".into())
+    );
+    // The user hears that it may have gone out.
+    assert_eq!(laptop.untold_uncertain_sends().await.unwrap().len(), 1);
 }
 
 /// An IMAP account keeps its drafts on the device that wrote them, so a send
