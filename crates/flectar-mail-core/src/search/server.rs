@@ -258,7 +258,7 @@ pub(crate) enum JmapSearch {
 /// mailbox ids by folder role, for folders the query names and for the Trash
 /// and Spam a search without one leaves out. Attachment names widen the
 /// search.
-pub(crate) fn jmap(tree: &Expr, mailboxes: &HashMap<&str, String>) -> JmapSearch {
+pub(crate) fn jmap(tree: &Expr, mailboxes: &HashMap<&str, Vec<String>>) -> JmapSearch {
     use jmap_client::email::query::Filter as Condition;
     let filter = match jmap_part(tree, mailboxes, true) {
         Part::All => None,
@@ -273,7 +273,9 @@ pub(crate) fn jmap(tree: &Expr, mailboxes: &HashMap<&str, String>) -> JmapSearch
     // Mail lists leave Trash and Spam out unless a search names them.
     let left_out = ["trash", "spam"]
         .iter()
-        .filter_map(|role| mailboxes.get(role).cloned())
+        .filter_map(|role| mailboxes.get(role))
+        .flatten()
+        .cloned()
         .collect::<Vec<_>>();
     if left_out.is_empty() {
         return JmapSearch::Filter(filter);
@@ -285,7 +287,11 @@ pub(crate) fn jmap(tree: &Expr, mailboxes: &HashMap<&str, String>) -> JmapSearch
     }))
 }
 
-fn jmap_part(expr: &Expr, mailboxes: &HashMap<&str, String>, widening: bool) -> Part<JmapFilter> {
+fn jmap_part(
+    expr: &Expr,
+    mailboxes: &HashMap<&str, Vec<String>>,
+    widening: bool,
+) -> Part<JmapFilter> {
     use jmap_client::email::query::Filter as Condition;
     let condition = |condition: Condition| Part::Some(JmapFilter::from(condition));
     // JMAP sizes are 32-bit: anything larger is as large as they go.
@@ -299,8 +305,11 @@ fn jmap_part(expr: &Expr, mailboxes: &HashMap<&str, String>, widening: bool) -> 
         Expr::Filter(filter) => match filter {
             Filter::From(from) => condition(Condition::from(from.as_str())),
             Filter::To(to) => condition(Condition::to(to.as_str())),
-            Filter::In(role) => match mailboxes.get(role) {
-                Some(id) => condition(Condition::in_mailbox(id.as_str())),
+            Filter::In(role) => match mailboxes.get(role).map(Vec::as_slice) {
+                Some([id]) => condition(Condition::in_mailbox(id.as_str())),
+                Some(ids) => Part::Some(JmapFilter::or(
+                    ids.iter().map(|id| Condition::in_mailbox(id.as_str())),
+                )),
                 None => Part::unsearchable(widening),
             },
             Filter::Anywhere => Part::All,
@@ -521,15 +530,15 @@ mod tests {
         assert_eq!(criteria("in:sent invoice"), "TEXT \"invoice\"");
     }
 
-    fn mailboxes() -> HashMap<&'static str, String> {
+    fn mailboxes() -> HashMap<&'static str, Vec<String>> {
         [("inbox", "m1"), ("trash", "m7"), ("spam", "m8")]
             .into_iter()
-            .map(|(role, id)| (role, id.to_owned()))
+            .map(|(role, id)| (role, vec![id.to_owned()]))
             .collect()
     }
 
     /// The filter JMAP gets for `query`, as JSON; `null` for every message.
-    fn jmap_json(query: &str, mailboxes: &HashMap<&str, String>) -> Option<Value> {
+    fn jmap_json(query: &str, mailboxes: &HashMap<&str, Vec<String>>) -> Option<Value> {
         match jmap(&tree(query), mailboxes) {
             JmapSearch::Filter(filter) => Some(serde_json::to_value(filter).unwrap()),
             JmapSearch::Nothing => None,
@@ -543,6 +552,15 @@ mod tests {
             Some(json!({"operator": "AND", "conditions": [
                 {"operator": "AND", "conditions": [{"text": "invoice"}, {"from": "ana"}]},
                 {"inMailboxOtherThan": ["m7", "m8"]},
+            ]}))
+        );
+        assert_eq!(
+            jmap_json(
+                "in:archive",
+                &HashMap::from([("archive", vec!["m2".to_owned(), "m3".to_owned()])])
+            ),
+            Some(json!({"operator": "OR", "conditions": [
+                {"inMailbox": "m2"}, {"inMailbox": "m3"}
             ]}))
         );
         assert_eq!(

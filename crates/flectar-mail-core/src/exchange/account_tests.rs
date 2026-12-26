@@ -147,6 +147,34 @@ async fn started(mailbox: &Mailbox) -> Started {
     }
 }
 
+/// Agents read an account as up to date once its worker noted a complete sync.
+#[tokio::test]
+async fn an_account_is_up_to_date_for_agents_once_it_synced() {
+    use crate::agents::sync::AgentSyncState;
+
+    let started = started(&Mailbox::new()).await;
+    let folders = started.core.list_folders(Some(started.account_id)).await;
+    let folders = folders.unwrap().iter().map(|folder| folder.id).collect();
+    let sync = started.core.agent_sync(started.account_id, folders).await;
+    let sync = sync.unwrap();
+    assert_eq!(sync.state, AgentSyncState::UpToDate);
+    assert!(sync.last_complete_sync >= Some(started.core.sync_baseline.of(started.account_id)));
+    assert!(sync.folders_not_synced.is_empty());
+}
+
+/// A complete sync with the old server tells agents nothing of the new one.
+#[tokio::test]
+async fn an_edited_account_needs_a_new_complete_sync_for_agents() {
+    let started = started(&Mailbox::new()).await;
+    let before = started.core.sync_baseline.of(started.account_id);
+    started
+        .core
+        .add_account_password(args(&started._server.url(), "s3cret"))
+        .await
+        .unwrap();
+    assert!(started.core.sync_baseline.of(started.account_id) > before);
+}
+
 impl Started {
     /// Takes `kind` on `target`, as the user does.
     async fn act(&self, kind: ActionKind, target: ActionTarget) {
@@ -598,4 +626,59 @@ async fn empty_trash_waits_for_a_move_out_of_trash() {
     assert_eq!(subjects(mailbox.items_in("f-inbox")), ["Kept"]);
     assert!(mailbox.items_in("f-deleted").is_empty());
     assert_eq!(mailbox.requests("MoveItem").len(), 2);
+}
+
+/// Archiving by month makes the folders when the change goes out. A server
+/// that refuses one gets the mail into the Archive.
+#[tokio::test]
+async fn archiving_by_month_makes_the_folders_on_the_server() {
+    use crate::archive_by_date::ArchiveBy;
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", super::test_mailbox::ROOT, "Archive");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(2)));
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    core.set_archive_by(account_id, ArchiveBy::Month)
+        .await
+        .unwrap();
+    let (thread, date) = core
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT thread_id, date FROM messages WHERE account_id = ?1",
+                [account_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    let date = chrono::DateTime::from_timestamp_millis(date).unwrap();
+    let month = date
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m")
+        .to_string();
+    let archive = || account.act(ActionKind::Archive, ActionTarget::Threads(vec![thread]));
+
+    mailbox.refuse("CreateFolder", "ErrorAccessDenied");
+    archive().await;
+    account.sync().await;
+    assert_eq!(mailbox.items_in("f-archive").len(), 1);
+    assert!(core.archive_by(account_id).await.unwrap().refused.is_some());
+
+    assert!(core.undo_last().await.unwrap());
+    account.sync().await;
+    assert_eq!(mailbox.items_in("f-inbox").len(), 1);
+
+    archive().await;
+    account.sync().await;
+    let [made] = <[_; 1]>::try_from(mailbox.folders_named(&month)).unwrap();
+    let [year] = <[_; 1]>::try_from(mailbox.folders_named(&month[..4])).unwrap();
+    assert_eq!((made.parent, &*year.parent), (year.id, "f-archive"));
+    assert_eq!(mailbox.items_in(&made.id).len(), 1);
+    assert_eq!(core.archive_by(account_id).await.unwrap().refused, None);
+    assert_eq!(account.unfinished().await, []);
+
+    assert!(core.undo_last().await.unwrap());
+    account.sync().await;
+    assert_eq!(mailbox.items_in("f-inbox").len(), 1);
 }

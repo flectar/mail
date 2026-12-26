@@ -2,7 +2,11 @@
 //! the first request. Save the complete, opaque continuation URL with the
 //! page's changes. See https://learn.microsoft.com/graph/delta-query-messages
 
-use super::{Mail, decode, invalid, refused, validated_graph_url};
+use super::batch::Request;
+use super::{
+    Mail, PREFER, PREFER_LARGE, decode, invalid, is_answer, only_this_failed, refused,
+    validated_graph_url,
+};
 use crate::db::repo::ews::TreeFolder;
 use crate::error::{CoreError, Result};
 use crate::exchange::mail::{Delta, FlagStatus, Item, ItemChange, ItemKind, ItemPage, MessagePage};
@@ -12,6 +16,7 @@ use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use url::Url;
 
 const FOLDER_FIELDS: &str = "id,parentFolderId,displayName,isHidden";
@@ -21,6 +26,38 @@ pub(crate) struct FolderPage {
     pub state: String,
     pub last: bool,
     pub changes: Vec<(String, Option<TreeFolder>)>,
+}
+
+/// How many messages [`Mail::newest`] asks for at once, as many as a page of
+/// changes has.
+const NEWEST: &str = "50";
+
+/// How often a message is asked for that the server has a fault with, and how
+/// long to wait in between.
+const TRIES: usize = 3;
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1_000 });
+
+/// What reading messages one at a time brought.
+#[derive(Default)]
+pub(crate) struct ReadEach {
+    pub items: HashMap<String, Item>,
+    pub gone: HashSet<String>,
+    /// Those the server gave no good answer for.
+    pub left_out: Vec<String>,
+}
+
+/// Messages of a folder as they are now, newest first.
+pub(crate) struct Newest {
+    pub items: Vec<Item>,
+    /// Where the older ones are.
+    pub next: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MessageList {
+    value: Vec<Value>,
+    #[serde(rename = "@odata.nextLink")]
+    next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,8 +231,14 @@ impl Mail {
     /// being synced. Following a different folder's cursor during a full
     /// listing could make all the original folder's messages look deleted.
     fn delta_url(&self, link: &str, folder_id: Option<&str>) -> Result<Url> {
+        self.page_url(link, folder_id, true)
+    }
+
+    /// [`Self::delta_url`], or without `delta`, a link that goes on with the
+    /// list itself.
+    fn page_url(&self, link: &str, folder_id: Option<&str>, delta: bool) -> Result<Url> {
         let url = validated_graph_url(link)?;
-        let bad = || invalid("mail delta URL");
+        let bad = || invalid("mail page URL");
         let path = url.path().strip_prefix("/v1.0/").ok_or_else(bad)?;
         let segments: Vec<_> = path.split('/').collect();
         let collection = match segments.as_slice() {
@@ -223,8 +266,14 @@ impl Mail {
                 (rest, "messages")
             }
         };
-        if !matches!(resource, [name, delta] if name.eq_ignore_ascii_case(expected) && delta.eq_ignore_ascii_case("delta"))
-        {
+        let fits = match resource {
+            [name] if !delta => name.eq_ignore_ascii_case(expected),
+            [name, last] if delta => {
+                name.eq_ignore_ascii_case(expected) && last.eq_ignore_ascii_case("delta")
+            }
+            _ => false,
+        };
+        if !fits {
             return Err(bad());
         }
         Ok(url)
@@ -235,12 +284,15 @@ impl Mail {
         initial: Url,
         folder_id: Option<&str>,
         previous: Option<&str>,
+        prefer: &str,
     ) -> Result<Delta<Page>> {
         let url = match previous {
             Some(link) => self.delta_url(link, folder_id)?,
             None => initial,
         };
-        let response = self.response(Method::GET, url, None, None).await?;
+        let response = self
+            .response_as(prefer, Method::GET, url, None, None)
+            .await?;
         let status = response.status();
         if status.is_success() {
             return Ok(Delta::Page(decode(response).await?));
@@ -285,7 +337,7 @@ impl Mail {
     pub(crate) async fn folders(&self, previous: Option<&str>) -> Result<Delta<FolderPage>> {
         let mut url = self.endpoint(&["mailFolders", "delta"])?;
         url.query_pairs_mut().append_pair("$select", FOLDER_FIELDS);
-        let page = match self.delta(url, None, previous).await? {
+        let page = match self.delta(url, None, previous, PREFER).await? {
             Delta::Page(page) => page,
             Delta::Missing => return Ok(Delta::Missing),
             Delta::Expired => return Ok(Delta::Expired),
@@ -334,10 +386,141 @@ impl Mail {
         Ok(item)
     }
 
+    /// Reads messages one at a time. One that the server refuses, or can't
+    /// answer for after some tries, is left out, as it would hold up all the
+    /// others at every check. What isn't about a message alone is an error.
+    pub(crate) async fn read_each(&self, mut ids: Vec<String>) -> Result<ReadEach> {
+        let mut read = ReadEach::default();
+        let mut problems = HashMap::<_, usize>::new();
+        for tries_left in (0..TRIES).rev() {
+            let mut again = Vec::new();
+            for id in ids {
+                let error = match self.item(&id).await {
+                    Ok(item) => {
+                        read.items.insert(id, item);
+                        continue;
+                    }
+                    Err(error) => error,
+                };
+                match &error {
+                    CoreError::NotFound(_) => {
+                        read.gone.insert(id);
+                    }
+                    CoreError::Network(reason) if tries_left > 0 && is_answer(reason) => {
+                        again.push(id);
+                    }
+                    _ => {
+                        let Some(problem) = only_this_failed(&error) else {
+                            return Err(error);
+                        };
+                        *problems.entry(problem).or_default() += 1;
+                        read.left_out.push(id);
+                    }
+                }
+            }
+            if again.is_empty() {
+                break;
+            }
+            tokio::time::sleep(PAUSE).await;
+            ids = again;
+        }
+        for (problem, messages) in problems {
+            tracing::warn!(
+                account_id = self.owner,
+                problem,
+                messages,
+                "Microsoft Graph gave no good answer for messages; going on without them"
+            );
+        }
+        Ok(read)
+    }
+
+    /// Messages, at most [`BATCH_MOST`], wherever each is now, or None once
+    /// it's gone.
+    pub(crate) async fn items(&self, ids: &[String]) -> Result<Vec<Result<Option<Item>>>> {
+        let mut requests = Vec::with_capacity(ids.len());
+        for id in ids {
+            let mut url = self.endpoint(&["messages", id])?;
+            url.query_pairs_mut().append_pair("$select", MESSAGE_FIELDS);
+            requests.push(Request::new(Method::GET, url));
+        }
+        let answers = self.together(requests).await?.into_iter().zip(ids);
+        let items = answers.map(|(answer, id)| {
+            let answer = answer?;
+            // Only an explicit item-not-found response confirms that.
+            if answer.status == StatusCode::NOT_FOUND
+                && answer.body["error"]["code"] == "ErrorItemNotFound"
+            {
+                return Ok(None);
+            }
+            let item = message(&answer.success()?)?;
+            if item.id != *id {
+                return Err(invalid("message ID"));
+            }
+            Ok(Some(item))
+        });
+        Ok(items.collect())
+    }
+
+    /// The newest messages of a folder, or with `next`, those that follow.
+    /// None when the folder is gone. Unlike a round of changes this always
+    /// starts with the newest. See
+    /// https://learn.microsoft.com/graph/api/user-list-messages
+    pub(crate) async fn newest(
+        &self,
+        folder_id: &str,
+        next: Option<&str>,
+    ) -> Result<Option<Newest>> {
+        let url = match next {
+            Some(link) => self.page_url(link, Some(folder_id), false)?,
+            None => {
+                let mut url = self.endpoint(&["mailFolders", folder_id, "messages"])?;
+                url.query_pairs_mut()
+                    .append_pair("$select", MESSAGE_FIELDS)
+                    .append_pair("$orderby", "receivedDateTime desc")
+                    .append_pair("$top", NEWEST);
+                url
+            }
+        };
+        let response = self.response(Method::GET, url, None, None).await?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(refused(status));
+        }
+        let list: MessageList = decode(response).await?;
+        let mut rows = Vec::new();
+        let mut partial = Vec::new();
+        for row in &list.value {
+            match message(row) {
+                Ok(item) => rows.push(Ok(item)),
+                Err(_) => {
+                    let id = id_of(row)?;
+                    partial.push(id.to_owned());
+                    rows.push(Err(id));
+                }
+            }
+        }
+        let mut read = self.read_each(partial).await?;
+        let items = rows.into_iter().filter_map(|row| match row {
+            Ok(item) => Some(item),
+            Err(id) => read.items.remove(id),
+        });
+        Ok(Some(Newest {
+            items: items.collect(),
+            next: list.next,
+        }))
+    }
+
+    /// A page of a folder's changes, or of its listing. A `large` one has four
+    /// times as many messages.
     pub(crate) async fn messages(
         &self,
         folder_id: &str,
         previous: Option<&str>,
+        large: bool,
     ) -> Result<Delta<MessagePage>> {
         let mut url = self.endpoint(&["mailFolders", folder_id, "messages", "delta"])?;
         // A date filter on a message delta silently caps a folder at 5,000
@@ -345,7 +528,8 @@ impl Mail {
         url.query_pairs_mut()
             .append_pair("$select", MESSAGE_FIELDS)
             .append_pair("$orderby", "receivedDateTime desc");
-        let result = match self.delta(url, Some(folder_id), previous).await? {
+        let prefer = if large { PREFER_LARGE } else { PREFER };
+        let result = match self.delta(url, Some(folder_id), previous, prefer).await? {
             Delta::Page(page) => page,
             Delta::Missing => return Ok(Delta::Missing),
             Delta::Expired => return Ok(Delta::Expired),
@@ -364,30 +548,42 @@ impl Mail {
                 latest.push((id.to_owned(), row));
             }
         }
-        for (id, row) in latest.into_iter().rev() {
+        latest.reverse();
+        // A partial delta must not overwrite previously stored fields
+        // with defaults. Read the current resource when necessary.
+        let mut partial = Vec::new();
+        for (id, row) in &latest {
             if row.get("@removed").is_some() {
-                changes.push(ItemChange::Deleted { id });
                 continue;
             }
-            // A partial delta must not overwrite previously stored fields
-            // with defaults. Read the current resource when necessary.
-            let item = match message(row) {
-                Ok(item) => item,
-                Err(_) => match self.item(&id).await {
-                    Ok(item) => item,
-                    Err(CoreError::NotFound(_)) => {
-                        changes.push(ItemChange::Deleted { id });
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                },
-            };
-            changes.push(ItemChange::Created {
-                id: id.clone(),
-                kind: ItemKind::Message,
-                received_ms: item.received_ms,
-            });
-            items.insert(id, item);
+            match message(row) {
+                Ok(item) => {
+                    items.insert(id.clone(), item);
+                }
+                Err(_) => partial.push(id.clone()),
+            }
+        }
+        let read = self.read_each(partial).await?;
+        items.extend(read.items);
+        // New mail can come whole and then again with only what changed since.
+        // Without a good answer the whole row does until the next question.
+        for id in &read.left_out {
+            let rows = result.value.iter().rev();
+            let mut rows = rows.filter(|row| row["id"] == id.as_str());
+            if let Some(item) = rows.find_map(|row| message(row).ok()) {
+                items.insert(id.clone(), item);
+            }
+        }
+        for (id, row) in latest {
+            if row.get("@removed").is_some() || read.gone.contains(&id) {
+                changes.push(ItemChange::Deleted { id });
+            } else if let Some(item) = items.get(&id) {
+                changes.push(ItemChange::Created {
+                    kind: ItemKind::Message,
+                    received_ms: item.received_ms,
+                    id,
+                });
+            }
         }
         Ok(Delta::Page(MessagePage {
             page: ItemPage {
@@ -396,6 +592,7 @@ impl Mail {
                 changes,
             },
             items,
+            left_out: read.left_out,
         }))
     }
 }

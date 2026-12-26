@@ -315,7 +315,11 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     });
     // A window hidden before its first frame starts again when it is shown.
     #[cfg(desktop)]
-    crate::gpu_start::abandoned();
+    {
+        crate::gpu_start::abandoned();
+        // Links waited for that frame.
+        mailto_links::open_pending_soon(app);
+    }
     app.invoke_suspend_rendering(true);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
 }

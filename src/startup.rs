@@ -23,7 +23,7 @@ use flectar_mail_core::{
     models::{
         Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, InTrash,
         JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights, Settings,
-        ThreadCursor, normalized_workspace_list_pane_width,
+        ThreadCursor, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -91,9 +91,13 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) from_trash: bool,
     #[serde(default)]
+    pub(crate) in_drafts: bool,
+    #[serde(default)]
     pub(crate) archivable: Archivable,
     #[serde(default)]
     pub(crate) archive_list: mail::ArchiveList,
+    #[serde(default)]
+    pub(crate) in_scheduled: bool,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -128,8 +132,10 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            in_drafts: message.in_drafts,
             archivable: message.archivable,
             archive_list: message.archive_list,
+            in_scheduled: message.in_scheduled,
         }
     }
 }
@@ -162,6 +168,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: message.label,
             unread: message.unread,
             starred: message.starred,
@@ -183,8 +190,11 @@ impl From<WarmStartMessage> for mail::MailMessage {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: message.in_drafts,
+            in_scheduled: message.in_scheduled,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
@@ -649,6 +659,8 @@ pub(crate) struct StartupCalendarSnapshot {
     pub(crate) calendar_events: Vec<LocalCalendarEvent>,
     pub(crate) calendar_accounts: Vec<LocalCalendarAccount>,
     pub(crate) calendar_sources: Vec<LocalCalendarSource>,
+    /// The calendars the filter hides, None where that couldn't be read.
+    pub(crate) hidden_calendars: Option<std::collections::HashSet<i64>>,
 }
 
 pub(crate) enum StartupUpdate {
@@ -707,6 +719,8 @@ pub(crate) struct PendingCoreUpdates {
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
     pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
+    /// The mailboxes no longer shared whose unsent messages moved (#1494).
+    pub(crate) moved_drafts: Option<Vec<flectar_mail_core::unshared_drafts::MovedDrafts>>,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -846,7 +860,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
     visible_month: chrono::NaiveDate,
 ) -> StartupCalendarSnapshot {
     let calendar_range = calendar_range_millis(visible_month);
-    let (connections, carddav_connections, jmap_contacts, events, calendars) = tokio::join!(
+    let (connections, carddav_connections, jmap_contacts, events, calendars, hidden) = tokio::join!(
         core.load_calendar_connections(),
         core.load_carddav_connections(),
         core.load_jmap_contacts(),
@@ -857,6 +871,7 @@ pub(crate) async fn load_startup_calendar_snapshot(
             }
         },
         core.load_calendars(None),
+        core.hidden_calendars(),
     );
 
     StartupCalendarSnapshot {
@@ -870,6 +885,11 @@ pub(crate) async fn load_startup_calendar_snapshot(
             .collect(),
         calendar_accounts: calendar_accounts(accounts),
         calendar_sources: calendar_sources(calendars.unwrap_or_default()),
+        hidden_calendars: hidden
+            .inspect_err(
+                |error| tracing::warn!(%error, "could not read which calendars are hidden"),
+            )
+            .ok(),
     }
 }
 
@@ -925,6 +945,34 @@ pub(crate) fn spawn_core_event_listener(
             }
         };
         permissions().await;
+        // Nothing else tells of a send that the app's end cut off (#1621).
+        if let Some(core) = stores.upgrade() {
+            match core.untold_uncertain_sends().await {
+                Ok(sends) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .send_uncertain |= !sends.is_empty()
+                }
+                Err(error) => tracing::warn!(%error, "could not read which sends may be out"),
+            }
+        }
+        // So does what a mailbox left that is no longer shared, until the user
+        // has closed the notice of it.
+        let moved_drafts = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.moved_drafts().await {
+                    Ok(moved) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .moved_drafts = Some(moved)
+                    }
+                    Err(error) => tracing::warn!(%error, "could not read which drafts moved"),
+                }
+            }
+        };
+        moved_drafts().await;
         wake.wake();
 
         // Core events come from database work: sync steps, new and changed
@@ -1094,6 +1142,7 @@ pub(crate) fn spawn_core_event_listener(
                 // the accounts and the mail lists are read again, quietly.
                 Ok(CoreEvent::SharedMailboxesChanged) => {
                     accounts_changed.note();
+                    moved_drafts().await;
                     let mut pending = pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1331,6 +1380,7 @@ pub(crate) fn apply_settings(
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    crate::quick_reply::offer(app, settings.reply_under_message);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
@@ -1419,6 +1469,11 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    app.global::<crate::SidebarPane>().set_chosen(
+        settings
+            .workspace_sidebar_width
+            .map_or(0, normalized_workspace_sidebar_width) as f32,
+    );
 }
 
 /// The light or dark mode, palette and custom colors.
@@ -2035,6 +2090,7 @@ mod warm_start_tests {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_end: Default::default(),
             label: "UNREAD".into(),
             unread: true,
             starred: false,
@@ -2055,8 +2111,11 @@ mod warm_start_tests {
             can_unsubscribe: false,
             can_block: false,
             reply_list: None,
+            in_drafts: false,
+            in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            text_repair: Default::default(),
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),

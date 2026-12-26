@@ -378,7 +378,7 @@ impl Account {
             &self.config,
             &resources,
             None,
-            false,
+            Extent::Part,
             false,
             None,
             Arrivals::None,

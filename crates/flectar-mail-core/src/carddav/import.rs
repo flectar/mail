@@ -42,9 +42,10 @@ pub fn read(bytes: &[u8]) -> Result<ImportedCards, ContactFileProblem> {
     Ok(imported)
 }
 
-/// The file's text. vCard 4.0 is always UTF-8. Older files may be UTF-16
-/// with a byte order mark, or in a legacy charset, most often Windows-1252.
-fn decode(bytes: &[u8]) -> Cow<'_, str> {
+/// The text of a vCard or calendar file. vCard 4.0 is always UTF-8, and
+/// iCalendar nearly always. Older files may be UTF-16 with a byte order
+/// mark, or in a legacy charset, most often Windows-1252.
+pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
     if let Some((encoding, bom)) = encoding_rs::Encoding::for_bom(bytes) {
         return Cow::Owned(
             encoding
@@ -55,6 +56,10 @@ fn decode(bytes: &[u8]) -> Cow<'_, str> {
     }
     match std::str::from_utf8(bytes) {
         Ok(text) => Cow::Borrowed(text),
+        // Only cut off in the middle of its last character.
+        Err(error) if error.error_len().is_none() => {
+            String::from_utf8_lossy(&bytes[..error.valid_up_to()])
+        }
         Err(_) => {
             encoding_rs::WINDOWS_1252
                 .decode_without_bom_handling(bytes)

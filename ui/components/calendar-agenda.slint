@@ -23,7 +23,7 @@ export global CalendarAgendaNavigation {
     pure callback index([CalendarAgendaRow], string) -> int;
 }
 
-// View-only filters: these do not change provider sync settings.
+// What all views of the calendar show. It never changes which calendars sync.
 export component CalendarAgendaFilter inherits Rectangle {
     in property <[CalendarAgendaFilterRow]> filters;
     in property <int> filter-count;
@@ -38,6 +38,7 @@ export component CalendarAgendaFilter inherits Rectangle {
         width: parent.width;
         height: parent.height;
         compact: root.compact;
+        grouped: !root.compact;
         icon: Icons.filter;
         icon-color: root.filter-count > 0 ? AppTheme.accent : AppTheme.secondary;
         active: popup.is-open || root.filter-count > 0;
@@ -53,7 +54,7 @@ export component CalendarAgendaFilter inherits Rectangle {
         x: root.width - self.width;
         y: PopupMenuSpace.clear-y(root.height + 4px, self.height, root.absolute-position.y, 0px);
         width: 288px;
-        height: PopupMenuSpace.clear-height(min(400px, 90px + root.filters.length * 52px));
+        height: PopupMenuSpace.clear-height(min(400px, 74px + filter-caption.preferred-height + root.filters.length * 52px));
         close-policy: close-on-click-outside;
         forward-focus: popup-focus;
         Rectangle {
@@ -75,7 +76,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                         Text { text: @tr("Show calendars"); color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; horizontal-stretch: 1; }
                         Button { text: @tr("Reset"); enabled: root.filter-count > 0; clicked => { root.cleared(); } }
                     }
-                    Text { text: @tr("Filters only affect this agenda."); color: AppTheme.secondary; font-size: TypeScale.caption; }
+                    filter-caption := Text { text: @tr("Hidden calendars still sync and remind you."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
                     filter-list := ListView {
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;

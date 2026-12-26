@@ -51,6 +51,11 @@ pub use crate::compose_paste::MAX_HTML_BYTES as MAX_CLIPBOARD_HTML_BYTES;
 #[cfg(any(test, target_os = "android", target_env = "ohos"))]
 mod memory_levels;
 
+/// Which window hears what Android tells of the network, whose rules every
+/// platform tests.
+#[cfg(any(test, target_os = "android"))]
+mod network_watch;
+
 /// Which key signed an Android copy, whose rules every platform tests.
 #[cfg(any(test, target_os = "android"))]
 mod android_signing;
@@ -67,20 +72,32 @@ pub(crate) mod windows_security;
 #[cfg(target_os = "macos")]
 pub(crate) mod app_delegate;
 
-/// The system's own symbols, which the Apple-style look shows as its icons.
-#[cfg(system_symbols)]
-pub(crate) mod system_symbols;
-/// The sidebar AppKit draws, which the Apple-style look puts under a window's
-/// own pixels.
-#[cfg(appkit_look)]
-pub(crate) mod system_sidebar;
 /// The material the system draws behind a window, which the Windows-style
 /// look stands on.
 #[cfg(system_material)]
 pub(crate) mod system_material;
+/// The sidebar AppKit draws, which the Apple-style look puts under a window's
+/// own pixels.
+#[cfg(appkit_look)]
+pub(crate) mod system_sidebar;
+/// The system's own symbols, which the Apple-style look shows as its icons.
+#[cfg(system_symbols)]
+pub(crate) mod system_symbols;
 
 #[cfg(any(test, target_os = "android"))]
 mod android_fonts;
+
+/// The languages chosen in the system's settings, best first, as locales.
+#[cfg(not(target_env = "ohos"))]
+pub(crate) fn system_languages() -> Vec<String> {
+    sys_locale::get_locales().collect()
+}
+
+/// The first of [`system_languages`].
+#[cfg(not(target_env = "ohos"))]
+pub(crate) fn system_language() -> Option<String> {
+    sys_locale::get_locale()
+}
 
 /// The operating system's proxy settings.
 mod system_proxy;

@@ -464,7 +464,7 @@ impl ConnectedClient {
         let response = self
             .http
             .post(url)
-            .timeout(self.timeout)
+            .timeout(net::timeouts::for_size(self.timeout, blob.len() as u64))
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .body(blob)
             .send()
@@ -549,9 +549,16 @@ impl ConnectedClient {
         Client::handle_error(asked_to_wait(request.send().await?)?).await
     }
 
-    /// Starts a download over the session's connection.
+    /// Starts a small download over the session's connection.
     pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
         self.http.get(url).timeout(self.timeout)
+    }
+
+    /// Starts the download of a message or a file in one, which may take as
+    /// long as it needs. It has no deadline: whoever reads it waits no more
+    /// than [`Self::timeout`] for the answer and for each piece.
+    pub(crate) fn get_large(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.http.get(url)
     }
 
     /// The server reported another Session state than this one: capabilities,
@@ -1432,15 +1439,21 @@ fn limit(error: &jmap_client::Error) -> Option<CoreError> {
                 )
             ) && problem.limit() == Some("maxConcurrentRequests");
             if too_many_at_once {
-                Some(limited(LimitKind::Connections, None, &problem.to_string()))
+                Some(limited(LimitKind::Connections, None, &shown(problem)))
             } else if problem.status() == Some(429) {
-                Some(limited(LimitKind::Requests, None, &problem.to_string()))
+                Some(limited(LimitKind::Requests, None, &shown(problem)))
             } else {
                 None
             }
         }
         _ => None,
     }
+}
+
+/// An error with the server's own words, on one line and no longer than a
+/// notice can take.
+pub(crate) fn shown(error: &impl std::fmt::Display) -> String {
+    crate::http_body::single_line_excerpt(&error.to_string(), 512)
 }
 
 pub fn map_error(error: jmap_client::Error) -> CoreError {
@@ -1458,6 +1471,7 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
             ))
         }
         jmap_client::Error::Transport(source) => CoreError::Jmap(transport_failure(source)),
+        jmap_client::Error::Problem(_) => CoreError::Jmap(shown(&error)),
         _ if is_refusal(&error) => CoreError::JmapRefused(error.to_string()),
         _ => CoreError::Jmap(error.to_string()),
     }
@@ -2067,6 +2081,120 @@ pub(crate) mod tests {
         );
     }
 
+    /// A connection to a server on a slow line, which waits a second where an
+    /// account waits 30. The blob it's asked for says how it answers, and so
+    /// does the content type of an upload.
+    async fn on_a_slow_line() -> (ConnectedClient, tokio::task::JoinHandle<()>) {
+        async fn answer(mut stream: tokio::net::TcpStream, session: String) {
+            const TENTH: &str = "ten bytes.";
+            let mut request = Vec::new();
+            let mut chunk = vec![0; 64 * 1024];
+            let (head, body) = loop {
+                let size = stream.read(&mut chunk).await.unwrap();
+                if size == 0 {
+                    return;
+                }
+                request.extend_from_slice(&chunk[..size]);
+                if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let head = String::from_utf8(request[..end].to_vec()).unwrap();
+                    break (head.to_ascii_lowercase(), request.len() - end - 4);
+                }
+            };
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map_or(0, |length| length.trim().parse::<usize>().unwrap());
+            let mut left = length - body;
+            while left > 0 {
+                let size = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(size, 0, "the upload ended early");
+                left -= size;
+            }
+            let pause = std::time::Duration::from_millis;
+            let ok = |length: usize| {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+            };
+            let reply = if head.starts_with("post /upload/") {
+                tokio::time::sleep(pause(1500)).await;
+                r#"{"accountId":"mail-account","blobId":"b","type":"message/rfc822","size":1}"#
+                    .to_owned()
+            } else if head.starts_with("get /download/") {
+                if head.contains("/silent/") {
+                    std::future::pending::<()>().await;
+                }
+                stream.write_all(ok(100).as_bytes()).await.unwrap();
+                for _ in 0..10 {
+                    stream.write_all(TENTH.as_bytes()).await.unwrap();
+                    if head.contains("/stops/") {
+                        std::future::pending::<()>().await;
+                    }
+                    tokio::time::sleep(pause(200)).await;
+                }
+                return;
+            } else {
+                session
+            };
+            let reply = format!("{}{reply}", ok(reply.len()));
+            // One that gave up closed the connection.
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let session = session_body(&origin, true);
+        let task = tokio::spawn(async move {
+            let mut answers = tokio::task::JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                answers.spawn(answer(stream, session.clone()));
+            }
+        });
+        let mut connected = connect_with("me@example.test", "", "secret", &origin, None)
+            .await
+            .unwrap();
+        connected.timeout = std::time::Duration::from_secs(1);
+        (connected, task)
+    }
+
+    /// A message on a slow line takes longer than a small request may, and
+    /// comes for as long as its data does (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_jmap_message_comes_for_as_long_as_data_does() {
+        use crate::jmap::sync::download_message_bounded;
+
+        let (connected, server) = on_a_slow_line().await;
+        // Two seconds in all, without a pause near the limit of one.
+        let whole = download_message_bounded(&connected, "slow").await.unwrap();
+        assert_eq!(whole.len(), 100);
+
+        // One that stops in the middle, or never starts, ends all the same.
+        for blob in ["stops", "silent"] {
+            let started = std::time::Instant::now();
+            let error = download_message_bounded(&connected, blob)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("did not answer in time"),
+                "{error}"
+            );
+            let took = started.elapsed();
+            assert!(took >= std::time::Duration::from_millis(900), "{took:?}");
+            assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+        }
+        server.abort();
+    }
+
+    /// What goes up gets time for its size (#1701).
+    #[tokio::test]
+    async fn issue_1701_a_jmap_upload_gets_time_for_its_size() {
+        let (connected, server) = on_a_slow_line().await;
+        // The server answers after a second and a half. 256 KiB have four.
+        let large = vec![b'a'; 256 * 1024];
+        connected.upload(large, "message/rfc822").await.unwrap();
+        let small = connected.upload(b"mail".to_vec(), "message/rfc822").await;
+        assert!(is_timeout(&small.err().unwrap()));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn transport_failures_say_what_went_wrong() {
         let http = crate::net::tls::client_builder()
@@ -2092,7 +2220,7 @@ pub(crate) mod tests {
         // Nothing listens on this port. Windows retries a refused connection
         // for about two seconds before reporting it, longer than the client's
         // 200 ms timeout, so this request overrides it.
-        let (port, _port_in_use) = crate::net::closed_loopback_port().await;
+        let (port, _port_in_use) = crate::net::closed_loopback_port();
         let closed_url = format!("http://127.0.0.1:{port}/jmap/");
         let error = http
             .post(&closed_url)
@@ -2185,22 +2313,23 @@ pub(crate) mod tests {
         );
     }
 
-    async fn answer_once(status: &'static str, headers: &'static str) -> String {
+    async fn answer_once(status: &'static str, headers: &'static str, body: &str) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/jmap/", listener.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             read_request_head(&mut stream).await;
-            let response = format!(
-                "HTTP/1.1 {status}\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
-            );
             stream.write_all(response.as_bytes()).await.unwrap();
         });
         url
     }
 
-    async fn status_error(status: &'static str, headers: &'static str) -> CoreError {
-        let url = answer_once(status, headers).await;
+    async fn status_error(status: &'static str, headers: &'static str, body: &str) -> CoreError {
+        let url = answer_once(status, headers, body).await;
         let response = crate::net::tls::client_builder()
             .build()
             .unwrap()
@@ -2217,7 +2346,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_server_that_asks_to_wait_is_waited_for() {
-        match status_error("429 Too Many Requests", "Retry-After: 30\r\n").await {
+        match status_error("429 Too Many Requests", "Retry-After: 30\r\n", "").await {
             CoreError::RateLimited {
                 kind: LimitKind::Requests,
                 retry_after,
@@ -2230,14 +2359,14 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(
-            status_error("429 Too Many Requests", "").await,
+            status_error("429 Too Many Requests", "", "").await,
             CoreError::RateLimited {
                 retry_after: None,
                 ..
             }
         ));
         assert!(matches!(
-            status_error("503 Service Unavailable", "Retry-After: 120\r\n").await,
+            status_error("503 Service Unavailable", "Retry-After: 120\r\n", "").await,
             CoreError::RateLimited {
                 kind: LimitKind::Busy,
                 retry_after: Some(wait),
@@ -2246,9 +2375,63 @@ pub(crate) mod tests {
         ));
         // Without a time, a 503 is any other server error.
         assert!(matches!(
-            status_error("503 Service Unavailable", "").await,
+            status_error("503 Service Unavailable", "", "").await,
             CoreError::Jmap(_)
         ));
+    }
+
+    /// Stalwart names the type of a refusal alone, and Cyrus adds a charset.
+    #[tokio::test]
+    async fn a_refusal_tells_its_reason_whatever_follows_its_type() {
+        for headers in [
+            "Content-Type: application/problem+json\r\n",
+            "Content-Type: application/problem+json; charset=utf-8\r\n",
+            "Content-Type: Application/Problem+JSON ;charset=UTF-8\r\n",
+        ] {
+            let too_large = r#"{"type":"urn:ietf:params:jmap:error:limit","status":413,
+                "title":"The request is too large","limit":"maxSizeRequest"}"#;
+            let error = status_error("413 Content Too Large", headers, too_large).await;
+            assert!(matches!(error, CoreError::Jmap(_)), "{headers}{error:?}");
+            let shown = error.to_string();
+            assert!(
+                shown.contains("The request is too large"),
+                "{headers}{shown}"
+            );
+            let at_once = r#"{"type":"urn:ietf:params:jmap:error:limit","status":400,
+                "limit":"maxConcurrentRequests"}"#;
+            let error = status_error("400 Bad Request", headers, at_once).await;
+            assert!(
+                matches!(
+                    error,
+                    CoreError::RateLimited {
+                        kind: LimitKind::Connections,
+                        ..
+                    }
+                ),
+                "{headers}{error:?}"
+            );
+        }
+        // The object may leave its status out, or not be one after all.
+        let headers = "Content-Type: application/problem+json; charset=utf-8\r\n";
+        let error = status_error("401 Unauthorized", headers, r#"{"type":"about:blank"}"#).await;
+        assert!(matches!(error, CoreError::Auth(_)), "{error:?}");
+        for body in [r#"{"title":"Not now"}"#, "Not now", ""] {
+            let error = status_error("400 Bad Request", headers, body).await;
+            assert!(error.to_string().contains("400 Bad Request"), "{error:?}");
+        }
+        // Its words stay on one line, and end.
+        let long = format!(
+            r#"{{"type":"about:blank","detail":"one\ntwo {}"}}"#,
+            "word ".repeat(500)
+        );
+        let error = status_error("400 Bad Request", headers, &long).await;
+        let shown = error.to_string();
+        assert!(shown.contains("one two word"), "{shown}");
+        assert!(shown.chars().count() < 600, "{shown}");
+        // Any other type is no problem details object, whatever it holds.
+        let headers = "Content-Type: text/html; note=application/problem+json\r\n";
+        let error = status_error("502 Bad Gateway", headers, "<p>Bad gateway</p>").await;
+        assert!(error.to_string().contains("502 Bad Gateway"), "{error:?}");
     }
 
     #[test]

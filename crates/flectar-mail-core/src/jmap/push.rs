@@ -6,6 +6,7 @@
 //! listen to the one hub of their sign-in, which holds the connection while
 //! any of them listens, and each takes the changes to what it follows.
 
+use crate::connectivity::Returned;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::sync::engine::SyncCtx;
@@ -31,6 +32,8 @@ const PING: u32 = 30;
 /// spare. Until its first ping, those asked for; after, those it said.
 const FIRST_SILENCE: Duration = Duration::from_secs(2 * PING as u64 + SPARE.as_secs());
 const SPARE: Duration = Duration::from_secs(30);
+/// How late a ping may come once the network came back.
+const PING_SPARE: Duration = Duration::from_secs(5);
 /// How long a connection that the server ends after each change may stay
 /// silent. Behind a proxy that holds what the server sends until the end,
 /// pings don't arrive either, so only a long silence opens it again.
@@ -209,18 +212,28 @@ async fn hold(ctx: &SyncCtx, owner: i64, heard: &broadcast::Sender<Heard>, times
         times,
     };
     let mut announce = true;
+    let mut returned = ctx.pace.returned(owner);
     loop {
         let pace = ctx.pace.account(owner);
         if let Some(pause) = pace.paused() {
-            tokio::time::sleep_until(pause.until).await;
+            // The device may have slept through the rest of the wait.
+            tokio::select! {
+                () = tokio::time::sleep_until(pause.until) => {}
+                () = returned.wait() => {}
+            }
             continue;
         }
+        // A return from here on has the next attempt made at once.
+        returned.take();
         let outcome = if pace.waits_to_sign_in() {
             Err(CoreError::NeedsReauth)
         } else {
-            stream.listen(ctx, owner, heard, announce).await
+            stream
+                .listen(ctx, owner, heard, announce, &mut returned)
+                .await
         };
         announce = true;
+        let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
         let wait = match outcome {
             Ok(Ended::AfterChange) => {
                 backoff.reset();
@@ -273,7 +286,10 @@ async fn hold(ctx: &SyncCtx, owner: i64, heard: &broadcast::Sender<Heard>, times
                 wait
             }
         };
-        tokio::time::sleep(wait).await;
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = returned.wait(), if !refused => {}
+        }
     }
 }
 
@@ -296,13 +312,15 @@ struct Stream {
 
 impl Stream {
     /// Open a connection of `owner`'s sign-in, and pass on what it hears
-    /// until it ends. Tells the listeners when it opened if `announce`.
+    /// until it ends. Tells the listeners when it opened if `announce`. Once
+    /// the network `returned`, the server's next ping must come in time.
     async fn listen(
         &mut self,
         ctx: &SyncCtx,
         owner: i64,
         heard: &broadcast::Sender<Heard>,
         announce: bool,
+        returned: &mut Returned,
     ) -> Result<Ended> {
         let connected = match self.connected.take() {
             Some(connected) => connected,
@@ -331,9 +349,12 @@ impl Stream {
         let mut body = response.bytes_stream();
         let mut parser = EventParser::default();
         let mut heard_any = false;
+        let mut quiet_since = opened;
         // When the last ping came.
         let mut pinged: Option<Instant> = None;
         let mut changed = false;
+        // When a connection from before the network came back counts as dead.
+        let mut proof: Option<Instant> = None;
         // What can't be read may be anything: the connection opens again,
         // and its listeners check everything.
         let unreadable = |error: &dyn std::fmt::Display| {
@@ -348,7 +369,18 @@ impl Stream {
                         .map_or(FIRST_SILENCE, |pings| pings.saturating_mul(2) + SPARE)
                 })
             };
-            let bytes = match tokio::time::timeout(silence, body.next()).await {
+            let silent = quiet_since + silence;
+            let next =
+                tokio::time::timeout_at(proof.map_or(silent, |by| by.min(silent)), body.next());
+            let next = tokio::select! {
+                next = next => next,
+                () = returned.wait() => {
+                    let ping = self.pings.unwrap_or(Duration::from_secs(PING.into()));
+                    proof = Some(Instant::now() + ping + PING_SPARE);
+                    continue;
+                }
+            };
+            let bytes = match next {
                 Ok(Some(Ok(bytes))) => bytes,
                 Ok(None) if changed && after_change => {
                     self.connected = Some(connected);
@@ -360,6 +392,7 @@ impl Stream {
                 }
                 Ok(None | Some(Err(_))) if heard_any && soon() => break Ended::Soon,
                 Ok(None | Some(Err(_))) | Err(_) if heard_any => break Ended::Dropped,
+                Err(_) if proof.is_some() => break Ended::Dropped,
                 Err(_) => break Ended::NeverHeard,
                 Ok(None) => {
                     return Err(CoreError::Jmap(
@@ -374,6 +407,8 @@ impl Stream {
                 }
             };
             heard_any = true;
+            quiet_since = Instant::now();
+            proof = None;
             parser.push_bytes(bytes.to_vec());
             for event in parser.by_ref() {
                 let Event { event, id, data } = event.map_err(|error| unreadable(&error))?;

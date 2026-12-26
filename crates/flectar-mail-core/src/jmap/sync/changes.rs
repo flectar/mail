@@ -35,12 +35,14 @@ pub(super) struct Plan {
 }
 
 /// Plans the changes at the front of the queue, up to an action of another
-/// kind, which keeps its place among them.
+/// kind, which keeps its place among them. Sends go out beside them (see
+/// [`super::sends`]).
 pub(super) fn plan(conn: &Connection, account_id: i64) -> Result<Plan> {
     let mut plan = Plan::default();
     let (mut changed, mut deleted) = (Vec::<Changed>::new(), Vec::<Changed>::new());
     let mut place_of = HashMap::new();
-    for action in repo::actions::due(conn, account_id, now_ms(), PLANNED_MOST)? {
+    let due = repo::actions::due_except_send(conn, account_id, now_ms(), PLANNED_MOST)?;
+    for action in crate::archive_by_date::without_waiting(due) {
         let deletes = action.kind == "delete_permanently";
         if !(deletes || marks_mail(&action.kind) || files_mail(&action.kind)) {
             if changed.is_empty() && deleted.is_empty() {
@@ -125,7 +127,7 @@ pub(super) async fn send(
     };
     let mut went_on = false;
     for mail in parts(std::mem::take(&mut plan.changed)) {
-        let mail = claim(ctx, mail).await?;
+        let mail = linked_now(ctx, claim(ctx, mail).await?).await?;
         went_on |= !mail.is_empty();
         change(ctx, account_id, c, mail, ends).await?;
         if Instant::now() >= ends {
@@ -138,7 +140,7 @@ pub(super) async fn send(
         // Deletions put off make room for what comes next, as those that ran
         // do.
         went_on |= mail.len() < planned;
-        let mail = claim(ctx, mail).await?;
+        let mail = linked_now(ctx, claim(ctx, mail).await?).await?;
         went_on |= !mail.is_empty();
         delete(ctx, account_id, c, mail, ends).await?;
         if Instant::now() >= ends {
@@ -146,6 +148,28 @@ pub(super) async fn send(
         }
     }
     Ok(went_on)
+}
+
+/// The claimed `mail` with the Emails that its messages are by now: a draft
+/// that went out since the plan was made is another one (#1704). They stay
+/// so, as no send of the message starts while a change to it is claimed.
+async fn linked_now(ctx: &SyncCtx, mail: Vec<Changed>) -> Result<Vec<Changed>> {
+    ctx.db
+        .read(move |conn| {
+            let mut linked = conn.prepare_cached("SELECT jmap_id FROM messages WHERE id = ?1")?;
+            let mut now = Vec::with_capacity(mail.len());
+            for Changed { id, actions } in mail {
+                let message_id = actions.first().and_then(|action| action.message_id);
+                let email = linked
+                    .query_row(params![message_id], |row| row.get::<_, Option<String>>(0))
+                    .optional()?
+                    .flatten();
+                let id = email.unwrap_or(id);
+                now.push(Changed { id, actions });
+            }
+            Ok(now)
+        })
+        .await
 }
 
 /// How what was sent to the server went.
@@ -248,8 +272,21 @@ impl Outcome {
         })
         .await?;
         refile(ctx, account_id, self.there).await?;
-        let gone = self.gone.iter().filter_map(|action| action.message_id);
-        crate::sync::finish_permanent_deletes(ctx, gone.collect()).await?;
+        let (deleted, gone): (Vec<_>, Vec<_>) = self
+            .gone
+            .iter()
+            .partition(|action| action.kind == "delete_permanently");
+        let mail = |actions: Vec<&PendingAction>| {
+            let mail = actions.into_iter().filter_map(|action| action.message_id);
+            mail.collect::<Vec<_>>()
+        };
+        crate::sync::finish_permanent_deletes(ctx, mail(deleted)).await?;
+        // Another device deleted these, or replaced a draft that says
+        // something else here by now (#1639).
+        crate::sync::remove_but(ctx, mail(gone), |tx, id| {
+            Ok(repo::actions::has_pending_remote_creation(tx, id)? || kept_as_draft(tx, id)?)
+        })
+        .await?;
         let mut outcome = Ok(());
         for (error, actions) in self.failed.into_values() {
             outcome = outcome.and(failed(ctx, account_id, c, &actions, error).await);

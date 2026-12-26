@@ -1,0 +1,265 @@
+diff --git a/crates/i-slint-backend-winit/event_loop.rs b/crates/i-slint-backend-winit/event_loop.rs
+index f0da35996..da7d18763 100644
+--- a/crates/i-slint-backend-winit/event_loop.rs
++++ b/crates/i-slint-backend-winit/event_loop.rs
+@@ -274,6 +274,14 @@ impl winit::application::ApplicationHandler<SlintEvent> for EventLoopState {
+     }
+ 
+     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
++        // Collected first, since the application can open or close windows meanwhile.
++        let windows: Vec<_> = (self.shared_backend_data.active_windows.borrow().values())
++            .filter_map(|window| window.upgrade())
++            .filter(|window| window.keeps_surrounding_deletion())
++            .collect();
++        for window in windows {
++            window.finish_surrounding_deletion();
++        }
+         self.shared_backend_data.flush_pending_mouse_move();
+         // What the events changed can have change handlers, and winit may sleep now.
+         corelib::properties::ChangeTracker::run_change_handlers();
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index afb94b35b..5e5e1b151 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -47,6 +47,7 @@ mod macos;
+ mod macos_click;
+ #[cfg(target_os = "macos")]
+ mod macos_ime;
++mod surrounding_deletion;
+ mod touch_finger_id;
+ #[cfg(any(target_os = "windows", xdg_desktop_settings))]
+ mod wheel_step;
+diff --git a/crates/i-slint-backend-winit/surrounding_deletion.rs b/crates/i-slint-backend-winit/surrounding_deletion.rs
+new file mode 100644
+index 000000000..a615d0020
+--- /dev/null
++++ b/crates/i-slint-backend-winit/surrounding_deletion.rs
+@@ -0,0 +1,126 @@
++//! `Ime::DeleteSurrounding` and the text that takes its place, as one edit.
++//!
++//! winit gives an input method's replacement as a deletion and then a commit. As two edits it
++//! takes two steps to undo in the message, and the application sees the text without what is
++//! replaced, where a style chosen for the next letters gets lost. A `TextInput`'s own undo still
++//! takes two steps, as for any text typed over a selection.
++
++use i_slint_core::SharedString;
++use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType};
++use i_slint_core::item_tree::ItemWeak;
++use i_slint_core::items::TextInput;
++use i_slint_core::window::WindowInner;
++use std::cell::RefCell;
++use std::ops::Range;
++
++/// Keeps a deletion for the commit that follows it.
++#[derive(Default)]
++pub(crate) struct SurroundingDeletion {
++    kept: RefCell<Option<Kept>>,
++}
++
++struct Kept {
++    /// What the replaced range counts in. It is of no use in another field, text or selection.
++    field: Field,
++    /// In bytes from the cursor.
++    range: Range<i32>,
++}
++
++impl Kept {
++    /// Whether `text` is what stands right before the cursor already.
++    fn is_replaced_by(&self, text: &str) -> bool {
++        let Field {
++            text: whole,
++            cursor,
++            selection,
++            ..
++        } = &self.field;
++        self.range.end == 0
++            && selection.0 == selection.1
++            && whole[..*cursor].ends_with(text)
++            && self.range.start == -(text.len() as i32)
++    }
++}
++
++/// The focused text input as the input method saw it.
++#[derive(PartialEq)]
++struct Field {
++    item: ItemWeak,
++    text: SharedString,
++    cursor: usize,
++    selection: (usize, usize),
++}
++
++impl Field {
++    fn focused(window: &WindowInner) -> Option<Self> {
++        let item = window.focus_item.borrow().clone();
++        let input = item.upgrade()?.downcast::<TextInput>()?;
++        let input = input.as_pin_ref();
++        let text = input.text();
++        let cursor = input.cursor_position(&text);
++        let selection = input.selection_anchor_and_cursor();
++        Some(Self {
++            item,
++            text,
++            cursor,
++            selection,
++        })
++    }
++}
++
++impl SurroundingDeletion {
++    /// Keeps the deletion of these bytes around the selection, together with the selection.
++    pub(crate) fn keep(&self, window: &WindowInner, before_bytes: usize, after_bytes: usize) {
++        let kept = Field::focused(window).and_then(|field| {
++            let (start, end) = field.selection;
++            let start = start.saturating_sub(before_bytes);
++            let end = end.saturating_add(after_bytes).min(field.text.len());
++            let cursor = field.cursor as i32;
++            (field.text.is_char_boundary(start) && field.text.is_char_boundary(end)).then(|| Kept {
++                field,
++                range: start as i32 - cursor..end as i32 - cursor,
++            })
++        });
++        self.kept.replace(kept);
++    }
++
++    /// The event for a commit, which replaces what the deletion before it took. None if that is the
++    /// same text: an input method puts a finished syllable in again before the key that ends it.
++    pub(crate) fn commit(
++        &self,
++        window: &WindowInner,
++        text: SharedString,
++    ) -> Option<InternalKeyEvent> {
++        let kept = self.take(window);
++        if kept.as_ref().is_some_and(|kept| kept.is_replaced_by(&text)) {
++            return None;
++        }
++        let mut key_event = KeyEvent::default();
++        key_event.text = text;
++        Some(InternalKeyEvent {
++            event_type: KeyEventType::CommitComposition,
++            key_event,
++            replacement_range: kept.map(|kept| kept.range),
++            ..Default::default()
++        })
++    }
++
++    /// The event for a deletion that no commit followed. An empty commit with a replacement range
++    /// deletes the range.
++    pub(crate) fn delete(&self, window: &WindowInner) -> Option<InternalKeyEvent> {
++        self.take(window).map(|kept| InternalKeyEvent {
++            event_type: KeyEventType::CommitComposition,
++            replacement_range: Some(kept.range),
++            ..Default::default()
++        })
++    }
++
++    pub(crate) fn is_kept(&self) -> bool {
++        self.kept.borrow().is_some()
++    }
++
++    fn take(&self, window: &WindowInner) -> Option<Kept> {
++        let kept = self.kept.take()?;
++        (Field::focused(window)? == kept.field).then_some(kept)
++    }
++}
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index b2ab0664a..2771cda0d 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -691,6 +691,7 @@ pub struct WinitWindowAdapter {
+     ime_client: RefCell<Option<corelib::item_tree::ItemWeak>>,
+     /// Whether the input method has a composition in progress.
+     ime_composing: Cell<bool>,
++    surrounding_deletion: crate::surrounding_deletion::SurroundingDeletion,
+ 
+     pub(crate) renderer: Box<dyn WinitCompatibleRenderer>,
+     /// We cache the size because winit_window.inner_size() can return different value between calls (eg, on X11)
+@@ -798,6 +799,7 @@ impl WinitWindowAdapter {
+             #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+             ime_client: Default::default(),
+             ime_composing: Default::default(),
++            surrounding_deletion: Default::default(),
+             winit_window_or_none: RefCell::new(WinitWindowOrNone::None(window_attributes.into())),
+             window_existence_wakers: RefCell::new(Vec::default()),
+             size: Cell::default(),
+@@ -844,23 +846,16 @@ impl WinitWindowAdapter {
+         self.renderer.as_ref()
+     }
+ 
+-    /// The byte range, from the focused text input's cursor, that winit's
+-    /// `Ime::DeleteSurrounding` removes around the selection, together with the selection.
+-    fn delete_surrounding_range(
+-        &self,
+-        before_bytes: usize,
+-        after_bytes: usize,
+-    ) -> Option<core::ops::Range<i32>> {
+-        let focus_item = WindowInner::from_pub(self.window()).focus_item.borrow().upgrade()?;
+-        let text_input = focus_item.downcast::<corelib::items::TextInput>()?;
+-        let text_input = text_input.as_pin_ref();
+-        let text = text_input.text();
+-        let cursor = text_input.cursor_position(&text) as i32;
+-        let (start, end) = text_input.selection_anchor_and_cursor();
+-        let start = start.saturating_sub(before_bytes);
+-        let end = end.saturating_add(after_bytes).min(text.len());
+-        (text.is_char_boundary(start) && text.is_char_boundary(end))
+-            .then(|| start as i32 - cursor..end as i32 - cursor)
++    pub(crate) fn keeps_surrounding_deletion(&self) -> bool {
++        self.surrounding_deletion.is_kept()
++    }
++
++    /// Deletes what an `Ime::DeleteSurrounding` named that no commit followed.
++    pub(crate) fn finish_surrounding_deletion(&self) {
++        if let Some(event) = self.surrounding_deletion.delete(WindowInner::from_pub(self.window()))
++        {
++            self.dispatch_internal_event(event);
++        }
+     }
+ 
+     /// Whether the windowing system shows an icon that a window gives it. macOS, Wayland, the
+@@ -1781,6 +1776,10 @@ impl WinitWindowAdapter {
+         winit_window: &winit::window::Window,
+         event: &WinitWindowEvent,
+     ) -> Result<(), PlatformError> {
++        if !matches!(event, WinitWindowEvent::Ime(winit::event::Ime::Commit(_))) {
++            self.finish_surrounding_deletion();
++        }
++
+         if let Some(mut window_event_filter) = self.window_event_filter.take() {
+             let event_result = window_event_filter(self.window(), event);
+             self.window_event_filter.set(Some(window_event_filter));
+@@ -2007,29 +2006,18 @@ impl WinitWindowAdapter {
+             }
+             WinitWindowEvent::Ime(winit::event::Ime::Commit(string)) => {
+                 self.ime_composing.set(false);
+-                let mut key_event = KeyEvent::default();
+-                key_event.text = string.into();
+-                let event = InternalKeyEvent {
+-                    event_type: KeyEventType::CommitComposition,
+-                    key_event,
+-                    ..Default::default()
+-                };
+-                self.dispatch_internal_event(event);
++                let commit = self.surrounding_deletion.commit(runtime_window, string.into());
++                if let Some(event) = commit {
++                    self.dispatch_internal_event(event);
++                }
+             }
+             WinitWindowEvent::Ime(winit::event::Ime::DeleteSurrounding {
+                 before_bytes,
+                 after_bytes,
+             }) => {
+-                // An empty commit with a replacement range deletes the range. It takes the
+-                // selection too, which the preedit or commit that follows replaces anyway.
+-                if let Some(range) = self.delete_surrounding_range(*before_bytes, *after_bytes) {
+-                    let event = InternalKeyEvent {
+-                        event_type: KeyEventType::CommitComposition,
+-                        replacement_range: Some(range),
+-                        ..Default::default()
+-                    };
+-                    self.dispatch_internal_event(event);
+-                }
++                // It takes the selection too, which the preedit or commit that follows replaces
++                // anyway. Any other event, or the end of the events at hand, deletes it alone.
++                self.surrounding_deletion.keep(runtime_window, *before_bytes, *after_bytes);
+             }
+             WinitWindowEvent::CursorMoved { position, .. } => {
+                 self.current_resize_direction.set(handle_cursor_move_for_resize(
