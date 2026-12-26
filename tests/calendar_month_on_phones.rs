@@ -169,21 +169,26 @@ impl Phone {
         for popup in window.active_popups().iter() {
             roots.push(ItemRc::new_root(popup.component.clone()));
         }
-        let item = roots
-            .iter()
-            .find_map(|root| {
+        let find = |shown: bool| {
+            roots.iter().find_map(|root| {
                 root.visit_descendants(|item| {
                     let named = |property| {
                         item.accessible_string_property(property)
                             .is_some_and(|value| value == name)
                     };
-                    if named(AccessibleStringProperty::Id) || named(AccessibleStringProperty::Label)
+                    if (named(AccessibleStringProperty::Id)
+                        || named(AccessibleStringProperty::Label))
+                        && (!shown || item.is_visible())
                     {
                         return ControlFlow::Break(item.clone());
                     }
                     ControlFlow::Continue(())
                 })
             })
+        };
+        // The toolbar of a wide window is there too, hidden, with the same buttons.
+        let item = find(true)
+            .or_else(|| find(false))
             .unwrap_or_else(|| panic!("no {name}"));
         let start = item.map_to_window(item.geometry().origin);
         (item, start)
@@ -221,6 +226,9 @@ impl Phone {
         let window = WindowInner::from_pub(self.ui.window());
         let mut names: Vec<String> = Vec::new();
         ItemRc::new_root(window.component()).visit_descendants(|item| {
+            if !item.is_visible() {
+                return ControlFlow::<()>::Continue(());
+            }
             for property in [
                 AccessibleStringProperty::Id,
                 AccessibleStringProperty::Label,
@@ -232,7 +240,7 @@ impl Phone {
                     }
                 }
             }
-            ControlFlow::<()>::Continue(())
+            ControlFlow::Continue(())
         });
         names
     }
