@@ -124,6 +124,8 @@ struct InboxBaseline {
 
 #[derive(Debug, Clone)]
 struct CycleMode {
+    /// When the cycle started, from before it read the account's settings.
+    started: i64,
     /// Cycles completed so far; every fifth checks every folder in full.
     cycle: u64,
     foreground_only: bool,
@@ -638,6 +640,8 @@ pub struct SyncCtx {
     pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
+    /// From when a complete sync of each account counts for agents (#1025).
+    pub(crate) sync_baseline: Arc<crate::agents::sync::SyncBaseline>,
     /// The accounts' workers.
     pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
     /// The drafts that a composer or an agent's call has open.
@@ -694,6 +698,7 @@ impl SyncCtx {
             calendars,
             body_failures: Default::default(),
             push_hubs: Default::default(),
+            sync_baseline: Arc::new(crate::agents::sync::SyncBaseline::new()),
             workers: Default::default(),
             open_drafts: Default::default(),
             jmap_sends: Default::default(),
@@ -1019,6 +1024,11 @@ pub(crate) async fn configured_sync_interval(db: &Db) -> std::time::Duration {
         .read(|conn| Ok(repo::settings::get(conn)?.sync_interval_minutes))
         .await
         .unwrap_or(5);
+    sync_interval(minutes)
+}
+
+/// The app's interval between checks, for `minutes` of its settings.
+pub(crate) fn sync_interval(minutes: i64) -> std::time::Duration {
     let minutes = match minutes {
         1 | 5 | 15 => minutes as u64,
         _ => 5,
@@ -1710,6 +1720,9 @@ async fn run_actor(
         // cycle is only folder/header/flag/action work and stays short.
         tracing::debug!(account_id, cycle, "sync cycle start");
         set_state(&ctx, account_id, "syncing").await;
+        // Before the settings are read, so a change that comes later needs
+        // another sync for agents.
+        let started = now_ms();
         let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
         listing.subscribed_only(settings.subscribed_folders_only);
         let foreground_only = !sync_waiters.is_empty();
@@ -1732,6 +1745,7 @@ async fn run_actor(
             &mut inbox_baseline,
             &mut listing,
             CycleMode {
+                started,
                 cycle,
                 foreground_only,
                 immediate_follow_up,
@@ -2571,6 +2585,7 @@ async fn run_cycle(
     mode: CycleMode,
 ) -> Result<bool> {
     let CycleMode {
+        started,
         cycle,
         foreground_only,
         immediate_follow_up,
@@ -2579,7 +2594,6 @@ async fn run_cycle(
         folders: folder_sync,
     } = mode;
     let account_id = config.id;
-    let started = now_ms();
 
     // The folder list: first thing, then once it is FOLDER_LIST_INTERVAL old.
     let listed_now = !immediate_follow_up && listing.due(tokio::time::Instant::now());

@@ -264,6 +264,9 @@ async fn actor(
                 _ => {}
             }
         }
+        // Before the settings are read, so a change that comes later needs
+        // another sync for agents.
+        let started = now_ms();
         config.settings = current_settings(&ctx, config.id, &mut settings).await;
         if !pacing::push(&config.settings) {
             listener = None;
@@ -342,7 +345,6 @@ async fn actor(
                 // So do rules, nor do they fail a sync.
                 sync_server_rules(&ctx, config.id, &connected).await;
             }
-            let started = now_ms();
             set_state(&ctx, config.id, "syncing").await;
             // Before any send, which would make the mailboxes for drafts and
             // sent mail if they weren't known yet.

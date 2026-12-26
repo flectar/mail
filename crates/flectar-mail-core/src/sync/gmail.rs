@@ -4164,7 +4164,9 @@ enum Reached {
 
 /// `live_since` is the receipt time from which new mail counts as arriving
 /// live (see [`crate::sync::ingest::live_since`]); only that notifies. The
-/// mailbox API and the batch endpoint are at `endpoints`.
+/// mailbox API and the batch endpoint are at `endpoints`. `started` is from
+/// before the pass read the account's settings.
+#[allow(clippy::too_many_arguments)]
 async fn sync_once(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -4173,10 +4175,10 @@ async fn sync_once(
     send_rx: &mut mpsc::Receiver<()>,
     mail_history: MailHistory,
     live_since: i64,
+    started: i64,
 ) -> Result<Reached> {
     let account_id = config.id;
     let (base, _) = endpoints;
-    let started = now_ms();
     let mut state = ctx
         .db
         .read(move |conn| repo::gmail::state(conn, account_id))
@@ -4288,11 +4290,16 @@ async fn sync_once(
             })
             .await?;
         hydrated?;
-        if counts && last_page {
-            sync_draft_map_at(ctx, config, api, base).await?;
-            return Ok(Reached::End);
+        if !(counts && last_page) {
+            return Ok(Reached::OlderMail);
         }
-        return Ok(Reached::OlderMail);
+        sync_draft_map_at(ctx, config, api, base).await?;
+        // Gmail's history since the download began has what changed
+        // meanwhile, which doesn't wait for the next check.
+        state = ctx
+            .db
+            .read(move |conn| repo::gmail::state(conn, account_id))
+            .await?;
     }
 
     catch_up_at(
@@ -6270,6 +6277,9 @@ async fn run_actor(
         };
 
         set_state(&ctx, account_id, "syncing").await;
+        // Before the settings are read, so a change that comes later needs
+        // another sync for agents.
+        let started = now_ms();
         let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
         let mail_history = settings.mail_history;
         let result = large_step(async {
@@ -6302,6 +6312,7 @@ async fn run_actor(
                 &mut wakes.send,
                 mail_history,
                 live_since,
+                started,
             )
             .await?;
             super::engine::settle_waiting_rules(&ctx, account_id).await;
@@ -9232,6 +9243,7 @@ mod catch_up_tests {
                 &mut send_rx,
                 MailHistory::All,
                 0,
+                now_ms(),
             )
             .await
         }
@@ -9484,6 +9496,31 @@ mod catch_up_tests {
         );
     }
 
+    /// New mail that came in while the full sync read its pages is here at its
+    /// end, not at the next check. The account has all of its mail then.
+    #[tokio::test]
+    async fn a_full_sync_ends_with_the_mail_that_came_in_meanwhile() {
+        let sync = FullSync::after(&["a", "b"]).await;
+        sync.expire().await;
+        let noted = sync.ctx.db.write(|conn| {
+            conn.execute("UPDATE accounts SET caught_up_at = NULL", [])?;
+            Ok(())
+        });
+        noted.await.unwrap();
+        *sync.remote() = Remote::with(&["a", "b"]);
+        sync.remote().pages = vec![vec!["a".into()], vec!["b".into()]];
+        sync.remote().arrived = vec!["new".into()];
+        assert_eq!(sync.pass().await.unwrap(), Reached::OlderMail);
+        let caught_up = || sync.ctx.db.read(|conn| repo::accounts::caught_up(conn));
+        assert!(caught_up().await.unwrap().is_empty());
+        assert_eq!(sync.here().await, ["a", "b"]);
+
+        let before = now_ms();
+        assert_eq!(sync.pass().await.unwrap(), Reached::End);
+        assert_eq!(sync.here().await, ["a", "b", "new"]);
+        assert!(caught_up().await.unwrap()[&1] >= before);
+    }
+
     /// When the history expires while Gmail is asked for old mail, the full
     /// sync starts again and loses nothing (#1648).
     #[tokio::test]
@@ -9502,6 +9539,7 @@ mod catch_up_tests {
         let state = state.await.unwrap();
         assert_eq!((state.backfill_done, state.history_id), (false, None));
 
+        sync.remote().history_expired = false;
         assert_eq!(sync.pass().await.unwrap(), Reached::End);
         assert_eq!(sync.here().await, ["t10"]);
     }
