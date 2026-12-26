@@ -5,7 +5,7 @@
 #[path = "support/older_mail.rs"]
 mod support;
 
-use flectar_mail_core::models::{CheckInterval, MailHistory, MailProtocol};
+use flectar_mail_core::models::{MailHistory, MailProtocol};
 use support::*;
 
 fn sorted(subjects: &[&str]) -> Vec<String> {
@@ -150,9 +150,6 @@ async fn all_the_new_mail_of_an_imap_folder_comes_after_one_check() {
         let account_id = app(profile.path(), async move |core| {
             let server = app_server;
             let account_id = add_account(core, MailProtocol::Imap, server.port).await;
-            core.set_account_check_interval(account_id, CheckInterval::Manual)
-                .await
-                .unwrap();
             complete(core, account_id, &["INBOX", "Lists"], &server.subjects()).await;
             if left_out {
                 let lists = folder_id(core, "Lists").await;

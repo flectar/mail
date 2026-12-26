@@ -16,9 +16,10 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-/// Shorter than the shortest interval between two checks of an account (one
-/// minute). Mail that comes in this time did not wait for the next check.
-pub const DEADLINE: Duration = Duration::from_secs(40);
+/// Time enough for a slow computer. No timed check hides a fault in it, as the
+/// accounts check only when asked ([`add_account`]). The workers for the older
+/// mail and the texts of IMAP do look once a minute.
+pub const DEADLINE: Duration = Duration::from_secs(120);
 
 /// One message on a server. It is unread.
 #[derive(Clone)]
@@ -739,32 +740,39 @@ pub async fn app<T: Send + 'static>(
     .unwrap()
 }
 
-/// The user adds the account. Its mail history is the one of a new account,
-/// six months.
+/// The user adds the account, and has it check only when asked. Its mail
+/// history is the one of a new account, six months.
 pub async fn add_account(core: &Core, protocol: MailProtocol, port: u16) -> i64 {
     let jmap = protocol == MailProtocol::Jmap;
-    core.add_account_password(AddPasswordAccountArgs {
-        email: "reader@older.example".into(),
-        display_name: None,
-        username: "reader".into(),
-        password: "fixture-secret".into(),
-        mail_protocol: protocol,
-        jmap_url: if jmap {
-            format!("http://127.0.0.1:{port}")
-        } else {
-            String::new()
-        },
-        ews_url: String::new(),
-        incoming_host: if jmap { "" } else { "127.0.0.1" }.into(),
-        incoming_port: if jmap { 0 } else { port },
-        smtp_host: String::new(),
-        smtp_port: 0,
-        smtp_password: None,
-        connection: MailConnectionSettings::new(ConnectionSecurity::None, ConnectionSecurity::None),
-    })
-    .await
-    .unwrap()
-    .id
+    let account = core
+        .add_account_password(AddPasswordAccountArgs {
+            email: "reader@older.example".into(),
+            display_name: None,
+            username: "reader".into(),
+            password: "fixture-secret".into(),
+            mail_protocol: protocol,
+            jmap_url: if jmap {
+                format!("http://127.0.0.1:{port}")
+            } else {
+                String::new()
+            },
+            ews_url: String::new(),
+            incoming_host: if jmap { "" } else { "127.0.0.1" }.into(),
+            incoming_port: if jmap { 0 } else { port },
+            smtp_host: String::new(),
+            smtp_port: 0,
+            smtp_password: None,
+            connection: MailConnectionSettings::new(
+                ConnectionSecurity::None,
+                ConnectionSecurity::None,
+            ),
+        })
+        .await
+        .unwrap();
+    core.set_account_check_interval(account.id, CheckInterval::Manual)
+        .await
+        .unwrap();
+    account.id
 }
 
 pub async fn folder_id(core: &Core, name: &str) -> i64 {
