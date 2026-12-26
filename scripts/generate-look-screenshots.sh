@@ -11,8 +11,7 @@
 # Windows-style and the Apple-style look's are photographs of the released app
 # instead (scripts/photographs).
 #
-# .github/workflows/look-screenshots.yml runs this for every look, each on a
-# machine of its system.
+# .github/workflows/look-screenshots.yml runs this for both looks.
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

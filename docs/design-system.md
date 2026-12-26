@@ -1203,8 +1203,9 @@ takes from its own screen. Windows 11 takes the Windows-style look's and
 `desktop-light` and `desktop-dark`, and an iPhone takes
 `looks/apple-mobile-*`. On a computer the system's own wallpaper is behind the
 window. Only the desktop around the window is cut away, and on Windows the thin
-border the system draws around it. No color is changed and nothing is scaled. Remote images
-are switched on for the pictures, which the app leaves off at first.
+border the system draws around it. No color is changed and nothing is scaled.
+Remote images are switched on for the pictures, which the app leaves off at
+first. `FLECTAR_LOOK` names the look, which people choose in Settings.
 
 GitHub's machines have no screen of high resolution, so the script adds one. On a
 Mac it also shows macOS's own wallpaper file in a window under all others where
@@ -1214,10 +1215,11 @@ demo mail's day.
 
 The iPhone is Apple's simulator. The released iPhone package runs on a real
 iPhone only, so the simulator gets the same version built for it from the
-release's tag, with nothing changed in it. It is optimized less, which no picture
-shows. The app has the permission for notifications beforehand, since iOS would
-otherwise ask for it in front of the list. simctl takes the photograph with the
-round corners and the black island of the iPhone's display.
+release's tag, with nothing changed in it. It is built without the app's Google
+and Microsoft registrations, which only a release gets. It is optimized less,
+which no picture shows. The app has the permission for notifications beforehand,
+since iOS would otherwise ask for it in front of the list. simctl takes the
+photograph with the round corners and the black island of the iPhone's display.
 
 `scripts/photographs/photograph.py` takes them. It starts a small mail
 server with the demo mailbox on the same machine, and the app fetches its mail
@@ -1225,16 +1227,17 @@ from there. It deletes the app's data on the machine first, so it runs only on
 GitHub's. The Photographs workflow starts it for a release when asked to, with
 the release's tag:
 
-1. Run it once the release is out: `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`.
-   Windows and macOS take minutes. The iPhone's app is compiled first, which takes
-   about two hours.
+1. Run it once the release is out:
+   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. Windows and macOS
+   take minutes. The iPhone's app is compiled first, which takes about two
+   hours.
 2. Look at every picture closely, and at the uncut photographs in `screens`.
 3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
    `pictures` over `resources/screenshots`.
 
 What a system needs for this is in a module of its own beside the script, such
-as `windows.py`, `mac.py` and `iphone.py`. The script's first lines say what each of its
-functions does.
+as `windows.py`, `mac.py` and `iphone.py`. The script's first lines say what
+each of its functions does.
 
 `scripts/generate-look-screenshots.sh` draws the pictures of the other looks
 offscreen, from the app's real window and the fixture of the other screenshots

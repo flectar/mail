@@ -1,8 +1,8 @@
 name: Look screenshots
 
-# The README's pictures of the looks, each taken on a machine of the system
-# its look is made for (scripts/generate-look-screenshots.sh). The Windows-style
-# and the Apple-style look's come from the Photographs workflow
+# The README's pictures of Omarchy's and the Material-style look, drawn
+# offscreen (scripts/generate-look-screenshots.sh). The Windows-style and the
+# Apple-style look's come from the Photographs workflow
 # (scripts/photographs). Run it by hand after a change that shows in them, and
 # put the pictures of its artifacts in resources/screenshots/looks.
 on:
@@ -24,15 +24,15 @@ env:
 jobs:
   pictures:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
           # Omarchy's look is the default build's.
-          - { name: Omarchy, look: "", runner: ubuntu-24.04 }
-          - { name: Material, look: material, runner: ubuntu-24.04 }
+          - { name: Omarchy, look: "" }
+          - { name: Material, look: material }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
