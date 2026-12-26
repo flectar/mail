@@ -517,7 +517,7 @@ pub fn spawn(
             if let Some(now) = at_once {
                 (at, check) = (Instant::now(), now);
             }
-            let check = tokio::select! {
+            let mut check = tokio::select! {
                 biased;
                 nudged = rx.recv() => match nudged {
                     Some(()) => reasons.take(Check::Woken),
@@ -527,13 +527,16 @@ pub fn spawn(
                 Ok(()) = front.changed() => continue,
             };
             at_once = None;
+            // Drain coalesced nudges. One of them is for all connections, not
+            // only for those that failed.
+            while rx.try_recv().is_ok() {
+                check = reasons.take(match check {
+                    Check::Again => Check::Woken,
+                    check => check,
+                });
+            }
             if check != Check::Again {
                 last = Instant::now();
-            }
-            // Drain coalesced nudges.
-            let mut check = check;
-            while rx.try_recv().is_ok() {
-                check = reasons.take(check);
             }
 
             cycles.send_modify(|cycles| {

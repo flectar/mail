@@ -244,11 +244,8 @@ async fn run_with(
         // Gmail asked to wait, as with too many connections open. The wait is
         // an IMAP account's, but the signal's alone: the sync asks Gmail's
         // API, which has limits of its own.
-        if let End::Failed(error @ CoreError::RateLimited { .. })
-        | End::Dropped(error @ CoreError::RateLimited { .. }) = &end
-        {
+        if let End::Failed(error @ CoreError::RateLimited { .. }) = &end {
             tracing::debug!(account_id, %error, "Gmail IDLE: Gmail asked to wait");
-            actor.catch_up |= matches!(end, End::Dropped(_));
             let wait = limits.after(error).duration;
             if !pause(wait, true, &mut settings, &mut actor, &mut asks).await {
                 return;
