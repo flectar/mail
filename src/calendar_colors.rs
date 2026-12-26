@@ -1,0 +1,109 @@
+//! The color of the calendar whose details are open (`CalendarColorChoice` in
+//! ui/calendar-colors.slint). The core saves a choice on the calendar's server
+//! where that keeps one, and tells the calendar view.
+
+use super::*;
+use crate::theme::{color_to_hex, parse_hex_color};
+use flectar_mail_core::calendar_colors::PALETTE;
+use slint::Color;
+
+/// The color stored for a calendar. An event without a calendar, such as an
+/// invitation known from mail alone, gets one by its account's id.
+pub(crate) fn shown(stored: &str, fallback_id: i64) -> Color {
+    // One from before colors were stored in one form may end in its opacity.
+    let color = stored.get(..7).and_then(parse_hex_color);
+    let fallback =
+        || parse_hex_color(PALETTE[fallback_id.rem_euclid(PALETTE.len() as i64) as usize]);
+    color.or_else(fallback).unwrap_or_default()
+}
+
+pub(super) fn install(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let (app_weak, state, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
+    app.global::<CalendarColorChoice>().on_choose(move |color| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state.borrow().core.clone() else {
+            return;
+        };
+        let ui = app.global::<CalendarColorChoice>();
+        if ui.get_busy() {
+            return;
+        }
+        let calendar_id = ui.get_calendar_id();
+        let before = ui.get_color();
+        ui.set_color(color);
+        ui.set_busy(true);
+        let app = app.as_weak();
+        runtime.spawn(async move {
+            let saved = core
+                .set_calendar_color(i64::from(calendar_id), &color_to_hex(color))
+                .await;
+            let _ = app.upgrade_in_event_loop(move |app| {
+                let ui = app.global::<CalendarColorChoice>();
+                ui.set_busy(false);
+                let Err(error) = saved else {
+                    return;
+                };
+                if ui.get_calendar_id() == calendar_id {
+                    ui.set_color(before);
+                }
+                undo::warn(
+                    &app,
+                    UiMessage::detail("Could not change the calendar's color: {}", error),
+                );
+            });
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn calendars_show_in_the_color_stored_for_them() {
+        let blue = Color::from_rgb_u8(0x3b, 0x87, 0xe0);
+        assert_eq!(shown("#3b87e0", 9), blue);
+        assert_eq!(shown("#3B87E0FF", 9), blue);
+        // Without one, in one of the palette's.
+        let fallback = |id| color_to_hex(shown("", id)).to_ascii_lowercase();
+        assert_eq!(fallback(2), PALETTE[2]);
+        assert_eq!(fallback(24), PALETTE[0]);
+        assert_eq!(fallback(-1), PALETTE[23]);
+        assert_eq!(shown("tomato", 0), shown("", 0));
+    }
+
+    /// Calendars get their colors from the same palette as people choose from.
+    #[test]
+    fn the_colors_to_choose_from_are_the_cores() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let mut offered: Vec<String> = app
+            .global::<CalendarColors>()
+            .get_palette()
+            .iter()
+            .map(|option| color_to_hex(option.value).to_ascii_lowercase())
+            .collect();
+        offered.sort();
+        let mut palette = PALETTE.map(str::to_owned).to_vec();
+        palette.sort();
+        assert_eq!(offered, palette);
+    }
+}

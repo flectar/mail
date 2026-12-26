@@ -57,7 +57,8 @@ the one `primaryAccounts` names for `urn:ietf:params:jmap:calendars`
 - Whether a calendar shows (`isVisible`) and its color start as the server
   says, follow when they change there, and otherwise stay as the user chose
   here. So does the calendar new events go to, when the account has none or
-  the server's default moves.
+  the server's default moves. A color the server refused stays on this device
+  and doesn't follow (`calendars.color_here`).
 - An event that takes the default alerts of its calendars
   (`useDefaultAlerts`) gets them from the calendars' `defaultAlertsWithTime`
   or `defaultAlertsWithoutTime`, as Cyrus sends no alerts for such events,
@@ -213,8 +214,9 @@ transaction.
   its row goes back to the server's copy, as the server's event is the JMAP
   server's too.
 - The other events stay without a calendar, marked with the connection they
-  go to (`calendar_events.switched_to`), and the names, colors, shown state
-  and default the user chose for the calendars go to the offer (`carried`).
+  go to (`calendar_events.switched_to`), and the names, shown state and
+  default the user chose for the calendars go to the offer (`carried`), with
+  the colors that only this device had.
 - The CalDAV connections go, and the JMAP connection comes.
 
 The first listing gives what was carried to the calendars of the same names,
@@ -235,8 +237,7 @@ events along.
   `mayCreateCalendar`. New calendars are subscribed.
 - Name and color are the user's own, so they can change them in calendars
   others share with them too. In a team's calendar on Stalwart they are the
-  same for all members. The colors offered are the four the calendar view
-  draws.
+  same for all members. The colors offered are the 24 in `calendar_colors.rs`.
 - **Make default** sets `onSuccessSetIsDefault`. It shows where the server
   lists a default, for a calendar the user may write to that syncs here. In a
   shared mailbox it shows only where the user may create calendars too, as a

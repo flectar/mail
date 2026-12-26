@@ -1142,6 +1142,14 @@ has been missing for at least ten minutes, in case the server lost it only for a
 moment, unless it was the last one. Events you added or edited in it before the
 server heard of it stay as events on this device.
 
+Each calendar shows in the color it has on its server, and follows when that
+changes. A calendar whose server names no color gets one that no other calendar
+has yet. To choose another, click the calendar in the calendar's sidebar and
+pick one of 24 under **Color**. A phone has no such sidebar. Google, CalDAV and
+JMAP servers get the color too, so your other devices show it. Outlook and
+Exchange calendars, and those whose server refuses the color, keep it on this
+device, whatever the server says later.
+
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or

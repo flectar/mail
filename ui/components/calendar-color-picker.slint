@@ -1,0 +1,34 @@
+import { CalendarColors } from "../calendar-colors.slint";
+import { ProfileColorChoice } from "profile-controls.slint";
+
+// The colors a calendar can have, in even rows. The one it has is marked,
+// unless its server gave it another.
+export component CalendarColorPicker inherits Rectangle {
+    in property <color> current;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback chosen(color);
+
+    private property <length> pitch: 40px;
+    private property <int> columns: root.width >= 12 * root.pitch - 8px ? 12
+        : root.width >= 8 * root.pitch - 8px ? 8 : 6;
+
+    height: ceil(CalendarColors.palette.length / root.columns) * root.pitch - 8px;
+    accessible-role: list;
+    accessible-label: root.label;
+
+    for option[index] in CalendarColors.palette : ProfileColorChoice {
+        x: mod(index, root.columns) * root.pitch;
+        y: floor(index / root.columns) * root.pitch;
+        width: 32px;
+        height: 32px;
+        value: option.value;
+        selected: option.value == root.current;
+        label: option.name;
+        chosen => {
+            if root.enabled {
+                root.chosen(option.value);
+            }
+        }
+    }
+}

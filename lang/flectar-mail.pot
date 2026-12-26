@@ -470,7 +470,6 @@ msgid ""
 msgstr ""
 
 #: ui/app-icon.slint
-#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/menu-bar.slint
 msgid "Orange"
@@ -487,7 +486,6 @@ msgid "Light"
 msgstr ""
 
 #: ui/app-icon.slint
-#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
@@ -495,7 +493,6 @@ msgid "Blue"
 msgstr ""
 
 #: ui/app-icon.slint
-#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
 #: ui/menu-bar.slint
@@ -504,7 +501,6 @@ msgid "Green"
 msgstr ""
 
 #: ui/app-icon.slint
-#: ui/calendars.slint
 #: ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint
 #: ui/menu-bar.slint
@@ -4927,6 +4923,126 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Turn off"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Radicchio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cherry blossom"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tomato"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Flamingo"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Tangerine"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pumpkin"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Mango"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Banana"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Citron"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Avocado"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Pistachio"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Sage"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Basil"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Eucalyptus"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Peacock"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cobalt"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Blueberry"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Lavender"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Wisteria"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Amethyst"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Grape"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Cocoa"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Birch"
+msgstr ""
+
+#: ui/calendar-colors.slint
+msgctxt "calendar color"
+msgid "Graphite"
 msgstr ""
 
 #: ui/calendars.slint
@@ -10129,6 +10245,10 @@ msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Join meeting"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "COLOR"
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint

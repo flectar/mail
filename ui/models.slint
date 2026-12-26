@@ -606,7 +606,8 @@ export struct CalendarEventRow {
     detail: string,
     iso_date: string,
     date_label: string,
-    color_index: int,
+    // Its calendar's.
+    color: color,
     all_day: bool,
     provider: string,
     account: string,
@@ -720,7 +721,7 @@ export struct CalendarAgendaFilterRow {
     id: int,
     name: string,
     account: string,
-    color_index: int,
+    color: color,
     checked: bool,
 }
 
@@ -742,8 +743,7 @@ export struct CalendarSourceRow {
     // from the address (src/avatar_tone.rs).
     avatar_tone: int,
     provider: string,
-    color: string,
-    color_index: int,
+    color: color,
     read_only: bool,
     enabled: bool,
     is_default: bool,

@@ -93,7 +93,7 @@ fn rows(count: i32) -> Vec<CalendarAgendaRow> {
             title: format!("Planning session {id}").into(),
             calendar: "Work".into(),
             account: "work@calendar.example".into(),
-            color_index: id.rem_euclid(4),
+            color: slint::Color::from_rgb_u8(0x42, 0x85, 0xf4),
             ..Default::default()
         },
         ..Default::default()

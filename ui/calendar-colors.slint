@@ -1,0 +1,68 @@
+import { AppTheme, ControlMetrics } from "design-system.slint";
+import { ThemeUtilities } from "theme-utilities.slint";
+
+// A color to choose for a calendar, by the name screen readers say.
+export struct CalendarColorOption {
+    value: color,
+    name: string,
+}
+
+// How the calendar view draws a calendar's color, which can be any that a
+// server names (#602).
+export global CalendarColors {
+    // Around the color wheel, those of PALETTE in
+    // crates/flectar-mail-core/src/calendar_colors.rs.
+    out property <[CalendarColorOption]> palette: [
+        { value: #ad1457, name: @tr("calendar color" => "Radicchio") },
+        { value: #d81b60, name: @tr("calendar color" => "Cherry blossom") },
+        { value: #d50000, name: @tr("calendar color" => "Tomato") },
+        { value: #e67c73, name: @tr("calendar color" => "Flamingo") },
+        { value: #f4511e, name: @tr("calendar color" => "Tangerine") },
+        { value: #ef6c00, name: @tr("calendar color" => "Pumpkin") },
+        { value: #f09300, name: @tr("calendar color" => "Mango") },
+        { value: #f6bf26, name: @tr("calendar color" => "Banana") },
+        { value: #e4c441, name: @tr("calendar color" => "Citron") },
+        { value: #c0ca33, name: @tr("calendar color" => "Avocado") },
+        { value: #7cb342, name: @tr("calendar color" => "Pistachio") },
+        { value: #33b679, name: @tr("calendar color" => "Sage") },
+        { value: #0b8043, name: @tr("calendar color" => "Basil") },
+        { value: #009688, name: @tr("calendar color" => "Eucalyptus") },
+        { value: #039be5, name: @tr("calendar color" => "Peacock") },
+        { value: #4285f4, name: @tr("calendar color" => "Cobalt") },
+        { value: #3f51b5, name: @tr("calendar color" => "Blueberry") },
+        { value: #7986cb, name: @tr("calendar color" => "Lavender") },
+        { value: #b39ddb, name: @tr("calendar color" => "Wisteria") },
+        { value: #9e69af, name: @tr("calendar color" => "Amethyst") },
+        { value: #8e24aa, name: @tr("calendar color" => "Grape") },
+        { value: #795548, name: @tr("calendar color" => "Cocoa") },
+        { value: #a79b8e, name: @tr("calendar color" => "Birch") },
+        { value: #616161, name: @tr("calendar color" => "Graphite") },
+    ];
+
+    // What an event's words stand on: so little of its color that AppTheme's
+    // title and body can be read on it, whatever the color.
+    public pure function fill(value: color) -> color {
+        return ControlMetrics.contrast ? AppTheme.surface
+            : value.mix(AppTheme.surface, AppTheme.dark ? 0.2 : 0.12);
+    }
+
+    // The color as a dot, a box or an edge. One too close to the surface to be
+    // seen, such as white in the light theme, takes some of the text's.
+    public pure function mark(value: color) -> color {
+        return ThemeUtilities.contrast(value, AppTheme.surface) >= 1.5 ? value : value.mix(AppTheme.title, 0.5);
+    }
+
+    // The check in a box of the color, white as long as a mark can be seen so.
+    public pure function check(box: color) -> color {
+        return ThemeUtilities.contrast(white, box) >= 3 ? white : black;
+    }
+}
+
+// The color of the calendar whose details are open (src/calendar_colors.rs).
+export global CalendarColorChoice {
+    in-out property <int> calendar-id;
+    in-out property <color> color;
+    // A choice is on its way to the calendar's server.
+    in-out property <bool> busy;
+    callback choose(color);
+}

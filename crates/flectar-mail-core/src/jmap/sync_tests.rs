@@ -9301,8 +9301,10 @@ async fn calendars_switched_from_caldav_keep_their_events() {
                     shows,
                 )
             };
-            let work = calendar(&mine, "/dav/work/", "Work", Some("#112233"), true)?;
-            let home = calendar(&mine, "/dav/home/", "Home", None, false)?;
+            let work = calendar(&mine, "/dav/work/", "Work", None, true)?;
+            repo::caldav::set_calendar_color(conn, work, "#112233", true)?;
+            // What the CalDAV server says of a color isn't the user's.
+            let home = calendar(&mine, "/dav/home/", "Home", Some("#445566"), false)?;
             let shared = calendar(&team, "/dav/team/", "Team", None, true)?;
             repo::caldav::set_default_calendar(conn, 1, home)?;
             let standup = caldav_event(conn, work, "e1@calendar.example", "Standup");
@@ -11632,16 +11634,44 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
     // A change the server refuses says why, and changes nothing here.
     calendars.lock().unwrap().refuse_calendars =
         Some(json!({"type": "forbidden", "description": "Not yours to change"}));
-    let recolor = Recolor {
+    let rename = Rename {
         id: "personal".into(),
-        color: "#26a269".into(),
+        name: "Mine".into(),
     };
-    let error = change_calendars(&ctx, &mock, recolor).await.unwrap_err();
+    let error = change_calendars(&ctx, &mock, rename).await.unwrap_err();
     assert!(error.to_string().contains("Not yours to change"), "{error}");
     assert_eq!(
         calendars_here(&ctx, connection).await,
         [here("Clients", None, false), here("Personal", None, true)]
     );
+    // But a color stays on this device, and the server's no longer replaces
+    // it. One of a calendar that isn't here has nowhere to stay.
+    let recolor = |id: &str| Recolor {
+        id: id.into(),
+        color: "#26a269".into(),
+    };
+    let (changed, listed) = change_calendars(&ctx, &mock, recolor("personal"))
+        .await
+        .unwrap();
+    assert!(changed);
+    let kept = [
+        here("Clients", None, false),
+        here("Personal", Some("#26a269"), true),
+    ];
+    assert_eq!(calendars_here(&ctx, connection).await, kept);
+    assert_eq!(
+        calendar_named(&listed, "Personal").color.as_deref(),
+        Some("#26a269")
+    );
+    let mut personal = own_calendar("personal", "Personal", 1);
+    personal["color"] = json!("#e87924");
+    calendars.lock().unwrap().put_calendar(personal);
+    sync().await;
+    assert_eq!(calendars_here(&ctx, connection).await, kept);
+    let error = change_calendars(&ctx, &mock, recolor("elsewhere"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Not yours to change"), "{error}");
     calendars.lock().unwrap().refuse_calendars = Some(json!({"type": "forbidden"}));
     let create = Create {
         name: "More".into(),
@@ -11667,8 +11697,8 @@ async fn jmap_calendar_changes_go_to_the_server_and_events_follow() {
 }
 
 /// The color and the default the user chose for a calendar on another
-/// device show here too. A color of this device's own, such as one a
-/// switch from CalDAV kept, stays while the server's doesn't change.
+/// device show here too. A color that this device alone has, such as one a
+/// switch from CalDAV kept, stays.
 #[tokio::test]
 async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
     let (_dir, ctx, _config) = fixture().await;
@@ -11694,7 +11724,7 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
                 .into_iter()
                 .find(|calendar| calendar.url == "personal")
                 .unwrap();
-            repo::caldav::set_calendar_color(conn, personal.id, Some("#e87924"))
+            repo::caldav::set_calendar_color(conn, personal.id, "#e87924", true)
         })
         .await
         .unwrap();
@@ -11702,6 +11732,7 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
         let mut server = calendars.lock().unwrap();
         let mut personal = own_calendar("personal", "Mine", 1);
         personal["isDefault"] = json!(false);
+        personal["color"] = json!("#8b5cf6");
         server.put_calendar(personal);
         team["isDefault"] = json!(true);
         team["color"] = json!("#26A269");
