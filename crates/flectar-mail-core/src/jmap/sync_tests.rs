@@ -40,6 +40,12 @@ fn open_context(dir: &std::path::Path) -> SyncCtx {
 async fn fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
     let dir = tempfile::tempdir().unwrap();
     let ctx = open_context(dir.path());
+    let config = jmap_account(&ctx).await;
+    (dir, ctx, config)
+}
+
+/// Adds the account of [`fixture`].
+async fn jmap_account(ctx: &SyncCtx) -> AccountConfig {
     let mut config = ctx
         .db
         .write(|conn| {
@@ -51,7 +57,7 @@ async fn fixture() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
         .await
         .unwrap();
     config.settings.mail_history = MailHistory::All;
-    (dir, ctx, config)
+    config
 }
 
 async fn seed_snoozed_thread(ctx: &SyncCtx, wake_at: i64) -> i64 {
@@ -572,6 +578,8 @@ impl MockJmap {
             let request = !get && !upload;
             let beside = request && self.answering.fetch_add(1, Ordering::SeqCst) > 0;
             let response = if beside && self.one_at_a_time {
+                let refused = ("refused request".to_owned(), Value::Null);
+                calls.lock().unwrap().push(refused);
                 status = "400 Bad Request";
                 json!({
                     "type": "urn:ietf:params:jmap:error:limit", "status": 400,
@@ -4246,6 +4254,12 @@ fn waiting() -> Value {
 /// to Alice that is the server's Email `E1`.
 async fn with_draft(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64) {
     let (dir, ctx, config) = fixture().await;
+    let (mock, draft) = add_draft(server, &ctx, &config).await;
+    (dir, ctx, config, mock, draft)
+}
+
+/// Starts the `server` of [`with_draft`] for the account, and adds the draft.
+async fn add_draft(server: MockJmap, ctx: &SyncCtx, config: &AccountConfig) -> (Mock, i64) {
     let mock = MockJmap {
         mailboxes: vec![
             mailbox("inbox-remote", "Inbox", Some("inbox")),
@@ -4258,10 +4272,10 @@ async fn with_draft(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountCon
     }
     .start()
     .await;
-    persist_session(&ctx, config.id, &mock.connected)
+    persist_session(ctx, config.id, &mock.connected)
         .await
         .unwrap();
-    sync_mailboxes(&ctx, config.id, &mock.connected)
+    sync_mailboxes(ctx, config.id, &mock.connected)
         .await
         .unwrap();
     let draft = ctx
@@ -4287,7 +4301,7 @@ async fn with_draft(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountCon
         })
         .await
         .unwrap();
-    (dir, ctx, config, mock, draft)
+    (mock, draft)
 }
 
 async fn scheduled_on_server(ctx: &SyncCtx, draft: i64, send_at: i64) -> i64 {

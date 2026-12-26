@@ -24,16 +24,45 @@ fn held_page_and_submission(method: &str, args: &Value) -> Option<Duration> {
 }
 
 /// `server` with the draft of [`with_draft`] and one more message, `E2`.
-async fn with_mail(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64) {
-    let kept = with_draft(MockJmap {
+fn two(server: MockJmap) -> MockJmap {
+    MockJmap {
         emails: vec![plans_draft("E1"), email("E2", "T2")],
         places: draft_e1(),
         mail_log: Some(Arc::default()),
         ..server
-    })
-    .await;
+    }
+}
+
+async fn with_mail(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64) {
+    let kept = with_draft(two(server)).await;
     reader_identity(&kept.1, &kept.2).await;
     kept
+}
+
+/// [`with_mail`] in a whole core, whose worker is the test.
+async fn core_with_mail(
+    server: MockJmap,
+) -> (
+    tempfile::TempDir,
+    crate::Core,
+    SyncCtx,
+    AccountConfig,
+    Mock,
+    i64,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        dir.path().join("credentials.json"),
+    ));
+    let paths = Paths::for_tests(dir.path());
+    let core = crate::Core::start_mail_ui_with_credentials(paths, credentials)
+        .await
+        .unwrap();
+    let ctx = core.sync_ctx();
+    let config = jmap_account(&ctx).await;
+    let (mock, draft) = add_draft(two(server), &ctx, &config).await;
+    reader_identity(&ctx, &config).await;
+    (dir, core, ctx, config, mock, draft)
 }
 
 /// The part of a pass that sends go out beside. Returns whether another one
@@ -221,10 +250,11 @@ async fn issue_1704_a_full_sync_keeps_what_was_sent_meanwhile() {
     mock.task.abort();
 }
 
-/// A server that takes no second request puts the send off. The pass goes on.
+/// A server that takes no second request gets the send once the pass is done.
+/// Nobody hears of it, so whoever waits for the send goes on waiting.
 #[tokio::test]
-async fn issue_1704_a_refused_second_request_only_puts_the_send_off() {
-    let (_dir, ctx, config, mock, draft) = with_mail(MockJmap {
+async fn issue_1704_a_send_refused_beside_the_pass_goes_out_after_it() {
+    let (_dir, core, ctx, config, mock, draft) = core_with_mail(MockJmap {
         delay: Some(held_page),
         one_at_a_time: true,
         ..MockJmap::default()
@@ -235,16 +265,14 @@ async fn issue_1704_a_refused_second_request_only_puts_the_send_off() {
         asked(&mock, "Email/get", whole_page).await;
         let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
         tell.try_send(()).unwrap();
-        send
+        core.wait_for_send(send).await.expect("it came back");
+        assert!(is_here(&ctx, "E2").await);
     };
-    let (passed, send) = tokio::join!(pass(&ctx, &config, &mock, &mut wake), send);
+    let (passed, ()) = tokio::join!(pass(&ctx, &config, &mock, &mut wake), send);
     passed.unwrap();
-    assert!(is_here(&ctx, "E2").await);
-    let (state, not_before, _) = action(&ctx, send).await;
-    assert_eq!(state, "pending");
-    assert!(not_before.unwrap() > now_ms(), "it is tried again later");
-    assert!(mock.calls("EmailSubmission/set").is_empty());
-    assert!(is_draft(&ctx, draft).await);
+    assert_eq!(mock.calls("refused request").len(), 1);
+    assert_eq!(mock.calls("EmailSubmission/set").len(), 1);
+    shows_as_sent(&ctx, draft).await;
     mock.task.abort();
 }
 
@@ -255,12 +283,14 @@ async fn issue_1704_a_server_that_takes_one_request_gets_the_send_afterwards() {
     let (_dir, ctx, config, mock, draft) = with_mail(MockJmap {
         takes_at_once: 1,
         one_at_a_time: true,
+        delay: Some(held_page),
         ..MockJmap::default()
     })
     .await;
     let (_tell, mut wake) = mpsc::channel(1);
     let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
     pass(&ctx, &config, &mock, &mut wake).await.unwrap();
+    assert!(mock.calls("refused request").is_empty());
     assert!(is_here(&ctx, "E2").await);
     assert_eq!(action(&ctx, send).await.0, "done");
     shows_as_sent(&ctx, draft).await;
