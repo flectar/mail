@@ -381,6 +381,7 @@ mod tests {
             mark_read: false,
             set_keywords: false,
             edit_drafts: true,
+            unsent: false,
         };
         assert_eq!(of_thread(&conn, thread), nothing);
 

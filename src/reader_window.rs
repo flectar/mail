@@ -560,15 +560,24 @@ fn load_with(
 /// one it opens on. Its row is newer than the list's, which is read later, or only once
 /// the main window shows mail again.
 fn show_loaded(
-    windows: &Windows,
-    reader: &WindowReader,
+    windows: &Rc<Windows>,
+    reader: &Rc<WindowReader>,
     row: MailMessage,
     conversation: MailConversation,
     shown: Option<i64>,
 ) {
     let opening_index = conversation.opening_index();
     let messages = conversation.messages;
-    let index = shown
+    // As in the main window, the next draft follows one that is sent.
+    let next = reader
+        .messages
+        .borrow()
+        .get(reader.selected.get())
+        .filter(|_| row.in_drafts)
+        .and_then(|before| crate::mail_view_model::next_draft(before, &messages))
+        .map(i64::from);
+    let index = next
+        .or(shown)
         .and_then(|shown| {
             messages
                 .iter()
@@ -579,6 +588,10 @@ fn show_loaded(
     *reader.messages.borrow_mut() = messages;
     reader.selected.set(index);
     render(windows, reader);
+    // Only the message asked for came with its body.
+    if next.is_some() {
+        load(windows, reader, next);
+    }
 }
 
 /// Load window `id`'s conversation again and wait for it, as no event loop
@@ -691,7 +704,7 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
         let (from_trash, archive_list) = (row.from_trash, row.archive_list);
-        row.clone_from(current);
+        row.update_from(current);
         row.from_trash = from_trash;
         row.archive_list = archive_list;
     }
@@ -1139,6 +1152,9 @@ fn act(id: u64, action: &str) {
         return;
     };
     // The buttons for it are hidden, but its keys work still.
+    if row.drafts_lack(action) {
+        return;
+    }
     if !crate::mail_limits::allows(row.rights, action) {
         crate::undo::not_allowed(&app);
         return;

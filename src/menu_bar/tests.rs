@@ -266,6 +266,7 @@ fn commands_follow_what_a_mails_folder_allows() {
         mark_read: false,
         set_keywords: false,
         edit_drafts: false,
+        unsent: false,
     };
     let (inbox, menus, front) = open_app();
     let app = &inbox.app;
