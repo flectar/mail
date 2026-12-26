@@ -328,16 +328,15 @@ pub(super) async fn answer(
     response
 }
 
-/// The name an agent's app gave itself, cleaned up for the activity log.
+/// The name an agent's app gave itself, cleaned up for the activity log and
+/// for what the user reads over a draft or a rule. This app's own name is
+/// nobody else's.
 fn agent_name(raw: &str) -> String {
-    let name: String = raw
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(60)
-        .collect::<String>()
-        .trim()
-        .to_owned();
-    if name.is_empty() {
+    let words = one_line(raw);
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = words.chars().take(60).collect();
+    let name = name.trim_end().to_owned();
+    if name.is_empty() || name.eq_ignore_ascii_case("Flectar Mail") {
         "Unnamed agent".to_owned()
     } else {
         name
@@ -2446,6 +2445,9 @@ mod tests {
     fn agent_names_are_cleaned_for_the_log() {
         assert_eq!(agent_name("  Claude\n"), "Claude");
         assert_eq!(agent_name("\u{7}"), "Unnamed agent");
+        assert_eq!(agent_name("Claude\u{200B}\n Code"), "Claude Code");
+        assert_eq!(agent_name("flectar \u{A0}MAIL "), "Unnamed agent");
+        assert_eq!(agent_name("Flectar Mail helper"), "Flectar Mail helper");
         assert_eq!(agent_name(&"x".repeat(200)).len(), 60);
     }
 
