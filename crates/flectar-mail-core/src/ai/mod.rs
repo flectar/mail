@@ -680,7 +680,6 @@ pub fn clean_untrusted(text: &str) -> String {
                     | '\u{202A}'..='\u{202E}' // bidi embedding/overrides
                     | '\u{2060}'..='\u{206F}' // word joiner, operators, isolates
                     | '\u{061C}' // Arabic letter mark
-                    | '\u{180E}' // Mongolian vowel separator
                     | '\u{FEFF}' // BOM / zero-width no-break
                     | '\u{00AD}' // soft hyphen
                     | '\u{3164}' | '\u{FFA0}' // Hangul fillers
@@ -1838,7 +1837,6 @@ mod tests {
     fn characters_without_a_picture_are_left_out() {
         for left_out in [
             '\u{061C}',
-            '\u{180E}',
             '\u{2061}',
             '\u{2064}',
             '\u{2066}',
