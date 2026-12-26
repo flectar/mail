@@ -905,10 +905,8 @@ async fn sync_mail(
         if folder.role.as_deref() == Some(roles::INBOX) {
             pass.inbox_current = read.current || read.newest;
         }
-        if read.current {
-            if read.changed || !counted.contains(&folder.id) {
-                to_count.push(folder);
-            }
+        if read.current && (read.changed || !counted.contains(&folder.id)) {
+            to_count.push(folder);
         }
     }
     // The counts only explain the badges, so they never fail a sync.

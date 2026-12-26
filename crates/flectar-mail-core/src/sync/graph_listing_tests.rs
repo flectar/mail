@@ -454,7 +454,7 @@ impl Server {
 
 impl Fixture<MockGraph> {
     /// Passes until none is to follow at once, and returns how many.
-    async fn to_the_end(&mut self) -> usize {
+    async fn until_the_end(&mut self) -> usize {
         for passes in 1..100 {
             if !self.pass().await.more {
                 return passes;
@@ -548,8 +548,8 @@ async fn new_mail_comes_in_while_a_large_folder_is_still_listed() {
     assert_eq!(f.announced_now(), second);
 
     // Once the listing is through, the folder's changes name both again.
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     let mut subjects = f
         .messages()
         .await
@@ -620,8 +620,8 @@ async fn what_happens_to_new_mail_elsewhere_shows_while_the_listing_runs() {
     };
     as_it_is(&f).await;
 
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     as_it_is(&f).await;
     assert_eq!(f.messages().await.len(), 73);
     assert!(f.announced().is_empty());
@@ -636,7 +636,7 @@ async fn new_mail_that_no_change_ever_names_is_asked_about() {
     let pass = f.pass().await;
     assert!(pass.more && f.has("short").await, "{pass:?}");
     server.take("short", None);
-    assert_eq!(f.to_the_end().await, 1);
+    assert_eq!(f.until_the_end().await, 1);
     assert!(!f.has("short").await);
     assert_eq!(f.messages().await.len(), 2 * PAGE * 4);
 }
@@ -644,7 +644,7 @@ async fn new_mail_that_no_change_ever_names_is_asked_about() {
 #[tokio::test]
 async fn a_folder_listed_again_loses_only_what_is_gone() {
     let (server, mut f) = Server::start(12).await;
-    f.to_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 12);
     server.take("old-3", None);
     // It came into the folder again as the listing passed its place.
@@ -652,14 +652,14 @@ async fn a_folder_listed_again_loses_only_what_is_gone() {
         state.left_out = Some("old-7".into());
         state.expired = state.rounds.len();
     });
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert!(!f.has("old-3").await);
     assert!(f.has("old-7").await);
     assert_eq!(f.messages().await.len(), 11);
     // Each is asked about once.
     let before = server.requests();
-    f.to_the_end().await;
+    f.until_the_end().await;
     let asked = server.with(|state| state.requests[before..].join("\n"));
     assert!(!asked.contains("/me/messages/"), "{asked}");
     // What went that way counts for the unread mail.
@@ -682,8 +682,8 @@ async fn a_message_the_server_does_not_give_holds_up_no_folder() {
             });
         };
         spoil();
-        f.to_the_end().await;
-        f.to_the_end().await;
+        f.until_the_end().await;
+        f.until_the_end().await;
         assert!(!f.has("old-12").await && f.has("old-29").await, "{bad:?}");
         assert_eq!(f.messages().await.len(), 29, "{bad:?}");
         // Here before, it stays through another listing.
@@ -691,34 +691,34 @@ async fn a_message_the_server_does_not_give_holds_up_no_folder() {
             state.bad.clear();
             state.expired = state.rounds.len();
         });
-        f.to_the_end().await;
-        f.to_the_end().await;
+        f.until_the_end().await;
+        f.until_the_end().await;
         assert_eq!(f.messages().await.len(), 30, "{bad:?}");
         spoil();
         server.with(|state| state.expired = state.rounds.len());
-        f.to_the_end().await;
-        f.to_the_end().await;
+        f.until_the_end().await;
+        f.until_the_end().await;
         assert!(f.has("old-12").await, "{bad:?}");
         assert_eq!(f.messages().await.len(), 30, "{bad:?}");
         // So it does when a change names it, which counts once it can be read.
         server.read("old-12");
         server.arrive("new");
-        f.to_the_end().await;
+        f.until_the_end().await;
         assert!(f.has("new").await, "{bad:?}");
         let old = |read| kept("Inbox", "old-12", read, false);
         assert!(f.messages().await.contains(&old(false)), "{bad:?}");
         server.with(|state| state.bad.clear());
         f.session.rounds.clear();
-        f.to_the_end().await;
+        f.until_the_end().await;
         assert!(f.messages().await.contains(&old(true)), "{bad:?}");
         // Whether one is gone is as little known without an answer.
         spoil();
         server.take("old-12", None);
-        f.to_the_end().await;
+        f.until_the_end().await;
         assert!(f.has("old-12").await, "{bad:?}");
         server.with(|state| state.bad.clear());
         f.session.rounds.clear();
-        f.to_the_end().await;
+        f.until_the_end().await;
         assert!(!f.has("old-12").await, "{bad:?}");
     }
 }
@@ -726,8 +726,8 @@ async fn a_message_the_server_does_not_give_holds_up_no_folder() {
 #[tokio::test]
 async fn a_listing_has_large_pages_until_one_does_not_come() {
     let (server, mut f) = Server::start(30).await;
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     let sizes = server.with(|state| std::mem::take(&mut state.sizes));
     assert_eq!(sizes[..30 / PAGE], [200; 30 / PAGE]);
     assert!(sizes.len() > 30 / PAGE);
@@ -736,7 +736,7 @@ async fn a_listing_has_large_pages_until_one_does_not_come() {
     for answer in [(504, json!({})), (200, json!(much))] {
         let (server, mut f) = Server::start(30).await;
         server.with(|state| state.large_page = Some(answer));
-        f.to_the_end().await;
+        f.until_the_end().await;
         assert_eq!(f.messages().await.len(), 30);
         let sizes = server.with(|state| std::mem::take(&mut state.sizes));
         assert_eq!(sizes[..2], [200, 50]);
@@ -748,7 +748,7 @@ async fn a_listing_has_large_pages_until_one_does_not_come() {
 async fn a_listing_that_starts_over_waits_for_the_next_check() {
     let (server, mut f) = Server::start(3 * PAGE).await;
     server.with(|state| state.endless = true);
-    assert_eq!(f.to_the_end().await, 1);
+    assert_eq!(f.until_the_end().await, 1);
     assert_eq!(f.messages().await.len(), 3 * PAGE);
     // Each check brings the new mail nonetheless, and ends.
     for id in ["first", "second"] {
@@ -760,8 +760,8 @@ async fn a_listing_that_starts_over_waits_for_the_next_check() {
     }
     // It goes on where it was once the server does.
     server.with(|state| state.endless = false);
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 3 * PAGE + 2);
     assert!(f.announced().is_empty());
 }
@@ -770,8 +770,8 @@ async fn a_listing_that_starts_over_waits_for_the_next_check() {
 async fn pages_without_mail_end_with_the_check_as_well() {
     let (server, mut f) = Server::start(3).await;
     server.with(|state| state.empty = 1_000);
-    assert_eq!(f.to_the_end().await, MOST_EMPTY / PAGES_PER_PASS);
-    assert_eq!(f.to_the_end().await, MOST_EMPTY / PAGES_PER_PASS);
+    assert_eq!(f.until_the_end().await, MOST_EMPTY / PAGES_PER_PASS);
+    assert_eq!(f.until_the_end().await, MOST_EMPTY / PAGES_PER_PASS);
 }
 
 #[tokio::test]
@@ -784,8 +784,8 @@ async fn before_the_listing_brings_mail_only_what_came_since_is_new() {
     let pass = f.pass().await;
     assert!(pass.more && !pass.inbox_current, "{pass:?}");
     assert_eq!(f.messages().await, [kept("Inbox", "new", false, false)]);
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 13);
     let new = f.threads(&["new"]).await;
     assert_eq!(f.announced_now(), new);
@@ -932,8 +932,8 @@ async fn a_message_moved_in_makes_no_old_mail_new() {
         // What the listing brought.
         assert_eq!(f.messages().await.len(), before + 4 * PAGE);
     }
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     let mail = f.messages().await;
     assert_eq!(mail.len(), 72);
     assert!(
@@ -954,8 +954,8 @@ async fn a_message_moved_in_first_makes_no_old_mail_new() {
     let pass = f.pass().await;
     assert!(pass.more && !pass.inbox_current, "{pass:?}");
     assert_eq!(f.messages().await, [kept("Inbox", "moved", false, false)]);
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 13);
     assert!(f.announced().is_empty());
 }
@@ -1005,11 +1005,11 @@ async fn a_repaired_message_stays_and_follows_the_server() {
     server.read("old-0");
     f.pass().await;
     assert!(f.messages().await.contains(&repaired(true)));
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     server.with(|state| state.mail[0].read = false);
     server.read("old-0");
-    f.to_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.message_id("old-0").await, Some(id));
     assert!(f.messages().await.contains(&repaired(true)));
 }
@@ -1024,7 +1024,7 @@ async fn a_listing_gets_on_when_the_newest_mail_can_not_be_read() {
         let pass = f.pass().await;
         assert!(pass.more && !pass.inbox_current, "{status} {pass:?}");
         // The changes after the listing have it, and are read at once.
-        f.to_the_end().await;
+        f.until_the_end().await;
         assert_eq!(f.messages().await.len(), 51, "{status}");
         let new = f.threads(&["new"]).await;
         assert_eq!(f.announced_now(), new);
@@ -1069,8 +1069,8 @@ async fn rules_sort_new_mail_while_the_listing_runs() {
             .count()
     });
     assert_eq!(fetched, 1);
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 73);
     assert_eq!(sorted(f.messages().await), ["subject-new", "text-new"]);
     assert!(f.announced().is_empty());
@@ -1092,8 +1092,8 @@ async fn a_check_that_ends_within_a_listing_is_gone_on_with() {
     let pass = f.pass().await;
     assert!(pass.more && pass.inbox_current, "{pass:?}");
     assert_eq!(f.messages().await.len(), 6 * PAGE + 1);
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 71);
     let new = f.threads(&["new"]).await;
     assert_eq!(f.announced_now(), new);
@@ -1113,8 +1113,8 @@ async fn more_new_mail_than_a_pass_reads_comes_by_the_end() {
     assert_eq!(announced.len(), NEWEST_PAGES * PAGE);
     // The app starts again before the listing ends.
     f.session.rounds.clear();
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 70 + count);
     announced.extend(f.announced());
     announced.sort_unstable();
@@ -1127,8 +1127,8 @@ async fn more_new_mail_than_a_pass_reads_comes_by_the_end() {
 #[tokio::test]
 async fn many_messages_gone_before_a_new_listing_go_in_rounds() {
     let (server, mut f) = Server::start(RECHECKED + 30).await;
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     for n in 20..RECHECKED + 30 {
         server.take(&format!("old-{n}"), None);
     }
@@ -1185,8 +1185,8 @@ impl Fault {
 async fn a_message_without_a_good_answer_holds_up_no_other() {
     for fault in FAULTS {
         let (server, mut f) = Server::start(40).await;
-        f.to_the_end().await;
-        f.to_the_end().await;
+        f.until_the_end().await;
+        f.until_the_end().await;
         for n in 10..40 {
             server.take(&format!("old-{n}"), None);
         }
@@ -1205,7 +1205,7 @@ async fn a_message_without_a_good_answer_holds_up_no_other() {
         f.pass().await;
         assert_eq!(f.messages().await.len(), 11 + stay, "{fault:?}");
         f.session.rounds.clear();
-        f.to_the_end().await;
+        f.until_the_end().await;
         assert_eq!(f.messages().await.len(), 11, "{fault:?}");
     }
 }
@@ -1229,8 +1229,8 @@ async fn new_mail_without_a_good_answer_holds_up_no_listing() {
         let stay = if matches!(fault, Fault::Batch) { 3 } else { 1 };
         assert_eq!(f.messages().await.len(), 12 * PAGE + stay, "{fault:?}");
         server.with(|state| state.bad.clear());
-        f.to_the_end().await;
-        f.to_the_end().await;
+        f.until_the_end().await;
+        f.until_the_end().await;
         assert_eq!(f.messages().await.len(), 70, "{fault:?}");
     }
 }
@@ -1240,8 +1240,8 @@ async fn new_mail_without_a_good_answer_holds_up_no_listing() {
 async fn many_messages_without_a_good_answer_hold_up_none_behind_them() {
     for bad in [21, RECHECKED] {
         let (server, mut f) = Server::start(RECHECKED + 40).await;
-        f.to_the_end().await;
-        f.to_the_end().await;
+        f.until_the_end().await;
+        f.until_the_end().await;
         for n in 10..RECHECKED + 40 {
             server.take(&format!("old-{n}"), None);
         }
@@ -1303,8 +1303,8 @@ async fn a_message_moved_in_ends_no_reading() {
 #[tokio::test]
 async fn a_listing_that_starts_over_goes_before_the_questions() {
     let (server, mut f) = Server::start(6).await;
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     let account_id = f.config.id;
     let folders = f
         .ctx
@@ -1347,8 +1347,8 @@ async fn a_listing_that_starts_over_goes_before_the_questions() {
         .read(move |conn| repo::ews::unlisted(conn, folder_id, 0, None, RECHECKED));
     assert_eq!(waiting.await.unwrap().len(), 6);
     assert!(!f.has("new").await);
-    f.to_the_end().await;
-    f.to_the_end().await;
+    f.until_the_end().await;
+    f.until_the_end().await;
     assert_eq!(f.messages().await.len(), 6);
     assert!(f.has("new").await && !f.has("old-3").await);
 }
