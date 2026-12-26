@@ -209,8 +209,7 @@ fn settle() {
     else {
         return;
     };
-    let offered = app.global::<QuickReply>().get_offered();
-    composer::leave(|message| !offered || !is_shown(message));
+    composer::leave(is_left);
     for_each_reader(&app, |reader| {
         show(reader);
         look_for_draft(reader);
@@ -246,6 +245,15 @@ fn set_text_of(key: ReaderKey, text: Text) {
             }
         });
     });
+}
+
+/// Whether no field is under `message` any more.
+pub(crate) fn is_left(message: i64) -> bool {
+    let app = INSTALLED
+        .with_borrow(Clone::clone)
+        .and_then(|installed| installed.app.upgrade());
+    let offered = app.is_some_and(|app| app.global::<QuickReply>().get_offered());
+    !offered || !is_shown(message)
 }
 
 fn is_shown(message: i64) -> bool {

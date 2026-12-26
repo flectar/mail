@@ -218,6 +218,8 @@ pub(super) struct ComposeSession {
     /// Until the sending account's preference chooses how the message starts: whether it
     /// answers or forwards a plain-text message.
     format_pending: Cell<Option<bool>>,
+    /// The message is plain text only because the one it answers is.
+    plain_as_original: Cell<bool>,
     /// Closed, and waiting for the event loop to let its window go.
     disposed: Cell<bool>,
     /// When the message goes out, once Schedule send picked a time; taken
@@ -777,6 +779,8 @@ fn should_save_on_quit(current: &OpenedDraft, opened: Option<&OpenedDraft>) -> b
 /// window or one of its own, goes to Drafts: nothing else would keep it.
 pub(super) fn save_open_messages() {
     crate::quick_reply::finish_words();
+    // Replies whose originals are on their way wait for them together.
+    let originals_until = std::time::Instant::now() + mail::COMPOSE_IMAGES_WAIT;
     with_composers(|composers| {
         let sessions = composers.sessions.borrow().clone();
         for session in sessions {
@@ -792,7 +796,7 @@ pub(super) fn save_open_messages() {
             };
             crate::input_method::finish_word(host.window());
             session.make_waiting_changes();
-            session.take_original();
+            session.take_original_until(originals_until);
             // A reply that waited in Send goes out, as every other send does.
             if session.sends_waiting_reply() {
                 continue;
@@ -1267,6 +1271,7 @@ impl Composers {
             opened_subject: RefCell::default(),
             opened_draft: RefCell::default(),
             format_pending: Cell::new(Some(false)),
+            plain_as_original: Cell::new(false),
             disposed: Cell::new(false),
             send_at: Cell::new(None),
             remind_at: Cell::new(None),

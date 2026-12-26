@@ -1,10 +1,11 @@
 //! The reply written in the field under the open message (src/quick_reply.rs).
 
-use super::tests::{find_item, labelled, press, press_key, settle};
+use super::tests::{find_item, labelled, press, press_key, settle, signature};
 use super::*;
 use crate::mail_window_tests::Event;
 use crate::reader_window_tests::{self as windows, Inbox, inbox_with_events, list, show_in_main};
 use crate::{QuickReply, ReaderWindows, reader_window};
+use flectar_mail_core::models::MessageFormat;
 use i_slint_core::{
     input::{FocusReason, InternalKeyEvent, KeyEventType},
     items::TextInput,
@@ -183,7 +184,7 @@ impl Reading {
     /// The HTML of each message on its way.
     fn sent_html(&self) -> Vec<String> {
         self.rows(
-            "SELECT b.html_body FROM pending_actions a JOIN message_bodies b ON b.message_id = a.message_id
+            "SELECT COALESCE(b.html_body, '') FROM pending_actions a JOIN message_bodies b ON b.message_id = a.message_id
               WHERE a.kind = 'send'",
         )
     }
@@ -956,7 +957,7 @@ fn a_reply_goes_out_without_pictures_that_do_not_come() {
 
 /// Someone answers while the message still loads: only its preview is here,
 /// and not where its replies go.
-fn answer_a_message_whose_text_comes_later(below: bool) {
+fn answer_a_message_whose_text_comes_later(below: bool, format: MessageFormat) {
     let reading = reading();
     windows::write(
         &reading.inbox,
@@ -966,13 +967,19 @@ fn answer_a_message_whose_text_comes_later(below: bool) {
     reading
         .inbox
         .runtime
-        .block_on(core.set_account_reply_below_quote(1, below))
+        .block_on(async {
+            core.set_account_reply_below_quote(1, below).await?;
+            core.set_account_message_format(1, format, true).await
+        })
         .unwrap();
     reading.type_in("Yes, please.");
     let session = reading.session();
     let host = session.host().unwrap();
     let quoted = || format!("{}\n{}", host.ui().get_body(), host.ui().get_quote_text());
     assert_eq!(session.own_text_at.get() > 0, below);
+    assert!(session.plain_text.get());
+    *session.signatures.borrow_mut() = vec![signature("<div><strong>Alex</strong></div>")];
+    host.preferences().invoke_composer_signature(1);
     assert!(quoted().contains("The start"));
     assert_eq!(host.ui().get_to(), "sender@example.test");
 
@@ -998,16 +1005,146 @@ fn answer_a_message_whose_text_comes_later(below: bool) {
     reading.type_in("Yes, please do.");
     assert_eq!(host.ui().get_body().matches("Yes, please").count(), 1);
     assert!(host.ui().get_body().contains("Yes, please do."));
+    assert_eq!(host.ui().get_body().matches("Alex").count(), 1);
+
+    // It goes out as the message came, unless the account writes plain text.
+    let formatted = format == MessageFormat::Formatted;
+    assert_eq!(session.plain_text.get(), !formatted);
+    reading.field().invoke_send();
+    let sent = reading.sent_html();
+    assert_eq!(sent.len(), 1);
+    if formatted {
+        assert!(sent[0].contains("All of the plan"), "{sent:?}");
+        assert!(sent[0].contains("<strong>Alex</strong>"), "{sent:?}");
+    } else {
+        assert_eq!(sent[0], "");
+        assert!(reading.sent()[0].contains("All of the plan"));
+    }
 }
 
 #[test]
 fn a_reply_quotes_the_text_that_comes_after_its_first_letter() {
-    answer_a_message_whose_text_comes_later(false);
+    answer_a_message_whose_text_comes_later(false, MessageFormat::Formatted);
 }
 
 #[test]
 fn a_reply_below_the_original_quotes_the_text_that_comes_later() {
-    answer_a_message_whose_text_comes_later(true);
+    answer_a_message_whose_text_comes_later(true, MessageFormat::Formatted);
+}
+
+#[test]
+fn a_reply_from_an_account_that_writes_plain_text_stays_plain_text() {
+    answer_a_message_whose_text_comes_later(false, MessageFormat::PlainText);
+}
+
+/// A reply to message 1's preview waits in Send, and the whole message says
+/// that its replies go to someone else.
+fn wait_for_another_address(reading: &Reading) -> Rc<ComposeSession> {
+    windows::write(
+        &reading.inbox,
+        "UPDATE messages SET body_state = 'none', snippet = 'The start' WHERE id = 1",
+    );
+    reading.type_in("Yes, please.");
+    let session = reading.session();
+    let whole = ComposeSource {
+        reply_to: vec![flectar_mail_core::models::Address {
+            name: None,
+            email: "sales@example.test".into(),
+        }],
+        ..reading.whole("<p>All of the plan</p>")
+    };
+    let (fetched, original) = tokio::sync::oneshot::channel();
+    *session.original_coming.borrow_mut() = Some(original);
+    reading.field().invoke_send();
+    assert!(reading.field().get_sending());
+    fetched.send(Some(whole)).unwrap();
+    session
+}
+
+/// The field said another address when Send was pressed.
+#[test]
+fn a_reply_that_goes_to_others_now_is_shown_before_it_is_sent() {
+    let reading = reading();
+    let session = wait_for_another_address(&reading);
+    session.take_original();
+    session.take_reply_step();
+    assert!(reading.sent().is_empty());
+    assert!(session.is_in_app());
+    let main = reading.inbox.app.global::<ComposerUi>();
+    assert_eq!(main.get_to(), "sales@example.test");
+    assert!(main.get_body().starts_with("Yes, please."));
+}
+
+#[test]
+fn a_reply_that_goes_to_others_now_is_a_draft_when_the_app_ends() {
+    let reading = reading();
+    wait_for_another_address(&reading);
+    save_open_messages();
+    assert!(reading.sent().is_empty());
+    assert_eq!(reading.drafts().len(), 1);
+}
+
+/// Quitting waits for the originals of all replies together.
+#[test]
+fn the_app_ends_after_one_wait_for_all_originals() {
+    let reading = reading();
+    let app = &reading.inbox.app;
+    let row = reader_host::row(&reading.inbox.state, ReaderKey::Main).unwrap();
+    app.global::<ReaderWindows>().invoke_open(row.id);
+    reader_window::load_now(1, &reading.inbox.runtime);
+    let other = reader_window::host(1).unwrap().upgrade().unwrap();
+    reading.show(2);
+    reading.type_in("To the second.");
+    let field = other.global::<QuickReply>();
+    type_in(&field, "To the first.");
+    let sessions = reading.sessions();
+    assert_eq!(sessions.len(), 2);
+    let ready = |session: &Rc<ComposeSession>| {
+        let host = session.host().unwrap();
+        host.preferences().get_composer_preferences_ready()
+    };
+    reading.until(|| sessions.iter().all(ready));
+    // Neither original ever comes.
+    let mut coming = Vec::new();
+    for session in &sessions {
+        let (fetched, original) = tokio::sync::oneshot::channel();
+        *session.original_coming.borrow_mut() = Some(original);
+        coming.push(fetched);
+    }
+    reading.field().invoke_send();
+    field.invoke_send();
+    assert!(reading.sent().is_empty());
+
+    let limit = crate::mail::COMPOSE_IMAGES_WAIT;
+    let began = std::time::Instant::now();
+    save_open_messages();
+    let took = began.elapsed();
+    assert!(took >= limit && took < limit * 2, "{took:?}");
+    assert_eq!(reading.sent().len(), 2);
+}
+
+/// Someone leaves the message, and is back before the wait is over.
+#[test]
+fn a_reply_whose_message_is_back_can_wait_again() {
+    let reading = reading();
+    reading.type_in("Nice picture.");
+    let session = reading.session();
+    let (fetched, original) = tokio::sync::oneshot::channel();
+    *session.original_coming.borrow_mut() = Some(original);
+    reading.show(2);
+    assert!(session.original_limit.running());
+    reading.show(1);
+    reading.until(|| !session.original_limit.running());
+    assert!(session.is_under_message() && !session.original_waited.get());
+
+    reading.field().invoke_send();
+    assert!(reading.sent().is_empty() && reading.field().get_sending());
+    fetched
+        .send(Some(reading.whole("<p>Quarterly plan, whole</p>")))
+        .unwrap();
+    session.take_original();
+    session.take_reply_step();
+    assert_eq!(reading.sent().len(), 1);
 }
 
 /// The message as this device has it says what is still to be fetched.
