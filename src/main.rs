@@ -2368,11 +2368,12 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
     result
 }
 
-/// The version Settings → About shows: the package's, and the commit the
-/// build came from when build.rs found one, so two builds of one version
-/// can be told apart.
+/// The version Settings → About shows: the package's, or the name a store has
+/// for it, and the commit the build came from when build.rs found one, so two
+/// builds of one version can be told apart.
 fn app_version() -> String {
-    version_with_commit(env!("CARGO_PKG_VERSION"), env!("FLECTAR_MAIL_COMMIT"))
+    let version = option_env!("FLECTAR_VERSION_NAME").unwrap_or(env!("CARGO_PKG_VERSION"));
+    version_with_commit(version, env!("FLECTAR_MAIL_COMMIT"))
 }
 
 fn version_with_commit(version: &str, commit: &str) -> String {
