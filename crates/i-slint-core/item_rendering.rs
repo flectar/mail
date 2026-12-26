@@ -263,6 +263,9 @@ pub fn render_item_children(
 ) {
     let mut actual_visitor =
         |component: &ItemTreeRc, index: u32, item: Pin<ItemRef>| -> VisitChildrenResult {
+            if index == 0 && renderer.skips_item_tree(component) {
+                return VisitChildrenResult::CONTINUE;
+            }
             renderer.save_state();
             let item_rc = ItemRc::new(component.clone(), index);
 
@@ -886,6 +889,12 @@ pub trait ItemRenderer {
             item_geometry.origin,
             Some(item_geometry.size),
         )
+    }
+
+    /// Whether nothing of `tree`, trees nested in it included, is in the part of the window that
+    /// is drawn, so that it needn't be visited.
+    fn skips_item_tree(&self, _tree: &ItemTreeRc) -> bool {
+        false
     }
 
     fn window(&self) -> &crate::window::WindowInner;

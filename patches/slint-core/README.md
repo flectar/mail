@@ -423,6 +423,13 @@ takes 24 bytes for it, and one with more a block of just their number. While a
 binding is evaluated again, its places are used again in order, so a binding
 that reads the same properties as before allocates nothing.
 
+`0044-only-trees-near-the-repainted-part.patch` leaves out a component with all
+that is in it when none of it is in the part of the window that is painted
+again. Slint asked each of its elements. It already goes through all of them
+before to find that part, and now keeps the area that a component takes there.
+What is painted stays the same, as an element in the part is in that area too.
+`tests/partial_repaint.rs` compares it with whole pictures.
+
 `0050-bindings-through-one-call.patch` installs a component's bindings and
 callback handlers through functions that are not copied into each place. The
 generated code calls them about once per binding. It goes together with
@@ -490,6 +497,20 @@ and glide with slint#15680, though KDE's glide isn't in either),
 remove the vendored crate, this directory, the three manifest patches, the root
 workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
 its paragraph in
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth
+and the one that leaves out components only save memory and time, and don't have
+to outlive the others. When a Slint release keeps flings with reduced motion,
+scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
+limit, places the Android text menu of read-only text, shows an image the
+application draws at the size it takes, lets the application choose its own
+motion preference, stops blinking the text cursor after a while, doesn't repaint
+an input of which nothing shows, gives a list's rows the swipes across them and
+a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
+leaves, lets the application ask for the keyboard, clicks nothing with two
+fingers, gives the hover to what is under the mouse after scrolling and keeps a
+step of the wheel in view, remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.
 eighteenth and the twenty-second patch. The thirteenth, the fourteenth, the one
