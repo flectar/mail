@@ -412,6 +412,28 @@ fn development_file() -> Option<DevelopmentFileCredentialStore> {
     insecure_file().map(DevelopmentFileCredentialStore::new)
 }
 
+/// The slots of an account, or of the app itself under account id 0, that
+/// `delete_all` deletes. The keyring can't list its entries, so those that
+/// are named by an id of their own are noted and deleted by
+/// [`crate::removal_notes`].
+const WITHOUT_ID: [Slot; 15] = [
+    Slot::Password,
+    Slot::RefreshToken,
+    Slot::AccessToken,
+    Slot::OAuthClientId,
+    Slot::OAuthClientSecret,
+    Slot::OAuthBundle,
+    Slot::AiApiKey,
+    Slot::AccountCaldavPassword,
+    Slot::CarddavPassword,
+    Slot::DeviceSync,
+    Slot::SyncTrial,
+    Slot::DeeplKey,
+    Slot::LibreTranslateKey,
+    Slot::ProxyPassword,
+    Slot::SmtpPassword,
+];
+
 impl CredentialStore for SystemCredentialStore {
     fn store(&self, account_id: i64, slot: Slot, secret: &str) -> Result<()> {
         #[cfg(any(test, debug_assertions))]
@@ -448,23 +470,7 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.delete_all(account_id);
         }
-        // The keyring cannot list entries: connection passwords are deleted with
-        // their connections.
-        for slot in [
-            Slot::Password,
-            Slot::RefreshToken,
-            Slot::AccessToken,
-            Slot::OAuthClientId,
-            Slot::OAuthClientSecret,
-            Slot::OAuthBundle,
-            Slot::AiApiKey,
-            Slot::AccountCaldavPassword,
-            Slot::CarddavPassword,
-            Slot::DeviceSync,
-            Slot::SyncTrial,
-            Slot::ProxyPassword,
-            Slot::SmtpPassword,
-        ] {
+        for slot in WITHOUT_ID {
             self.delete(account_id, slot)?;
         }
         Ok(())
@@ -498,6 +504,75 @@ mod tests {
             CoreError::from(keyring::Error::NoEntry),
             CoreError::Keyring(_)
         ));
+    }
+
+    /// Whose a slot is. A new one doesn't compile here until somebody says
+    /// so, and then belongs in the test below as well.
+    #[derive(Debug, PartialEq)]
+    enum Of {
+        App,
+        Account,
+        /// The app's or an account's.
+        Both,
+        /// Named by an id, and deleted by its note.
+        Noted,
+    }
+
+    fn of(slot: Slot) -> Of {
+        match slot {
+            Slot::AiApiKey
+            | Slot::DeviceSync
+            | Slot::SyncTrial
+            | Slot::DeeplKey
+            | Slot::LibreTranslateKey => Of::App,
+            Slot::ProxyPassword => Of::Both,
+            Slot::Password
+            | Slot::RefreshToken
+            | Slot::AccessToken
+            | Slot::OAuthClientId
+            | Slot::OAuthClientSecret
+            | Slot::OAuthBundle
+            | Slot::AccountCaldavPassword
+            | Slot::CarddavPassword
+            | Slot::SmtpPassword => Of::Account,
+            Slot::CaldavPassword(_) | Slot::LinkServicePassword(_) => Of::Noted,
+        }
+    }
+
+    #[test]
+    fn every_slot_without_an_id_is_deleted() {
+        let whose = |whose: Of| -> Vec<Slot> {
+            WITHOUT_ID
+                .into_iter()
+                .filter(|slot| of(*slot) == whose)
+                .collect()
+        };
+        assert_eq!(
+            whose(Of::App),
+            [
+                Slot::AiApiKey,
+                Slot::DeviceSync,
+                Slot::SyncTrial,
+                Slot::DeeplKey,
+                Slot::LibreTranslateKey,
+            ]
+        );
+        assert_eq!(whose(Of::Both), [Slot::ProxyPassword]);
+        assert_eq!(
+            whose(Of::Account),
+            [
+                Slot::Password,
+                Slot::RefreshToken,
+                Slot::AccessToken,
+                Slot::OAuthClientId,
+                Slot::OAuthClientSecret,
+                Slot::OAuthBundle,
+                Slot::AccountCaldavPassword,
+                Slot::CarddavPassword,
+                Slot::SmtpPassword,
+            ]
+        );
+        assert!(whose(Of::Noted).is_empty());
     }
 
     #[test]

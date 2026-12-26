@@ -117,7 +117,7 @@ pub trait CredentialStore: Send + Sync {
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()>;
     /// Remove the account's secrets. A backend that cannot enumerate its
     /// entries removes the fixed slots; callers delete each
-    /// [`Slot::CaldavPassword`] with its connection first.
+    /// [`Slot::CaldavPassword`] and [`Slot::LinkServicePassword`] by its id.
     fn delete_all(&self, account_id: i64) -> Result<()>;
 
     /// The user did something that needs a credential, so a prompt they

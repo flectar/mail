@@ -5994,10 +5994,11 @@ impl Core {
         // Account cascades remove mail/folders/actions. These tables also hold
         // profile-level data, so clear them explicitly for a genuine reset,
         // blocked senders, large-file servers not tied to an account (their
-        // passwords go with account 0's below) and what agents did among them.
+        // passwords are noted, and go below) and what agents did among them.
         self.db
             .write(|conn| {
                 let tx = conn.transaction()?;
+                removal_notes::note_link_services(&tx, None)?;
                 emptied_tables::empty(&tx, emptied_tables::MAIL)?;
                 // An account that a start over could not read, and that
                 // nothing named, may still have sign-ins under its number:
