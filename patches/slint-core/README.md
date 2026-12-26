@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-nine patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -421,6 +421,11 @@ text and the font collection waiting for its window in a box. The system gives
 every thread room for all thread-local values and clears it, 2.1 KB for these
 two, while only the window's thread uses them.
 
+`0050-bindings-through-one-call.patch` installs a component's bindings and
+callback handlers through functions that are not copied into each place. The
+generated code calls them about once per binding. It goes together with
+`patches/slint-compiler/0052-smaller-code-around-components.patch`.
+
 `0066-a-pasted-password-without-line-breaks.patch` also leaves out the line
 breaks in the middle of what is pasted in a password field, as
 [HTML](https://html.spec.whatwg.org/multipage/input.html#password-state-(type=password))
@@ -459,11 +464,11 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth, 0040 and
-0041 only save memory and time, and don't have to outlive the others. When a
-Slint release counts clicks by when they were made, keeps flings with reduced
-motion, scrolls a `Flickable` for a drag near its edge, reports a reliable layer
-texture limit, places the Android text menu of
+eighteenth and the twenty-second patch. The thirteenth, the fourteenth, 0040,
+0041 and 0050 only save memory and time, and don't have to outlive the others.
+When a Slint release counts clicks by when they were made, keeps flings with
+reduced motion, scrolls a `Flickable` for a drag near its edge, reports a
+reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's

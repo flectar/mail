@@ -12,13 +12,16 @@
 //! component. The erasure and its safety live in the `vtable` crate; this module
 //! is entirely safe.
 //!
+//! The functions behind the shims are not inlined, as the generated code of a
+//! component calls them once per binding.
+//!
 //! The binding functions all take an extra `&Arg` (`&()` for those without a
 //! meaningful argument), so that erasing them never changes the function's arity.
 
 use super::Property;
 use crate::callbacks::Callback;
 use core::pin::Pin;
-use vtable::{ErasedWeakFn, VRcMapped, VTableMetaDropInPlace};
+use vtable::{ErasedFn, VRcMapped, VTableMetaDropInPlace};
 
 /// Sets the binding of `property` to evaluate `binding` on the component
 /// `self_rc`, or to produce the default value once the component is gone.
@@ -32,13 +35,15 @@ pub fn set_property_binding_erased<
     self_rc: &VRcMapped<VT, X>,
     binding: fn(Pin<&X>, &()) -> T,
 ) {
-    set_property_binding_impl(property, VRcMapped::downgrade_erased_fn(self_rc, binding))
+    set_property_binding_impl(property, VRcMapped::erased_fn(self_rc, binding))
 }
 
+#[inline(never)]
 fn set_property_binding_impl<T: Clone + Default + 'static, VT: VTableMetaDropInPlace + 'static>(
     property: Pin<&Property<T>>,
-    binding: ErasedWeakFn<VT, T>,
+    binding: ErasedFn<VT, T>,
 ) {
+    let binding = binding.downgrade();
     property.set_binding(move || binding.upgrade_and_call(&()).unwrap_or_default())
 }
 
@@ -63,22 +68,25 @@ pub fn set_animated_property_binding_erased<
 ) {
     set_animated_property_binding_impl(
         property,
-        VRcMapped::downgrade_erased_fn(self_rc, binding),
-        VRcMapped::downgrade_erased_fn(self_rc, compute_animation_details),
+        VRcMapped::erased_fn(self_rc, binding),
+        VRcMapped::erased_fn(self_rc, compute_animation_details),
     )
 }
 
+#[inline(never)]
 fn set_animated_property_binding_impl<
     T: Clone + super::InterpolatedPropertyValue + 'static,
     VT: VTableMetaDropInPlace + 'static,
 >(
     property: Pin<&Property<T>>,
-    binding: ErasedWeakFn<VT, T>,
-    compute_animation_details: ErasedWeakFn<
+    binding: ErasedFn<VT, T>,
+    compute_animation_details: ErasedFn<
         VT,
         (crate::items::PropertyAnimation, Option<crate::animations::Instant>),
     >,
 ) {
+    let binding = binding.downgrade();
+    let compute_animation_details = compute_animation_details.downgrade();
     property.set_animated_binding(
         move || binding.upgrade_and_call(&()).expect("binding evaluated on dropped component"),
         move || {
@@ -97,13 +105,15 @@ pub fn set_property_state_binding_erased<VT: VTableMetaDropInPlace + 'static, X>
     self_rc: &VRcMapped<VT, X>,
     binding: fn(Pin<&X>, &()) -> i32,
 ) {
-    set_property_state_binding_impl(property, VRcMapped::downgrade_erased_fn(self_rc, binding))
+    set_property_state_binding_impl(property, VRcMapped::erased_fn(self_rc, binding))
 }
 
+#[inline(never)]
 fn set_property_state_binding_impl<VT: VTableMetaDropInPlace + 'static>(
     property: Pin<&Property<super::StateInfo>>,
-    binding: ErasedWeakFn<VT, i32>,
+    binding: ErasedFn<VT, i32>,
 ) {
+    let binding = binding.downgrade();
     super::set_state_binding(property, move || {
         binding.upgrade_and_call(&()).expect("binding evaluated on dropped component")
     })
@@ -125,21 +135,22 @@ pub fn change_tracker_init_erased<
 ) {
     change_tracker_init_impl(
         change_tracker,
-        VRcMapped::downgrade_erased_fn(self_rc, eval),
-        VRcMapped::downgrade_erased_fn(self_rc, notify),
+        VRcMapped::erased_fn(self_rc, eval),
+        VRcMapped::erased_fn(self_rc, notify),
     )
 }
 
+#[inline(never)]
 fn change_tracker_init_impl<
     T: Default + PartialEq + 'static,
     VT: VTableMetaDropInPlace + 'static,
 >(
     change_tracker: &super::ChangeTracker,
-    eval: ErasedWeakFn<VT, T>,
-    notify: ErasedWeakFn<VT, (), T>,
+    eval: ErasedFn<VT, T>,
+    notify: ErasedFn<VT, (), T>,
 ) {
     change_tracker.init(
-        (eval, notify),
+        (eval.downgrade(), notify.downgrade()),
         |(eval, _)| eval.upgrade_and_call(&()).expect("change tracker on dropped component"),
         |(_, notify), value| {
             notify.upgrade_and_call(value).expect("change tracker on dropped component");
@@ -160,17 +171,19 @@ pub fn set_callback_handler_erased<
     self_rc: &VRcMapped<VT, X>,
     handler: fn(Pin<&X>, &Arg) -> Ret,
 ) {
-    set_callback_handler_impl(callback, VRcMapped::downgrade_erased_fn(self_rc, handler))
+    set_callback_handler_impl(callback, VRcMapped::erased_fn(self_rc, handler))
 }
 
+#[inline(never)]
 fn set_callback_handler_impl<
     Arg: ?Sized + 'static,
     Ret: Default + 'static,
     VT: VTableMetaDropInPlace + 'static,
 >(
     callback: Pin<&Callback<Arg, Ret>>,
-    handler: ErasedWeakFn<VT, Ret, Arg>,
+    handler: ErasedFn<VT, Ret, Arg>,
 ) {
+    let handler = handler.downgrade();
     callback.set_handler(move |arg| {
         handler.upgrade_and_call(arg).expect("callback invoked on a dropped component")
     })
