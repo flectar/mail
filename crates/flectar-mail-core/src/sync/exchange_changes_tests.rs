@@ -427,6 +427,74 @@ async fn a_draft_sent_again_after_its_copy_came_takes_outlooks_along() {
     assert_eq!(mailbox.items_in("f-sent").len(), 2);
 }
 
+impl Fixture {
+    /// The folder Sent Items as a sync reads it at its start.
+    async fn sent_items(&self) -> SyncedFolder {
+        let account_id = self.config.id;
+        let read = self
+            .ctx
+            .db
+            .read(move |conn| repo::ews::synced_folders(conn, account_id));
+        let mut folders = read.await.unwrap().into_iter();
+        let sent = folders.find(|folder| folder.role.as_deref() == Some(roles::SENT));
+        sent.unwrap()
+    }
+
+    /// A sync that read `folder` a while ago gets to it.
+    async fn goes_on_with(&self, folder: SyncedFolder) -> FolderRead {
+        let place = (folder.id, folder.role.clone());
+        let places = HashMap::from([(folder.ews_id.clone(), place)]);
+        let client = &self.session.client;
+        let (ctx, config) = (&self.ctx, &self.config);
+        let read = sync_items(ctx, config, client, &places, folder, None, self.live_since);
+        read.await.unwrap()
+    }
+}
+
+/// The listing of a folder starts over while a sync is at that folder. What
+/// the sync has then counts for nothing, and no mail goes.
+#[tokio::test]
+async fn a_listing_that_starts_over_during_a_sync_goes_first() {
+    let mailbox = Mailbox::new();
+    for (id, subject) in [("s-1", "One"), ("s-2", "Two"), ("s-3", "Three")] {
+        mailbox.add_item(Mail::message(id, "f-sent", subject, &ago(1)));
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let before = fixture.sent_items().await;
+    let folder_id = before.id;
+    let list_again = fixture
+        .ctx
+        .db
+        .write(move |conn| repo::ews::list_again(conn, folder_id));
+    list_again.await.unwrap();
+    mailbox.add_item(Mail::message("s-4", "f-sent", "Four", &ago(0)));
+    let read = fixture.goes_on_with(before).await;
+    assert!(read.more && !read.current && !read.changed);
+    let now = fixture.sent_items().await;
+    assert!(now.listing && now.item_state.is_none());
+
+    // Or just before the listing would end, its last page stored.
+    let ending = SyncedFolder {
+        item_state: Some("last".into()),
+        ..now
+    };
+    assert!(
+        finish_listing(&fixture.ctx, ending)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    for _ in 0..2 {
+        fixture.pass().await;
+        let messages = fixture.messages().await;
+        let sent = |subject| kept("Sent Items", subject, false, false);
+        assert_eq!(messages, ["Four", "One", "Three", "Two"].map(sent));
+    }
+    assert!(!fixture.sent_items().await.listing);
+}
+
 #[tokio::test]
 async fn emptying_trash_keeps_its_place_among_the_changes() {
     let mailbox = full(2);

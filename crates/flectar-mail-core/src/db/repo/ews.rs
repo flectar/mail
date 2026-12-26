@@ -473,6 +473,17 @@ pub fn narrow_listing(conn: &Connection, folder_id: i64, history_from: Option<i6
     Ok(())
 }
 
+/// Whether the sync of `folder` can go on from where it was: its listing can
+/// have started over meanwhile, which then goes first.
+pub fn goes_on(conn: &Connection, folder: &SyncedFolder) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM folders
+                        WHERE id = ?1 AND ews_item_state IS ?2 AND ews_listing = ?3)",
+        params![folder.id, folder.item_state, folder.listing],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn set_item_state(conn: &Connection, folder_id: i64, state: &str) -> Result<()> {
     conn.execute(
         "UPDATE folders SET ews_item_state = ?2 WHERE id = ?1",

@@ -1273,20 +1273,22 @@ async fn sync_items(
             }
             resolve_graph_moves(ctx, config.id, graph, folder.id, &mut page).await?;
         }
-        apply_page(
+        let applied = apply_page(
             ctx, config, client, places, &folder, &mut page, cutoff, live_since,
-        )
-        .await?;
+        );
+        if !applied.await? {
+            read.more = true;
+            return Ok(read);
+        }
         let page = page.page;
         read.changed |= !page.changes.is_empty();
         folder.item_state = Some(page.state);
         if page.last {
             if folder.listing {
-                let folder_id = folder.id;
-                let removed = ctx
-                    .db
-                    .write(move |conn| repo::ews::finish_listing(conn, folder_id))
-                    .await?;
+                let Some(removed) = finish_listing(ctx, folder).await? else {
+                    read.more = true;
+                    return Ok(read);
+                };
                 read.changed |= !removed.thread_ids.is_empty();
                 publish(ctx, removed.thread_ids, removed.paths).await;
             }
@@ -1372,8 +1374,25 @@ async fn begin_listing(
     Ok(())
 }
 
+/// Ends the listing of `folder`, whose last page is stored. None if it started
+/// over since.
+async fn finish_listing(ctx: &SyncCtx, folder: SyncedFolder) -> Result<Option<Removed>> {
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            if !repo::ews::goes_on(&tx, &folder)? {
+                return Ok(None);
+            }
+            let removed = repo::ews::finish_listing(&tx, folder.id)?;
+            tx.commit()?;
+            Ok(Some(removed))
+        })
+        .await
+}
+
 /// Applies a page of changes to `folder`'s mail and keeps the page's state
-/// with them.
+/// with them. False, with nothing kept, if the folder's listing started over
+/// since `folder` was read: another worker does that while a sync runs.
 #[allow(clippy::too_many_arguments)]
 async fn apply_page(
     ctx: &SyncCtx,
@@ -1384,7 +1403,7 @@ async fn apply_page(
     data: &mut MessagePage,
     cutoff: Option<i64>,
     live_since: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let account_id = config.id;
     let page = &data.page;
     let ids = page
@@ -1449,10 +1468,13 @@ async fn apply_page(
     let proves = places
         .get(&folder.ews_id)
         .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
-    let (thread_ids, notified, paths, waiting) = ctx
+    let applied = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            if !repo::ews::goes_on(&tx, &folder)? {
+                return Ok(None);
+            }
             let mut importer = Importer::new(&tx, account_id)?;
             // Rules sort mail that arrives (#238), as changes report it; a
             // listing finds history.
@@ -1678,9 +1700,12 @@ async fn apply_page(
             }
             repo::ews::set_item_state(&tx, folder.id, &state)?;
             tx.commit()?;
-            Ok((thread_ids, notified, removed.paths, waiting))
+            Ok(Some((thread_ids, notified, removed.paths, waiting)))
         })
         .await?;
+    let Some((thread_ids, notified, paths, waiting)) = applied else {
+        return Ok(false);
+    };
     publish(ctx, thread_ids, paths).await;
     // A copy of what may have gone out proves that it did.
     if proves {
@@ -1692,7 +1717,8 @@ async fn apply_page(
             thread_ids: notified,
         });
     }
-    fetch_waiting_bodies(ctx, config, client, waiting).await
+    fetch_waiting_bodies(ctx, config, client, waiting).await?;
+    Ok(true)
 }
 
 /// Fetches, now, the bodies that new mail's rules wait for (#238). Storing
