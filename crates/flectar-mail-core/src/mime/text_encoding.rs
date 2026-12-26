@@ -299,7 +299,7 @@ fn collect_edits<'a, 'x>(
             } else {
                 fields
                     .reread(value)
-                    .filter(|with| keeps_addresses(header, with))
+                    .filter(|with| keeps_addresses(header, value, with))
             };
             if let Some(name) = &name
                 && content_type == Some(at)
@@ -331,13 +331,14 @@ fn names_boundary(header: &mail_parser::Header<'_>) -> bool {
             .is_some_and(|content_type| content_type.has_attribute("boundary"))
 }
 
-/// Whether header value `with` names the addresses `header` came with, or
-/// `header` came with none. Another encoding is for the names beside them:
-/// addresses are written in ASCII or UTF-8 (RFC 5322 and RFC 6532).
-fn keeps_addresses(header: &mail_parser::Header<'_>, with: &[u8]) -> bool {
+/// Whether header value `with` names the addresses `header` came with, as
+/// `value`. Another encoding is for the names beside them: addresses are
+/// written in ASCII or UTF-8 (RFC 5322 and RFC 6532). When none was found in
+/// `value`, `with` may name the one it has room for.
+fn keeps_addresses(header: &mail_parser::Header<'_>, value: &[u8], with: &[u8]) -> bool {
     let came = addresses(header.value.as_address());
     if !came.iter().any(|address| is_address(address)) {
-        return true;
+        return value.iter().filter(|byte| **byte == b'@').count() <= 1;
     }
     let field = [b"From:", with, b"\r\n"].concat();
     let message = mail_parser::MessageParser::default().parse_headers(&field);

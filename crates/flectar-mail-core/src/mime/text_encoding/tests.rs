@@ -182,32 +182,73 @@ fn addresses_stay_as_they_came() {
         b"\"\x83\\\" <second@example.org>, \"<first@example.com>".to_vec(),
         [b"First <first@example.com>, ".as_slice(), japanese].concat(),
     ];
-    for field in fields {
-        let shown = String::from_utf8_lossy(&field).into_owned();
-        let raw = [
-            b"From: ".as_slice(),
-            &field,
-            b"\r\nTo: ",
-            &field,
-            b"\r\nCc: ",
-            &field,
-            b"\r\nReply-To: ",
-            &field,
-            b"\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\n",
-            &encoded("shift_jis", SAMPLES[5].text),
-        ]
-        .concat();
-        let whole = read(&raw);
-        let repaired = whole.repaired.as_deref().expect("a wrong name");
-        let alone = parse_header_block(&raw).unwrap();
-        for headers in [&whole.headers, &repaired.headers, &alone] {
-            let from = headers.from.as_ref().unwrap();
-            assert_eq!(from.email, "first@example.com", "{shown}");
-            for list in [&headers.to, &headers.cc, &headers.reply_to] {
-                assert_eq!(list[0].email, "first@example.com", "{shown}");
-            }
+    for field in &fields {
+        for addresses in addresses_read(field) {
+            assert_eq!(
+                addresses.first().map(String::as_str),
+                Some("first@example.com"),
+                "{}",
+                String::from_utf8_lossy(field)
+            );
         }
     }
+    // Here none is found in the field as it came.
+    let fields = [
+        b"\"\x83\\\" <second@example.org>, \"<\"a>\"@example.com>".as_slice(),
+        b"\x1b$B<\"a>\"@example.com>  \x1b(B <second@example.org>",
+        b"\x1b$Ba@example.com \x1b(B <second@example.org>",
+    ];
+    for field in fields {
+        for addresses in addresses_read(field) {
+            assert!(
+                !addresses
+                    .iter()
+                    .any(|address| address == "second@example.org"),
+                "{} reads {addresses:?}",
+                String::from_utf8_lossy(field)
+            );
+        }
+    }
+}
+
+/// The addresses in From, To, Cc and Reply-To, each with the value `field`:
+/// of the whole message, of its repair, and of its header alone.
+fn addresses_read(field: &[u8]) -> Vec<Vec<String>> {
+    let raw = [
+        b"From: ".as_slice(),
+        field,
+        b"\r\nTo: ",
+        field,
+        b"\r\nCc: ",
+        field,
+        b"\r\nReply-To: ",
+        field,
+        b"\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\n",
+        &encoded("shift_jis", SAMPLES[5].text),
+    ]
+    .concat();
+    let whole = read(&raw);
+    let repaired = whole.repaired.as_deref().expect("a wrong name");
+    let japanese = TextEncoding::named("shift_jis");
+    let alone = [
+        parse_header_block(&raw).unwrap(),
+        parse_header_block_with(&raw, japanese.as_ref()).unwrap(),
+        parse_header_block_with(&raw, TextEncoding::named("iso-2022-jp").as_ref()).unwrap(),
+    ];
+    [&whole.headers, &repaired.headers]
+        .into_iter()
+        .chain(&alone)
+        .flat_map(|headers| {
+            let from: Vec<_> = headers.from.iter().cloned().collect();
+            [
+                from,
+                headers.to.clone(),
+                headers.cc.clone(),
+                headers.reply_to.clone(),
+            ]
+        })
+        .map(|list| list.into_iter().map(|address| address.email).collect())
+        .collect()
 }
 
 /// The second byte of this letter ends the quoted name for whoever doesn't
