@@ -217,6 +217,35 @@ async fn a_send_whose_answer_is_late() {
     assert_eq!(rows[1], (draft, Some("offer2-sent".into()), false));
 }
 
+/// The same, but Gmail's answer never comes, and the first search for the
+/// sent reply fails too: a later try finds it.
+async fn a_send_without_an_answer() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    let (made, sent) = oneshot::channel();
+    let (lost, late) = oneshot::channel::<()>();
+    case.gmail().late_answer = Some(("/drafts/send", made, late));
+    let send = case.send(draft, None).await;
+    assert!(case.core.send_now(send).await.unwrap());
+    let sent = tokio::time::timeout(LONG, sent);
+    sent.await.expect("the send waits").unwrap();
+    let release = case.read().await;
+    case.answer(release).await;
+    case.gmail().failing = Some("/messages");
+    drop(lost);
+    wait_for("found the sent reply", async || {
+        let rows = case.rows().await;
+        rows.contains(&(draft, Some("offer2-sent".into()), false))
+    })
+    .await;
+
+    let rows = case.rows().await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let calls = case.gmail().calls.clone();
+    let sends = calls.iter().filter(|call| *call == "send offer2");
+    assert_eq!(sends.count(), 1, "{calls:?}");
+}
+
 /// An answer comes, and a pass stores it.
 async fn a_new_message() {
     let case = Case::start().await;
@@ -349,6 +378,7 @@ fn what_changes_while_a_conversation_downloads_stays() {
         an_update_of_a_draft,
         a_send,
         a_send_whose_answer_is_late,
+        a_send_without_an_answer,
         a_new_message,
         a_discarded_draft,
         an_upload_whose_answer_is_late,
