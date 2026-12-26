@@ -202,6 +202,10 @@ impl Storage {
                     .collect::<Vec<_>>();
                 json!({"accountId": account, "list": list, "state": state})
             }
+            "FileNode/changes" => {
+                assert_eq!(args["sinceState"], state);
+                json!({"accountId": account, "newState": state, "created": [], "updated": [], "destroyed": []})
+            }
             "FileNode/set" => self.set(args),
             "FileNode/copy" => self.copy(args),
             _ => panic!("unexpected {method}"),
@@ -845,6 +849,40 @@ async fn loading_more_leaves_the_list_as_old_as_it_was() {
         assert!(error.contains("Storage changed"), "{error}");
         assert!(profile.storage.lock().unwrap().changes.is_empty());
     }
+}
+
+#[tokio::test]
+async fn the_whole_list_is_counted_and_not_what_is_loaded() {
+    let mut profile = Profile::offline().await;
+    profile.files.offline = false;
+    for number in 0..150 {
+        let id = format!("more{number:03}");
+        let name = format!("{id}.txt");
+        let item = (id, name, Some("docs".into()), Some("more".into()));
+        profile.storage.lock().unwrap().items.push(item);
+    }
+    for (action, loaded) in [
+        ("refresh", 100),
+        ("poll", 100),
+        ("more", 152),
+        ("poll", 152),
+    ] {
+        let Ok(Output::Status(status)) = profile.run(action, "", "").await else {
+            panic!("no status after {action}");
+        };
+        assert_eq!(status, Status::Items(152), "{action}");
+        assert_eq!(profile.files.entries.len(), loaded);
+    }
+
+    // Some of what the server found is left out here, so its number is wrong.
+    let Ok(Output::Status(status)) = profile
+        .run("filter", r#"{"sort":"name","maxSize":1000}"#, "")
+        .await
+    else {
+        panic!("no status");
+    };
+    assert_eq!(status, Status::Quiet);
+    assert!(profile.files.next.is_some());
 }
 
 #[tokio::test]

@@ -444,3 +444,43 @@ async fn a_webdav_file_is_followed_to_its_new_name() {
     assert_eq!(names(&profile).len(), 3);
     assert_eq!(profile.files.moved, None);
 }
+
+#[tokio::test]
+async fn a_large_webdav_folder_is_counted_to_its_end() {
+    let mut profile = Profile::new(Says::Tag, &[]).await;
+    for number in 0..150 {
+        let name = format!("{number}.txt");
+        profile.server.lock().unwrap().put(&name, 1);
+    }
+    let Ok(Output::Status(status)) = profile.run("enter", "", "").await else {
+        panic!("no status");
+    };
+    assert_eq!(status, Status::FolderItems(150));
+    assert_eq!(profile.files.entries.len(), 150);
+}
+
+#[tokio::test]
+async fn attachments_are_counted_once_all_are_listed() {
+    let mut profile = Profile::new(Says::Tag, &[]).await;
+    let write = profile.core.db.write(|c| {
+        let (_, message) = testutil::seed_message(c, "maria@example.com", "Forecast", false);
+        for number in 0..150 {
+            c.execute(
+                "INSERT INTO attachments(message_id,filename) VALUES (?1,?2)",
+                rusqlite::params![message, format!("{number}.pdf")],
+            )?;
+        }
+        Ok(())
+    });
+    write.await.unwrap();
+    for (action, loaded, says) in [
+        ("account-id", 100, Status::Quiet),
+        ("more", 150, Status::Attachments(150)),
+    ] {
+        let Ok(Output::Status(status)) = profile.run(action, "1", "attachments").await else {
+            panic!("no status after {action}");
+        };
+        assert_eq!(status, says);
+        assert_eq!(profile.files.entries.len(), loaded);
+    }
+}
