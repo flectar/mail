@@ -4733,6 +4733,7 @@ msgstr ""
 #: ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/device-sync.slint
 #: ui/dialogs/oauth-setup-dialog.slint
 #: ui/menu-bar.slint
@@ -7515,11 +7516,13 @@ msgid "Alt text…"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Cut"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Paste"
 msgstr ""
@@ -7531,6 +7534,7 @@ msgstr ""
 
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
