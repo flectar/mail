@@ -889,6 +889,10 @@ async fn the_whole_list_is_counted_and_not_what_is_loaded() {
 async fn a_waiting_change_stays_in_the_list_behind_many_that_are_done() {
     let mut profile = Profile::offline().await;
     let waited = profile.queue_upload("waited.txt").await;
+    let cut_off = profile.queue_upload("cut off.txt").await;
+    store::finish(&profile.core.files_db, cut_off, "uncertain", None)
+        .await
+        .unwrap();
     profile
         .core
         .files_db
@@ -904,7 +908,9 @@ async fn a_waiting_change_stays_in_the_list_behind_many_that_are_done() {
         .await
         .unwrap();
     let listed = store::operations(&profile.core.files_db, 1).await.unwrap();
-    assert_eq!((listed.len(), listed[99].id), (100, waited));
+    let last = listed.iter().rev().map(|entry| entry.id).take(2);
+    assert_eq!(listed.len(), 100);
+    assert_eq!(last.collect::<Vec<_>>(), [waited, cut_off]);
     assert!(listed.is_sorted_by(|a, b| a.id > b.id));
 }
 

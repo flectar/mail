@@ -24,11 +24,12 @@ pub(super) const CLOSED: &str = "The app was closed before the server answered."
 /// Why an upload can't go on whose file wasn't kept yet.
 pub(super) const NOT_COMPLETE: &str =
     "The upload was interrupted before it was sent. Choose the file again.";
-/// The latest changes, and those that still wait, however old they are. The
-/// newest comes first, so a change keeps its place when it no longer waits.
+/// The latest changes, and those that still wait or need a look, however old
+/// they are. The newest comes first, so a change keeps its place when it is
+/// settled.
 pub async fn operations(db: &Db, account: i64) -> Result<Vec<Operation>> {
     db.read(move |c| {
-        let mut query=c.prepare("SELECT * FROM (SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY state='queued' DESC,id DESC LIMIT 100) ORDER BY id DESC")?;
+        let mut query=c.prepare("SELECT * FROM (SELECT id,action,state,COALESCE(error,''),progress_bytes,payload_json FROM operations WHERE account_id=?1 ORDER BY state IN ('queued','uncertain') DESC,id DESC LIMIT 100) ORDER BY id DESC")?;
         let rows=query.query_map([account],|r|{
             let payload=r.get::<_,String>(5)?;
             let payload=serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
