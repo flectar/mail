@@ -1185,10 +1185,7 @@ impl Tabs {
         place.thread_message = conversation.and_then(|id| {
             // A conversation still loading may be another tab's.
             if state.conversation_owner_id == Some(id) && state.rendered_id == Some(id) {
-                state
-                    .conversation_messages
-                    .get(state.conversation_selected_index)
-                    .map(|message| message.id)
+                mail_view_model::message_to_reopen(&state, id)
             } else {
                 state
                     .restore_thread_message
@@ -2915,6 +2912,44 @@ mod tests {
         state.borrow_mut().selected_id = Some(8);
         assert!(!step());
         assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), -100.0);
+    }
+
+    /// A tab on a draft that Drafts opened by itself doesn't name it, as it can
+    /// be sent before the tab shows again. Other mail opened there it does.
+    #[test]
+    fn a_tab_in_drafts_reopens_on_the_draft_there_is_then() {
+        let (app, context, _dir, _) = headless();
+        let state = Rc::clone(&context.state);
+        let tabs = Tabs::new(&app, context);
+        let message = |id: i32, label: &str| MailMessage {
+            id,
+            label: label.into(),
+            ..MailMessage::default()
+        };
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![message(7, "DRAFT")];
+            state.selected_id = Some(7);
+            state.rendered_id = Some(7);
+            state.preview_closed = false;
+            state.conversation_owner_id = Some(7);
+            state.conversation_messages = vec![
+                message(69, "MAIL"),
+                message(70, "DRAFT"),
+                message(71, "DRAFT"),
+                message(72, "MAIL"),
+            ];
+        }
+        let saved = |shown| {
+            state.borrow_mut().conversation_selected_index = shown;
+            tabs.live_mail(&app, false).0.thread_message
+        };
+        assert_eq!(
+            [0, 1, 2, 3].map(saved),
+            [Some(69), Some(70), None, Some(72)]
+        );
+        state.borrow_mut().messages[0].label = "MAIL".into();
+        assert_eq!(saved(2), Some(71));
     }
 
     /// Another screen, such as Settings, replaces mail in the same tab, and

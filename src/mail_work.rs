@@ -664,7 +664,9 @@ async fn check_sends(
     let mut moves: Vec<_> = actions
         .into_iter()
         .zip(kept)
-        .map(|((kind, target, _), kept)| (kind, matches!(target, MailTarget::Thread(_)), kept))
+        .map(|((kind, target, _), kept)| {
+            (kind, !matches!(target, MailTarget::Message { .. }), kept)
+        })
         .collect();
     // Emptying Trash deletes all it holds, so it keeps nothing back.
     for account_id in emptied {
@@ -1350,9 +1352,14 @@ where
                 .iter()
                 .all(|(_, _, operation)| operation.undo_kind() == Some(*kind))
         });
-    let conversations = operations
+    // A move from Drafts takes messages, of which a row can have several.
+    let takes_drafts = operations
         .iter()
-        .all(|(_, target, _)| matches!(target, MailTarget::Thread(_)));
+        .any(|(_, target, operation)| matches!(target, MailTarget::Drafts(_)) && operation.moves());
+    let conversations = !takes_drafts
+        && operations
+            .iter()
+            .all(|(_, target, _)| !matches!(target, MailTarget::Message { .. }));
     let mut result = ActionResult {
         epoch,
         ids: vec![],
@@ -1416,7 +1423,11 @@ where
         result.undoable = undo_kind.map(|kind| UndoableBatch {
             kind,
             conversations,
-            count: result.completed.len(),
+            count: if takes_drafts {
+                result.action_ids.len()
+            } else {
+                result.completed.len()
+            },
             partly: result.refused,
         });
     }
@@ -1471,6 +1482,33 @@ mod tests {
         assert_eq!(
             refresh_limit(150, "invoice"),
             MAX_SEARCH_REFRESH_ROWS as i64
+        );
+    }
+
+    /// A row in Drafts stands for messages, of which it can have several, but
+    /// its marks are its conversation's.
+    #[tokio::test]
+    async fn what_leaves_drafts_is_told_of_as_messages() {
+        let delete = vec![
+            (1, MailTarget::Drafts(11), Operation::Action("trash".into())),
+            (2, MailTarget::Drafts(12), Operation::Action("trash".into())),
+        ];
+        let result = collect_results(1, delete, |_, _| async {
+            vec![Ok(queued_actions(vec![5, 6])), Ok(queued_actions(vec![7]))]
+        })
+        .await;
+        assert_eq!(result.moved, [1, 2]);
+        let told = result.undoable.unwrap();
+        assert_eq!(
+            (told.kind, told.conversations, told.count),
+            ("trash", false, 3)
+        );
+
+        let star = vec![(1, MailTarget::Drafts(11), Operation::Action("star".into()))];
+        let told = collect_results(1, star, queued).await.undoable.unwrap();
+        assert_eq!(
+            (told.kind, told.conversations, told.count),
+            ("star", true, 1)
         );
     }
 
@@ -2321,7 +2359,13 @@ mod tests {
 
         // Move to trash asks first, for the conversation (the default
         // grouping) and for the message (the grouping by messages).
-        for (target, kind) in [(thread, "conversation"), (draft, "message")] {
+        // A row in Drafts asks as its conversation does.
+        let from_drafts = MailTarget::Drafts(thread_id);
+        for (target, kind) in [
+            (thread, "conversation"),
+            (from_drafts, "conversation"),
+            (draft, "message"),
+        ] {
             let result = start(target, "trash");
             assert!(result.completed.is_empty());
             let Some(Stopped::Asks {

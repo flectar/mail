@@ -377,6 +377,9 @@ pub(super) fn perform_selected_action(
         let selected = state
             .selected_id
             .and_then(|id| state.messages.iter().find(|message| message.id == id));
+        if selected.is_some_and(|message| message.drafts_lack(action)) {
+            return Ok(());
+        }
         (
             state.selected_id,
             selected.and_then(MailTarget::of),
