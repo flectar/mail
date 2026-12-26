@@ -6723,6 +6723,7 @@ dependencies = [
 name = "slint-ohos-backend"
 version = "0.1.0"
 dependencies = [
+ "fontique",
  "i-slint-core",
  "i-slint-renderer-femtovg",
  "raw-window-handle",
