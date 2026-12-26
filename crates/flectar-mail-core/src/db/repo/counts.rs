@@ -61,7 +61,10 @@ const MESSAGE_ROWS_SQL: &str = "
 /// Unread conversations or messages per manual label. A conversation is
 /// listed when a message outside Trash and Spam has the label. Categories
 /// are inbox tabs and are counted with the inbox. The condition names the
-/// label so that only the folders of mail that has one are looked up.
+/// label so that only the folders of mail that has one are looked up. The
+/// order is fixed for conversations: with the statistics of a store that was
+/// empty at the launch, SQLite read all labelled mail for each unread one. For
+/// messages it may start from the labels, which is faster when few have one.
 fn labels_sql(messages: bool) -> String {
     let (unread, counted) = if messages {
         (
@@ -75,8 +78,8 @@ fn labels_sql(messages: bool) -> String {
         (
             "threads t
              CROSS JOIN messages m ON m.thread_id = t.id
-             JOIN message_labels ml ON ml.message_id = m.id
-             JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
+             CROSS JOIN message_labels ml ON ml.message_id = m.id
+             CROSS JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
              WHERE t.unread_count > 0",
             "DISTINCT t.id",
         )
@@ -690,6 +693,23 @@ fn tab_unread(counts: &MailboxBadgeCounts, tab: &str) -> i64 {
 pub(super) mod tests {
     use super::*;
     use rusqlite::params;
+
+    #[test]
+    fn labels_are_counted_from_the_unread_conversations_after_a_first_sync() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        let sql = with_ids(&conn, labels_sql(false)).unwrap();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map([], |row| row.get("detail"))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let look_up =
+            "SEARCH ml USING COVERING INDEX sqlite_autoindex_message_labels_1 (message_id=?)";
+        assert!(plan.iter().any(|step| step == look_up), "{plan:?}");
+    }
 
     #[test]
     fn the_app_icon_counts_what_notifications_cover() {

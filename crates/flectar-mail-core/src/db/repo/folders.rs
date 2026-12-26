@@ -280,14 +280,17 @@ fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
 
 /// SQL for the ids and roles of the folders that `first` picks, as `tree`, and
 /// of those below them for as long as `below` holds. Both are conditions on a
-/// folder `f`.
+/// folder `f`. Each step looks up the folders in one, by the index: with the
+/// statistics of a store that was empty at the launch, as after a first sync,
+/// SQLite read all folders for each.
 fn tree_sql(first: &str, below: &str) -> String {
     format!(
         "WITH RECURSIVE tree(id, account_id, role) AS (
            SELECT f.id, f.account_id, f.role FROM folders f WHERE {first}
            UNION
            SELECT f.id, f.account_id, f.role FROM tree
-           JOIN folders f ON f.account_id = tree.account_id AND f.parent_id = tree.id
+           CROSS JOIN folders f INDEXED BY idx_folders_parent
+             ON f.account_id = tree.account_id AND f.parent_id = tree.id
            WHERE {below})
          SELECT id FROM tree"
     )
@@ -1363,6 +1366,43 @@ pub fn recently_moved_to(conn: &Connection, limit: usize) -> Result<Vec<i64>> {
 mod tests {
     use super::*;
     use crate::db::testutil;
+
+    #[test]
+    fn folders_are_walked_by_their_parent_after_a_first_sync() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let add = |count: i64| {
+            conn.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO folders (account_id, path, parent_id, delimiter)
+                 SELECT 1, ?1 || '/' || i, (SELECT MIN(id) FROM folders), '/' FROM n",
+                [count],
+            )
+            .unwrap();
+        };
+        // The folders come first, and the statistics with them.
+        add(8);
+        conn.execute_batch("PRAGMA optimize=0x10002;").unwrap();
+        add(200);
+        for sql in [own_sql(), ids_with_role_sql(&[roles::TRASH, roles::SPAM])] {
+            let sql = sql.trim_start_matches('(').trim_end_matches(')').to_owned();
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map([], |row| row.get("detail"))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let step = plan
+                .iter()
+                .position(|step| step == "RECURSIVE STEP")
+                .unwrap();
+            assert_eq!(
+                plan[step + 2],
+                "SEARCH f USING INDEX idx_folders_parent (account_id=? AND parent_id=?)",
+                "{plan:?}"
+            );
+        }
+    }
 
     #[test]
     fn folder_listing_exposes_only_the_active_transport_projection() {
