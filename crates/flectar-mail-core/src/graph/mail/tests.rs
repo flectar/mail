@@ -816,3 +816,17 @@ async fn a_request_that_found_no_server_says_so() {
         ("offline", "offline")
     );
 }
+
+#[tokio::test]
+async fn mark_read_retries_without_read_receipt_field_on_400() {
+    let (_dir, mut mock, mail) = mailbox(vec![status(400), status(200)]).await;
+    let results = mail.mark(&[("m1".into(), Marks::READ)]).await.unwrap();
+    only(results).unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].body,
+        json!({"isRead": true, "isReadReceiptRequested": false})
+    );
+    assert_eq!(requests[1].body, json!({"isRead": true}));
+}

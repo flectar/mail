@@ -32,6 +32,21 @@ fn marked(marks: Marks) -> Value {
     change
 }
 
+/// Same as [`marked`] without `isReadReceiptRequested`, used as a fallback
+/// when consumer Outlook.com/Hotmail rejects updating that property on
+/// received messages with HTTP 400.
+fn marked_without_receipt(marks: Marks) -> Value {
+    let mut change = json!({});
+    if let Some(read) = marks.read {
+        change["isRead"] = json!(read);
+    }
+    if let Some(flagged) = marks.flagged {
+        let status = if flagged { "flagged" } else { "notFlagged" };
+        change["flag"] = json!({"flagStatus": status});
+    }
+    change
+}
+
 /// The folder the message `id` is in, or `None` once it's gone. Only an
 /// explicit item-not-found response confirms that.
 fn parent_of(answer: Answer, id: &str) -> Result<Option<String>> {
@@ -100,11 +115,32 @@ impl Mail {
             requests.push(Request::change(Method::PATCH, url, marked(*marks)));
         }
         let answers = self.together(requests).await?;
-        let marked = answers.into_iter().map(|answer| {
-            answer?.success()?;
-            Ok(())
-        });
-        Ok(marked.collect())
+        let mut results: Vec<Result<()>> = Vec::with_capacity(answers.len());
+        let mut retry_indices = Vec::new();
+        let mut retry_requests = Vec::new();
+        for (idx, (answer, (id, marks))) in answers.into_iter().zip(messages).enumerate() {
+            match answer {
+                Ok(ans) if ans.status == StatusCode::BAD_REQUEST && marks.read == Some(true) => {
+                    let url = self.endpoint(&["messages", id])?;
+                    retry_indices.push(idx);
+                    retry_requests.push(Request::change(
+                        Method::PATCH,
+                        url,
+                        marked_without_receipt(*marks),
+                    ));
+                    results.push(Err(refused(ans.status)));
+                }
+                Ok(ans) => results.push(ans.success().map(|_| ())),
+                Err(err) => results.push(Err(err)),
+            }
+        }
+        if !retry_requests.is_empty() {
+            let retry_answers = self.together(retry_requests).await?;
+            for (idx, answer) in retry_indices.into_iter().zip(retry_answers) {
+                results[idx] = answer.and_then(|ans| ans.success().map(|_| ()));
+            }
+        }
+        Ok(results)
     }
 
     pub(crate) async fn decline_receipt(&self, id: &str) -> Result<()> {
@@ -279,10 +315,31 @@ impl Mail {
                         FolderAction::EmptyTrash => Request::new(Method::DELETE, url),
                     });
                 }
-                for answer in self.together(requests).await? {
-                    match answer?.success() {
+                let mut retry_requests = Vec::new();
+                for (id, answer) in part.iter().zip(self.together(requests).await?) {
+                    let ans = answer?;
+                    if matches!(action, FolderAction::MarkReadBefore(_))
+                        && ans.status == StatusCode::BAD_REQUEST
+                    {
+                        let url = self.endpoint(&["messages", id])?;
+                        retry_requests.push(Request::change(
+                            Method::PATCH,
+                            url,
+                            marked_without_receipt(Marks::READ),
+                        ));
+                        continue;
+                    }
+                    match ans.success() {
                         Ok(_) | Err(CoreError::NotFound(_)) => (),
                         Err(error) => return Err(error),
+                    }
+                }
+                if !retry_requests.is_empty() {
+                    for answer in self.together(retry_requests).await? {
+                        match answer?.success() {
+                            Ok(_) | Err(CoreError::NotFound(_)) => (),
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
             }
