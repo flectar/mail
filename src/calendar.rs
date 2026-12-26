@@ -2492,11 +2492,15 @@ mod tests {
         // that is read by itself.
         let started = || {
             let mut state = LocalCalendarState::new(date(8));
-            let snapshot = runtime.block_on(crate::startup::load_startup_calendar_snapshot(
-                &core,
-                &[],
-                date(1),
-            ));
+            // The calendar's store opens in a task, which only the runtime
+            // itself runs, not its handle.
+            let snapshot = inbox
+                .runtime
+                .block_on(crate::startup::load_startup_calendar_snapshot(
+                    &core,
+                    &[],
+                    date(1),
+                ));
             state.keep_hidden(snapshot.hidden_calendars);
             let opened = std::mem::take(&mut state.agenda_hidden);
             refresh_calendar_events(&core, runtime, &mut state, &[]).unwrap();
@@ -2525,7 +2529,8 @@ mod tests {
     fn a_calendar_switched_on_is_out_of_the_filter() {
         let inbox = crate::reader_window_tests::inbox();
         let core = inbox.state.borrow().core.clone().unwrap();
-        let runtime = inbox.runtime.handle();
+        // The calendar's store opens in a task, which a handle doesn't run.
+        let runtime = &inbox.runtime;
         runtime
             .block_on(core.file_core().calendar_db.write(|conn| {
                 conn.execute_batch(
