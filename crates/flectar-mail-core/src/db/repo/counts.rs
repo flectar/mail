@@ -1,7 +1,8 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::threads::{SCHEDULED_SEND, in_drafts, in_sent, not_in_trash_or_spam};
+use super::folders::id_list;
+use super::threads::{SCHEDULED_SEND, in_any, in_drafts, not_in_trash_or_spam, outside};
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
@@ -110,6 +111,28 @@ pub fn badge_query_plan(conn: &Connection, grouping: MailGrouping) -> Result<Vec
     Ok(stmt
         .query_map([], |row| row.get(3))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Whether conversation `?1` has unread mail outside the folders `away`. This
+/// and [`in_sent_sql`] run once for each conversation that needs them, so they
+/// have the ids written in rather than the query for them.
+fn unread_outside_sql(away: &[i64]) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
+         WHERE m.thread_id = ?1 AND m.is_read = 0 AND m.is_draft = 0 AND {})",
+        outside(&id_list(away))
+    )
+}
+
+/// Whether conversation `?1` has a message in the folders `sent` that isn't in
+/// those in `away` as well.
+fn in_sent_sql(sent: &[i64], away: &[i64]) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
+         WHERE m.thread_id = ?1 AND {} AND {})",
+        in_any(&id_list(sent)),
+        outside(&id_list(away))
+    )
 }
 
 /// The standard mailboxes a folder's role lists its mail in. Drafts counts
@@ -239,14 +262,19 @@ impl<'db> Tally<'db> {
                 Ok((row.get(0)?, mailbox))
             })?
             .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        let inside_away = conn
-            .prepare(&super::folders::ids_with_role_sql(&[
-                roles::TRASH,
-                roles::SPAM,
-            ]))?
-            .query_map([], |row| row.get(0))?
-            .filter(|id| !matches!(id, Ok(id) if roles.contains_key(id)))
-            .collect::<rusqlite::Result<_>>()?;
+        let away = super::folders::ids_with_role(conn, &[roles::TRASH, roles::SPAM])?;
+        let mut sent = roles
+            .iter()
+            .filter(|(_, mailbox)| matches!(mailbox, Mailbox::Sent))
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        sent.sort_unstable();
+        let unread_outside = conn.prepare_cached(&unread_outside_sql(&away))?;
+        let in_sent = conn.prepare_cached(&in_sent_sql(&sent, &away))?;
+        let inside_away = away
+            .into_iter()
+            .filter(|id| !roles.contains_key(id))
+            .collect();
         Ok(Self {
             messages,
             folders: vec![HashMap::new(); counts.len()],
@@ -256,16 +284,8 @@ impl<'db> Tally<'db> {
             last_account: None,
             roles,
             inside_away,
-            unread_outside: conn.prepare_cached(&format!(
-                "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
-                 WHERE m.thread_id = ?1 AND m.is_read = 0 AND m.is_draft = 0 AND {})",
-                not_in_trash_or_spam()
-            ))?,
-            in_sent: conn.prepare_cached(&format!(
-                "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
-                 WHERE m.thread_id = ?1 AND {})",
-                in_sent()
-            ))?,
+            unread_outside,
+            in_sent,
             unrouted: Vec::new(),
         })
     }
@@ -972,6 +992,28 @@ pub(super) mod tests {
                 HashMap::from_iter(overlap),
                 "{grouping:?}"
             );
+        }
+    }
+
+    /// These run once for each conversation, so they don't look for the
+    /// folders inside Trash and Spam each time.
+    #[test]
+    fn a_look_at_one_conversation_does_not_look_for_folders() {
+        let conn = test_db();
+        crate::db::testutil::seed_folders_inside_trash(&conn);
+        let tally = Tally::new(&conn, false).unwrap();
+        for statement in [&tally.unread_outside, &tally.in_sent] {
+            let sql = statement.expanded_sql().unwrap();
+            let plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert!(plan.iter().any(|step| step.contains("idx_messages_thread")));
+            let looks = |step: &String| step.contains(" f ") || step.contains("tree");
+            assert!(!plan.iter().any(looks), "{plan:#?}");
         }
     }
 

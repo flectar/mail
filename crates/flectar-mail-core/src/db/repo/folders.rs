@@ -306,6 +306,21 @@ pub(super) fn ids_with_role_sql(roles: &[&str]) -> String {
     tree_sql(&format!("f.role IN ({roles})"), "f.role IS NULL")
 }
 
+/// The ids that [`ids_with_role_sql`] finds, for a statement that runs once
+/// for each conversation or message: it would look for them every time.
+pub(super) fn ids_with_role(conn: &Connection, roles: &[&str]) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(&format!("{} ORDER BY id", ids_with_role_sql(roles)))?;
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `ids` as SQL writes a list of them.
+pub(super) fn id_list(ids: &[i64]) -> String {
+    let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
+    ids.join(", ")
+}
+
 /// Change the paths of the account's hidden folders, and of those it
 /// doesn't sync, as `change` says (#253).
 fn update_folder_choices(

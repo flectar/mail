@@ -610,11 +610,18 @@ pub(super) fn in_drafts() -> String {
 /// links, in half the time. Mail without a folder of its own is in none of
 /// them, rather than NULL.
 fn in_folders(folders: &str) -> String {
+    filed_in(folders, "mf.folder_id")
+}
+
+/// [`in_folders`], with the column that finds another folder of a message:
+/// `mf.folder_id` tries each of `folders`, `+mf.folder_id` reads the few that
+/// the message has, which is faster where `folders` can be many.
+fn filed_in(folders: &str, column: &str) -> String {
     format!(
         "(COALESCE(m.folder_id {folders}, 0)
           OR (EXISTS (SELECT 1 FROM message_folders mf WHERE mf.folder_id {folders})
               AND EXISTS (SELECT 1 FROM message_folders mf
-                          WHERE mf.message_id = m.id AND mf.folder_id {folders})
+                          WHERE mf.message_id = m.id AND {column} {folders})
               AND EXISTS (SELECT 1 FROM accounts ma
                           WHERE ma.id = m.account_id
                             AND (ma.provider = 'gmail' OR ma.mail_protocol = 'jmap'))))"
@@ -626,17 +633,32 @@ fn in_folders(folders: &str) -> String {
 /// its labels and, in a Gmail or JMAP account, its place in Sent when it is
 /// thrown away.
 pub(crate) fn not_in_trash_or_spam() -> String {
-    let away = super::folders::ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
-    format!("NOT {}", in_folders(&format!("IN ({away})")))
+    outside(&super::folders::ids_with_role_sql(&[
+        roles::TRASH,
+        roles::SPAM,
+    ]))
+}
+
+/// The same with the ids of those folders in `away`: a query for them, or the
+/// ids themselves in a statement that runs once for each conversation.
+pub(super) fn outside(away: &str) -> String {
+    let away = format!("IN ({away})");
+    format!("NOT {}", filed_in(&away, "+mf.folder_id"))
 }
 
 /// Message `m` is in Sent as its list shows mail.
-pub(super) fn in_sent() -> String {
-    let folders = format!(
-        "IN (SELECT f.id FROM folders f WHERE f.role = '{}')",
+fn in_sent() -> String {
+    let sent = format!(
+        "SELECT f.id FROM folders f WHERE f.role = '{}'",
         roles::SENT
     );
-    format!("{} AND {}", in_folders(&folders), not_in_trash_or_spam())
+    format!("{} AND {}", in_any(&sent), not_in_trash_or_spam())
+}
+
+/// Message `m` is in one of the folders with the ids in `folders`, a query or
+/// the ids themselves.
+pub(super) fn in_any(folders: &str) -> String {
+    in_folders(&format!("IN ({folders})"))
 }
 
 /// Message `m` is listed under the label with the id `label`. Its folders are
