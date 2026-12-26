@@ -986,7 +986,12 @@ async fn an_entry_says_what_kept_it_from_an_answer() {
     assert_eq!(reason().await, ("uncertain".into(), closed.into()));
 
     store::finish(&files_db, id, "running", None).await.unwrap();
-    profile.files.active_operation = Some(id);
+    // Another choice of accounts makes the view start anew.
+    profile.files = FilesService {
+        account: profile.files.account,
+        accounts: profile.files.accounts.clone(),
+        ..Default::default()
+    };
     profile.run("transfers", "", "").await.unwrap();
     let cancelled = "Cancelled before the server answered.";
     assert_eq!(reason().await, ("uncertain".into(), cancelled.into()));
