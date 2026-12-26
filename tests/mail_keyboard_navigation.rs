@@ -1068,7 +1068,7 @@ fn mail_shortcuts_act_on_what_has_focus() {
     let refused = Rc::new(Cell::new(false));
     let told = refused.clone();
     ui.global::<MailLimitsUi>()
-        .on_refused(move || told.set(true));
+        .on_refused(move |_, _| told.set(true));
     archives_nothing(&ui, true);
     key(ui.window(), "a");
     assert!(take().is_empty());
