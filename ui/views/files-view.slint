@@ -1254,6 +1254,7 @@ export component FilesView inherits Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
         compact: root.compact;
         end-room: root.end-cover - root.navigation-cover;
+        start-room: RailMetrics.in-switcher ? workspace-sidebar.current-width : 0px;
         operations: FilesUi.operations;
         review-needed: FilesUi.review-needed;
         busy: FilesUi.busy;

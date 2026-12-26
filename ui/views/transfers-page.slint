@@ -139,6 +139,9 @@ component ActionsBelow inherits Rectangle {
 export component TransfersPage inherits Rectangle {
     in property <bool> compact;
     in property <length> end-room;
+    // The room that the page's sidebar takes where a look has the window's
+    // destinations on it. They stand over this page as well.
+    in property <length> start-room;
     in property <[OperationRow]> operations;
     // An interrupted change may have happened, so the page says what to do.
     in property <bool> review-needed;
@@ -153,7 +156,8 @@ export component TransfersPage inherits Rectangle {
     callback close;
 
     private property <length> side: root.compact ? 16px : 24px;
-    private property <length> column-width: root.compact ? root.width - 2 * root.side : min(920px, root.width - 2 * root.side);
+    private property <length> column-width: root.compact ? root.width - 2 * root.side : min(920px, root.width - root.start-room - 2 * root.side);
+    private property <length> column-x: root.start-room + (root.width - root.start-room - root.column-width) / 2;
     private property <string> wanted;
     // The button that was pressed last.
     private property <string> pressed-command;
@@ -191,6 +195,7 @@ export component TransfersPage inherits Rectangle {
             Rectangle {
                 height: LayoutMetrics.touch-target;
                 WorkspaceTitleRow {
+                    x: root.column-x;
                     width: root.column-width;
                     title: @tr("Transfers and operations");
                     show-leading: root.compact;
@@ -212,17 +217,18 @@ export component TransfersPage inherits Rectangle {
                 vertical-stretch: 1;
                 alignment: center;
                 padding: 24px;
+                padding-left: 24px + root.start-room;
                 padding-bottom: 24px + root.end-room;
                 spacing: 12px;
                 Image { source: Icons.history; height: 40px; image-fit: contain; colorize: AppTheme.muted; }
                 Text { text: @tr("No transfers yet"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; wrap: word-wrap; }
             }
 
-            if root.operations.length > 0 : scroll := ScrollView {
+            if root.operations.length > 0 : ScrollView {
                 mouse-drag-pan-enabled: root.compact;
                 content-width: self.visible-width;
                 VerticalLayout {
-                    x: (scroll.visible-width - self.width) / 2;
+                    x: root.column-x;
                     width: root.column-width;
                     alignment: start;
                     padding-bottom: 24px + root.end-room;
