@@ -3,6 +3,7 @@
 
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { BackToTop } from "back-to-top.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { InputShield } from "input-shield.slint";
@@ -218,6 +219,10 @@ export component TabOverview inherits Rectangle {
         }
     }
 
+    BackToTop {
+        page: "tab-overview";
+        requested => { grid.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth); }
+    }
     grid := Flickable {
         y: header.height;
         width: parent.width;

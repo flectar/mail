@@ -371,6 +371,7 @@ export component OnboardingView inherits Rectangle {
                     label: @tr("Email address");
                     label-color: root.muted-text;
                     value <=> root.account-email;
+                    text-kind: verbatim;
                     placeholder: @tr("Email address");
                     edited(value) => {
                         if !root.gmail-app-password { root.suggest-account-settings(value); }
@@ -382,6 +383,7 @@ export component OnboardingView inherits Rectangle {
                     label: @tr("Username (defaults to email)");
                     label-color: root.muted-text;
                     value <=> root.account-username;
+                    text-kind: verbatim;
                     placeholder: root.account-protocol == "exchange" ? @tr("Email address or DOMAIN\\name") : @tr("Username (defaults to email)");
                 }
                 if AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
@@ -456,6 +458,7 @@ export component OnboardingView inherits Rectangle {
                 if root.account-protocol == "jmap" : LineEdit {
                     height: root.button-height;
                     text <=> root.jmap-url;
+                    text-kind: verbatim;
                     placeholder-text: @tr("Server address (optional)");
                 }
                 if root.account-protocol == "jmap" : Text {
@@ -468,6 +471,7 @@ export component OnboardingView inherits Rectangle {
                     height: root.button-height;
                     enabled: !root.account-setup-in-progress;
                     text <=> root.ews-url;
+                    text-kind: verbatim;
                     placeholder-text: @tr("Server address (optional)");
                 }
                 if root.account-protocol == "exchange" : Text {
@@ -492,6 +496,7 @@ export component OnboardingView inherits Rectangle {
                         label: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
                         label-color: root.muted-text;
                         value <=> root.incoming-host;
+                        text-kind: verbatim;
                         placeholder: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
                     }
                     FormField {
@@ -514,6 +519,7 @@ export component OnboardingView inherits Rectangle {
                         label: @tr("SMTP server");
                         label-color: root.muted-text;
                         value <=> root.smtp-host;
+                        text-kind: verbatim;
                         placeholder: @tr("SMTP server");
                     }
                     FormField {
