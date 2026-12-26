@@ -367,7 +367,7 @@ fn readable_fallback(text: &str) -> String {
 /// Whether `value` is a web address, read the way URL parsers read it: they
 /// skip spaces and control characters before it and drop tabs and line
 /// breaks anywhere in it.
-fn is_remote(value: &str) -> bool {
+pub(crate) fn is_remote(value: &str) -> bool {
     let start: String = value
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
