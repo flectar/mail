@@ -840,6 +840,9 @@ impl GpuEmailRenderer {
         let Ok(mut backend) = self.backend.try_borrow_mut() else {
             return;
         };
+        if std::env::var_os("FLECTAR_TRY_NO_PAINTER").is_some() {
+            backend.cpu_painter = None;
+        }
         let (width, height) = backend.cpu_size;
         if let Some(painter) = backend.cpu_painter.as_mut() {
             painter.resize(width, height);
