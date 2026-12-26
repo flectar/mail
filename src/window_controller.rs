@@ -141,6 +141,17 @@ pub(super) fn create_and_register_window_lifecycle(
     });
     follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
 
+    // What kept a hidden window's mail view has ended.
+    let app_at_rest = app.as_weak();
+    app.on_view_at_rest(move || {
+        if app_at_rest
+            .upgrade()
+            .is_some_and(|app| !app.window().is_visible())
+        {
+            LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
+        }
+    });
+
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
     let runtime = runtime.clone();

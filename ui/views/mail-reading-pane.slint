@@ -1586,7 +1586,7 @@ export component MailReadingPane inherits FocusScope {
     // open beside it that goes when this pane does.
     out property <bool> at-rest: !root.dialog-open && !root.alternate-body-active && !root.has_selection
         && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && EmailReader.auto-fit
-        && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
+        && Translation.state != "translating" && Translation.state != "failed" && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
         && root.kept-open-total <= 0px;
     // The keys go to the message.
     out property <bool> message-focused: email-focus.has-focus;
