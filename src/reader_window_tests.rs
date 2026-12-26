@@ -1986,14 +1986,30 @@ fn drafts_and_scheduled_count_what_their_rows_stand_for() {
     let inbox = inbox();
     add_two_drafts(&inbox);
     let drafts = Scope::Unified(StandardMailbox::Drafts);
-    let count = |scope| list(&inbox, scope).message_count;
-    assert_eq!((count(Scope::UNIFIED_INBOX), count(drafts)), (3, 2));
+    // The number, and whether it is read out as that of messages to send
+    // rather than of the conversation.
+    let count = |scope| {
+        let row = list(&inbox, scope);
+        let presentation = AccountPresentationSettings::default();
+        let rows = mail_view_model::make_rows(
+            &[row],
+            None,
+            &HashSet::new(),
+            &HashMap::new(),
+            &[],
+            &presentation,
+        );
+        (rows[0].message_count, rows[0].counts_unsent)
+    };
+    assert_eq!(count(Scope::UNIFIED_INBOX), (3, false));
+    assert_eq!(count(drafts), (2, true));
     schedule(&inbox, 3, 2);
-    assert_eq!((count(Scope::Scheduled), count(drafts)), (1, 2));
+    assert_eq!(count(Scope::Scheduled), (1, true));
+    assert_eq!(count(drafts), (2, true));
     schedule(&inbox, 4, 5);
-    assert_eq!(count(Scope::Scheduled), 2);
+    assert_eq!(count(Scope::Scheduled), (2, true));
     inbox.state.borrow_mut().query = "plan".into();
-    assert_eq!(count(Scope::Scheduled), 3);
+    assert_eq!(count(Scope::Scheduled), (3, false));
 }
 
 /// Scheduled offers neither Archive nor Spam, and in Gmail no other folder.
