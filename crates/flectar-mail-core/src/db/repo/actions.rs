@@ -1689,6 +1689,42 @@ fn save_draft_of(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Whether the newest save of a draft failed for good or made way for a send,
+/// so that the server never got its text, but maybe from that send.
+pub fn newest_save_stopped(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT state IN ('cancelled', 'failed') FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'save_draft' ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Note that the server no longer has the text of the draft, as if its newest
+/// save had made way for a send: the text stays here (see
+/// [`text_is_only_here`]), and the next save or send leaves the server's.
+pub fn note_only_here(conn: &Connection, draft_id: i64) -> Result<()> {
+    let (account_id, thread_id): (i64, Option<i64>) = conn.query_row(
+        "SELECT account_id, thread_id FROM messages WHERE id = ?1",
+        params![draft_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let payload = serde_json::json!({ "draftId": draft_id, "beside": true });
+    let save = enqueue(
+        conn,
+        account_id,
+        "save_draft",
+        Some(draft_id),
+        thread_id,
+        &payload,
+        None,
+    )?;
+    set_state(conn, save, "cancelled", None)
+}
+
 /// Whether the text of a draft never reached the server and nothing that
 /// waits takes it there: its newest save failed for good, or made way for a
 /// send that failed or was taken back.
@@ -1777,10 +1813,11 @@ pub fn note_put_aside(conn: &Connection, draft_id: i64, message: &str) -> Result
     Ok(())
 }
 
-/// Queue the save of a draft, not before `not_before`. Its earlier ones that wait make way, and so do
-/// those that failed, as the text goes up now. After a send that was taken
-/// back, or a save or send that failed, it is marked `beside`: the server may
-/// have another app's version by now, and that one stays.
+/// Queue the save of a draft, not before `not_before`. Its earlier ones that
+/// wait make way, and so do those that failed, as the text goes up now. After a
+/// send that was taken back, or a save or send that failed, it is marked
+/// `beside`: the server may have another app's version by now, and that one
+/// stays.
 pub fn queue_save(
     conn: &Connection,
     account_id: i64,
@@ -2669,8 +2706,12 @@ mod tests {
     /// `states`, oldest first.
     fn draft_with_saves(conn: &Connection, protocol: &str, states: &[&str]) -> i64 {
         testutil::seed_account(conn);
-        conn.execute("UPDATE accounts SET mail_protocol = ?1", [protocol])
-            .unwrap();
+        conn.execute(
+            "UPDATE accounts SET mail_protocol = ?1,
+                    provider = CASE ?1 WHEN 'gmail' THEN 'gmail' ELSE provider END",
+            [protocol],
+        )
+        .unwrap();
         let (_, draft) = testutil::seed_message(conn, "me@test.dev", "Plans", false);
         conn.execute(
             "UPDATE messages SET is_draft = 1, body_state = 'cached'",
@@ -2779,6 +2820,7 @@ mod tests {
         assert!(sends_beside(&conn, draft).unwrap());
         saves_are_up(&conn, draft).unwrap();
         assert!(!sends_beside(&conn, draft).unwrap());
+        set_state(&conn, send, "done", None).unwrap();
 
         let save = queue_save(&conn, 1, draft, None, None).unwrap();
         set_state(&conn, save, "failed", None).unwrap();

@@ -100,6 +100,7 @@ pub(crate) fn may_have_run(error: &CoreError) -> bool {
             | CoreError::NotFound(_)
             | CoreError::NotAllowed(_)
             | CoreError::ScheduledElsewhere
+            | CoreError::NotSent(_)
             | CoreError::ImapRefused(_)
             | CoreError::JmapRefused(_)
             | CoreError::ExchangeRefused(_)

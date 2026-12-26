@@ -5399,7 +5399,7 @@ mod tests {
         let c = testutil::conn();
         testutil::seed_account(&c);
         c.execute_batch(
-            "UPDATE accounts SET mail_protocol = 'gmail';
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
              INSERT INTO threads (id, account_id, subject_norm) VALUES (7, 1, 'plans');
              INSERT INTO messages (id, thread_id, account_id, folder_id, gm_msgid,
                  gmail_draft_id, message_id, subject, date, is_draft, body_state)

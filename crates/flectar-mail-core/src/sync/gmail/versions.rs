@@ -7,19 +7,42 @@
 //! scheduled send, and one after such a save, puts that one aside first. So
 //! nobody's text is lost, and two drafts never have one Message-ID: once one is
 //! sent, the other would count as sent.
+//!
+//! A send that checks first, as another of the user's devices could have sent
+//! the message, ends instead: the other version can be what the user wrote or
+//! threw away there. What goes out late can be sent again, and what went out
+//! can't be taken back.
 
 use super::*;
+use crate::error::{CHANGED_ELSEWHERE, SENT_ALREADY, VERSION_NOT_KEPT};
 use sha2::{Digest, Sha256};
+
+/// What a send does when Gmail has another version of its draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Other {
+    /// It goes over that one, and doesn't ask.
+    GivesWay,
+    /// That one becomes a draft of its own first.
+    GoesAside,
+    /// Nothing goes out, also when the draft is gone there.
+    EndsTheSend,
+}
 
 /// The message that Gmail has in a draft now, next to the one we uploaded.
 enum Version {
-    /// Ours, or none to compare. An upload of ours whose answer was lost is
-    /// another message with the same text.
+    /// Ours, or none was there before. An upload of ours whose answer was lost
+    /// is another message with the same text.
     Known,
+    /// Ours, in Trash.
+    Trashed,
     /// Another app's.
     Theirs { message_id: String, raw: Vec<u8> },
-    /// The draft went out, or is another one by now.
+    /// The draft went out as this message.
+    Sent(Value),
+    /// The draft is another one by now.
     Left,
+    /// Gmail has it no more, and it didn't go out.
+    Gone,
 }
 
 async fn on_gmail(api: &GmailApi, ours: &PreparedDraft) -> Result<Version> {
@@ -41,10 +64,7 @@ async fn on_gmail(api: &GmailApi, ours: &PreparedDraft) -> Result<Version> {
             let sent = api
                 .find_sent_by_message_id(GMAIL_API, &ours.message_id)
                 .await?;
-            return Ok(match sent {
-                Some(_) => Version::Left,
-                None => Version::Known,
-            });
+            return Ok(sent.map_or(Version::Gone, Version::Sent));
         }
         Err(error) => return Err(error),
     };
@@ -54,7 +74,13 @@ async fn on_gmail(api: &GmailApi, ours: &PreparedDraft) -> Result<Version> {
         .ok_or_else(|| CoreError::Other("Gmail draft omitted message id".into()))?
         .to_owned();
     if message_id == known {
-        return Ok(Version::Known);
+        let labels = draft.pointer("/message/labelIds").and_then(Value::as_array);
+        let trashed = labels.is_some_and(|labels| labels.iter().any(|label| label == "TRASH"));
+        return Ok(if trashed {
+            Version::Trashed
+        } else {
+            Version::Known
+        });
     }
     let size = draft
         .pointer("/message/sizeEstimate")
@@ -126,7 +152,7 @@ pub(super) async fn before_save(
     ours: &PreparedDraft,
 ) -> Result<bool> {
     let found = on_gmail(api, ours).await?;
-    if matches!(found, Version::Known) {
+    if matches!(found, Version::Known | Version::Trashed | Version::Gone) {
         return Ok(false);
     }
     if set_apart(ctx, draft_id).await? {
@@ -156,12 +182,81 @@ pub(super) async fn set_apart(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
 /// Before a scheduled send updates its draft, or one after a save that failed
 /// or a send that was taken back: another app's version goes up again as a
 /// draft of its own. When that fails, so does the send for now, and nothing
-/// goes out.
-pub(super) async fn before_send(api: &GmailApi, draft_id: i64, ours: &PreparedDraft) -> Result<()> {
-    if let Version::Theirs { message_id, raw } = on_gmail(api, ours).await? {
-        put_aside(api, draft_id, ours, &message_id, &raw).await?;
+/// goes out. With [`Other::EndsTheSend`] the send ends. Returns the message as
+/// which the draft went out already.
+pub(super) async fn before_send(
+    api: &GmailApi,
+    action_id: i64,
+    draft_id: i64,
+    ours: &PreparedDraft,
+    other: Other,
+) -> Result<Option<Value>> {
+    match on_gmail(api, ours).await? {
+        Version::Known => {}
+        Version::Sent(sent) => return Ok(Some(sent)),
+        _ if other == Other::EndsTheSend => {
+            return Err(changed_elsewhere(&api.ctx, action_id, draft_id).await?);
+        }
+        Version::Theirs { message_id, raw } => {
+            put_aside(api, draft_id, ours, &message_id, &raw).await?;
+        }
+        Version::Trashed | Version::Left | Version::Gone => {}
     }
-    Ok(())
+    Ok(None)
+}
+
+/// What a send that checks first ends with, as Gmail has no longer the draft
+/// that this device knew. The text here stays as a draft of its own.
+pub(super) async fn changed_elsewhere(
+    ctx: &SyncCtx,
+    action_id: i64,
+    draft_id: i64,
+) -> Result<CoreError> {
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            repo::actions::note_only_here(&tx, draft_id)?;
+            repo::actions::set_state(&tx, action_id, "failed", Some(CHANGED_ELSEWHERE))?;
+            leave_theirs(&tx, draft_id)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    Ok(CoreError::NotSent(CHANGED_ELSEWHERE))
+}
+
+/// What a send ends with when the message in Sent with its Message-ID isn't
+/// the text here, as Gmail never got that: another app sent the draft as it
+/// was there. The text here stays as a draft of its own.
+pub(super) async fn sent_without(
+    ctx: &SyncCtx,
+    action_id: i64,
+    draft_id: i64,
+    message_id: &str,
+) -> Result<Option<CoreError>> {
+    let message_id = message_id.to_owned();
+    let error = CoreError::SendUncertain(SENT_ALREADY.into());
+    let said = error.to_string();
+    let without = ctx.db.write(move |conn| {
+        let tx = conn.transaction()?;
+        if !repo::actions::newest_save_stopped(&tx, draft_id)?
+            || repo::sent_drafts::was_handed(&tx, action_id, &message_id)?
+        {
+            return Ok(false);
+        }
+        repo::actions::fail_uncertain(&tx, action_id, &said)?;
+        leave_theirs(&tx, draft_id)?;
+        tx.commit()?;
+        Ok(true)
+    });
+    Ok(without.await?.then_some(error))
+}
+
+/// Make the draft one of its own once its send ended, which its schedule then
+/// ends with. The next pass reads what Gmail has.
+fn leave_theirs(conn: &rusqlite::Connection, draft_id: i64) -> Result<()> {
+    repo::gmail::read_again(conn, draft_id)?;
+    repo::messages::set_apart(conn, draft_id)
 }
 
 /// Upload `raw`, which Gmail has as `theirs` in the draft of `ours`, as a new
@@ -200,11 +295,8 @@ async fn put_aside(
     {
         Ok(_) => {}
         Err(error) if refused(&error) => {
-            return Err(CoreError::Other(format!(
-                "Another app changed this draft, and Gmail didn't keep that version as a draft \
-                 of its own, so nothing was sent. Check the draft in Gmail before you send it \
-                 again. ({error})"
-            )));
+            tracing::warn!(%error, "Gmail didn't keep another version of a draft");
+            return Err(CoreError::NotSent(VERSION_NOT_KEPT));
         }
         Err(error) => return Err(error),
     }

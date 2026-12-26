@@ -10552,21 +10552,9 @@ impl Core {
                     |row| row.get(0),
                 )?;
                 let gmail = mail_protocol == MailProtocol::Gmail;
-                let security = repo::accounts::get_config(tx, args.account_id)?
+                let uploads = repo::accounts::get_config(tx, args.account_id)?
                     .ok_or_else(|| CoreError::NotFound("account".into()))?
-                    .settings
-                    .security;
-                // Protected drafts stay local until explicit Send. Even incomplete
-                // recipient lists must never cause a plaintext server upload.
-                let uploads = !security.enabled()
-                    && match mail_protocol {
-                        MailProtocol::Gmail | MailProtocol::Jmap => true,
-                        MailProtocol::Imap
-                        | MailProtocol::Pop3
-                        | MailProtocol::Local
-                        | MailProtocol::Exchange
-                        | MailProtocol::Graph => false,
-                    };
+                    .uploads_drafts();
                 // An upload files the draft in Drafts. A draft that isn't
                 // uploaded goes there as a move.
                 let moves = in_place.is_some() && agent.is_none() && !to_send && !uploads;

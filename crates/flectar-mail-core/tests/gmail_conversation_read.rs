@@ -290,6 +290,17 @@ impl Case {
         .await;
     }
 
+    /// Another of the user's devices could have sent the message of `send`.
+    async fn check_first(&self, send: i64) {
+        let noted = self.core.db.write(move |conn| {
+            let sql = "UPDATE pending_actions
+                       SET payload = json_set(payload, '$.checkFirst', json('true'))
+                       WHERE id = ?1";
+            Ok(conn.execute(sql, [send])?)
+        });
+        assert_eq!(noted.await.unwrap(), 1);
+    }
+
     /// Have `send` go out now, which fails for good. Returns what it says.
     async fn refused_send(&self, send: i64) -> String {
         assert!(self.core.send_now(send).await.unwrap());
@@ -664,9 +675,98 @@ async fn a_scheduled_send_that_cannot_put_a_text_aside() {
     case.write_elsewhere("Theirs");
     case.gmail().refusing_drafts = true;
     let said = case.refused_send(send).await;
-    assert!(said.contains("Another app changed this draft"), "{said}");
+    assert_eq!(
+        said,
+        "Gmail has another version of this draft and didn't keep it as a draft of its own, so \
+         nothing was sent. Copy what you need from the version in Gmail, delete it there, and \
+         send this one again."
+    );
     assert_eq!(case.gmail().calls, ["create offer2"]);
     assert!(case.gmail().drafts["offer2"].mime.contains("Theirs"));
+}
+
+/// Another app sends the draft as Gmail has it, before a send of the newer text
+/// goes out. That one asks, and the newer text can still be sent.
+async fn a_send_of_a_draft_sent_elsewhere() {
+    for scheduled in [false, true] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        let first = case.on_gmail(draft).await;
+        case.stopped_save(draft).await;
+        let at = scheduled.then(|| now_ms() + 3_600_000);
+        let send = case.send(draft, at).await;
+        case.gmail().change("offer2", &["SENT"], &["DRAFT"]);
+        let said = case.refused_send(send).await;
+        assert!(
+            said.contains("a copy of this message went out already"),
+            "{said}"
+        );
+        assert_eq!(case.gmail().calls, ["create offer2"]);
+        sync(&case.core).await;
+        let rows = case.rows().await;
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[1], (draft, None, true));
+        assert_eq!((&rows[2].1, rows[2].2), (&first, false));
+        assert_eq!(case.text(draft).await, "Second");
+        let send = case.send(draft, None).await;
+        case.send_now(send).await;
+        assert_eq!(case.gmail().calls.last().unwrap(), "send offer3");
+    }
+}
+
+/// A send that checks first ends when the user changed the draft on another
+/// device or threw it away there. The text here can still be saved or sent.
+async fn a_send_that_checks_first_of_a_draft_changed_elsewhere() {
+    for how in ["changed", "in Trash", "deleted"] {
+        let case = Case::start().await;
+        let draft = case.uploaded().await;
+        let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+        case.check_first(send).await;
+        match how {
+            "changed" => case.write_elsewhere("Theirs"),
+            "in Trash" => case.gmail().change("offer2", &["TRASH"], &[]),
+            _ => drop(case.gmail().drafts.remove("offer2")),
+        }
+        let said = case.refused_send(send).await;
+        assert_eq!(
+            said,
+            "This message was changed or deleted on another device or in another app, so it \
+             wasn't sent. Look at it again before you send it.",
+            "{how}"
+        );
+        assert_eq!(case.gmail().calls, ["create offer2"], "{how}");
+        if how == "changed" {
+            case.save(Some(draft), "Second").await;
+            wait_for("saved the draft on Gmail", async || {
+                case.gmail().calls.last().unwrap() == "create offer3"
+            })
+            .await;
+            case.keeps_both(draft).await;
+            continue;
+        }
+        sync(&case.core).await;
+        assert_eq!(case.text(draft).await, "First", "{how}");
+        let send = case.send(draft, None).await;
+        case.send_now(send).await;
+        let new = if how == "deleted" { "offer2" } else { "offer3" };
+        let calls = [
+            "create offer2",
+            &format!("create {new}"),
+            &format!("send {new}"),
+        ];
+        assert_eq!(case.gmail().calls, calls, "{how}");
+    }
+}
+
+/// A send that checks first goes out when Gmail has the draft as it is here.
+async fn a_send_that_checks_first() {
+    let case = Case::start().await;
+    let draft = case.uploaded().await;
+    let send = case.send(draft, Some(now_ms() + 3_600_000)).await;
+    case.check_first(send).await;
+    case.send_now(send).await;
+    let calls = ["create offer2", "update offer2", "send offer2"];
+    assert_eq!(case.gmail().calls, calls);
 }
 
 /// Gmail refuses a send before it has the newest text, and another device
@@ -938,6 +1038,9 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_refused_save_of_a_draft_changed_before,
         a_refused_save_of_a_draft_sent_elsewhere,
         a_refused_send_of_a_draft_sent_elsewhere,
+        a_send_of_a_draft_sent_elsewhere,
+        a_send_that_checks_first_of_a_draft_changed_elsewhere,
+        a_send_that_checks_first,
         an_archived_message,
         a_message_that_is_gone,
     ];

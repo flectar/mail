@@ -231,9 +231,21 @@ async fn place(c: &ConnectedClient, email_id: &str) -> Result<Option<Place>> {
     }))
 }
 
-/// Whether the server has Email `email_id`.
-pub(super) async fn exists(c: &ConnectedClient, email_id: &str) -> Result<bool> {
-    Ok(place(c, email_id).await?.is_some())
+/// Whether the server has Email `email_id`, and not in Trash.
+pub(super) async fn is_kept(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    email_id: &str,
+) -> Result<bool> {
+    let trash = ctx
+        .db
+        .read(move |conn| repo::folders::by_jmap_role(conn, account_id, roles::TRASH))
+        .await?
+        .and_then(|folder| folder.jmap_id);
+    Ok(place(c, email_id)
+        .await?
+        .is_some_and(|place| !trash.is_some_and(|trash| place.in_mailbox(&trash))))
 }
 
 /// What the server's Email of a draft says of it.

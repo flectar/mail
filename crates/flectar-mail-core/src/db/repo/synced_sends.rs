@@ -411,7 +411,8 @@ pub fn set_state(
 /// The draft `draft_id` has another Message-ID now, so its send is no longer
 /// the one that the other devices know by the old one. That one ends as the
 /// send did, which nothing could tell later. Another device's send that failed
-/// here is still that device's.
+/// here is still that device's. The others hear of it with the next run of
+/// [`crate::device_sync`], a few minutes later at most.
 pub fn let_go(conn: &Connection, draft_id: i64, now_ms: i64) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT s.sync_id, s.state, pa.state, pa.last_error,
