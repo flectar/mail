@@ -1378,7 +1378,7 @@ async fn run_actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     pool_tx: mpsc::Sender<()>,
     hist_tx: mpsc::Sender<()>,
-    settings_rx: watch::Receiver<AccountSettings>,
+    mut settings_rx: watch::Receiver<AccountSettings>,
     folder_checks: FolderChecks,
 ) {
     let account_id = config.id;
@@ -1532,7 +1532,7 @@ async fn run_actor(
         // cycle is only folder/header/flag/action work and stays short.
         tracing::debug!(account_id, cycle, "sync cycle start");
         set_state(&ctx, account_id, "syncing").await;
-        let settings = settings_rx.borrow().clone();
+        let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
         listing.subscribed_only(settings.subscribed_folders_only);
         let foreground_only = !sync_waiters.is_empty();
         // Folders opened since the last cycle; a foreground pass leaves them
@@ -1896,6 +1896,32 @@ pub(crate) async fn set_throttled(ctx: &SyncCtx, account_id: i64, pause: &Pause)
         Some(pause.until_ms),
     )
     .await;
+}
+
+/// The account's settings for the next piece of work of a worker, from the
+/// store. What a worker stores as complete is compared with the stored
+/// settings, and those sent to the worker can be older: two changes can be sent
+/// in the opposite order, and a change during a restart of the worker isn't
+/// sent to it. Those sent wake the worker, and serve only if the store can't be
+/// read.
+pub(crate) async fn current_settings(
+    ctx: &SyncCtx,
+    account_id: i64,
+    sent: &mut watch::Receiver<AccountSettings>,
+) -> AccountSettings {
+    // Seen before the read, so that a later change wakes the worker again.
+    let sent = sent.borrow_and_update().clone();
+    match ctx
+        .db
+        .read(move |conn| repo::accounts::get_config(conn, account_id))
+        .await
+    {
+        Ok(stored) => stored.map_or(sent, |config| config.settings),
+        Err(error) => {
+            tracing::warn!(account_id, %error, "could not read the account's settings");
+            sent
+        }
+    }
 }
 
 /// How long the account waits between checks for new mail, as its settings
@@ -2461,6 +2487,7 @@ async fn run_cycle(
         .map(|folder| folder.id)
         .collect();
     let mut left_inbox = false;
+    let mut folders_remaining = false;
     let mut refused = Vec::new();
     // The folders the server turned down before, which show what it said
     // until a sync of them goes through (#979).
@@ -2499,7 +2526,12 @@ async fn run_cycle(
         )
         .await
         {
-            Ok(_) => {
+            Ok(forward_remaining) => {
+                // A folder with more mail than one cycle reads, such as one
+                // synced again, goes on in a follow-up cycle straight away.
+                // One only opened isn't part of that cycle.
+                folders_remaining |=
+                    forward_remaining && repo::folders::syncs(folder, &folder_sync.unsynced);
                 listing.refused_but_listed.remove(&folder.id);
                 if refusals.remove(&folder.id).is_some() {
                     note_refusal(ctx, account_id, folder.id, None).await?;
@@ -2574,7 +2606,7 @@ async fn run_cycle(
 
     // Last, once every folder was compared.
     let moved_remaining = fetch_moved_mail(ctx, config, session, &synced).await?;
-    Ok(listed_new || moved_remaining)
+    Ok(listed_new || folders_remaining || moved_remaining)
 }
 
 /// Fetch the mail that left the folder the app had it in but is still on the
@@ -3339,36 +3371,17 @@ async fn run_history_backfill(
     let account_id = config.id;
     let mut session: Option<Session> = None;
     loop {
-        let (closed, settings_changed) = tokio::select! {
+        let closed = tokio::select! {
             result = tokio::time::timeout(
                 std::time::Duration::from_secs(CYCLE_SECS),
                 rx.recv(),
-            ) => (matches!(result, Ok(None)), false),
-            result = settings_rx.changed() => (result.is_err(), result.is_ok()),
+            ) => matches!(result, Ok(None)),
+            result = settings_rx.changed() => result.is_err(),
         };
         if closed {
             return; // channel closed: account removed / shutdown
         }
         while rx.try_recv().is_ok() {} // coalesce piled-up nudges
-        if settings_changed {
-            settings_rx.borrow_and_update();
-            // The settings write initially reopens every folder, but an
-            // in-flight step using the previous period may finish afterward
-            // and mark its old boundary complete. Reopen once more only after
-            // this worker has observed the new value so that widening or
-            // narrowing the period cannot be lost to that race.
-            if let Err(error) = ctx
-                .db
-                .write(move |conn| repo::folders::reopen_backfill_for_account(conn, account_id))
-                .await
-            {
-                tracing::warn!(
-                    account_id,
-                    error = %error,
-                    "could not reopen history after settings change"
-                );
-            }
-        }
 
         // While the server asks to wait, or refused the account's sign-in,
         // older mail waits too.
@@ -3406,6 +3419,9 @@ async fn run_history_backfill(
                     break 'work;
                 }
             };
+            // Read before the folders, which a change of the mail history
+            // reopens.
+            let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
             let folders = match ctx
                 .db
                 .read(move |conn| repo::folders::list(conn, Some(account_id)))
@@ -3416,10 +3432,11 @@ async fn run_history_backfill(
             };
             // Folders this device leaves out of its sync stay as they are
             // (#253).
-            let unsynced = settings_rx.borrow().unsynced_folders.clone();
             let mut ordered: Vec<&Folder> = folders
                 .iter()
-                .filter(|folder| folder.selectable && repo::folders::syncs(folder, &unsynced))
+                .filter(|folder| {
+                    folder.selectable && repo::folders::syncs(folder, &settings.unsynced_folders)
+                })
                 .collect();
             ordered.sort_by_key(|f| match f.role.as_deref() {
                 Some(roles::INBOX) => 0,
@@ -3461,8 +3478,7 @@ async fn run_history_backfill(
                     if fresh.backfill_cursor.is_none() || fresh.backfill_done {
                         return Ok::<bool, CoreError>(false);
                     }
-                    let mail_history = { settings_rx.borrow().mail_history };
-                    match mail_history {
+                    match settings.mail_history {
                         crate::models::MailHistory::All => {
                             extend_history(&ctx, &config, s, &fresh).await?;
                         }
@@ -3515,8 +3531,8 @@ async fn run_history_backfill(
             if !progressed {
                 // Fully caught up. Don't hold an idle connection open between
                 // ticks - servers reap them and the next step would fail.
-                let unsynced = settings_rx.borrow().unsynced_folders.clone();
-                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session, &unsynced).await {
+                let unsynced = &settings.unsynced_folders;
+                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session, unsynced).await {
                     tracing::warn!(account_id, error = %e, "could not settle mail without a UID; retrying later");
                     note_limit(&ctx, account_id, &e);
                 }
@@ -4010,7 +4026,15 @@ async fn bounded_history_backfill(
     let fid = folder.id;
     let changed = ctx
         .db
-        .write(move |conn| repo::folders::set_backfill(conn, fid, Some(min_uid), complete))
+        .write(move |conn| {
+            // A step for an earlier mail history doesn't complete the one the
+            // account has now. The app can stop before the worker sees the
+            // new setting, so the store must not say that it does.
+            let complete = complete
+                && repo::accounts::get_config(conn, account_id)?
+                    .is_some_and(|stored| stored.settings.mail_history == mail_history);
+            repo::folders::set_backfill(conn, fid, Some(min_uid), complete)
+        })
         .await?;
     if changed {
         ctx.bus

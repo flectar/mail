@@ -3278,7 +3278,13 @@ impl Core {
                 // Leaving a folder out drops what the server said of it, as
                 // the app stops checking it on its own (#979).
                 let unmarked = if synced {
-                    config.settings.unsynced_folders.remove(&folder.path);
+                    // JMAP reads the changes of the account, not of a folder,
+                    // so the worker must list this one to find what it missed.
+                    if config.settings.unsynced_folders.remove(&folder.path)
+                        && config.mail_protocol == MailProtocol::Jmap
+                    {
+                        repo::folders::reopen_backfill(&tx, folder_id)?;
+                    }
                     false
                 } else {
                     config.settings.unsynced_folders.insert(folder.path);
@@ -27485,7 +27491,22 @@ mod hidden_folder_tests {
             ]
         );
         core.check_folder(lists).await.unwrap();
+        let caught_up = |done: Option<bool>| {
+            core.db.write(move |conn| {
+                if let Some(done) = done {
+                    conn.execute("UPDATE folders SET backfill_done = ?1", [done])?;
+                }
+                Ok(repo::folders::get(conn, lists)?.unwrap().backfill_done)
+            })
+        };
+        assert!(caught_up(Some(true)).await.unwrap());
         core.set_folder_synced(lists, true).await.unwrap();
+        // The store keeps that the folder must catch up, for a worker that
+        // starts later. A folder that syncs already has nothing to catch up.
+        assert!(!caught_up(None).await.unwrap());
+        assert!(caught_up(Some(true)).await.unwrap());
+        core.set_folder_synced(lists, true).await.unwrap();
+        assert!(caught_up(None).await.unwrap());
 
         protocol("pop3").await.unwrap();
         assert!(core.set_folder_synced(lists, false).await.is_err());

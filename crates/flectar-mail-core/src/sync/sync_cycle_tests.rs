@@ -2767,6 +2767,19 @@ async fn history_goes_on_past_a_header_fetch_the_server_turns_down() {
     server.await.unwrap();
 }
 
+async fn store_history(ctx: &SyncCtx, account_id: i64, history: MailHistory) {
+    ctx.db
+        .write(move |conn| {
+            let mut settings = repo::accounts::get_config(conn, account_id)?
+                .unwrap()
+                .settings;
+            settings.mail_history = history;
+            repo::accounts::set_settings(conn, account_id, &settings)
+        })
+        .await
+        .unwrap();
+}
+
 /// A bounded history download leaves the messages the ledger retries to it,
 /// rather than asking for them in every chunk, which kept a chunk the
 /// server wouldn't send from ever finishing (#968).
@@ -2795,6 +2808,21 @@ async fn bounded_history_leaves_ledger_messages_to_the_ledger() {
     let mut session = connect(&ctx, &config).await.unwrap();
     imap::select(&mut session, "INBOX").await.unwrap();
 
+    // The account got a longer history while this step ran for the earlier
+    // one, so the folder isn't complete.
+    let history_done = async || {
+        ctx.db
+            .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap().backfill_done))
+            .await
+            .unwrap()
+    };
+    store_history(&ctx, config.id, MailHistory::All).await;
+    bounded_history_backfill(&ctx, &config, &mut session, &folder, MailHistory::OneMonth)
+        .await
+        .unwrap();
+    assert!(!history_done().await);
+
+    store_history(&ctx, config.id, MailHistory::OneMonth).await;
     bounded_history_backfill(&ctx, &config, &mut session, &folder, MailHistory::OneMonth)
         .await
         .unwrap();
@@ -4033,6 +4061,72 @@ async fn history_backfill_goes_on_past_a_refused_folder() {
     assert_eq!(sign_ins, 1, "{commands:?}");
 }
 
+/// A history worker whose copy of the settings is older than the store uses
+/// the stored mail history. Its step then completes the folder, and the worker
+/// doesn't search the folder again and again.
+#[tokio::test]
+async fn history_backfill_uses_the_stored_mail_history() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let server = serve(listener, commands.clone(), |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK capability\r\n"),
+            "SELECT" => format!(
+                "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "UID" if fields[2] == "SEARCH" => format!("* SEARCH\r\n{tag} OK searched\r\n"),
+            other => panic!("unexpected command {other}: {command:?}"),
+        }
+    });
+
+    let (_dir, ctx, mut config, inbox) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| repo::folders::set_backfill(conn, inbox.id, Some(10), false))
+        .await
+        .unwrap();
+    store_history(&ctx, account_id, MailHistory::ThreeMonths).await;
+    config.settings.mail_history = MailHistory::OneMonth;
+
+    let (nudge, rx) = mpsc::channel(1);
+    let (pool_tx, _pool_rx) = mpsc::channel(1);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let worker = tokio::spawn(run_history_backfill(
+        ctx.clone(),
+        config.clone(),
+        rx,
+        pool_tx,
+        settings_rx,
+    ));
+    nudge.send(()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("the history worker never signed out")
+        .unwrap();
+    drop(nudge);
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .expect("the history worker didn't stop")
+        .unwrap();
+
+    let commands = commands.lock().unwrap().clone();
+    let searches = commands
+        .iter()
+        .filter(|command| command.contains("UID SEARCH SINCE"))
+        .count();
+    assert_eq!(searches, 1, "{commands:?}");
+    let folder = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, inbox.id)?.unwrap()))
+        .await
+        .unwrap();
+    assert!(folder.backfill_done);
+}
+
 /// Text outside ASCII goes to the server as a literal, as quoted strings
 /// hold ASCII only (RFC 3501 section 4.3, #768). A server without LITERAL+
 /// asks for each literal, and one with it takes them without asking. Only a
@@ -4918,6 +5012,154 @@ async fn a_wait_the_server_named_is_kept_when_someone_asks_for_a_check() {
 
     tx.send(SyncCmd::Shutdown).await.unwrap();
     actor.await.unwrap();
+}
+
+/// A folder synced again can have more new mail than one cycle reads. The
+/// cycles follow each other until it has all of it, also after a restart, and
+/// don't wait for the next check, which some accounts never make.
+#[tokio::test]
+async fn a_folder_with_much_new_mail_goes_on_in_the_next_cycle() {
+    let last = 2 * HEADER_CHUNK + 1;
+    for restarted in [false, true] {
+        let (_dir, mut ctx, mut config, inbox) = deleted_mail_context(1).await;
+        let mut server;
+        let (account_id, inbox_id) = (config.id, inbox.id);
+        let lists_id = ctx
+            .db
+            .write(move |conn| {
+                repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+                repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
+                synced_folder(conn, account_id, "Lists", 1, 0, 0)
+            })
+            .await
+            .unwrap();
+        let serve_lists = async || {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = serve(listener, Arc::default(), move |command, fields| {
+                let tag = fields[0];
+                match fields[1] {
+                    "LOGIN" => format!("{tag} OK logged in\r\n"),
+                    "CAPABILITY" => {
+                        format!("* CAPABILITY IMAP4rev1 LIST-STATUS\r\n{tag} OK capability\r\n")
+                    }
+                    "LIST" => format!(
+                        "* LIST () \"/\" INBOX\r\n\
+                         * STATUS INBOX (MESSAGES 0 UIDNEXT 10 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                         * LIST () \"/\" Lists\r\n\
+                         * STATUS Lists (MESSAGES {last} UIDNEXT {} UNSEEN {last} UIDVALIDITY 7)\r\n\
+                         {tag} OK list completed\r\n",
+                        last + 1
+                    ),
+                    "SELECT" => {
+                        let (exists, uid_next) = if command.contains("INBOX") {
+                            (0, 10)
+                        } else {
+                            (last, last + 1)
+                        };
+                        format!(
+                            "* {exists} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                             * OK [UIDNEXT {uid_next}] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                        )
+                    }
+                    "UID" if fields[2] == "SEARCH" => {
+                        let from: usize = command
+                            .split_once("UID SEARCH UID ")
+                            .and_then(|(_, range)| range.split_once(':'))
+                            .map_or(1, |(from, _)| from.parse().unwrap());
+                        let uids: Vec<_> = (from..=last).map(|uid| uid.to_string()).collect();
+                        format!("* SEARCH {}\r\n{tag} OK searched\r\n", uids.join(" "))
+                    }
+                    "UID" if fields[2] == "FETCH" => {
+                        let uids = fields[3].split(',').flat_map(|part| {
+                            let (from, to) = part.split_once(':').unwrap_or((part, part));
+                            from.parse::<u32>().unwrap()..=to.parse().unwrap()
+                        });
+                        let replies: String = uids.map(|uid| header_reply(uid, uid)).collect();
+                        format!("{replies}{tag} OK fetched\r\n")
+                    }
+                    other => panic!("unexpected command {other}: {command:?}"),
+                }
+            });
+            (port, server)
+        };
+        (config.incoming_port, server) = serve_lists().await;
+        let mut session = connect(&ctx, &config).await.unwrap();
+        let (hist_tx, _hist_rx) = mpsc::channel(1);
+        let mut remaining = Vec::new();
+        for cycle in 1..=3 {
+            if restarted && cycle == 2 {
+                imap::logout(session).await;
+                server.await.unwrap();
+                ctx.pace = Default::default();
+                (config.incoming_port, server) = serve_lists().await;
+                session = connect(&ctx, &config).await.unwrap();
+            }
+            remaining.push(
+                run_cycle(
+                    &ctx,
+                    &config,
+                    &mut session,
+                    &hist_tx,
+                    &mut None,
+                    &mut listed_now(),
+                    CycleMode {
+                        cycle,
+                        foreground_only: false,
+                        immediate_follow_up: !restarted && cycle > 1,
+                        list_status: true,
+                        inbox_pushed: PushedChanges::default(),
+                        folders: FolderSync::default(),
+                    },
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        // Each cycle tells the worker if the next one must follow at once.
+        assert_eq!(remaining, [true, true, false]);
+        assert_eq!(stored_uids(&ctx, lists_id).await.len(), last);
+        imap::logout(session).await;
+        server.await.unwrap();
+    }
+}
+
+/// A folder synced again is checked by a worker whose copy of the settings
+/// still leaves it out.
+#[tokio::test]
+async fn a_cycle_uses_the_stored_choice_of_folders() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (opened, mut lists_opened) = mpsc::unbounded_channel();
+    let _server = serve(listener, Arc::default(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "LIST" => format!(
+                "* LIST () \"/\" INBOX\r\n* LIST () \"/\" Lists\r\n{tag} OK list completed\r\n"
+            ),
+            "SELECT" => {
+                if command.contains("Lists") {
+                    let _ = opened.send(());
+                }
+                format!(
+                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                     * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+                )
+            }
+            _ => format!("{tag} OK done\r\n"),
+        }
+    });
+    let (_dir, ctx, mut config, _) = deleted_mail_context(port).await;
+    // The store leaves no folder out.
+    config.settings.unsynced_folders.insert("Lists".into());
+    let (_commands, actor) = spawn_actor(&ctx, &config);
+    tokio::time::timeout(std::time::Duration::from_secs(10), lists_opened.recv())
+        .await
+        .expect("the folder was never checked")
+        .unwrap();
+    actor.abort();
 }
 
 /// A folder this device leaves out of its sync isn't opened by a cycle,
