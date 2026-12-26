@@ -5439,7 +5439,10 @@ async fn drain_missing_bodies(
     let mut pass_had_chunks = false;
 
     // Most ticks find nothing to download, which one read tells.
-    let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
+    let mail_history = current_settings(ctx, account_id, settings_rx)
+        .await
+        .mail_history;
+    let cutoff_ms = mail_history.cutoff_ms_at(now_ms());
     let text_waits = ctx
         .db
         .read(move |conn| repo::messages::text_waits_since(conn, account_id, cutoff_ms))
@@ -5453,14 +5456,12 @@ async fn drain_missing_bodies(
         // queued IDs across accounts and always takes the planning permit
         // before any worker can take the body-byte permit.
         let plan_page = Arc::new(reserve_background_plan_page().await);
-        let (mail_history, download, unsynced) = {
-            let settings = settings_rx.borrow_and_update();
-            (
-                settings.mail_history,
-                settings.download,
-                settings.unsynced_folders.clone(),
-            )
-        };
+        let AccountSettings {
+            mail_history,
+            download,
+            unsynced_folders: unsynced,
+            ..
+        } = current_settings(ctx, account_id, settings_rx).await;
         // Only the headers are wanted, or the device waits for an unmetered
         // connection: messages download when they're opened (#253).
         if download == crate::models::DownloadPolicy::Headers || ctx.metered.downloads_wait() {

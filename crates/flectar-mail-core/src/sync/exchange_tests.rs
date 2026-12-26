@@ -1132,6 +1132,40 @@ async fn a_pass_of_what_events_named_reads_only_those_folders() {
     assert_eq!(fixture.messages().await.len(), 3);
 }
 
+/// The worker syncs the folders the store says, though the settings sent to
+/// it are older and leave one out.
+#[tokio::test]
+async fn a_pass_uses_the_stored_choice_of_folders() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-projects", ROOT, "Projects");
+    mailbox.add_item(Mail::message("m-1", "f-projects", "Plans", &ago(0)));
+    let fixture = fixture(&mailbox).await;
+    let config = fixture.config.clone();
+    let mut sent = config.settings.clone();
+    sent.unsynced_folders.insert("Projects".into());
+    let (_settings, settings_rx) = watch::channel(sent);
+    let (_commands, rx) = mpsc::channel(8);
+    let (_bodies, body_rx) = mpsc::channel(8);
+    let tasks = spawn(
+        fixture.ctx.clone(),
+        config,
+        rx,
+        body_rx,
+        settings_rx,
+        FolderChecks::default(),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while fixture.messages().await != [kept("Projects", "Plans", false, false)] {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the folder was never synced");
+    for task in tasks {
+        task.abort();
+    }
+}
+
 /// The worker with push on: the server's events bring mail in without a
 /// check, with passes of the folder they name.
 #[tokio::test]
@@ -1143,6 +1177,7 @@ async fn pushed_mail_comes_in_without_a_check() {
     let mut config = fixture.config.clone();
     config.settings.push = true;
     config.settings.check_interval = crate::models::CheckInterval::Minutes(60);
+    crate::db::testutil::store_settings(&fixture.ctx.db, &config).await;
     let (_settings, settings_rx) = watch::channel(config.settings.clone());
     let (commands, rx) = mpsc::channel(8);
     let (_bodies, body_rx) = mpsc::channel(8);

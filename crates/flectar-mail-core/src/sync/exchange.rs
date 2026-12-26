@@ -37,8 +37,8 @@ use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_m
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{
     FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up, check_interval,
-    note_limit, record_content_failure_details, reserve_background_body_bytes, set_state,
-    set_state_error, wait_for_turn, wait_out_pause,
+    current_settings, note_limit, record_content_failure_details, reserve_background_body_bytes,
+    set_state, set_state_error, wait_for_turn, wait_out_pause,
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::pacing;
@@ -338,7 +338,8 @@ async fn actor(
         }
         // The account's settings as they are now. A folder synced again
         // goes on from where it was, so nothing more is needed for one.
-        let before = std::mem::replace(&mut config.settings, settings.borrow_and_update().clone());
+        let stored = current_settings(&ctx, config.id, &mut settings).await;
+        let before = std::mem::replace(&mut config.settings, stored);
         // What is only on the server is counted again for a new history.
         if before.mail_history != config.settings.mail_history {
             counted.clear();
