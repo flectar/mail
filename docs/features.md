@@ -75,6 +75,15 @@ forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
 **Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
 **Shift-Command-L** stars it in place of **Insert**.
 
+**1** to **9** put a label on the message, or take it off again: each stands for
+the label at that place in **Manage labels**, not counting the categories, and
+the list there shows its key. **0** takes all its labels off, but leaves the
+categories. With messages checked, they all get the label when any of them lacks
+it, and otherwise all lose it. After **Select all** that goes for the whole
+list, and the app asks first. The number pad works too, and on a computer so
+does the row above the letters where it types digits only with **Shift**, as on
+French keyboards.
+
 Settings → Keyboard shortcuts lists every key, and choosing an action there
 changes its keys. **Add a shortcut** takes the keys you press next, up to four
 for each action, and **Reset to default** brings back the ones it came with. A
@@ -510,7 +519,10 @@ With more than one account, the **Accounts** heading has a button beside **Add
 account** that collapses every account while any is expanded, and expands them
 all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
-and **More** rows; accounts still start expanded.
+and **More** rows. A new account starts expanded.
+
+The next start shows the accounts, folders and sections expanded or collapsed
+as you left them on this device.
 
 A collapsed account shows the sum of its folders' unread counts, except for
 Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
@@ -2155,6 +2167,9 @@ diagnostics** leave private things out, the terminal can show more. The
 `RUST_LOG` environment variable sets another level for both, such as
 `RUST_LOG=debug`.
 
+On Android and HarmonyOS, the app writes to the system's log instead, which
+leaves the same things out.
+
 ## Network and proxies
 
 Settings → Network chooses how Flectar Mail reaches its servers. By default it
@@ -2265,6 +2280,6 @@ from a menu.
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a
 folder, snooze, move to spam, or nothing. A swipe does nothing where its action
-has no use, such as archiving in Archive or in a folder of your own, or where a
+has no use, such as archiving in Archive or in Sent, or where a
 shared folder doesn't allow it. In Trash a swipe that moves mail there deletes
 it permanently instead, after asking.

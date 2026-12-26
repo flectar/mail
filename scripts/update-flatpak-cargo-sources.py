@@ -47,8 +47,13 @@ def checkout_name(url: str, commit: str) -> str:
 
 
 def git(*args: str, cwd: pathlib.Path) -> str:
+    # A git hook sets GIT_DIR and more, which would name the caller's repository
+    # and not the one in `cwd`.
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith("GIT_")
+    }
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ["git", *args], cwd=cwd, env=environment, check=True, capture_output=True, text=True
     ).stdout
 
 

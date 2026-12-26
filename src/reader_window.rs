@@ -668,9 +668,10 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
     if let Some(current) = current {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
-        let from_trash = row.from_trash;
+        let (from_trash, archive_list) = (row.from_trash, row.archive_list);
         row.clone_from(current);
         row.from_trash = from_trash;
+        row.archive_list = archive_list;
     }
 }
 
@@ -684,13 +685,13 @@ pub(super) fn list_changed() {
         return;
     };
     for reader in all() {
-        let (labels, rights, in_trash) = {
+        let (labels, rights, in_trash, archives) = {
             let row = reader.row.borrow();
-            (row.labels.clone(), row.rights, row.in_trash)
+            (row.labels.clone(), row.rights, row.in_trash, row.archives())
         };
         refresh_row(&windows, &reader);
         let row = reader.row.borrow().clone();
-        if row.rights != rights || row.in_trash != in_trash {
+        if row.rights != rights || row.in_trash != in_trash || row.archives() != archives {
             crate::mail_limits::show_selected(&reader.reader(&app), Some(&row));
         }
         // The rights say which labels the picker lists.
@@ -901,6 +902,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::label_keys::attach(&host, &windows.state);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
@@ -962,6 +964,7 @@ fn watch(window: &ReaderWindow, id: u64) {
             && event.state.is_pressed()
             && let Some(window) = help.upgrade()
         {
+            crate::label_keys::note_key(event, modifiers.get());
             window.global::<ActionTooltip>().set_keyboard(true);
         }
         match event {
@@ -1107,12 +1110,15 @@ fn act(id: u64, action: &str) {
         return;
     };
     let row = reader.row.borrow().clone();
+    // Nothing here to archive: the key does nothing.
+    let Some(operation) = mail_work::Operation::on_row(action, &row) else {
+        return;
+    };
     // The buttons for it are hidden, but its keys work still.
     if !crate::mail_limits::allows(row.rights, action) {
         crate::undo::not_allowed(&app);
         return;
     }
-    let operation = mail_work::Operation::Action(action.to_owned());
     // Marking by hand settles the read state, as in the main window: the
     // window's wait mustn't change it afterwards.
     if operation.sets_read_state() {
@@ -1153,36 +1159,45 @@ fn compose(id: u64, action: &str, reply: Option<String>) {
 }
 
 fn toggle_label(id: u64, label_id: i32, applied: bool) {
-    let (Some(windows), Some(reader)) = (registry(), find(id)) else {
+    let Some(reader) = find(id) else {
         return;
     };
     let row = reader.row.borrow().clone();
-    match crate::toggle_mail_label(&windows.state, Some(&row), label_id, applied) {
-        Ok(()) => {
-            // The chips change at once; the list's row follows later.
-            let mut row = reader.row.borrow_mut();
-            let label = i64::from(label_id);
+    if let Ok(operations) = crate::label_operations(Some(&row), label_id, applied) {
+        change_labels(id, operations);
+    }
+}
+
+/// Changes the labels of the message in the window.
+pub(crate) fn change_labels(id: u64, operations: crate::label_keys::LabelOperations) {
+    let (Some(windows), Some(reader)) = (registry(), find(id)) else {
+        return;
+    };
+    let Some(app) = windows.app.upgrade() else {
+        return;
+    };
+    let result = crate::label_keys::enqueue(&windows.state, operations.clone());
+    if result.is_err() {
+        return crate::label_keys::show(&app, result);
+    }
+    // The chips change at once; the list's row follows later.
+    let mut row = reader.row.borrow_mut();
+    for (_, _, operation) in operations {
+        if let mail_work::Operation::Label(label, applied) = operation {
             row.labels.retain(|applied| *applied != label);
             if applied {
                 row.labels.push(label);
             }
-            drop(row);
-            if let Some(app) = windows.app.upgrade() {
-                let state = windows.state.borrow();
-                crate::mail_view_model::apply_label_rows(
-                    &reader.reader(&app),
-                    &state.labels,
-                    Some(&reader.row.borrow()),
-                    &reader.label_search.borrow(),
-                );
-            }
-        }
-        Err(error) => {
-            if let Some(app) = windows.app.upgrade() {
-                app.set_render_status(UiMessage::detail("Could not update label: {}", error));
-            }
         }
     }
+    drop(row);
+    let state = windows.state.borrow();
+    crate::mail_view_model::apply_label_rows(
+        &reader.reader(&app),
+        &state.labels,
+        Some(&reader.row.borrow()),
+        &reader.label_search.borrow(),
+    );
 }
 
 fn save_label(id: u64, label_id: i32, name: String, color: slint::Color, global: bool) {

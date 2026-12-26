@@ -67,11 +67,13 @@ export component Kbd inherits Rectangle {
     // A key that does nothing now, such as one of a single character while
     // those are off.
     in property <bool> dimmed;
+    // On a marked row, whose fill the cap would otherwise share.
+    in property <bool> lit;
 
     width: max(self.height, label.preferred-width + 10px);
     height: max(20px, label.preferred-height + 4px);
     border-radius: LayoutMetrics.corner-base * 0.4;
-    background: AppTheme.control-bg;
+    background: root.lit ? AppTheme.surface : AppTheme.control-bg;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
     accessible-role: none;
@@ -100,12 +102,13 @@ export component KbdGroup inherits HorizontalLayout {
 export component KbdShortcut inherits KbdGroup {
     in property <keys> keys;
     in property <bool> dimmed;
+    in property <bool> lit;
     private property <KeyChord> chord: KeyboardKeys.chord(root.keys);
 
-    if root.chord.meta : Kbd { text: KeyboardKeys.label("Meta"); dimmed: root.dimmed; }
-    if !KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); dimmed: root.dimmed; }
-    if root.chord.alt : Kbd { text: KeyboardKeys.label("Alt"); dimmed: root.dimmed; }
-    if root.chord.shift : Kbd { text: KeyboardKeys.label("Shift"); dimmed: root.dimmed; }
-    if KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); dimmed: root.dimmed; }
-    Kbd { text: KeyboardKeys.label(root.chord.key); dimmed: root.dimmed; }
+    if root.chord.meta : Kbd { text: KeyboardKeys.label("Meta"); dimmed: root.dimmed; lit: root.lit; }
+    if !KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); dimmed: root.dimmed; lit: root.lit; }
+    if root.chord.alt : Kbd { text: KeyboardKeys.label("Alt"); dimmed: root.dimmed; lit: root.lit; }
+    if root.chord.shift : Kbd { text: KeyboardKeys.label("Shift"); dimmed: root.dimmed; lit: root.lit; }
+    if KeyboardKeys.apple && root.chord.control : Kbd { text: KeyboardKeys.label("Control"); dimmed: root.dimmed; lit: root.lit; }
+    Kbd { text: KeyboardKeys.label(root.chord.key); dimmed: root.dimmed; lit: root.lit; }
 }

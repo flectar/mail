@@ -348,7 +348,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         }
     }
     if let Err(error) = app.show() {
-        eprintln!("could not restore window: {error}");
+        tracing::warn!(%error, "could not restore window");
         #[cfg(desktop)]
         crate::gpu_start::abandoned();
         return;
@@ -414,7 +414,7 @@ fn toggle_from_tray(app: &AppWindow) {
     {
         prepare_for_tray(app);
         if let Err(error) = app.hide() {
-            eprintln!("could not hide window: {error}");
+            tracing::warn!(%error, "could not hide window");
         }
     } else {
         activate(app, None);

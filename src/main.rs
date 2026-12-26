@@ -75,6 +75,7 @@ mod installed_fonts;
 mod invitation;
 mod kept_messages;
 mod keyboard_keys;
+mod label_keys;
 mod latest_load;
 #[cfg(linux_desktop)]
 mod launch_code;
@@ -123,8 +124,13 @@ pub use notifications::{
     refresh_notification_availability, respond,
 };
 mod app_language;
-#[cfg(desktop)]
+#[cfg_attr(
+    mobile,
+    expect(dead_code, reason = "the log's files and terminal are for computers")
+)]
 mod app_log;
+#[cfg(mobile)]
+pub use app_log::{log_to_system, said_of_panic};
 mod automatic_copies;
 pub use app_language::AppLanguage;
 mod number_format;
@@ -182,6 +188,7 @@ mod rendering_report;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+mod sender_name;
 mod sender_picker;
 mod server_search;
 mod settings_controller;
@@ -195,6 +202,7 @@ pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
+mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
@@ -1294,6 +1302,7 @@ fn may_go(
 ) -> bool {
     let destination = match operation {
         mail_work::Operation::Action(action) => return mail_limits::allows(rights, action),
+        mail_work::Operation::Archive(_) => return rights.archive,
         mail_work::Operation::Copy { folder_id, .. } => return takes_mail(state, *folder_id),
         mail_work::Operation::Drop(destination) => destination,
         _ => return true,
@@ -1562,9 +1571,11 @@ fn perform_mail_list_action(
                 if action == "trash" && message.in_trash == InTrash::All {
                     return None;
                 }
+                // And Archive takes only what it has something to do with.
+                let operation = mail_work::Operation::on_row(action, message)?;
                 Some(
                     MailTarget::of(message)
-                        .map(|target| (id, target))
+                        .map(|target| (id, target, operation))
                         .ok_or_else(|| "message thread is unavailable".to_owned()),
                 )
             })
@@ -1578,14 +1589,10 @@ fn perform_mail_list_action(
         )
     };
 
-    mail_work::enqueue(
-        state,
-        core,
-        operations
-            .into_iter()
-            .map(|(id, target)| (id, target, mail_work::Operation::Action(action.to_owned())))
-            .collect(),
-    )
+    if operations.is_empty() {
+        return Ok(());
+    }
+    mail_work::enqueue(state, core, operations)
 }
 
 #[cfg(any(test, desktop))]
@@ -1628,7 +1635,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
     // Before the translation, whose text is laid out again with these fonts.
     han_fallback::set_ui_language(selected, slint::fontique_012::shared_collection);
     if let Err(error) = slint::select_bundled_translation(selected) {
-        eprintln!("could not select {selected} translation: {error}");
+        tracing::warn!(%error, "could not select the translation");
     }
     sidebar_model::reload_mailbox_names(app);
     show_profile_menu(app);
@@ -1687,12 +1694,7 @@ impl InboxState {
             server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
-            collapsed_sidebar_sections: HashSet::from([
-                "categories".into(),
-                "global-labels".into(),
-                // The mailboxes under More wait there, as in Gmail.
-                sidebar_views::UNIFIED_MORE.into(),
-            ]),
+            collapsed_sidebar_sections: sidebar_state::sections_closed_at_first(),
             drag_opened_rows: Default::default(),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
@@ -1812,11 +1814,27 @@ impl InboxState {
             .collect()
     }
 
+    /// Takes the sidebar's mailboxes. A later folder can get the number of
+    /// one that is gone, so what was open goes with the folder. The folders
+    /// of accounts that a profile hides are only out of view, and keep it.
+    fn set_mailboxes(&mut self, mailboxes: Vec<MailboxEntry>) {
+        let before = std::mem::replace(&mut self.mailboxes, mailboxes);
+        let accounts: HashSet<i64> = self.mailboxes.iter().map(|row| row.account_id).collect();
+        let folders: HashSet<i64> = self.mailboxes.iter().map(|row| row.folder_id).collect();
+        for gone in before
+            .iter()
+            .filter(|row| accounts.contains(&row.account_id) && !folders.contains(&row.folder_id))
+        {
+            self.collapsed_folder_ids.remove(&gone.folder_id);
+            self.initialized_sidebar_folders.remove(&gone.folder_id);
+        }
+    }
+
     /// Takes the sidebar's mailboxes and badges from fresh metadata.
     /// Returns whether the end of the list says something else now.
     fn set_mail_metadata(&mut self, metadata: MailMetadata) -> bool {
         let note = self.server_only_note();
-        self.mailboxes = metadata.mailboxes;
+        self.set_mailboxes(metadata.mailboxes);
         self.unified_mailboxes = metadata.unified_mailboxes;
         self.sidebar_badges = metadata.sidebar_badges;
         self.non_empty_views = metadata.non_empty_views;
@@ -1952,7 +1970,20 @@ impl InboxState {
     /// stay visible, in which case the caller must reload the message list.
     #[must_use]
     fn set_connected_accounts(&mut self, accounts: Vec<Account>) -> bool {
-        self.connected_accounts = accounts;
+        let before = std::mem::replace(&mut self.connected_accounts, accounts);
+        // An empty list can also mean that the accounts couldn't be read, and
+        // removing the last one forgets it by itself.
+        let read = !self.connected_accounts.is_empty();
+        for gone in before {
+            if read
+                && !self
+                    .connected_accounts
+                    .iter()
+                    .any(|kept| kept.id == gone.id)
+            {
+                sidebar_state::forget_account(self, gone.id);
+            }
+        }
         let previous = self.scope;
         self.set_scope(previous);
         self.scope != previous
@@ -2524,6 +2555,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_places::install(&platform.paths.data_dir, &runtime);
         window_places::restore(window_places::Kind::Main, &app);
     }
+    sidebar_state::install(&platform.paths.data_dir, &runtime);
     motion::watch(&app, &runtime);
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
@@ -2661,7 +2693,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         match ProfileAvatarLoader::new(&platform.paths.cache_dir) {
             Ok(loader) => Some(loader),
             Err(error) => {
-                eprintln!("account avatars unavailable: {error}");
+                tracing::warn!(%error, "account avatars unavailable");
                 None
             }
         }
@@ -2676,6 +2708,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    sidebar_state::restore(&mut initial_state);
     // The first sidebar, and the cached one, show the mailboxes where they
     // were chosen.
     initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
@@ -2694,7 +2727,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .borrow_mut()
         .configure_resources(runtime.clone(), false)
     {
-        eprintln!("email images unavailable: {error}");
+        tracing::warn!(%error, "email images unavailable");
     }
     #[cfg(desktop)]
     if let Some(value) = std::env::var_os("FLECTAR_PREVIEW_SIZE") {
@@ -3006,11 +3039,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .on_drag_finished(move |dropped| {
             let closed = {
                 let state = &mut *state_for_drag_end.borrow_mut();
-                state.drag_opened_rows.finish(
+                let closed = state.drag_opened_rows.finish(
                     dropped,
                     &mut state.collapsed_sidebar_sections,
                     &mut state.collapsed_folder_ids,
-                )
+                );
+                // Rows opened for a drop stay open, so they are saved too.
+                sidebar_state::changed(state);
+                closed
             };
             if closed {
                 let animate = app_for_drag_end
@@ -5271,7 +5307,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     refresh_list_metadata(&app, &mail_metadata_state);
                 }
                 Err(error) => {
-                    eprintln!("mailbox badge refresh failed: {error}");
+                    tracing::warn!(%error, "mailbox badge refresh failed");
                 }
             }
             // Start one coalesced follow-up if another mutation arrived while
@@ -5970,7 +6006,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             match FaviconLoader::new(&startup_paths_for_ui.cache_dir) {
                                 Ok(loader) => Some(loader),
                                 Err(error) => {
-                                    eprintln!("sender icons unavailable: {error}");
+                                    tracing::warn!(%error, "sender icons unavailable");
                                     None
                                 }
                             }
@@ -5987,7 +6023,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             state.messages = page.messages;
                             state.list_order = page.order;
                             state.labels = page.labels;
-                            state.mailboxes = page.mailboxes;
+                            state.set_mailboxes(page.mailboxes);
                             state.unified_mailboxes = page.unified_mailboxes;
                             state.next_cursor = page.next_cursor;
                             // Preparing the first HTML body can be much more
@@ -6015,7 +6051,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 allow_remote_images,
                             );
                         if let Err(error) = configure_result {
-                            eprintln!("email images unavailable: {error}");
+                            tracing::warn!(%error, "email images unavailable");
                             state.remote_images_enabled = false;
                             state.favicon_loader = None;
                         }
@@ -6105,7 +6141,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         refresh_list_metadata(&app, &startup_state);
                     }
                     Err(error) => {
-                        eprintln!("mailbox totals unavailable: {error}");
+                        tracing::warn!(%error, "mailbox totals unavailable");
                         refresh_list_metadata(&app, &startup_state);
                     }
                 },
@@ -7904,9 +7940,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let row = selected_row(&state_for_label.borrow()).cloned();
-        if let Err(error) = toggle_mail_label(&state_for_label, row.as_ref(), label_id, applied) {
-            app.set_render_status(UiMessage::detail("Could not update label: {}", error));
-        }
+        let result = label_operations(row.as_ref(), label_id, applied)
+            .and_then(|operations| label_keys::enqueue(&state_for_label, operations));
+        label_keys::show(&app, result);
     });
 
     let app_weak = app.as_weak();
@@ -8128,6 +8164,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ai_features::install(&app, &state, &runtime);
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
+    label_keys::register(&app, &state);
+    label_keys::attach(&ReaderRef::main(&app), &state);
     remote_images::install(
         &app,
         &state,
@@ -8199,6 +8237,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     dav_discovery::install(&app, &state, &runtime);
+    sender_name::install(&app, &runtime);
 
     let gmail_form = app.as_weak();
     app.global::<AccountDiscovery>().on_use_gmail_servers(move || {
@@ -8345,6 +8384,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 ));
                 return;
             };
+            // JMAP and Exchange servers give the name themselves.
+            let named = sends_mail
+                && matches!(mail_protocol, MailProtocol::Imap | MailProtocol::Pop3);
+            let sender_name = if named {
+                let Some(name) = sender_name::chosen(&app) else {
+                    app.set_sync_status(UiMessage::EMPTY);
+                    return;
+                };
+                Some(name)
+            } else {
+                None
+            };
             app.set_sync_status(progress);
             let args = AddPasswordAccountArgs {
                 email: email.to_string(),
@@ -8393,7 +8444,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let mut args = args;
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
                     Ok(()) => loop {
-                        let error = match core.add_password_account(args.clone()).await {
+                        let error = match core
+                            .add_password_account(args.clone(), sender_name.clone())
+                            .await
+                        {
                             Ok(account) => break Ok(account),
                             Err(error) => error,
                         };
@@ -9883,6 +9937,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // And where the windows were.
         #[cfg(desktop)]
         window_places::flush();
+        // And which sidebar folders and sections were open.
+        sidebar_state::flush();
         // So are the messages still being written.
         composer::save_open_messages();
         // Messages sent with an undo delay leave now, not at the next start.
@@ -10428,9 +10484,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_mail_preview_has_an_explicit_placeholder() {
-        assert_eq!(display_preview(""), "(No content)");
-        assert_eq!(display_preview(" \n\t"), "(No content)");
+    fn mail_without_a_preview_leaves_the_line_empty() {
+        assert_eq!(display_preview(""), "");
+        assert_eq!(display_preview(" \n\t"), "");
+        assert!(preview_document(" \n").contains("<p></p>"));
         assert_eq!(display_preview("Message body"), "Message body");
         // A preview is text, even when it looks like markup.
         let shown = preview_document("<svg><image href=\"/x.png\"/></svg> a & b");
@@ -10652,26 +10709,17 @@ fn selected_row(state: &InboxState) -> Option<&MailMessage> {
         .and_then(|id| state.messages.iter().find(|message| message.id == id))
 }
 
-/// Add the label `label_id` to the conversation of `row`, or take it off.
-fn toggle_mail_label(
-    state: &Rc<RefCell<InboxState>>,
+/// What adds the label `label_id` to the conversation of `row`, or takes it off.
+fn label_operations(
     row: Option<&MailMessage>,
     label_id: i32,
     applied: bool,
-) -> Result<(), String> {
-    let core = state.borrow().core.clone();
-    let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
-    let row = row.ok_or_else(|| "no message is selected".to_owned())?;
-    let target = MailTarget::of(row).ok_or_else(|| "no message is selected".to_owned())?;
-    mail_work::enqueue(
-        state,
-        core,
-        vec![(
-            row.id,
-            target,
-            mail_work::Operation::Label(i64::from(label_id), applied),
-        )],
-    )
+) -> Result<label_keys::LabelOperations, String> {
+    let (row, target) = row
+        .and_then(|row| Some((row, MailTarget::of(row)?)))
+        .ok_or_else(|| "no message is selected".to_owned())?;
+    let operation = mail_work::Operation::Label(i64::from(label_id), applied);
+    Ok(vec![(row.id, target, operation)])
 }
 
 /// Create or change a label from a reader, which shows the conversation of

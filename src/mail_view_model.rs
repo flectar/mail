@@ -278,7 +278,7 @@ pub(super) fn apply_background_mail_page(
             }
         }
         state.messages = merged;
-        state.mailboxes = mailboxes;
+        state.set_mailboxes(mailboxes);
         state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
         // further than a refresh reads when there is much of it. Its row is
@@ -973,7 +973,7 @@ pub(super) fn render_current(
             OPENING.set(Some(opening));
             let show = move || {
                 if let Err(error) = show() {
-                    eprintln!("message: {error}");
+                    tracing::warn!(%error, "a message could not be shown");
                 }
             };
             let app = app.as_weak();
@@ -1587,14 +1587,20 @@ fn project_label_rows(
     query: &str,
 ) -> Vec<MailLabelRow> {
     let query = query.trim().to_lowercase();
+    // The keys go by the place among all of these, whatever is searched for.
+    let places: HashMap<i64, i32> = selected
+        .map(|message| {
+            crate::label_keys::by_place(labels, message.account_id, message.rights)
+                .map(|label| label.id)
+                .zip(1..=9)
+                .collect()
+        })
+        .unwrap_or_default();
     labels
         .iter()
         .filter(|label| {
             selected.is_none_or(|message| {
-                label.is_auto
-                    || label.owner_account_id.is_none()
-                    || (label.owner_account_id == Some(message.account_id)
-                        && message.rights.set_keywords)
+                crate::label_keys::can_have(label, message.account_id, message.rights)
             })
         })
         .filter(|label| {
@@ -1628,6 +1634,7 @@ fn project_label_rows(
                 // The sidebar tells Gmail's labels (#253).
                 gmail: false,
                 listing: label_listing(label.list_visibility),
+                place: places.get(&label.id).copied().unwrap_or_default(),
             })
         })
         .collect()
@@ -1669,6 +1676,7 @@ fn applied_label_rows(
                 // The sidebar tells Gmail's labels (#253).
                 gmail: false,
                 listing: label_listing(label.list_visibility),
+                place: 0,
             })
         })
         .collect()
@@ -3114,6 +3122,8 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 
@@ -3695,6 +3705,38 @@ mod tests {
         selected.rights.set_keywords = false;
         let results = make_label_rows(&labels, Some(&selected), "");
         assert_eq!(results.iter().map(|row| row.id).collect::<Vec<_>>(), [3]);
+    }
+
+    /// The number beside a label is that of the key that puts it on the
+    /// message, also while the menu is searched.
+    #[test]
+    fn labels_in_the_menu_have_the_number_of_their_key() {
+        let label = |id: i64, is_auto| flectar_mail_core::models::Label {
+            id,
+            name: format!("Label {id}"),
+            color: "#2563eb".into(),
+            keyword: format!("Label{id}"),
+            position: id,
+            owner_account_id: None,
+            is_auto,
+            list_visibility: Default::default(),
+        };
+        let mut labels = vec![label(20, true)];
+        labels.extend((1..=11).map(|id| label(id, false)));
+        let selected = message(12);
+        let places = |selected, search| {
+            make_label_rows(&labels, selected, search)
+                .iter()
+                .map(|row| (row.id, row.place))
+                .collect::<Vec<_>>()
+        };
+        let mut expected = vec![(20, 0)];
+        expected.extend((1..=9).map(|id| (id, id)));
+        expected.extend([(10, 0), (11, 0)]);
+        assert_eq!(places(Some(&selected), ""), expected);
+        assert_eq!(places(Some(&selected), "label 3"), [(3, 3)]);
+        // The sidebar's labels are of every account.
+        assert_eq!(places(None, "label 3"), [(3, 0)]);
     }
 
     #[test]

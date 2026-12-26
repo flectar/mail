@@ -947,8 +947,9 @@ pub fn queue_send_again(
     conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?2, attempts = 0,
                 last_error = NULL, finished_at = NULL,
-                payload = CASE WHEN json_extract(payload, '$.jmapImporting') = 1
-                               THEN json_set(?3, '$.jmapImporting', json('true'))
+                payload = CASE WHEN json_extract(payload, '$.jmapImporting') IS NOT NULL
+                               THEN json_set(?3, '$.jmapImporting',
+                                             json_extract(payload, '$.jmapImporting'))
                                ELSE ?3 END
          WHERE id = ?1",
         params![id, not_before, payload.to_string()],
