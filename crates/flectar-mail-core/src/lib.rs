@@ -2440,6 +2440,7 @@ impl Core {
             calendars: self.cal_tasks.clone(),
             body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
+            sync_baseline: self.sync_baseline.clone(),
             workers: Arc::downgrade(&self.handles),
             open_drafts: self.open_drafts.clone(),
             jmap_sends: Arc::default(),
