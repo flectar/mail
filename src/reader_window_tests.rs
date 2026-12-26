@@ -181,7 +181,7 @@ pub(crate) struct Inbox {
     pub(crate) state: Rc<RefCell<InboxState>>,
     pub(crate) core: CoreMailSource,
     pub(crate) runtime: tokio::runtime::Runtime,
-    _dir: tempfile::TempDir,
+    pub(crate) _dir: tempfile::TempDir,
 }
 
 /// As `Headless`, and hands what comes back to the window's thread to the
@@ -747,12 +747,18 @@ fn schedule(inbox: &Inbox, draft: i64, days: i64) -> i64 {
 
 /// Shows `scope` in the main window's list, and returns the row of
 /// conversation 1.
-fn list(inbox: &Inbox, scope: Scope) -> MailMessage {
+pub(crate) fn list(inbox: &Inbox, scope: Scope) -> MailMessage {
+    list_conversation(inbox, scope, 1)
+}
+
+/// Shows `scope` in the main window's list, and returns the row of
+/// conversation `id`.
+pub(crate) fn list_conversation(inbox: &Inbox, scope: Scope, id: i64) -> MailMessage {
     inbox.state.borrow_mut().scope = scope;
     mail_work::refresh(&inbox.app, &inbox.state, inbox.runtime.handle(), false, &[]).unwrap();
     settle(&inbox.app, &inbox.runtime, &inbox.state);
     let state = inbox.state.borrow();
-    let row = state.messages.iter().find(|row| row.thread_id == Some(1));
+    let row = state.messages.iter().find(|row| row.thread_id == Some(id));
     row.cloned().expect("the conversation is listed")
 }
 
@@ -774,7 +780,7 @@ pub(crate) fn until(inbox: &Inbox, events: &mpsc::Receiver<Event>, done: impl Fn
 
 /// Reads the main window's open conversation again and shows its message
 /// `id`, as the app does.
-fn show_in_main(inbox: &Inbox, row: &MailMessage, id: i64) {
+pub(crate) fn show_in_main(inbox: &Inbox, row: &MailMessage, id: i64) {
     let loaded = inbox
         .runtime
         .block_on(inbox.core.load_conversation(row, Some(id)))

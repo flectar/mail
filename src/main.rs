@@ -158,6 +158,7 @@ pub mod qr_scanner;
 pub use qr_scanner::{
     QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts, is_pairing_code,
 };
+mod quick_reply;
 mod read_marking;
 mod read_receipts;
 mod remote_images;
@@ -8461,6 +8462,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     label_keys::register(&app, &state);
     label_keys::attach(&ReaderRef::main(&app), &state);
     text_encoding::install(&app, &state, &runtime);
+    quick_reply::install(&app, &state, &runtime);
     remote_images::install(
         &app,
         &state,
@@ -10256,7 +10258,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let closing_state = Rc::downgrade(&state);
     let closing_runtime = runtime.clone();
     let closing_notifications = platform.notifications.clone();
-    closing::prepare(move |send_limit| {
+    closing::prepare(move |limit| {
+        let began = std::time::Instant::now();
         // An app that ends before its first frame started well enough.
         #[cfg(desktop)]
         gpu_start::abandoned();
@@ -10272,9 +10275,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // And which sidebar folders and sections were open.
         sidebar_state::flush();
         // So are the messages still being written.
-        composer::save_open_messages();
+        composer::save_open_messages(limit.longest());
         // Messages sent with an undo delay leave now, not at the next start.
-        undo::send_before_exit(&closing_runtime, send_limit);
+        undo::send_before_exit(&closing_runtime, limit.for_sends(began.elapsed()));
         // Agents can't reach a closing app, and its endpoint goes with it.
         #[cfg(any(desktop, http_agents))]
         agents::shutdown();
