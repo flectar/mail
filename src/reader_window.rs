@@ -384,7 +384,9 @@ fn open_row(
         return false;
     }
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
-    if activation_token.is_some() {
+    // On a Mac no token comes along, and a window that a notification opens
+    // would stay behind the app in front.
+    if cfg!(target_os = "macos") || activation_token.is_some() {
         crate::window_chrome::focus(&reader.window, activation_token);
     }
     let opened = reader.row.borrow().thread_id;
