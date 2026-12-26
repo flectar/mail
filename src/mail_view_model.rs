@@ -4,6 +4,7 @@
 mod removal_tests;
 
 use super::*;
+use crate::mail::ListedFor;
 use crate::mail_scope::{category_role, label_category, label_role};
 use chrono::{Datelike, Timelike};
 use flectar_mail_core::autolabel::Category;
@@ -762,7 +763,11 @@ pub(super) fn render_current(
 
     let (selection_changed, checked_ids) = {
         let mut state = state.borrow_mut();
-        let selection_changed = state.rendered_id != selected_id;
+        let row = selected_id.and_then(|id| state.messages.iter().find(|row| row.id == id));
+        let other_message = row.is_some_and(|row| opens_anew(&state, row));
+        let searched = !state.query.trim().is_empty();
+        state.rendered_from = row.map(|row| (state.scope, searched, row.listed_for()));
+        let selection_changed = state.rendered_id != selected_id || other_message;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
         state.checked_ids = state.checked_rows(&visible_ids);
@@ -788,7 +793,7 @@ pub(super) fn render_current(
         {
             let any_body_pending =
                 conversation.messages.iter().any(|message| message.body_pending);
-            state.conversation_selected_index = conversation.messages.len() - 1;
+            state.conversation_selected_index = conversation.opening_index();
             state.conversation_messages = conversation.messages;
             state.conversation_owner_id = Some(id);
             if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
@@ -969,7 +974,7 @@ pub(super) fn render_current(
             OPENING.set(Some(opening));
             let show = move || {
                 if let Err(error) = show() {
-                    eprintln!("message: {error}");
+                    tracing::warn!(%error, "a message could not be shown");
                 }
             };
             let app = app.as_weak();
@@ -1207,7 +1212,7 @@ fn show_selected(
             .flatten()
             .unwrap_or(email);
         if conversation_ready {
-            let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+            let viewport_width = email_viewport_size(&ReaderRef::main(app)).0;
             let kept = kept_messages::rows(&state, viewport_width);
             reconcile_model_rows_by(
                 &state.conversation_rows,
@@ -1264,6 +1269,7 @@ fn show_selected(
     );
     reminder.set_open_due(display_email.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    crate::ignored_mail::show_selected(&ReaderRef::main(app), state);
     let allow_remote_images = {
         let state = state.borrow();
         state.allow_remote_images(
@@ -1278,12 +1284,133 @@ fn show_selected(
         use_wgpu,
         allow_remote_images,
     );
+    crate::reader_host::shown_again(state, &ReaderRef::main(app));
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
     if kept_messages::paint(app, &mut state) {
         refresh_thread_rows(app, &state);
     }
     applied
+}
+
+/// A read of a conversation, by its generation: its row, and the message asked
+/// for.
+pub(super) type BodyRequest = (u64, (CoreMailSource, MailMessage, Option<i64>));
+
+/// The read the main window's reader waits for: the row, the message asked
+/// for, what its list has the row for, and the read's generation.
+pub(super) type PendingBody = Cell<Option<(i32, Option<i64>, ListedFor, u64)>>;
+
+/// Asks for the body of row or message `id`, unless that is being read. The
+/// same conversation from another list may open on another message, which a
+/// read for the list before didn't choose.
+pub(super) fn ensure_body(
+    state: &InboxState,
+    id: i32,
+    pending: &PendingBody,
+    generation: &Cell<u64>,
+    requests: &tokio::sync::watch::Sender<Option<BodyRequest>>,
+) {
+    let selected_row = selected_row(state);
+    let request_matches = selected_row.is_some_and(|row| row.id == id)
+        || state
+            .conversation_messages
+            .iter()
+            .any(|message| message.id == id);
+    let selected_message_id = if let Some(row) = selected_row.filter(|row| row.id == id) {
+        if state.conversation_owner_id == Some(row.id) {
+            state
+                .conversation_messages
+                .get(state.conversation_selected_index)
+                .map(|message| i64::from(message.id))
+        } else {
+            // A restored tab reopens the message it had open.
+            state
+                .restore_thread_message
+                .filter(|(conversation, _)| *conversation == row.id)
+                .map(|(_, message)| i64::from(message))
+        }
+    } else {
+        Some(i64::from(id))
+    };
+    let row = selected_row.filter(|row| request_matches && row.thread_id.is_some());
+    if let Some((core, row)) = state.core.as_ref().zip(row) {
+        let listed_for = row.listed_for();
+        if pending.get().is_some_and(|(active, message, before, _)| {
+            (active, message, before) == (row.id, selected_message_id, listed_for)
+        }) {
+            return;
+        }
+        let next = generation.get().wrapping_add(1);
+        generation.set(next);
+        pending.set(Some((row.id, selected_message_id, listed_for, next)));
+        let mut row = row.clone();
+        row.html = None;
+        row.text = None;
+        requests.send_replace(Some((next, (core.clone(), row, selected_message_id))));
+    } else if pending.get().is_some_and(|(active, ..)| active != id) {
+        generation.set(generation.get().wrapping_add(1));
+        pending.set(None);
+        requests.send_replace(None);
+    }
+}
+
+/// Whether the conversation the reader shows opens anew from `row`: another
+/// list, or a search in the same mailbox, shows it for another message, as
+/// Drafts does.
+pub(super) fn opens_anew(state: &InboxState, row: &MailMessage) -> bool {
+    let searched = !state.query.trim().is_empty();
+    state
+        .rendered_from
+        .is_some_and(|(scope, search, listed_for)| {
+            (scope, search) != (state.scope, searched) && listed_for != row.listed_for()
+        })
+}
+
+/// Keeps the conversation that was loaded for row `id`, the selected one. It
+/// shows the message a restored tab had open, else the one the reader shows
+/// already, else the one the conversation opens on.
+pub(super) fn conversation_loaded(
+    state: &mut InboxState,
+    id: i32,
+    conversation: crate::mail::MailConversation,
+) {
+    let opening_index = conversation.opening_index();
+    let mut messages = conversation.messages;
+    let again = state.conversation_owner_id == Some(id);
+    let restored = state
+        .restore_thread_message
+        .take_if(|(conversation, _)| *conversation == id)
+        .filter(|_| !again)
+        .map(|(_, message)| message);
+    let selected_message_id = restored.or_else(|| {
+        state
+            .conversation_messages
+            .get(state.conversation_selected_index)
+            .map(|message| message.id)
+    });
+    // Messages kept open keep their bodies when the same conversation loads
+    // again (#435).
+    if again {
+        kept_messages::keep_bodies(&state.kept, &state.conversation_messages, &mut messages);
+    }
+    state.conversation_owner_id = Some(id);
+    state.conversation_messages = messages;
+    state.conversation_selected_index = selected_message_id
+        .and_then(|id| {
+            state
+                .conversation_messages
+                .iter()
+                .position(|message| message.id == id)
+        })
+        .unwrap_or(opening_index);
+    let any_body_pending = state
+        .conversation_messages
+        .iter()
+        .any(|message| message.body_pending);
+    if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
+        row.body_pending = any_body_pending;
+    }
 }
 
 pub(super) fn select_thread_message(
@@ -1358,7 +1485,7 @@ pub(super) fn make_thread_rows(
 /// Build the conversation's rows again, after a message kept open was
 /// painted or changed height.
 pub(super) fn refresh_thread_rows(app: &AppWindow, state: &InboxState) {
-    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0;
     let kept = kept_messages::rows(state, viewport_width);
     reconcile_model_rows_by(
         &state.conversation_rows,
@@ -1787,6 +1914,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 has_attachments: email.has_attachments,
                 has_replied: email.has_replied,
                 reply_due: email.reply_reminder_due,
+                ignored: crate::ignored_mail::is_ignored(email),
                 high_importance: email.high_importance,
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
@@ -1811,7 +1939,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .map(crate::attachment_controller::list_attachment)
                     .unwrap_or_default(),
                 attachment_total: i32::try_from(email.attachment_total).unwrap_or(i32::MAX),
-                limits: crate::mail_limits::limits(email.rights),
+                limits: crate::mail_limits::of(email),
                 selected: Some(email.id) == selected_id,
                 checked: checked_ids.contains(&email.id),
             }
@@ -2122,7 +2250,7 @@ pub(super) fn refresh_rows_only(
             let state = state.borrow();
             (state.conversation_owner_id == selected_id && !state.conversation_messages.is_empty())
                 .then(|| {
-                    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0 as f32;
+                    let viewport_width = email_viewport_size(&ReaderRef::main(app)).0;
                     let kept = kept_messages::rows(&state, viewport_width);
                     (
                         make_thread_rows(
@@ -2989,6 +3117,10 @@ mod tests {
             attachment_total: 0,
             detached: false,
             rights: Default::default(),
+            in_trash: Default::default(),
+            from_trash: false,
+            archivable: Default::default(),
+            archive_list: Default::default(),
         }
     }
 
@@ -3014,14 +3146,14 @@ mod tests {
             email: "edsger@example.com".into(),
         }];
         email.date_ms = 1_763_745_720_000;
-        let details = super::super::mail_render_projection::message_details(&email);
-        let rows = |model: ModelRc<slint::SharedString>| {
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
+        let rows = |model: ModelRc<MessagePerson>| {
             (0..model.row_count())
                 .filter_map(|index| model.row_data(index))
-                .map(|row| row.to_string())
+                .map(|row| row.text.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(details.from, "Ada Lovelace <ada@example.com>");
+        assert_eq!(details.from.text, "Ada Lovelace <ada@example.com>");
         assert_eq!(
             rows(details.to),
             ["Grace <grace@example.com>", "alan@example.com"]
@@ -3031,11 +3163,90 @@ mod tests {
     }
 
     #[test]
+    fn the_details_offer_to_save_everyone_but_oneself_and_a_drafts_people() {
+        use flectar_mail_core::models::Address;
+        let mut email = message(1);
+        email.sender = "Ada Lovelace".into();
+        email.address = "ada@lovelace.example".into();
+        email.to_people = vec![Address {
+            name: Some("Me".into()),
+            email: "me@home.example".into(),
+        }];
+        email.cc_people = vec![
+            Address {
+                name: Some(" Grace Hopper ".into()),
+                email: "grace@hopper.example".into(),
+            },
+            Address {
+                name: None,
+                email: "alan@turing.example".into(),
+            },
+            Address {
+                name: Some("No one".into()),
+                email: "undisclosed-recipients:".into(),
+            },
+        ];
+        let own = ["Me@Home.example".to_owned()];
+        let people = |model: ModelRc<MessagePerson>| {
+            (0..model.row_count())
+                .filter_map(|index| model.row_data(index))
+                .map(|person| {
+                    (
+                        person.name.to_string(),
+                        person.address.to_string(),
+                        person.offered,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let details = super::super::mail_render_projection::message_details(&email, false, &own);
+        assert_eq!(
+            (
+                details.from.name.as_str(),
+                details.from.address.as_str(),
+                details.from.offered
+            ),
+            ("Ada Lovelace", "ada@lovelace.example", true)
+        );
+        // The user's own address isn't someone to save.
+        assert_eq!(
+            people(details.to),
+            [("Me".into(), "me@home.example".into(), false)]
+        );
+        // Nor is an address a contact can't keep. Someone with no name is
+        // known by their address alone.
+        assert_eq!(
+            people(details.cc),
+            [
+                ("Grace Hopper".into(), "grace@hopper.example".into(), true),
+                (String::new(), "alan@turing.example".into(), true),
+                ("No one".into(), "undisclosed-recipients:".into(), false),
+            ]
+        );
+        assert!(!details.from.saved);
+
+        // Mail the user sent is from them.
+        email.is_outgoing = true;
+        let details = super::super::mail_render_projection::message_details(&email, false, &own);
+        assert!(!details.from.offered);
+        assert!(
+            people(details.cc)
+                .iter()
+                .all(|(name, _, offered)| *offered || name == "No one")
+        );
+
+        // A draft offers no one.
+        let details = super::super::mail_render_projection::message_details(&email, true, &own);
+        assert!(!details.from.offered);
+        assert!(people(details.cc).iter().all(|(_, _, offered)| !offered));
+    }
+
+    #[test]
     fn the_details_say_where_replies_go_and_whether_to_warn() {
         use flectar_mail_core::models::Address;
         use flectar_mail_core::reply_to_line::ReplyToLine;
         let mut email = message(1);
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.reply_to.row_count(), 0);
         assert_eq!(details.reply_to_addresses, "");
         assert!(!details.reply_to_warning);
@@ -3053,7 +3264,7 @@ mod tests {
         // A list that asks replies to go to itself hides the line, and its
         // details still say so.
         email.reply_to_people = people.clone();
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.reply_to_addresses, "");
         assert_eq!(details.reply_to.row_count(), 2);
 
@@ -3061,7 +3272,7 @@ mod tests {
             addresses: people,
             warning: true,
         });
-        let details = super::super::mail_render_projection::message_details(&email);
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(
             details.reply_to.row_data(0).unwrap(),
             "Billing <collect@elsewhere.test>"
@@ -3090,8 +3301,8 @@ mod tests {
             addresses: vec![reply],
             warning: false,
         });
-        let details = super::super::mail_render_projection::message_details(&email);
-        assert_eq!(details.from, "Support <help@xn--80ak6aa92e.com>");
+        let details = super::super::mail_render_projection::message_details(&email, false, &[]);
+        assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
         assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
         assert_eq!(details.reply_to_addresses, "pay@xn--pypal-4ve.com");
     }

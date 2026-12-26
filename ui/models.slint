@@ -245,6 +245,8 @@ export struct EmailRow {
     has_replied: bool,
     // Nobody replied in time to mail the user asked to be reminded about.
     reply_due: bool,
+    // The user ignores the conversation (src/ignored_mail.rs).
+    ignored: bool,
     // Sent with high importance (#236), for a marker in the list.
     high_importance: bool,
     message_count: int,
@@ -319,11 +321,23 @@ export struct ProfileMemberRow {
 // Messages remain separate inside a conversation. The native side keeps the
 // bodies and renderer state; this lightweight model is safe to virtualize even
 // for long threads.
+// Someone a message is from or to, as the reader's details list them.
+export struct MessagePerson {
+    name: string,
+    address: string,
+    // Their name and address, or the address alone when they have no name.
+    text: string,
+    // They can be saved as a contact (src/sender_contact.rs).
+    offered: bool,
+    // A saved contact has their address.
+    saved: bool,
+}
+
 // Who a message is from and to, and when, as the reader's details list them.
 export struct MessageDetails {
-    from: string,
-    to: [string],
-    cc: [string],
+    from: MessagePerson,
+    to: [MessagePerson],
+    cc: [MessagePerson],
     date: string,
     // Where Reply sends an answer, when the header shows it (#1111): each
     // address as the details list it, and the addresses on one line.
@@ -884,6 +898,7 @@ export global EmailReader {
     callback retry-body(int);
     callback retry-images();
     in-out property <int> failed-images;
+    in-out property <int> limited-images;
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
@@ -899,6 +914,9 @@ export global EmailReader {
     // The attachment the image at a point shows, as its id, or "" when no
     // image of the message's own is there.
     pure callback image-at(float, float) -> string;
+    // The web address of the image at a point that was loaded and can't be
+    // shown, or "" when none is there.
+    pure callback missing-image-url-at(float, float) -> string;
     // A name and address as one mailbox, quoted as a header would quote it.
     pure callback mailbox-text(string, string) -> string;
     callback command(string);
@@ -920,6 +938,8 @@ export global EmailReader {
     in-out property <string> context-link-text;
     // The attachment the image under the body's menu shows.
     in-out property <string> context-image;
+    // The address of the one it can't show.
+    in-out property <string> context-image-url;
     in-out property <string> query;
     in-out property <string> find-status;
     in-out property <string> notice;

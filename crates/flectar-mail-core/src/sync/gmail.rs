@@ -761,7 +761,8 @@ impl GmailApi {
     /// `before`, in seconds (#234). The ids come first, so taking UNREAD off
     /// doesn't move the pages; then a thousand at a time, paced so a big
     /// label stays inside a minute's quota. A retry finds only what is
-    /// still unread.
+    /// still unread. Mail in Spam and Trash keeps its labels, but only the
+    /// lists of those two show it.
     async fn mark_label_read(&self, label: &str, before: i64) -> Result<()> {
         let query = format!("is:unread before:{before}");
         let mut ids = Vec::new();
@@ -769,9 +770,10 @@ impl GmailApi {
         let mut seen_page_tokens = HashSet::new();
         loop {
             let mut url = format!(
-                "{GMAIL_API}/messages?labelIds={}&q={}&includeSpamTrash=true&maxResults=500",
+                "{GMAIL_API}/messages?labelIds={}&q={}&includeSpamTrash={}&maxResults=500",
                 urlencode(label),
-                urlencode(&query)
+                urlencode(&query),
+                lists_spam_or_trash(label)
             );
             if let Some(token) = page_token.as_deref() {
                 url.push_str("&pageToken=");
@@ -1206,6 +1208,11 @@ impl GmailApi {
     }
 }
 
+/// Whether a label's list shows mail in Spam and Trash.
+pub(crate) fn lists_spam_or_trash(label: &str) -> bool {
+    matches!(label, "SPAM" | "TRASH")
+}
+
 fn messages_list_url(page_token: Option<&str>, cutoff: Option<chrono::NaiveDate>) -> String {
     let mut url = format!("{GMAIL_API}/messages?maxResults={SYNC_PAGE_SIZE}&includeSpamTrash=true");
     if let Some(cutoff) = cutoff {
@@ -1264,6 +1271,27 @@ fn network_error(error: reqwest::Error) -> CoreError {
 /// Why Gmail answers a 403 when the domain's administrator turned the app or
 /// Gmail off, which trying again doesn't change.
 const DOMAIN_POLICY: &str = "domainPolicy";
+const DOMAIN_POLICY_NOTE: &str = " (domainPolicy)";
+
+/// What stands for Gmail's words when neither it nor its status has any.
+const NO_WORDS: &str = "Gmail request failed";
+
+/// Gmail's own words in an error made here from one of its answers, or
+/// `Some(None)` when the answer had none. `None` for what is no answer.
+pub(crate) fn server_words(reason: &str) -> Option<Option<&str>> {
+    let answer = reason.strip_prefix("Gmail ")?;
+    let answer = answer.strip_prefix("batch ").unwrap_or(answer);
+    let (status, words) = answer.split_once(": ")?;
+    status.get(..3)?.parse::<u16>().ok()?;
+    let words = words
+        .strip_suffix(DOMAIN_POLICY_NOTE)
+        .unwrap_or(words)
+        .trim();
+    // Without words the status stands in for them.
+    let own =
+        words.is_empty() || words == status || status.get(4..) == Some(words) || words == NO_WORDS;
+    Some((!own).then_some(words))
+}
 
 async fn google_json(response: reqwest::Response) -> Result<Value> {
     let status = response.status();
@@ -1284,7 +1312,7 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     let message = value
         .pointer("/error/message")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| status.canonical_reason().unwrap_or("Gmail request failed"));
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or(NO_WORDS));
     if let Some(limit) = google_limit(status, reason, message, named_wait) {
         return Err(limit);
     }
@@ -1305,7 +1333,7 @@ async fn google_json(response: reqwest::Response) -> Result<Value> {
     }
     if reason == DOMAIN_POLICY {
         return Err(CoreError::Other(format!(
-            "Gmail {status}: {message} ({reason})"
+            "Gmail {status}: {message}{DOMAIN_POLICY_NOTE}"
         )));
     }
     Err(CoreError::Other(format!("Gmail {status}: {message}")))
@@ -2719,9 +2747,15 @@ async fn store_resources(
                             text: None,
                             // Metadata lists no parts; the body tells.
                             attachments_known: false,
+                            keywords: Vec::new(),
                         },
                     )?,
-                    _ => Default::default(),
+                    _ => {
+                        if inserted {
+                            crate::ignored_mail::found(&tx, local_message_id)?;
+                        }
+                        Default::default()
+                    }
                 };
 
                 // Only mail Gmail labels as sent says whom the user wrote to.
@@ -2786,7 +2820,7 @@ async fn store_resources(
                     crate::sync::ingest::chime_worthy(resource.headers.is_automated, &from_email)
                 };
                 if sorted.waiting {
-                    if eligible {
+                    if eligible && !sorted.ignored {
                         crate::rules::hold(&tx, local_message_id, audible())?;
                     }
                     outcome.waiting.push(resource.provider_id.clone());
@@ -5493,7 +5527,7 @@ async fn settle(
                 .write(move |conn| repo::gmail::read_again(conn, message_id))
                 .await?;
         }
-        crate::queue::fail_action(ctx, action, message.clone()).await?;
+        crate::queue::fail_action(ctx, action, &error).await?;
     }
     if let Some(first) = again.first() {
         // At one time, to go out together again.
@@ -5502,7 +5536,11 @@ async fn settle(
             + (1_i64 << tries.unwrap_or_default().min(8)) * 1_000
             + first.id.rem_euclid(997);
         let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
+        let unsure = crate::queue::may_have_run(&error);
         crate::queue::note_each(ctx, &ids, move |conn, id| {
+            if unsure {
+                repo::actions::note_may_have_run(conn, id)?;
+            }
             repo::actions::bump_attempt(conn, id, retry_at, &message)
         })
         .await?;

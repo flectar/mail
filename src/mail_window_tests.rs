@@ -10,17 +10,17 @@ use slint::platform::{
 };
 use std::sync::mpsc;
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+pub(crate) struct Headless(pub(crate) Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(self.0.clone())
     }
 }
 
-type Event = Box<dyn FnOnce() + Send>;
+pub(crate) type Event = Box<dyn FnOnce() + Send>;
 
 /// Hands what comes back to the window's thread to the test.
-struct Events(mpsc::Sender<Event>);
+pub(crate) struct Events(pub(crate) mpsc::Sender<Event>);
 impl slint::platform::EventLoopProxy for Events {
     fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
         Ok(())
@@ -31,7 +31,7 @@ impl slint::platform::EventLoopProxy for Events {
     }
 }
 
-struct WithEvents(Headless, mpsc::Sender<Event>);
+pub(crate) struct WithEvents(pub(crate) Headless, pub(crate) mpsc::Sender<Event>);
 impl Platform for WithEvents {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         self.0.create_window_adapter()

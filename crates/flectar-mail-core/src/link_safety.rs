@@ -113,6 +113,34 @@ pub fn shown_email(address: &str) -> String {
     format!("{local}@{shown}{trailing_dot}")
 }
 
+/// Whether `name`, as it was written, stands for a person. One that shows
+/// nothing doesn't, and neither does one that reads as an email address: an
+/// "@" inside it, in any of its widths, unless an ordinary space is on both
+/// sides and the word after it has no dot. "Doe, Jane @ Berlin" is a name.
+pub fn names_a_person(name: &str) -> bool {
+    let shows_nothing = |text: &str| {
+        text.chars().all(|c| {
+            c.is_control()
+                || crate::is_blank(c)
+                || crate::shapes_words(c)
+                || crate::mailto::is_invisible_format(c)
+        })
+    };
+    let has_dot = |word: &str| word.contains(['.', '。', '．', '｡']);
+    !shows_nothing(name)
+        && name.match_indices(['@', '＠', '﹫']).all(|(start, sign)| {
+            let (before, after) = (&name[..start], &name[start + sign.len()..]);
+            before.is_empty()
+                || after.is_empty()
+                || (before.ends_with(' ')
+                    && after.starts_with(' ')
+                    && !after
+                        .split(' ')
+                        .find(|word| !shows_nothing(word))
+                        .is_some_and(has_dot))
+        })
+}
+
 /// `shown_email` for a line with little room, such as a menu's, which cuts a
 /// text at its end. An address that takes more than `room` loses the end of
 /// the part before the @ and then the start of its domain, so that the
@@ -744,6 +772,57 @@ mod tests {
             shown_address(&format!("https://www.{site}/")),
             format!("https://…{site}/")
         );
+    }
+
+    #[test]
+    fn a_name_stands_for_a_person_unless_it_reads_as_an_address() {
+        for (name, what) in [
+            ("ada@example.com", "an address"),
+            ("Support <ada＠example.com>", "a wide at sign"),
+            ("ada﹫example", "a small at sign"),
+            (
+                "ada\u{200a}@\u{200a}example",
+                "an at sign between other spaces",
+            ),
+            ("ada\u{a0}@\u{a0}example", "between no-break spaces"),
+            ("Ada @Berlin", "a space before it only"),
+            ("Ada@ Berlin", "a space after it only"),
+            ("ada \u{200e}@ example", "a direction mark beside it"),
+            ("ada @ example.com", "a dot in the word after it"),
+            ("ada @  example.com", "two spaces before that word"),
+            (
+                "ada @ \u{200a}example.com",
+                "another space before that word",
+            ),
+            (
+                "ada @ \u{200b} example.com",
+                "nothing to see before that word",
+            ),
+            ("ada @ example。com", "a wide dot in the word after it"),
+            ("Ada @ Berlin ada@example.com", "a second at sign"),
+            (
+                "דנה dana@example.com",
+                "a right-to-left name with an address",
+            ),
+            ("", "no name"),
+            ("\u{200b} \u{2060}", "nothing to see"),
+            ("\n\t\u{1b}", "controls alone"),
+            ("\u{3164}\u{fe0f}", "blank letters"),
+        ] {
+            assert!(!names_a_person(name), "{what}: {name:?}");
+        }
+        for name in [
+            "Ada",
+            "@",
+            "@ada",
+            "Ada@",
+            "Doe, Jane @ Berlin",
+            "Jane @ Acme GmbH",
+            "Dr. Jane @ Acme Inc.",
+            "דנה @ חיפה",
+        ] {
+            assert!(names_a_person(name), "{name:?}");
+        }
     }
 
     #[test]

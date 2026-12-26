@@ -790,6 +790,7 @@ pub(crate) fn install(
         )
     });
     shortcuts.on_recording(|on| RECORDING.set(on));
+    shortcuts.on_types(|text| text.chars().next().is_some_and(printable));
 
     let connect = |make: fn(slint::SharedString, Shortcut, i32) -> Option<Edit>| {
         let weak = app.as_weak();
@@ -915,6 +916,21 @@ pub(crate) fn pressed<'a>(press: &Press, actions: &[&'a str]) -> Option<&'a str>
                     .iter()
                     .any(|key| Chord::of(key).matches(press))
             })
+        })
+    })
+}
+
+/// Whether a press runs `action` as its key bindings would: a key that types
+/// a character waits for the Single-key switch, `single_keys`.
+#[cfg(desktop)]
+pub(crate) fn runs(press: &Press, action: &str, single_keys: bool) -> bool {
+    STATE.with_borrow(|state| {
+        let keys = state.as_ref().zip(index_of(action));
+        keys.is_some_and(|(state, index)| {
+            state.keys[index]
+                .iter()
+                .map(Chord::of)
+                .any(|chord| chord.matches(press) && (single_keys || !chord.types_character()))
         })
     })
 }

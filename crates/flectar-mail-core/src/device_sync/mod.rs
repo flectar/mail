@@ -25,7 +25,8 @@ use crate::events::CoreEvent;
 use crate::waiting::large_step;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use collections::{FollowUp, Names};
+pub(crate) use collections::FollowUp;
+use collections::Names;
 use flectar_mail_sync_client::{
     Billing, BillingStatus, Claim, Clock, Entry, Error as SyncError, Event, Http, Invitation,
     JoinAttempt, Joining, Plan, Secrets, SyncClient,
@@ -1138,6 +1139,36 @@ impl Core {
         }
     }
 
+    /// Do what is left of a change from another device.
+    pub(crate) async fn follow_up(&self, follow_up: FollowUp) {
+        match follow_up {
+            FollowUp::EndSends(account_id) => {
+                // Its shared mailboxes read and send through its server.
+                let opened = self.mailboxes_opened_by(account_id).await;
+                self.end_sends_elsewhere(account_id).await;
+                match opened {
+                    Ok(opened) => {
+                        for mailbox in opened {
+                            self.end_sends_elsewhere(mailbox.id).await;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(account_id, %error, "could not end the sends of an account's shared mailboxes");
+                    }
+                }
+            }
+            FollowUp::RestartAccount(account_id) => {
+                self.restart_actor(account_id).await;
+                match self.mailboxes_opened_by(account_id).await {
+                    Ok(opened) => self.restart_opened(&opened).await,
+                    Err(error) => {
+                        tracing::warn!(account_id, %error, "could not restart the shared mailboxes of an account");
+                    }
+                }
+            }
+        }
+    }
+
     /// One run: record local changes, then, if there are any or `pull`,
     /// sync with the server and take on what other devices changed. Returns
     /// whether it reached the server.
@@ -1296,17 +1327,7 @@ impl Core {
         }
 
         for follow_up in applied.follow_ups {
-            match follow_up {
-                FollowUp::RestartAccount(account_id) => {
-                    self.restart_actor(account_id).await;
-                    match self.mailboxes_opened_by(account_id).await {
-                        Ok(opened) => self.restart_opened(&opened).await,
-                        Err(error) => {
-                            tracing::warn!(account_id, %error, "could not restart the shared mailboxes of an account");
-                        }
-                    }
-                }
-            }
+            self.follow_up(follow_up).await;
         }
         if applied.accounts_changed {
             // A shared mailbox that arrived after its Outlook account signed

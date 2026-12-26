@@ -372,7 +372,7 @@ pub(super) fn perform_selected_action(
     _runtime: &tokio::runtime::Handle,
     action: &str,
 ) -> Result<(), String> {
-    let (selected_id, target, core, using_core) = {
+    let (selected_id, target, operation, core, using_core) = {
         let state = state.borrow();
         let selected = state
             .selected_id
@@ -380,6 +380,7 @@ pub(super) fn perform_selected_action(
         (
             state.selected_id,
             selected.and_then(MailTarget::of),
+            selected.and_then(|row| mail_work::Operation::on_row(action, row)),
             state.core.clone(),
             state.using_core,
         )
@@ -389,15 +390,11 @@ pub(super) fn perform_selected_action(
     }
     let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
     let target = target.ok_or_else(|| "no message is selected".to_owned())?;
-    mail_work::enqueue(
-        state,
-        core,
-        vec![(
-            selected_id.unwrap(),
-            target,
-            mail_work::Operation::Action(action.to_owned()),
-        )],
-    )
+    // Nothing here to archive: the key does nothing.
+    let Some(operation) = operation else {
+        return Ok(());
+    };
+    mail_work::enqueue(state, core, vec![(selected_id.unwrap(), target, operation)])
 }
 
 /// A file's chip: its name, its format as its extension says it, such as "PDF", and its
@@ -679,14 +676,13 @@ pub(super) fn complete_compose_recipient(
         return recipients.to_owned();
     }
     let prefix = prefix.trim_end();
-    let recipient = if contact
-        .name
-        .as_deref()
-        .is_some_and(|name| name.trim().eq_ignore_ascii_case(&contact.email))
-    {
-        contact.email.clone()
-    } else {
-        format_address(contact)
+    // The same quoting and control handling as replies. A name that
+    // doesn't stand for the person is left out.
+    let recipient = match contact.name.as_deref() {
+        Some(name) if !flectar_mail_core::link_safety::names_a_person(name) => {
+            contact.email.clone()
+        }
+        _ => format_address(contact),
     };
     if prefix.is_empty() {
         format!("{recipient}, ")
@@ -1148,6 +1144,37 @@ mod tests {
         assert_eq!(compose_recipient_query("ada@example.com, gr"), "gr");
         assert_eq!(compose_recipient_query("ada@example.com; gr"), "gr");
         assert_eq!(compose_recipient_query("ada@example.com\ngr"), "gr");
+    }
+
+    #[test]
+    fn completing_a_contact_keeps_the_selected_mailbox_and_the_next_recipient() {
+        for name in [
+            "Doe, Jane",
+            "Jane\\\" Doe",
+            "Jane\r\nDoe",
+            "other@sender.example",
+        ] {
+            let selected = address(name, "jane@sender.example");
+            let completed = complete_compose_recipient("ja", &selected);
+            assert!(!completed.contains(['\r', '\n']));
+            assert!(!completed.contains("other@sender.example"));
+            let field = format!("{completed}next@sender.example");
+            let emails = crate::recipient_field::recipient_entries(&field)
+                .map(|entry| crate::recipient_field::parse_address(entry).unwrap().email)
+                .collect::<Vec<_>>();
+            assert_eq!(emails, ["jane@sender.example", "next@sender.example"]);
+        }
+        for name in ["other\u{200a}@\u{200a}sender", "\u{200b}"] {
+            assert_eq!(
+                complete_compose_recipient("ja", &address(name, "jane@sender.example")),
+                "jane@sender.example, "
+            );
+        }
+        let jane = address("Doe, Jane @ Berlin", "jane@sender.example");
+        assert_eq!(
+            complete_compose_recipient("ja", &jane),
+            "\"Doe, Jane @ Berlin\" <jane@sender.example>, "
+        );
     }
 
     #[test]

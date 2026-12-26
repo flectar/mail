@@ -5,7 +5,7 @@ use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredent
 use crate::config::Paths;
 use crate::db::Db;
 use crate::exchange::test_mailbox::{Item as Mail, Mailbox, NOTIFY_READ, ROOT, SUBMITTED, ago};
-use crate::exchange::test_server::{CERT, FakeExchange, Setup};
+use crate::exchange::test_server::{Answer, CERT, FakeExchange, Setup};
 use crate::models::{
     AccountSettings, ActionKind, ActionParams, AuthKind, CheckInterval, ConnectionSecurity,
     MailConnectionSettings, MailHistory, Provider,
@@ -16,6 +16,8 @@ use tokio::sync::broadcast;
 
 #[path = "exchange_changes_tests.rs"]
 mod exchange_changes_tests;
+#[path = "exchange_undo_tests.rs"]
+mod exchange_undo_tests;
 #[path = "graph_tests.rs"]
 mod graph_tests;
 
@@ -49,8 +51,12 @@ pub(super) async fn fixture(mailbox: &Mailbox) -> Fixture {
 }
 
 async fn fixture_with(mailbox: &Mailbox, history: MailHistory) -> Fixture {
+    fixture_answering(mailbox.answer(), history).await
+}
+
+async fn fixture_answering(answer: Answer, history: MailHistory) -> Fixture {
     let server = FakeExchange::start(Setup {
-        answer: mailbox.answer(),
+        answer,
         ..Setup::ntlm()
     })
     .await;
@@ -260,6 +266,22 @@ impl<T> Fixture<T> {
             .unwrap()
     }
 
+    /// The user writes the draft `id` on this device.
+    async fn write_draft(&self, id: i64, subject: &'static str) {
+        self.ctx
+            .db
+            .write(move |conn| {
+                conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [id])?;
+                conn.execute(
+                    "UPDATE messages SET subject = ?2 WHERE id = ?1",
+                    params![id, subject],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
     /// Takes `kind` on the message `message_id` as the user does: here at
     /// once, and queued for the server.
     async fn act(&self, message_id: i64, kind: ActionKind, folder: Option<i64>) {
@@ -288,10 +310,43 @@ impl<T> Fixture<T> {
 
     /// Carries out the queued work, as the worker does around each pass.
     async fn actions(&self) {
-        match run_actions(&self.ctx, &self.config, &self.session.client).await {
+        match run_actions(&self.ctx, &self.config, &self.session.client, &mut false).await {
             Ok(()) | Err(CoreError::Network(_)) => {}
             Err(error) => panic!("{error:?}"),
         }
+    }
+
+    /// Takes back the last action, and returns whether that worked here.
+    async fn undo(&self) -> bool {
+        let undone = self.ctx.db.write(|conn| {
+            let last = "SELECT MAX(id) FROM pending_actions WHERE kind <> 'empty_trash'";
+            let last = conn.query_row(last, [], |row| row.get(0))?;
+            Ok(crate::revert_actions(conn, &[last])?.any)
+        });
+        undone.await.unwrap()
+    }
+
+    /// Carries out the queued work over `client`, and takes back the move in it
+    /// once the worker has that in hand, before any answer comes.
+    async fn undo_meanwhile(&self, client: &super::Mailbox) -> Result<bool> {
+        let work = async {
+            let mut misplaced = false;
+            run_actions(&self.ctx, &self.config, client, &mut misplaced).await?;
+            Ok::<_, CoreError>(misplaced)
+        };
+        let mut work = std::pin::pin!(work);
+        loop {
+            // It only goes on while it is polled.
+            assert!(futures::poll!(work.as_mut()).is_pending());
+            // What it asked to be written until now is.
+            self.ctx.db.write(|_| Ok(())).await.unwrap();
+            let states = self.unfinished().await;
+            if states.iter().any(|(_, state, _)| state == "inflight") {
+                break;
+            }
+        }
+        assert!(self.undo().await);
+        work.await
     }
 
     /// The queued work not done, as (kind, state, error).
@@ -1040,6 +1095,53 @@ async fn an_exchange_body_that_failed_to_download_says_so() {
     fixture.assert_failed(BodyFailure::Failed).await;
 }
 
+/// A message moves while its body downloads, which gives it a new id. It is
+/// read again under that one. If it moves then too, it isn't left loading,
+/// which would hold up the messages after it (#1181).
+#[tokio::test]
+async fn a_message_that_moves_while_it_downloads_does_not_stay_loading() {
+    for (moves, ends) in [(1, "cached"), (2, "none")] {
+        let mailbox = Arc::new(Mailbox::new());
+        mailbox.add_item(Mail::message("m-0", "f-inbox", "Plan", &ago(2)));
+        let to_move = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
+        let (server, moving) = (Arc::clone(&mailbox), Arc::clone(&to_move));
+        let answered = mailbox.answer();
+        let moved = std::sync::atomic::AtomicUsize::new(0);
+        let answer: Answer = Arc::new(move |body| {
+            let reply = answered(body);
+            if let Some(db) = &*moving.lock().unwrap()
+                && body.contains("IncludeMimeContent>true")
+            {
+                let times = moved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if times < moves {
+                    let (from, to) = (format!("m-{times}"), format!("m-{}", times + 1));
+                    server.move_item(&from, "f-inbox", &to);
+                    let conn = rusqlite::Connection::open(db).unwrap();
+                    let sql = "UPDATE messages SET ews_id = ?2 WHERE ews_id = ?1";
+                    assert_eq!(conn.execute(sql, [from, to]).unwrap(), 1);
+                }
+            }
+            reply
+        });
+        let mut fixture = fixture_answering(answer, MailHistory::All).await;
+        fixture.pass().await;
+        let message_id = fixture.message_id("m-0").await.unwrap();
+        let claimed = fixture
+            .ctx
+            .db
+            .write(move |conn| repo::messages::begin_body_fetch(conn, message_id));
+        assert!(claimed.await.unwrap());
+        *to_move.lock().unwrap() = Some(fixture._dir.path().join("mail.db"));
+        let (requests, asked) = mpsc::channel(1);
+        requests
+            .try_send(PriorityFetchCmd::Body(message_id))
+            .unwrap();
+        drop(requests);
+        body_actor(fixture.ctx.clone(), fixture.config.clone(), asked).await;
+        assert_eq!(fixture.body(&format!("m-{moves}")).await.0, ends);
+    }
+}
+
 /// An Exchange server that can't be reached says to check the connection.
 #[tokio::test]
 async fn an_exchange_server_out_of_reach_says_to_check_the_connection() {
@@ -1451,6 +1553,111 @@ async fn a_change_behind_one_without_an_answer_goes_at_once() {
     assert!(!mailbox.item("m-1").unwrap().flagged);
 }
 
+/// A server that answers each check but no change gets no more of them than the
+/// two that a pass asks for. The rest waits for the next.
+#[tokio::test]
+async fn changes_without_an_answer_bring_no_pass_after_pass() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    for id in ["m-1", "m-2", "m-3"] {
+        mailbox.add_item(Mail::message(id, "f-inbox", id, &ago(1)));
+    }
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let changes = [
+        ("m-1", ActionKind::Star),
+        ("m-2", ActionKind::Archive),
+        ("m-3", ActionKind::Trash),
+    ];
+    for (id, change) in changes {
+        let id = fixture.message_id(id).await.unwrap();
+        fixture.act(id, change, None).await;
+    }
+    mailbox.go_away_for(&["UpdateItem", "MoveItem"]);
+    let mut events = fixture.ctx.bus.subscribe();
+    let _worker = Worker::start(&fixture);
+    let pass = tokio::time::timeout(A_LONG_TIME, a_pass(&mut events, true));
+    pass.await.expect("the pass");
+    // Time for another, should it follow.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let waiting = fixture.waiting().await;
+    assert_eq!(waiting.len(), 3);
+    let tried = waiting.iter().filter(|(tries, _)| *tries > 0).count();
+    assert_eq!(tried, 2, "{waiting:?}");
+}
+
+/// An event names the Inbox, and a move given up in that pass has it look at
+/// every folder. When the server then asks to wait, the pass after that looks
+/// at every folder as well.
+#[tokio::test]
+async fn a_pass_widened_to_every_folder_stays_so_after_a_wait() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder("f-archive", ROOT, "Archive");
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Plan", &ago(1)));
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let id = fixture.message_id("m-1").await.unwrap();
+
+    let mut config = fixture.config.clone();
+    config.settings.check_interval = CheckInterval::Manual;
+    let (commands, rx) = mpsc::channel(32);
+    let (_settings, settings_rx) = watch::channel(config.settings.clone());
+    let (wake, woken) = mpsc::channel(1);
+    let pushed = push::Shared::default();
+    let signal = Signal {
+        signed_in: watch::channel(false).0,
+        woken,
+        pushed: Arc::clone(&pushed),
+    };
+    let mut events = fixture.ctx.bus.subscribe();
+    // A stand-in for the calendars' task, which would take the refusal below.
+    let _calendars = fixture.ctx.calendars.watch(fixture.config.id).await;
+    let checks = FolderChecks::default();
+    let worker = actor(fixture.ctx.clone(), config, rx, settings_rx, checks, signal);
+    let worker = tokio::spawn(worker);
+    let mut pass = async || {
+        let pass = tokio::time::timeout(A_LONG_TIME, a_pass(&mut events, true));
+        pass.await.expect("a pass");
+    };
+    pass().await;
+
+    // Its last try.
+    fixture.act(id, ActionKind::Archive, None).await;
+    let tried = fixture
+        .ctx
+        .db
+        .write(|conn| Ok(conn.execute("UPDATE pending_actions SET attempts = 7", [])?));
+    tried.await.unwrap();
+    mailbox.go_away_for(&["MoveItem"]);
+    mailbox.refuse("SyncFolderItems", "ErrorServerBusy");
+    let trees = || mailbox.requests("SyncFolderHierarchy").len();
+    let before = trees();
+    let inbox = pushed
+        .lock()
+        .unwrap()
+        .changes
+        .folders
+        .insert("f-inbox".into());
+    assert!(inbox);
+    wake.try_send(()).unwrap();
+    let pace = fixture.ctx.pace.account(fixture.config.id);
+    let asked_to_wait = async {
+        while pace.paused().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let asked_to_wait = tokio::time::timeout(A_LONG_TIME, asked_to_wait).await;
+    asked_to_wait.expect("the server's wait");
+    assert_eq!(fixture.unfinished().await[0].1, "failed");
+    assert_eq!(trees(), before + 1, "the widened pass");
+    // Someone checks before the wait is over.
+    let check = SyncCmd::SyncNow { complete: None };
+    commands.try_send(check).unwrap();
+    pass().await;
+    assert_eq!(trees(), before + 2, "the pass after it");
+    worker.abort();
+}
+
 /// A server that fails over the request for Sync Issues, without the fault
 /// that Exchange answers with, syncs as one without that folder.
 #[tokio::test]
@@ -1484,7 +1691,9 @@ async fn changes_outlast_an_exchange_server_out_of_reach() {
     let config = at_port(&fixture.config, port);
     let away = super::Mailbox::open(&fixture.ctx, &config).await.unwrap();
     for _ in 0..10 {
-        let error = run_actions(&fixture.ctx, &config, &away).await.unwrap_err();
+        let error = run_actions(&fixture.ctx, &config, &away, &mut false)
+            .await
+            .unwrap_err();
         assert!(error.never_connected(), "{error:?}");
         assert_eq!(fixture.waiting().await, [(0, 0)]);
     }

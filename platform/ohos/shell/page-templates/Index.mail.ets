@@ -1412,7 +1412,7 @@ struct Index {
     const separator = url.indexOf(':');
     const scheme = separator > 0 ? url.substring(0, separator).toLowerCase() : '';
     if (scheme !== 'http' && scheme !== 'https' && scheme !== 'mailto' && scheme !== 'tel') {
-      hilog.error(0x0000, LOG_TAG, 'refusing to open a non-web address (scheme=%{public}s)', scheme);
+      hilog.error(0x0000, LOG_TAG, 'refusing to open a non-web address');
       return;
     }
     const abilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;

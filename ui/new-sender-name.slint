@@ -1,0 +1,48 @@
+import { FormField } from "components/settings-components.slint";
+
+// The name people see next to a new account's address in mail from it
+// (src/sender_name.rs).
+export global NewSenderName {
+    in-out property <string> name;
+    // Whether the person has changed the name, which stays then.
+    in-out property <bool> edited: false;
+    // What is wrong with the name, or "".
+    in-out property <string> error;
+    // Goes up each time the form is held back by the name.
+    in-out property <int> refusals: 0;
+
+    // Starts with the name of the computer's user, once it is known.
+    callback look-up();
+
+    public function clear() {
+        root.name = "";
+        root.edited = false;
+        root.error = "";
+    }
+
+    // For a form that has just opened for a new account.
+    public function start() {
+        root.clear();
+        root.look-up();
+    }
+}
+
+// Its field in the forms that add an account.
+export component NewSenderNameField inherits FormField {
+    // The form is held back by this field, so it has to be in view.
+    callback refused();
+    private property <int> refusals: NewSenderName.refusals;
+
+    label: @tr("Sender name");
+    placeholder: @tr("Name shown to recipients (optional)");
+    value <=> NewSenderName.name;
+    error: NewSenderName.error;
+    edited => {
+        NewSenderName.edited = true;
+        NewSenderName.error = "";
+    }
+    changed refusals => {
+        root.focus();
+        root.refused();
+    }
+}

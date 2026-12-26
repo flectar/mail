@@ -5,7 +5,7 @@
 //! account's token goes to Graph alone: where a file comes from or goes to is an
 //! address of its own that needs none.
 
-use super::{CollisionPolicy, FileNode, MAX_TRANSFER, Rights, err, validate_name};
+use super::{CollisionPolicy, DriveContents, FileNode, MAX_TRANSFER, Rights, err, validate_name};
 use crate::error::{CoreError, Result};
 use crate::links::onedrive::file_name;
 use crate::net::{proxy::Owner, retry_after};
@@ -602,20 +602,41 @@ impl OneDriveClient {
     }
 
     async fn read(&self, node: &FileNode) -> Result<Value> {
+        self.look(node)
+            .await?
+            .map_err(|(status, body)| graph_error(status, &body))
+    }
+
+    async fn look(&self, node: &FileNode) -> Result<Answer> {
         let mut url = self.item_url(&node.id, &[])?;
         url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
-        self.json(self.http.get(url)).await
+        self.call(self.http.get(url)).await
     }
 
     /// `node` with the tags it has now, or nothing when Graph doesn't give it.
     /// A token that is refused says nothing of the file.
     pub(super) async fn tagged(&self, node: &FileNode) -> Result<Option<FileNode>> {
-        let mut url = self.item_url(&node.id, &[])?;
-        url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
-        match self.call(self.http.get(url)).await? {
+        match self.look(node).await? {
             Ok(now) => Ok(self.node(&now)),
             Err((status @ (401 | 500..), body)) => Err(graph_error(status, &body)),
             Err(_) => Ok(None),
+        }
+    }
+
+    /// Whether `action`, which waited, can still be done to `node` as it was
+    /// kept. The tag a file is changed with is that of its content, so Graph
+    /// itself doesn't mind that the file has another name or place by now. Nor
+    /// does it mind what has come into a folder, which a deletion would take.
+    pub(super) async fn still_fits(&self, action: &str, node: &FileNode) -> Result<bool> {
+        match self.look(node).await? {
+            Ok(now) => Ok(self.node(&now).is_some_and(|now| {
+                let takes_more = action == "delete" && node.is_directory() && node.target.is_none();
+                same_place(&now, node) && (!takes_more || same_contents(&now, node))
+            })),
+            // Then a deletion has nothing left to do. In someone else's folder
+            // this can also mean that access ended.
+            Err((404, _)) => Ok(action == "delete" && !node.is_foreign()),
+            Err((status, body)) => Err(graph_error(status, &body)),
         }
     }
 
@@ -824,9 +845,7 @@ impl OneDriveClient {
         // One that still has its name and place gets the change after all.
         let now = self.item(node).await?;
         match tag(&now) {
-            Some(tag) if (&now.name, &now.parent_id) == (&node.name, &node.parent_id) => {
-                self.call(unchanged(request(), Some(tag))).await
-            }
+            Some(tag) if same_place(&now, node) => self.call(unchanged(request(), Some(tag))).await,
             _ => Ok(first),
         }
     }
@@ -1134,6 +1153,11 @@ impl OneDriveClient {
             },
             share_with: item["shared"].is_object().then(|| item["shared"].clone()),
             etag: text(&item["eTag"]),
+            drive_contents: (is_folder && !shortcut).then(|| DriveContents {
+                tag: text(&item["cTag"]),
+                size: item["size"].as_u64(),
+                children: item["folder"]["childCount"].as_u64(),
+            }),
             id,
             target,
             ..Default::default()
@@ -1189,11 +1213,36 @@ fn same_id(one: &str, other: &str) -> bool {
         true => id.trim_start_matches('0').to_owned(),
         false => id.to_owned(),
     };
-    bare(one) == bare(other)
+    let ((drive, one), (other_drive, other)) = (split_id(one), split_id(other));
+    drive == other_drive && bare(one) == bare(other)
+}
+
+fn same_place(one: &FileNode, other: &FileNode) -> bool {
+    one.name == other.name
+        && match (&one.parent_id, &other.parent_id) {
+            (Some(one), Some(other)) => same_id(one, other),
+            (one, other) => one == other,
+        }
+}
+
+/// Whether nothing in the folder `seen` has changed until `now`, as far as Graph
+/// tells. A folder's cTag changes with everything in it, at any depth.
+pub(super) fn same_contents(now: &FileNode, seen: &FileNode) -> bool {
+    let (Some(new), Some(old)) = (&now.drive_contents, &seen.drive_contents) else {
+        return false;
+    };
+    if new.tag.is_some() && old.tag.is_some() {
+        return new.tag == old.tag;
+    }
+    old.size.is_some()
+        && old.children.is_some()
+        && seen.modified.is_some()
+        && (new.size, new.children, &now.modified) == (old.size, old.children, &seen.modified)
 }
 
 /// What tells whether `node` is as it was listed: a file's content, or a
-/// folder's own facts, since Graph gives folders no tag for their content.
+/// folder's own facts, since not every OneDrive gives a folder a tag for its
+/// content.
 fn tag(node: &FileNode) -> Option<&str> {
     node.blob_id.as_deref().or(node.etag.as_deref())
 }

@@ -1,7 +1,7 @@
 //! Exercise the real mailbox worker, SQLite and durable queue over HTTP.
 use super::*;
 use crate::accounts::providers::GRAPH;
-use crate::graph::test_server::{MockGraph, Response};
+use crate::graph::test_server::{MockGraph, Response, grant};
 use serde_json::{Value, json};
 
 const FOLDERS: &str = "https://graph.microsoft.com/v1.0/me/mailFolders/delta?$deltatoken=folders";
@@ -370,7 +370,7 @@ async fn a_limit_inside_a_graph_batch_holds_up_only_what_met_it() {
         let id = f.message_id(&format!("m{at}")).await.unwrap();
         f.act(id, ActionKind::MarkRead, None).await;
     }
-    let ran = run_actions(&f.ctx, &f.config, &f.session.client).await;
+    let ran = run_actions(&f.ctx, &f.config, &f.session.client, &mut false).await;
     assert!(matches!(
         ran,
         Err(crate::error::CoreError::RateLimited { .. })
@@ -400,6 +400,8 @@ async fn a_graph_deletion_waits_for_the_move_before_it() {
             status: 500,
             body: Value::Null,
         },
+        // Where it is, as the move may have gone through.
+        Response::json(message("inbox")),
         Response {
             status: 201,
             body: json!({"id":"stable"}),
@@ -786,4 +788,143 @@ async fn outlook_edits_refresh_a_draft_but_leave_local_changes_in_a_separate_cop
     assert_eq!(local, "Local");
     let requests = f._server.finish().await;
     assert!(requests[10].path.contains("changeKey"));
+}
+
+/// A Graph id stays the same when a message moves, so the server is asked for
+/// its folder before the move is taken back, and nothing moves that is there.
+#[tokio::test]
+async fn undo_after_a_lost_graph_answer_asks_where_the_message_is() {
+    for (now_in, moves) in [("archive", 2), ("inbox", 1)] {
+        let mut replies = vec![
+            delta(
+                FOLDERS,
+                vec![folder("inbox", "Inbox"), folder("archive", "Archive")],
+            ),
+            delta(INBOX, vec![message("inbox")]),
+            delta(ARCHIVE, vec![]),
+            count(1),
+            count(0),
+            Response {
+                status: 502,
+                body: json!({}),
+            },
+            Response::json(json!({"id": "stable", "parentFolderId": now_in})),
+        ];
+        if moves == 2 {
+            replies.push(Response {
+                status: 201,
+                body: json!({"id": "stable"}),
+            });
+        }
+        let mut f = graph_fixture(replies).await;
+        f.pass().await;
+        let id = f.message_id("stable").await.unwrap();
+        f.act(id, ActionKind::Archive, None).await;
+        f.actions().await;
+        assert!(f.undo().await);
+        f.try_again().await;
+        assert_eq!(f.messages().await, [kept("Inbox", "Plan", false, true)]);
+        let requests = f._server.finish().await;
+        let moved = requests.iter().filter(|it| it.path.ends_with("/move"));
+        let moved = moved.map(|it| it.body["destinationId"].clone());
+        assert_eq!(moved.collect::<Vec<_>>(), ["archive", "inbox"][..moves]);
+    }
+}
+
+/// The first sync of an Inbox with one message, and then these `replies`.
+fn from_the_start(replies: Vec<Response>) -> Vec<Response> {
+    let folders = vec![folder("inbox", "Inbox"), folder("archive", "Archive")];
+    let mut all = vec![
+        delta(FOLDERS, folders),
+        delta(INBOX, vec![message("inbox")]),
+        delta(ARCHIVE, vec![]),
+        count(1),
+        count(0),
+    ];
+    all.extend(replies);
+    all
+}
+
+fn moved_message() -> Response {
+    Response {
+        status: 201,
+        body: json!({"id": "stable"}),
+    }
+}
+
+/// The message is in the Inbox with nothing left to do. After the first `tries`,
+/// Graph was told to archive it, and then to move it back.
+async fn is_back(f: &mut Fixture<MockGraph>, tries: usize) {
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan", false, true)]);
+    assert!(f.unfinished().await.is_empty());
+    let requests = f._server.finish().await;
+    let moved = requests.iter().filter(|it| it.path.ends_with("/move"));
+    let moved = moved.map(|it| it.body["destinationId"].clone());
+    let moved = moved.collect::<Vec<_>>();
+    assert_eq!(moved[tries..], ["archive", "inbox"]);
+}
+
+/// Undo comes while Graph is asked where the message is, which it never moved.
+/// So the move goes out first, and Undo after it.
+#[tokio::test]
+async fn undo_while_graph_is_asked_goes_out_last() {
+    let mut f = graph_fixture(from_the_start(vec![
+        Response {
+            status: 502,
+            body: json!({}),
+        },
+        Response::json(message("inbox")),
+        moved_message(),
+        Response::json(message("archive")),
+        moved_message(),
+    ]))
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::Archive, None).await;
+    f.actions().await;
+    let due = f.ctx.db.write(|conn| {
+        let sql = "UPDATE pending_actions SET not_before = NULL WHERE state = 'pending'";
+        Ok(conn.execute(sql, [])?)
+    });
+    due.await.unwrap();
+    f.undo_meanwhile(&f.session.client).await.unwrap();
+    f.try_again().await;
+    // The first try, whose answer was a gateway's error.
+    is_back(&mut f, 1).await;
+}
+
+/// Undo comes during the first try, which never reaches Graph, as the sign-in
+/// ran out. So the move still goes out before it.
+#[tokio::test]
+async fn undo_during_a_try_without_a_sign_in_goes_out_last() {
+    let mut f = graph_fixture(from_the_start(vec![
+        moved_message(),
+        Response::json(message("archive")),
+        moved_message(),
+    ]))
+    .await;
+    let token = f._server.token.clone();
+    let sign_in = "undo-without-a-sign-in";
+    let client = "11111111-2222-4333-8444-555555555555".into();
+    let (tokens, account_id) = (&f.ctx.tokens, f.config.id);
+    let stored = tokens.store_initial(
+        account_id,
+        token.clone(),
+        Some(3600),
+        Some(sign_in.into()),
+        client,
+        None,
+    );
+    stored.await.unwrap();
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::Archive, None).await;
+    grant(sign_in, "", None);
+    f.ctx.tokens.invalidate_rejected(account_id, &token).await;
+    let error = f.undo_meanwhile(&f.session.client).await.unwrap_err();
+    assert!(matches!(error, CoreError::NeedsReauth), "{error:?}");
+    grant(sign_in, "", Some(&token));
+    f.try_again().await;
+    is_back(&mut f, 0).await;
 }

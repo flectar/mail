@@ -287,6 +287,25 @@ fn onedrive_is_connected_opened_and_changed() {
     assert_eq!(sent.take(), ["connect  onedrive"]);
     stage.press("Disconnect");
     assert_eq!(sent.take(), ["disconnect  "]);
+    // With changes waiting it is asked first, over the dialog.
+    for (waiting, words) in [
+        (1, "One waiting change will be dropped."),
+        (3, "3 waiting changes will be dropped."),
+    ] {
+        files.set_waiting(waiting);
+        files.set_dialog("disconnect".into());
+        stage.draw();
+        assert!(stage.says("Disconnect OneDrive?") && stage.says(words));
+        stage.picture("disconnect-waiting");
+        stage.press("Cancel");
+        assert_eq!(sent.take(), Vec::<String>::new());
+        assert!(files.get_dialog().is_empty() && files.get_setup_open());
+    }
+    files.set_dialog("disconnect".into());
+    stage.draw();
+    stage.press("Disconnect");
+    assert_eq!(sent.take(), ["disconnect anyway "]);
+    assert!(files.get_dialog().is_empty());
     files.set_setup_open(false);
 
     let row = |name: &str, directory: bool| FileRow {

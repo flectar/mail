@@ -27,6 +27,7 @@ export { Network, AccountProxyRow } from "network.slint";
 export { LinkServices, LinkServiceRow } from "link-services.slint";
 export { CertificateTrust, CertificatePathEnd, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
 export { OlderEncryption } from "older-encryption.slint";
+export { AccountFormStatus } from "account-form-status.slint";
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
@@ -34,13 +35,17 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
+export { Diagnostics } from "diagnostics.slint";
 export { MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
+export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
+export { SenderContact } from "sender-contact.slint";
+export { IgnoreMail } from "ignored-mail.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 import { ContactEditor, ContactExit, ContactNameForm } from "contact-editor.slint";
 export { ContactEditor, ContactNameForm }
@@ -92,7 +97,7 @@ import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
-export { MessageDetails, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
+export { MessageDetails, MessagePerson, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
 export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
 export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
@@ -740,6 +745,8 @@ export global I18n {
         if (key == "Copied the message source") { return @tr("Copied the message source"); }
         if (key == "Could not read the message source: {}") { return @tr("Could not read the message source: {}", argument); }
         if (key == "Could not save the message: {}") { return @tr("Could not save the message: {}", argument); }
+        // A sender name past what the app saves, under its field (#1520).
+        if (key == "This name is too long. Use up to {} characters.") { return @tr("This name is too long. Use up to {} characters.", argument); }
         // Automatic Cc and Bcc (#252).
         if (key == "Copies saved.") { return @tr("Copies saved."); }
         if (key == "Could not save the copies: {}") { return @tr("Could not save the copies: {}", argument); }
@@ -798,6 +805,8 @@ export global I18n {
         if (key == "Could not save contact: {}") { return @tr("Could not save contact: {}", argument); }
         if (key == "Contact saved.") { return @tr("Contact saved."); }
         if (key == "Saved to contacts.") { return @tr("Saved to contacts."); }
+        if (key == "This contact no longer exists.") { return @tr("This contact no longer exists."); }
+        if (key == "Could not open contact: {}") { return @tr("Could not open contact: {}", argument); }
         if (key == "Could not delete: contact storage is unavailable.") { return @tr("Could not delete: contact storage is unavailable."); }
         if (key == "Could not delete contact: {}") { return @tr("Could not delete contact: {}", argument); }
         if (key == "Contact deleted.") { return @tr("Contact deleted."); }
@@ -940,11 +949,16 @@ export global I18n {
     ui-message-actions(key, argument, second-argument, third-argument) => {
         if (key == "Message action completed.") { return @tr("Message action completed."); }
         if (key == "Permanent deletion queued. Mail will disappear after the server confirms.") { return @tr("Permanent deletion queued. Mail will disappear after the server confirms."); }
+        if (key == "The mail server didn't make the change. It said: {}") { return @tr("The mail server didn't make the change. It said: {}", argument); }
+        if (key == "The mail server didn't make the change.") { return @tr("The mail server didn't make the change."); }
+        if (key == "The mail server didn't answer, so the change may not have been made. Try again later.") { return @tr("The mail server didn't answer, so the change may not have been made. Try again later."); }
+        if (key == "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.") { return @tr("Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it."); }
         if (key == "Message action failed: {}") { return @tr("Message action failed: {}", argument); }
         if (key == "Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again.") { return @tr("Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again."); }
         if (key == "Message action failed: message is no longer available") { return @tr("Message action failed: message is no longer available"); }
         if (key == "You don't have permission to change this mail.") { return @tr("You don't have permission to change this mail."); }
         if (key == "You don't have permission to change some of this mail.") { return @tr("You don't have permission to change some of this mail."); }
+        if (key == "{} has no archive folder. To archive mail, create a folder named “{}” there.") { return @tr("{} has no archive folder. To archive mail, create a folder named “{}” there.", argument, second-argument); }
         if (key == "Label added.") { return @tr("Label added."); }
         if (key == "Label removed.") { return @tr("Label removed."); }
         if (key == "Label created and added.") { return @tr("Label created and added."); }
@@ -995,6 +1009,7 @@ export global I18n {
         if (key == "{} conversations unstarred.") { return @tr("Conversation unstarred." | "{0} conversations unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "{} messages unstarred.") { return @tr("Message unstarred." | "{0} messages unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "This can no longer be undone.") { return @tr("This can no longer be undone."); }
+        if (key == "Could not undo. The mail was moved or deleted in the meantime.") { return @tr("Could not undo. The mail was moved or deleted in the meantime."); }
         if (key == "Could not undo: {}") { return @tr("Could not undo: {}", argument); }
         if (key == "This message names no way to unsubscribe.") { return @tr("This message names no way to unsubscribe."); }
         if (key == "Could not unsubscribe: {}") { return @tr("Could not unsubscribe: {}", argument); }
@@ -1004,6 +1019,9 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "Could not save the choice: {}") { return @tr("Could not save the choice: {}", argument); }
+        if (key == "{} conversations ignored.") { return @tr("Conversation ignored." | "{0} conversations ignored." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "Replies to this message are ignored.") { return @tr("Replies to this message are ignored."); }
         if (key == "You can allow up to {} senders and domains.") { return @tr("You can allow up to {} senders and domains.", argument); }
         if (key == "Import allowed senders") { return @tr("Import allowed senders"); }
         if (key == "Export allowed senders") { return @tr("Export allowed senders"); }
@@ -1045,6 +1063,9 @@ export global I18n {
         if (key == "Choose a message first.") { return @tr("Choose a message first."); }
         if (key == "Only drafts can be reopened for editing.") { return @tr("Only drafts can be reopened for editing."); }
         if (key == "Could not open draft: {}") { return @tr("Could not open draft: {}", argument); }
+        if (key == "This message couldn't be downloaded.") { return @tr("This message couldn't be downloaded."); }
+        if (key == "This message couldn't be downloaded. Check the connection and try again.") { return @tr("This message couldn't be downloaded. Check the connection and try again."); }
+        if (key == "Sign in again on this device to keep getting mail.") { return @tr("Sign in again on this device to keep getting mail."); }
         if (key == "Could not discard the draft: {}") { return @tr("Could not discard the draft: {}", argument); }
         if (key == "Could not open draft: invalid account identifier") { return @tr("Could not open draft: invalid account identifier"); }
         if (key == "Connected account") { return @tr("Connected account"); }
@@ -1567,6 +1588,9 @@ export component AppWindow inherits Window {
     // series.
     callback calendar-save-event(bool);
     callback select-contact(int);
+    // Contacts, on the saved contact `id` that has the address given, as the
+    // sender menu of a message opens it.
+    callback show-contact(int, string);
     callback search-contacts(string);
     callback select-contact-scope(string);
     callback toggle-contact-section(string, bool);
@@ -1678,6 +1702,9 @@ export component AppWindow inherits Window {
     in property <[CalendarBar]> calendar_week_bars: [];
     in property <int> calendar_week_lanes: 0;
     in property <[CalendarTimedBlock]> calendar_timed_blocks: [];
+    // The week view's current-time line: minutes from midnight, or -1 when
+    // today is not in the week on screen.
+    in property <int> calendar_now_minutes: -1;
     in property <[CalendarEventRow]> calendar_selected_day_events: [];
     in property <[CalendarAgendaRow]> calendar_agenda_rows: [];
     in property <[CalendarAgendaFilterRow]> calendar_agenda_filters: [];
@@ -1894,6 +1921,10 @@ export component AppWindow inherits Window {
             MailRules.close();
         }
         UnsavedChanges.answered(form, true);
+    }
+    // Someone in a message is to be shown while the form has unsaved changes.
+    public function ask-to-leave-contact(id: int) {
+        root.leave-contact(ContactExit.contact, id, "");
     }
     function go-from-contact(exit: ContactExit, id: int, scope: string) {
         root.contacts-detail-visible = exit == ContactExit.contact || exit == ContactExit.new;
@@ -2151,6 +2182,9 @@ export component AppWindow inherits Window {
     // This content-driven breakpoint is the smallest width that can hold the
     // rail, folders, message list, and a useful reading pane simultaneously.
     out property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
+    // A narrow window's composer covers it, so no notice shows then.
+    private property <bool> notice-covered: root.compact-layout && ComposerUi.open;
+    changed notice-covered => { Notice.covered = root.notice-covered; }
     // In the integrated frame the window controls sit over the top corners
     // and toolbars reserve room for them, so content keeps the full window.
     // Desktop windows with accounts show a top bar above the product rail,
@@ -2175,7 +2209,7 @@ export component AppWindow inherits Window {
     // above the on-screen keyboard while it's open.
     private property <length> content-height: root.height - root.content-y - root.keyboard-inset;
     private property <length> end-inset: root.safe-area-insets.bottom;
-    changed end-inset => { root.sync-window-chrome(); }
+    changed safe-area-insets => { root.sync-window-chrome(); }
     // A keyboard that floats over a tablet's page takes no room from it, as
     // UIKit's layout guide for the keyboard has it. iOS moves the keyboard's
     // place as it opens and closes, and Android changes its height.
@@ -2183,13 +2217,14 @@ export component AppWindow inherits Window {
         : Platform.os == OperatingSystemType.ios ? root.height - root.virtual-keyboard-position.y
         : root.virtual-keyboard-size.height;
     // What it takes from a page. A field without any room to show loses the
-    // cursor, so a row, a line of text and a bar stay on a small phone held
-    // sideways. With a hardware keyboard attached, Android's own on-screen
-    // keyboard can report the whole window as its place while it shows
-    // nothing. Then the page stays as it is.
+    // cursor, so a field and a bar stay on a small phone held sideways, and a
+    // message can do with less. With a hardware keyboard attached, Android's
+    // own on-screen keyboard can report the whole window as its place while it
+    // shows nothing. Then the page stays as it is.
     private property <length> keyboard-inset: max(root.end-inset,
         root.keyboard-height > root.height - root.content-y - 44px ? 0px
-        : min(root.keyboard-height, root.height - root.content-y - 144px));
+        : min(root.keyboard-height, root.height - root.content-y - (root.message-alone ? 88px : 144px)));
+    private property <bool> message-alone: root.compact-layout && ComposerUi.open && !root.dialog-open;
     changed keyboard-inset => { root.sync-window-chrome(); }
     // The questions placed over the content area, and the pickers and forms.
     private property <bool> asking: BlockSender.stage == "confirm"
@@ -2689,6 +2724,10 @@ export component AppWindow inherits Window {
         WindowChrome.top-bar = root.top-bar;
         WindowChrome.end-inset = root.end-inset;
         WindowChrome.keyboard-inset = root.keyboard-inset;
+        PopupMenuSpace.covered-top = root.safe-area-insets.top;
+        PopupMenuSpace.covered-bottom = root.end-inset;
+        PopupMenuSpace.covered-left = root.safe-area-insets.left;
+        PopupMenuSpace.covered-right = root.safe-area-insets.right;
         AppTheme.top-bar = root.top-bar;
         TabsUi.enabled = root.tabs-on;
         TabsUi.compact = root.compact-layout;
@@ -3023,6 +3062,7 @@ export component AppWindow inherits Window {
             week-bars: root.calendar_week_bars;
             week-lanes: root.calendar_week_lanes;
             timed-blocks: root.calendar_timed_blocks;
+            now-minutes: root.calendar_now_minutes;
             selected-day-events: root.calendar_selected_day_events;
             agenda-rows: root.calendar_agenda_rows;
             agenda-filters: root.calendar_agenda_filters;
@@ -3635,7 +3675,7 @@ export component AppWindow inherits Window {
 
         // A message on its way out, with a way to take it back. A phone's
         // composer covers the window, so it waits for that to close.
-        if Notice.shown && !(root.compact-layout && ComposerUi.open) : NoticeToast {
+        if Notice.shown && !root.notice-covered : NoticeToast {
             // While a view's dialog is open, the notice centers on the
             // dialog's area, so the window backdrop never cuts across it.
             private property <bool> over-view-dialog: root.view-dialog.open && !root.window-dialog-open;

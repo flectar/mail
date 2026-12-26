@@ -110,14 +110,14 @@ pub(super) fn update_email_selection(
     ui.set_has_selection(renderer.has_selection());
 }
 
-pub(super) fn email_viewport_size(host: &ReaderRef) -> (u32, u32) {
+pub(super) fn email_viewport_size(host: &ReaderRef) -> (f32, f32) {
     let ui = host.ui();
-    let width = ui.get_email_viewport_width().max(1.0).ceil() as u32;
-    let height = ui.get_email_viewport_height().max(1.0).ceil() as u32;
+    let width = ui.get_email_viewport_width();
+    let height = ui.get_email_viewport_height();
     // Before Slint's first layout pass these output properties can still be
     // zero. Use the fallback canvas only for that initial frame.
-    if width <= 1 || height <= 1 {
-        (520, 900)
+    if width <= 1.0 || height <= 1.0 {
+        (520.0, 900.0)
     } else {
         (width, height)
     }
@@ -143,6 +143,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     let block = host.block_sender();
     block.set_available(false);
     block.set_blocked(false);
+    crate::sender_contact::clear(host);
     crate::invitation::clear(host);
     crate::read_receipts::clear(host);
     let reader = host.email();
@@ -156,6 +157,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_context_link("".into());
     reader.set_width_ratio(1.0);
     reader.set_failed_images(0);
+    reader.set_limited_images(0);
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
     reader.set_selection_start(Default::default());
@@ -209,7 +211,7 @@ pub(super) fn mailbox_text(name: &str, address: &str) -> String {
     }
 }
 
-/// In the Scheduled view: when the open draft goes out, or why it hasn't.
+/// When the open draft goes out, or why it hasn't.
 pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
     let send_later = host.send_later();
     send_later.set_open_send_time(
@@ -225,25 +227,46 @@ pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
 }
 
 /// Who a message is from and to, each with their address, and when it was
-/// sent, as the reader's details list them.
-pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
+/// sent, as the reader's details list them. Each person says whether they
+/// can be saved as a contact, which no one can be when it is `withheld`,
+/// nor the user's `own` addresses or the sender of mail the user sent
+/// (`sender_contact::offered`).
+pub(super) fn message_details(
+    email: &MailMessage,
+    withheld: bool,
+    own: &[String],
+) -> MessageDetails {
     let shown_email = flectar_mail_core::link_safety::shown_email;
-    let line = |name: Option<&str>, raw: &str| -> slint::SharedString {
-        let shown = shown_email(raw);
-        match name.map(str::trim).filter(|name| {
-            !name.is_empty()
-                && !name.eq_ignore_ascii_case(raw.trim())
-                && !name.eq_ignore_ascii_case(&shown)
-        }) {
-            Some(name) => format!("{name} <{shown}>").into(),
-            None => shown.into(),
+    let person = |name: Option<&str>, address: &str, offered: bool| {
+        let shown = shown_email(address);
+        let name = name
+            .map(str::trim)
+            .filter(|name| {
+                !name.is_empty()
+                    && !name.eq_ignore_ascii_case(address)
+                    && !name.eq_ignore_ascii_case(&shown)
+            })
+            .unwrap_or_default();
+        MessagePerson {
+            text: if name.is_empty() {
+                shown.into()
+            } else {
+                format!("{name} <{shown}>").into()
+            },
+            name: name.into(),
+            address: address.into(),
+            offered,
+            saved: false,
         }
     };
-    let lines = |people: &[flectar_mail_core::models::Address]| {
+    let people = |people: &[flectar_mail_core::models::Address]| {
         ModelRc::new(VecModel::from(
             people
                 .iter()
-                .map(|person| line(person.name.as_deref(), &person.email))
+                .map(|someone| {
+                    let offered = crate::sender_contact::offered(&someone.email, withheld, own);
+                    person(someone.name.as_deref(), someone.email.trim(), offered)
+                })
                 .collect::<Vec<_>>(),
         ))
     };
@@ -258,11 +281,21 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
         .unwrap_or_default();
     let reply_to = email.reply_to_line.as_ref();
     MessageDetails {
-        from: line(Some(&email.sender), &email.address),
-        to: lines(&email.to_people),
-        cc: lines(&email.cc_people),
+        from: person(
+            Some(&email.sender),
+            &email.address,
+            crate::sender_contact::sender_offered(email, withheld, own),
+        ),
+        to: people(&email.to_people),
+        cc: people(&email.cc_people),
         date: date.into(),
-        reply_to: lines(&email.reply_to_people),
+        reply_to: ModelRc::new(VecModel::from(
+            email
+                .reply_to_people
+                .iter()
+                .map(|a| person(a.name.as_deref(), a.email.trim(), false).text)
+                .collect::<Vec<_>>(),
+        )),
         reply_to_addresses: reply_to
             .map(|reply_to| {
                 reply_to
@@ -302,7 +335,12 @@ pub(super) fn apply_email(
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
     ui.set_selected_to(email.to.clone().into());
-    ui.set_selected_details(message_details(&email));
+    let draft = email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT";
+    let own = crate::sender_contact::own_addresses();
+    // No one is offered from a draft, nor from the list's row that stands in
+    // for the message while its conversation loads.
+    let withheld = draft || !crate::sender_contact::loaded(host, &email);
+    ui.set_selected_details(message_details(&email, withheld, &own));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());
     project_send_later(host, &email);
@@ -318,6 +356,7 @@ pub(super) fn apply_email(
     block.set_available(email.can_block);
     block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
     block.set_blocked(email.sender_blocked);
+    crate::sender_contact::project(host, &email, withheld, &own);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
     crate::translation::project(host, &email);
@@ -403,15 +442,6 @@ pub(super) fn apply_email(
     email_renderer
         .borrow_mut()
         .prepare_for(viewport_width, viewport_height, scale);
-    // The GPU lays messages out for the reader's size to the fraction.
-    #[cfg(feature = "gpu-renderer")]
-    if use_wgpu && ui.get_email_viewport_width() > 1.0 {
-        email_renderer.borrow_mut().prepare_for_gpu(
-            ui.get_email_viewport_width(),
-            ui.get_email_viewport_height(),
-            scale,
-        );
-    }
     let bookmark = if same_message {
         email_renderer.borrow().selection_bookmark()
     } else {
@@ -472,7 +502,7 @@ pub(super) fn apply_email(
                 }
             };
         reader.set_zoom(renderer.zoom);
-        reader.set_width_ratio((renderer.layout_width / width.max(1) as f32).max(1.0));
+        reader.set_width_ratio((renderer.layout_width / width).max(1.0));
         // Fitting it to the reader can bring in the sender's styles for
         // another width, which may hide or show text.
         if renderer.layout_count != layouts {
@@ -480,7 +510,9 @@ pub(super) fn apply_email(
         }
         publish_reader_items(host, &renderer);
         reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
-        reader.set_failed_images(renderer.failed_images());
+        let missing_images = renderer.missing_image_counts();
+        reader.set_failed_images(missing_images.failed);
+        reader.set_limited_images(missing_images.limited);
         reader.set_notice(renderer.notice.clone().unwrap_or_default().into());
         reader.set_revision(renderer.metadata_revision as i32);
         drop(renderer);
@@ -639,7 +671,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     // viewport the window hasn't reported yet would scale them up by
     // hundreds, showing only their first pixel.
     let (width, _) = email_viewport_size(host);
-    reader.set_width_ratio((renderer.layout_width / width as f32).max(1.0));
+    reader.set_width_ratio((renderer.layout_width / width).max(1.0));
     let (start, end) = renderer.selection_carets();
     reader.set_selection_start(start);
     reader.set_selection_end(end);
@@ -652,7 +684,9 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
         return;
     }
     reader.set_revision(renderer.metadata_revision as i32);
-    reader.set_failed_images(renderer.failed_images());
+    let missing_images = renderer.missing_image_counts();
+    reader.set_failed_images(missing_images.failed);
+    reader.set_limited_images(missing_images.limited);
     publish_reader_items(host, &renderer);
     reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
     if let Some(notice) = &renderer.notice {

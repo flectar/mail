@@ -11,6 +11,7 @@ use crate::config::Paths;
 use crate::db::{Db, repo};
 use crate::embed::store::VectorIndex;
 use crate::error::{CoreError, Result};
+use crate::sync::pacing::Pace;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,21 +25,21 @@ const IDLE: Duration = Duration::from_secs(3);
 const ERR_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Spawn the worker. Returns immediately; the task runs for the process life.
-pub fn spawn(db: Db, state: Arc<EmbedState>, paths: Arc<Paths>) {
+pub fn spawn(db: Db, state: Arc<EmbedState>, paths: Arc<Paths>, pace: Arc<Pace>) {
     tokio::spawn(async move {
-        run(db, state, paths).await;
+        run(db, state, paths, pace).await;
     });
 }
 
-async fn run(db: Db, state: Arc<EmbedState>, paths: Arc<Paths>) {
+async fn run(db: Db, state: Arc<EmbedState>, paths: Arc<Paths>, pace: Arc<Pace>) {
     loop {
-        match tick(&db, &state, &paths).await {
+        match tick(&db, &state, &paths, &pace).await {
             Ok(true) => {
                 tokio::time::sleep(WORK_YIELD).await;
             }
             Ok(false) => tokio::time::sleep(IDLE).await,
             Err(e) => {
-                tracing::warn!("embed worker: {e}");
+                tracing::warn!(error = %e, "embed worker failed");
                 tokio::time::sleep(ERR_BACKOFF).await;
             }
         }
@@ -46,7 +47,12 @@ async fn run(db: Db, state: Arc<EmbedState>, paths: Arc<Paths>) {
 }
 
 /// One cycle. Returns Ok(true) if it embedded at least one message.
-async fn tick(db: &Db, state: &Arc<EmbedState>, paths: &Arc<Paths>) -> Result<bool> {
+async fn tick(
+    db: &Db,
+    state: &Arc<EmbedState>,
+    paths: &Arc<Paths>,
+    pace: &Arc<Pace>,
+) -> Result<bool> {
     let settings = db.read(|conn| repo::settings::get(conn)).await?;
     if settings.embedding_backend != "local" {
         // Disabled: drop any loaded model so we don't pin memory.
@@ -62,8 +68,9 @@ async fn tick(db: &Db, state: &Arc<EmbedState>, paths: &Arc<Paths>) -> Result<bo
     // Live mail, user actions, and an opened message always outrank semantic
     // indexing. Candle can otherwise consume several CPU cores while the IMAP
     // actor is trying to make the Inbox usable.
+    let pace = Arc::clone(pace);
     if db
-        .read(|conn| repo::messages::foreground_busy(conn))
+        .read(move |conn| repo::messages::foreground_busy(conn, &pace))
         .await?
     {
         return Ok(false);
@@ -169,13 +176,17 @@ async fn ensure_ready(
     state.clear_query_cache().await;
 
     if is_switch {
-        tracing::info!("embed model switched {prev} -> {model_id}; requeuing corpus");
+        tracing::info!(
+            previous = %prev,
+            model = %model_id,
+            "embed model switched; requeuing corpus"
+        );
         db.write(|conn| repo::embeddings::mark_all_pending(conn).map(|_| ()))
             .await?;
         let m = model_id.clone();
         db.write(move |conn| repo::embeddings::prune_other_models(conn, &m))
             .await?;
     }
-    tracing::info!("embed ready: model={model_id}");
+    tracing::info!(model = %model_id, "embed ready");
     Ok(())
 }

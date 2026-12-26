@@ -5,13 +5,18 @@
 //! (src/composer.rs).
 
 mod permission;
+#[cfg(all(test, desktop))]
+mod tests;
 
 use permission::Request;
 pub(super) use permission::set_permissions;
 
 use super::*;
 use crate::mail_work::UndoableBatch;
-use flectar_mail_core::models::QueueSendResult;
+use flectar_mail_core::{
+    db::repo, error::CoreError, events::ChangeFailure, models::QueueSendResult,
+};
+use i_slint_core::window::WindowInner;
 
 /// How long "Message sent." stays.
 const SENT_NOTICE_FOR: Duration = Duration::from_secs(4);
@@ -68,10 +73,14 @@ enum Shown {
         address: String,
         action_ids: Vec<i64>,
     },
+    /// Conversations, or the replies to a message, that are ignored now.
+    Ignore(flectar_mail_core::ignored_mail::Ignoring),
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
     /// An action on a lot of mail still runs.
     Working,
+    /// A draft is on its way from the server.
+    Loading,
     /// The server didn't make a change.
     Failed,
     /// News with nothing to take back.
@@ -144,12 +153,37 @@ pub(super) fn install(
     notice.on_dismiss(|| with_undo(|undo| undo.dismiss()));
 }
 
+/// While the notice offers Undo, its key does what its button does, wherever
+/// the focus in `window` is. A text field keeps the key for its own undo, and
+/// a dialog waits for its answer. Returns whether `press` was that key.
+#[cfg(desktop)]
+pub(super) fn key_pressed(
+    app: &AppWindow,
+    window: &slint::Window,
+    press: &crate::shortcuts::Press,
+) -> bool {
+    let notice = app.global::<Notice>();
+    let single_keys = app.global::<Shortcuts>().get_single_keys();
+    let undoes = notice.get_can_undo()
+        && !app.get_dialog_open()
+        && !app.global::<ComposerUi>().get_modal()
+        && !app.get_calendar_editor_shown()
+        && !crate::shortcuts::recording()
+        && !WindowInner::from_pub(window).text_input_focused()
+        && crate::shortcuts::runs(press, "undo", single_keys);
+    if undoes {
+        notice.invoke_act();
+    }
+    undoes
+}
+
 /// Say so when the folders of the mail kept a change from some or all of it.
 pub(super) fn tell_refusals(app: &AppWindow, acted: &crate::mail::Acted) {
     match acted {
         crate::mail::Acted::Done { partly: false, .. } => {}
         crate::mail::Acted::Done { partly: true, .. } => partly_allowed(app),
         crate::mail::Acted::NotAllowed => not_allowed(app),
+        crate::mail::Acted::NoArchive(address) => warn(app, no_archive(address)),
     }
 }
 
@@ -214,16 +248,50 @@ pub(super) fn blocked(app: &AppWindow, address: String, action_ids: Vec<i64>) {
     });
 }
 
-/// A rule just ran on `count` messages in the Inbox: tell of it, with Undo.
-pub(super) fn ruled(app: &AppWindow, count: i32, action_ids: Vec<i64>) {
+/// The user just ignored mail: tell of it, with Undo.
+pub(super) fn ignored(
+    app: &AppWindow,
+    message: UiMessage,
+    done: flectar_mail_core::ignored_mail::Ignoring,
+) {
     with_undo(|undo| {
+        let hide_after = Some(GESTURE_NOTICE_FOR);
+        undo.show(app, Shown::Ignore(done), message, "undo", hide_after);
+    });
+}
+
+/// A rule just ran on mail in the Inbox: tell how much of it changed, with
+/// Undo, and whether folders kept some or all of it as it was.
+pub(super) fn ruled(app: &AppWindow, run: flectar_mail_core::rules::RuleRun) {
+    if run.changed == 0 && run.refused > 0 {
+        return not_allowed(app);
+    }
+    with_undo(|undo| {
+        let failed = undo.some_failed(&run.action_ids);
+        // Nothing changed, or only labels that no action is kept for.
+        let action = if run.action_ids.is_empty() {
+            ""
+        } else {
+            "undo"
+        };
         undo.show(
             app,
-            Shown::Gesture { action_ids },
-            UiMessage::detail("Rule applied to {} messages.", count),
-            "undo",
+            Shown::Gesture {
+                action_ids: run.action_ids,
+            },
+            UiMessage::detail("Rule applied to {} messages.", run.changed),
+            action,
             Some(GESTURE_NOTICE_FOR),
         );
+        if failed {
+            // The notice says so already.
+        } else if run.refused > 0 {
+            app.global::<Notice>().set_note(partly_allowed_message());
+        } else if let Some(error) = &run.failure {
+            let words = shown_words(&error.to_string());
+            let failed = UiMessage::detail("Message action failed: {}", words);
+            app.global::<Notice>().set_note(failed);
+        }
     });
 }
 
@@ -240,6 +308,17 @@ pub(super) fn not_allowed(app: &AppWindow) {
         app,
         UiMessage::plain("You don't have permission to change this mail."),
     );
+}
+
+/// Why mail wasn't archived in the account `address`, which has no folder for
+/// it. The name is the one the app looks for, whatever the language.
+pub(super) fn no_archive(address: &str) -> UiMessage {
+    let [name, ..] = flectar_mail_core::models::roles::ARCHIVE_NAMES;
+    UiMessage::arguments(
+        "{} has no archive folder. To archive mail, create a folder named “{}” there.",
+        address,
+        name,
+    )
 }
 
 /// [`not_allowed`] for a part of the mail, where the rest has nothing to take
@@ -267,7 +346,7 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
         {
             let mut failed = undo.failed.borrow_mut();
             failed.action_ids.extend(changes.action_ids);
-            failed.error = changes.error;
+            failed.why = changes.why;
         }
         let shown = undo.shown.borrow().clone();
         match shown {
@@ -285,12 +364,52 @@ pub(super) fn changes_failed(app: &AppWindow, changes: startup::FailedChanges) {
     });
 }
 
-/// Why changes failed, mostly in the server's own words, so without the
-/// characters that would change how the rest of the text reads.
-fn failure_message(error: &str) -> UiMessage {
-    let error = flectar_mail_core::mime::without_bidi_controls(error);
-    let error = error.replace(char::is_control, " ");
-    UiMessage::detail("Message action failed: {}", error)
+/// The most characters of a server's words that show, as many as of an AI
+/// server's answer.
+const MAX_WORDS: usize = 400;
+
+/// Words from elsewhere, without the characters that would change how the
+/// rest of the text reads.
+fn shown_words(words: &str) -> String {
+    let words = flectar_mail_core::mime::without_bidi_controls(words);
+    let mut words = words.replace(char::is_control, " ");
+    if let Some((end, _)) = words.char_indices().nth(MAX_WORDS) {
+        words.truncate(end);
+        words.push('…');
+    }
+    words
+}
+
+/// Why changes failed.
+fn failure_message(why: &ChangeFailure) -> UiMessage {
+    match why {
+        ChangeFailure::Said(words) => UiMessage::detail(
+            "The mail server didn't make the change. It said: {}",
+            shown_words(words),
+        ),
+        ChangeFailure::Unsaid => UiMessage::plain("The mail server didn't make the change."),
+        ChangeFailure::Unanswered => UiMessage::plain(
+            "The mail server didn't answer, so the change may not have been made. Try again later.",
+        ),
+        ChangeFailure::MovedOn => moved_on_message(),
+        ChangeFailure::TrashGrew => UiMessage::plain(
+            "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
+        ),
+    }
+}
+
+fn moved_on_message() -> UiMessage {
+    UiMessage::plain("Could not undo. The mail was moved or deleted in the meantime.")
+}
+
+/// Why Undo took back nothing, or not all of it.
+fn not_undone(error: &CoreError) -> UiMessage {
+    match error {
+        CoreError::NotFound(what) if what == repo::actions::MOVED_ON => moved_on_message(),
+        // The folders let only a part of the mail go back.
+        CoreError::NotAllowed(_) => partly_allowed_message(),
+        error => UiMessage::detail("Could not undo: {}", error),
+    }
 }
 
 /// An action on a lot of mail starts: the notice says so if it takes a while.
@@ -314,6 +433,29 @@ pub(super) fn worked() {
         undo.working.stop();
         let shown = undo.shown.borrow().clone();
         if shown == Some(Shown::Working) {
+            undo.hide_notice();
+        }
+    });
+}
+
+/// A draft comes from the server, to open once it is here.
+pub(super) fn loading(app: &AppWindow) {
+    with_undo(|undo| {
+        undo.show(
+            app,
+            Shown::Loading,
+            UiMessage::plain("Loading message…"),
+            "",
+            None,
+        );
+    });
+}
+
+/// That draft is here, or it can't be had.
+pub(super) fn loaded() {
+    with_undo(|undo| {
+        let shown = undo.shown.borrow().clone();
+        if shown == Some(Shown::Loading) {
             undo.hide_notice();
         }
     });
@@ -376,6 +518,25 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle, limit: Duration
 
 pub(super) fn handed_over_finished(action_id: i64, result: Result<(), String>) {
     with_undo(|undo| undo.finished(action_id, result));
+}
+
+/// A question that was answered takes the focus with it when it closes, and
+/// then no key reaches the mail view, Undo's neither. The view takes the keys
+/// back once the question is gone, unless something else has them.
+fn give_keys_back(app: &AppWindow) {
+    let app = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        let window = WindowInner::from_pub(app.window());
+        window.ensure_tree_instantiated();
+        let nothing_focused = window.focus_item.borrow().upgrade().is_none();
+        if nothing_focused {
+            let notice = app.global::<Notice>();
+            notice.set_keys_back(notice.get_keys_back().wrapping_add(1));
+        }
+    });
 }
 
 impl Undo {
@@ -451,6 +612,9 @@ impl Undo {
             }
             None => self.hide.stop(),
         }
+        if action == "undo" {
+            give_keys_back(app);
+        }
         if some_failed {
             self.note_failure(app);
         }
@@ -468,7 +632,7 @@ impl Undo {
 
     /// Say why changes failed, in a notice of its own.
     fn show_failure(self: &Rc<Self>, app: &AppWindow) {
-        let message = failure_message(&self.failed.borrow().error);
+        let message = failure_message(&self.failed.borrow().why);
         self.show(app, Shown::Failed, message, "", None);
         self.untold.set(false);
     }
@@ -476,7 +640,7 @@ impl Undo {
     /// Say it in the second line of the notice that shows, which then stays
     /// until the user closes it.
     fn note_failure(&self, app: &AppWindow) {
-        let message = failure_message(&self.failed.borrow().error);
+        let message = failure_message(&self.failed.borrow().why);
         app.global::<Notice>().set_note(message);
         self.hide.stop();
         self.untold.set(false);
@@ -531,6 +695,7 @@ impl Undo {
                     action_ids,
                 },
             ) => self.undo_block(&app, address, action_ids),
+            ("undo", Shown::Ignore(done)) => self.undo_ignore(&app, done),
             ("open-draft", Shown::Send { draft_id, .. }) => {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
@@ -585,7 +750,10 @@ impl Undo {
             return;
         };
         // The mail list follows the core's update of the mail put back.
-        self.take_back(app, async move { core.undo_actions(action_ids).await });
+        self.take_back(app, async move {
+            let undone = core.undo_actions(action_ids).await;
+            undone.map_err(|error| not_undone(&error))
+        });
     }
 
     fn undo_block(self: &Rc<Self>, app: &AppWindow, address: String, action_ids: Vec<i64>) {
@@ -593,12 +761,33 @@ impl Undo {
             return;
         };
         if let Err(error) = self.runtime.block_on(core.unblock_sender(&address)) {
-            self.taken_back(self.serial.get(), Err(error));
+            let message = UiMessage::detail("Could not undo: {}", error);
+            self.taken_back(self.serial.get(), Err(message));
             return;
         }
         crate::block_sender::unblocked(&address);
         self.take_back(app, async move {
-            Ok(action_ids.is_empty() || core.undo_actions(action_ids).await?)
+            if action_ids.is_empty() {
+                return Ok(true);
+            }
+            let undone = core.undo_actions(action_ids).await;
+            undone.map_err(|error| not_undone(&error))
+        });
+    }
+
+    fn undo_ignore(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        done: flectar_mail_core::ignored_mail::Ignoring,
+    ) {
+        let Some(core) = self.state.borrow().core.clone() else {
+            return;
+        };
+        // The marks in the list follow the core's update of its mail.
+        let core = core.file_core();
+        self.take_back(app, async move {
+            let undone = core.undo_ignore(done).await;
+            undone.map(|()| true).map_err(|error| not_undone(&error))
         });
     }
 
@@ -607,7 +796,7 @@ impl Undo {
     fn take_back(
         self: &Rc<Self>,
         app: &AppWindow,
-        undo: impl Future<Output = Result<bool, String>> + Send + 'static,
+        undo: impl Future<Output = Result<bool, UiMessage>> + Send + 'static,
     ) {
         self.hide.stop();
         app.global::<Notice>().set_action("".into());
@@ -621,7 +810,7 @@ impl Undo {
     }
 
     /// What the notice `serial` told of is taken back, or could not be.
-    fn taken_back(self: &Rc<Self>, serial: u64, result: Result<bool, String>) {
+    fn taken_back(self: &Rc<Self>, serial: u64, result: Result<bool, UiMessage>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -634,7 +823,7 @@ impl Undo {
                 return;
             }
             Ok(false) => UiMessage::plain("This can no longer be undone."),
-            Err(error) => UiMessage::detail("Could not undo: {}", error),
+            Err(message) => message,
         };
         self.show(&app, Shown::Note, message, "", Some(ANSWER_NOTICE_FOR));
     }

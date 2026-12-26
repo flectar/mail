@@ -98,11 +98,19 @@ impl Hunspell {
         let _indexing = self.indexing.lock().unwrap_or_else(|e| e.into_inner());
         for dictionary in unindexed {
             // Another message may have indexed it while this one waited.
-            if self.speller.cache().is_built(dictionary) {
+            if self.speller.is_indexed(dictionary) {
                 continue;
             }
-            if let Err(error) = (self.indexer)(&self.cache_dir, dictionary) {
-                tracing::warn!(%error, dictionary = %dictionary.name, "spelling dictionary unusable");
+            let indexed = (self.indexer)(&self.cache_dir, dictionary).and_then(|()| {
+                if self.speller.is_indexed(dictionary) {
+                    Ok(())
+                } else {
+                    Err("the new index doesn't open".to_owned())
+                }
+            });
+            if let Err(error) = indexed {
+                // A file of the user's own, so not a name the log writes.
+                tracing::warn!(%error, name = %dictionary.name, "spelling dictionary unusable");
                 self.failed
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -313,6 +321,83 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn an_index_that_does_not_open_is_made_again_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        static OPENS: AtomicUsize = AtomicUsize::new(0);
+        fn refuse_indexes(cache_dir: &Path) {
+            for entry in std::fs::read_dir(cache_dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|extension| extension == "idx") {
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::write(&path, b"another format").unwrap();
+                }
+            }
+        }
+        fn index_counted(cache_dir: &Path, dictionary: &Dictionary) -> Result<(), String> {
+            ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            index_here(cache_dir, dictionary)?;
+            if OPENS.load(Ordering::Relaxed) == 0 {
+                refuse_indexes(cache_dir);
+            }
+            Ok(())
+        }
+        let system = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        installed_english(system.path());
+        let open = || {
+            let checker = Hunspell::with(
+                cache.path().to_owned(),
+                vec![system.path().to_owned()],
+                None,
+                index_counted,
+            );
+            checker.languages();
+            checker
+        };
+        let english = vec!["en_US".to_owned()];
+        let misspelled = |checker: &Hunspell| {
+            let found = checker.check("Teh cat", &english, &[], &[]).unwrap();
+            found.len()
+        };
+
+        // An index that is refused as soon as it's made isn't made at every check.
+        let checker = open();
+        assert_eq!((misspelled(&checker), misspelled(&checker)), (0, 0));
+        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
+
+        // The next launch finds the refused one and makes it again.
+        OPENS.store(1, Ordering::Relaxed);
+        let checker = open();
+        assert_eq!((misspelled(&checker), misspelled(&checker)), (1, 1));
+        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_log_leaves_out_what_a_dictionarys_file_is_called() {
+        let system = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        for extension in ["aff", "dic"] {
+            std::fs::write(system.path().join(format!("ana_lopez.{extension}")), "").unwrap();
+        }
+        let checker = Hunspell::with(
+            cache.path().to_owned(),
+            vec![system.path().to_owned()],
+            None,
+            |_, _| Err("timed out".into()),
+        );
+        checker.languages();
+        let (terminal, file) = crate::app_log::tests::logged(None, false, || {
+            let own = ["ana_lopez".to_owned()];
+            assert!(checker.check("Teh", &own, &[], &[]).unwrap().is_empty());
+        });
+        for log in [terminal, file] {
+            assert!(log.contains("unusable error=\"timed out\""), "{log}");
+            assert!(!log.contains("ana"), "{log}");
+        }
     }
 
     #[test]

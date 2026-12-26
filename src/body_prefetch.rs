@@ -11,7 +11,7 @@
 //! it changed, and a row opened from it is loaded again in the background as
 //! before.
 
-use crate::mail::{CoreMailSource, MailConversation, MailMessage};
+use crate::mail::{CoreMailSource, ListedFor, MailConversation, MailMessage};
 use crate::renderer::render_timings_enabled;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -24,6 +24,8 @@ struct Entry {
     row_id: i32,
     thread_id: Option<i64>,
     message_id: Option<i64>,
+    /// The same conversation opens on another message from another list.
+    listed_for: ListedFor,
     conversation: MailConversation,
 }
 
@@ -94,9 +96,9 @@ pub(crate) fn each_message(f: &mut impl FnMut(&mut MailMessage)) {
 }
 
 /// The conversation read ahead for `row`, if it was read for the same
-/// thread or message. It leaves the cache.
+/// thread or message, and to open on the same. It leaves the cache.
 pub(crate) fn take(row: &MailMessage) -> Option<MailConversation> {
-    let found = take_row(row.id, row.thread_id, row.message_id);
+    let found = take_row(row.id, row.thread_id, row.message_id, row.listed_for());
     if render_timings_enabled() {
         eprintln!(
             "body prefetch {} row={} thread={:?} message={:?}",
@@ -113,11 +115,14 @@ fn take_row(
     row_id: i32,
     thread_id: Option<i64>,
     message_id: Option<i64>,
+    listed_for: ListedFor,
 ) -> Option<MailConversation> {
     CACHE.with_borrow_mut(|cache| {
         let index = cache.entries.iter().position(|entry| entry.row_id == row_id)?;
         let entry = cache.entries.remove(index);
-        (entry.thread_id == thread_id && entry.message_id == message_id)
+        (entry.thread_id == thread_id
+            && entry.message_id == message_id
+            && entry.listed_for == listed_for)
             .then_some(entry.conversation)
     })
 }
@@ -177,6 +182,7 @@ pub(crate) fn put(row: &MailMessage, conversation: MailConversation) {
             row_id: row.id,
             thread_id: row.thread_id,
             message_id: row.message_id,
+            listed_for: row.listed_for(),
             conversation,
         });
     });
@@ -213,7 +219,7 @@ fn finish_read(row: &MailMessage, token: u64, result: Result<Option<MailConversa
             Ok(None) => return,
             Err(error) => {
                 if render_timings_enabled() {
-                    eprintln!("body prefetch failed: {error}");
+                    tracing::warn!(%error, "body prefetch failed");
                 }
                 return;
             }
@@ -238,6 +244,7 @@ fn finish_read(row: &MailMessage, token: u64, result: Result<Option<MailConversa
             row_id: row.id,
             thread_id: row.thread_id,
             message_id: row.message_id,
+            listed_for: row.listed_for(),
             conversation,
         });
     });
@@ -253,7 +260,11 @@ mod tests {
                 row_id,
                 thread_id: Some(thread_id),
                 message_id: None,
-                conversation: MailConversation { messages: Vec::new() },
+                listed_for: ListedFor::Mail,
+                conversation: MailConversation {
+                    messages: Vec::new(),
+                    opens_on: 1,
+                },
             })
         });
     }
@@ -261,10 +272,16 @@ mod tests {
     #[test]
     fn a_row_is_taken_once_and_only_for_the_thread_it_was_read_for() {
         keep(1, 10);
-        assert!(take_row(1, Some(11), None).is_none(), "another thread under the same row");
+        assert!(
+            take_row(1, Some(11), None, ListedFor::Mail).is_none(),
+            "another thread under the same row"
+        );
         keep(1, 10);
-        assert!(take_row(1, Some(10), None).is_some());
-        assert!(take_row(1, Some(10), None).is_none(), "taken once");
+        assert!(take_row(1, Some(10), None, ListedFor::Mail).is_some());
+        assert!(
+            take_row(1, Some(10), None, ListedFor::Mail).is_none(),
+            "taken once"
+        );
     }
 
     fn row(id: i32) -> MailMessage {
@@ -281,12 +298,12 @@ mod tests {
         keep(2, 20);
         keep(3, 30);
         keep_only(&[row(2), row(4)]);
-        assert!(take_row(1, Some(10), None).is_none());
-        assert!(take_row(3, Some(30), None).is_none());
-        assert!(take_row(2, Some(20), None).is_some());
+        assert!(take_row(1, Some(10), None, ListedFor::Mail).is_none());
+        assert!(take_row(3, Some(30), None, ListedFor::Mail).is_none());
+        assert!(take_row(2, Some(20), None, ListedFor::Mail).is_some());
         keep(5, 50);
         clear();
-        assert!(take_row(5, Some(50), None).is_none());
+        assert!(take_row(5, Some(50), None, ListedFor::Mail).is_none());
     }
 
     /// A conversation over the budget isn't kept, and isn't read again while
@@ -298,7 +315,14 @@ mod tests {
             let mut message = row(1);
             message.html = Some("a".repeat(BUDGET + 1));
             let messages = vec![message];
-            finish_read(&row(1), token, Ok(Some(MailConversation { messages })));
+            finish_read(
+                &row(1),
+                token,
+                Ok(Some(MailConversation {
+                    messages,
+                    opens_on: 1,
+                })),
+            );
         };
         clear();
         read_too_big();
@@ -326,6 +350,7 @@ mod tests {
         message.text = Some("b".repeat(5));
         let conversation = MailConversation {
             messages: vec![message.clone(), message],
+            opens_on: 1,
         };
         assert_eq!(size(&conversation), 30);
     }
@@ -343,16 +368,25 @@ mod tests {
                 row_id: 2,
                 thread_id: Some(20),
                 message_id: None,
+                listed_for: ListedFor::Mail,
                 conversation: MailConversation {
                     messages: vec![message],
+                    opens_on: 2,
                 },
             })
         });
         each_message(&mut |message: &mut MailMessage| message.sender_blocked = true);
-        let read = take_row(2, Some(20), None).unwrap();
+        let read = take_row(2, Some(20), None, ListedFor::Mail).unwrap();
         assert!(read.messages[0].sender_blocked);
         let messages = vec![row(1)];
-        finish_read(&row(1), token, Ok(Some(MailConversation { messages })));
+        finish_read(
+            &row(1),
+            token,
+            Ok(Some(MailConversation {
+                messages,
+                opens_on: 1,
+            })),
+        );
         assert!(
             CACHE.with_borrow(|cache| cache.entries.is_empty()),
             "read before the change"
@@ -365,10 +399,10 @@ mod tests {
         keep(1, 10);
         keep(2, 20);
         invalidate(&HashSet::from([10]), false);
-        assert!(take_row(1, Some(10), None).is_none());
-        assert!(take_row(2, Some(20), None).is_some());
+        assert!(take_row(1, Some(10), None, ListedFor::Mail).is_none());
+        assert!(take_row(2, Some(20), None, ListedFor::Mail).is_some());
         keep(2, 20);
         invalidate(&HashSet::new(), true);
-        assert!(take_row(2, Some(20), None).is_none());
+        assert!(take_row(2, Some(20), None, ListedFor::Mail).is_none());
     }
 }
