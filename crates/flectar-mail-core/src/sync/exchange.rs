@@ -2589,7 +2589,7 @@ pub(crate) async fn same_draft(client: &Mailbox, kept: &KeptMessage, item: &Item
         there => there?,
     };
     // Parsing a large message takes a while.
-    tokio::task::spawn_blocking(move || {
+    crate::tasks::spawn_blocking(move || {
         let (Ok(read_mail), Ok(there_mail)) = (
             crate::mime::parse_message(&read),
             crate::mime::parse_message(&there),
@@ -2931,7 +2931,7 @@ async fn fetch_body(
     };
     let graph_size = matches!(client, Mailbox::Graph(_)).then_some(raw.len() as i64);
     // Parsing a large message takes a while.
-    let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
+    let (parsed, raw) = crate::tasks::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?;
     let calendar_events = ingest::calendar_parts(&parsed);

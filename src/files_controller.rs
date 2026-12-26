@@ -14,6 +14,7 @@ use flectar_mail_core::files::{
         Preview as ServicePreview, Selection, Status,
     },
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
 };
@@ -140,7 +141,7 @@ pub(crate) fn register(
                 }
                 *worker_slot.borrow_mut() = Some((
                     core.clone(),
-                    SyncWorker(worker_runtime.spawn(files::sync::run((*core).clone()))),
+                    SyncWorker(worker_runtime.spawn_task(files::sync::run((*core).clone()))),
                 ));
             }
         } else if worker_slot.borrow_mut().take().is_some() {
@@ -202,7 +203,7 @@ pub(crate) fn register(
             let generation = generation.clone();
             let current = generation.load(std::sync::atomic::Ordering::SeqCst);
             let view_active = view_active.clone();
-            handle.spawn(async move {
+            handle.spawn_task(async move {
                 let mut workspace = directory.lock().await;
                 if !view_active.load(std::sync::atomic::Ordering::SeqCst) && generation.load(std::sync::atomic::Ordering::SeqCst) == current {
                     workspace.1.entries = Vec::new();
@@ -288,7 +289,7 @@ pub(crate) fn register(
         {
             *worker.borrow_mut() = Some((
                 core.clone(),
-                SyncWorker(handle.spawn(files::sync::run((*core).clone()))),
+                SyncWorker(handle.spawn_task(files::sync::run((*core).clone()))),
             ));
         }
         if lists_anew(&action) {
@@ -384,7 +385,7 @@ pub(crate) fn register(
         }
         let current_generation = generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let generation = Arc::clone(&generation);
-        let task = handle.spawn(async move {
+        let task = handle.spawn_task(async move {
             let mut workspace = directory.lock().await;
             if workspace.0!=identity {workspace.0=identity;workspace.1=Directory{attachments:true,..Default::default()};}
             let dir=&mut workspace.1;

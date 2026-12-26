@@ -6,6 +6,7 @@
 //! that fold the same way.
 
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -247,7 +248,7 @@ impl Store {
         if blocking {
             write();
         } else {
-            self.runtime.spawn_blocking(write);
+            self.runtime.spawn_blocking_task(write);
         }
     }
 }

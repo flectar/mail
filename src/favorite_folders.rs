@@ -4,6 +4,7 @@
 
 use super::*;
 use flectar_mail_core::models::{Favorite, Label};
+use flectar_mail_core::tasks::SpawnTask as _;
 
 /// The favorites the sidebar shows, in their order.
 fn shown(
@@ -253,7 +254,7 @@ impl Controller {
             return;
         };
         let work = work(core.clone());
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_task(async move {
             let result = work.await;
             (result, core.favorites().await)
         });

@@ -18,6 +18,7 @@ use chrono::TimeZone;
 #[cfg(any(desktop, background_checks))]
 use flectar_mail_core::EventReminder;
 use flectar_mail_core::models::MailGrouping;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::ComponentHandle;
 use std::{
     cell::RefCell,
@@ -293,7 +294,7 @@ pub(crate) fn refresh_availability() {
         app.global::<SystemNotifications>()
             .set_background_checks(checks.into());
     }
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let availability = match host.availability().await {
             Availability::Allowed => "allowed",
             Availability::NotAsked => "not-asked",
@@ -346,7 +347,7 @@ pub(crate) fn ask_for_permission(app: &AppWindow) {
     }) else {
         return;
     };
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         if host.availability().await == Availability::NotAsked {
             host.request_permission().await;
             let _ = slint::invoke_from_event_loop(refresh_availability);
@@ -453,7 +454,7 @@ fn open(app: &AppWindow, mut response: Response, start_for_reader: bool) {
     #[cfg(mobile)]
     let reader = None;
     let app = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let found = look_up(&core, route, message_id, reader).await;
         // Both the reader and the main-window fallback need the UI thread.
         let _ = app.upgrade_in_event_loop(move |app| {

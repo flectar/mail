@@ -141,7 +141,7 @@ impl Core {
 
 /// Parsing a large message takes a while.
 async fn parse(raw: Vec<u8>) -> Result<(ParsedBody, Vec<u8>)> {
-    tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
+    crate::tasks::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))
 }

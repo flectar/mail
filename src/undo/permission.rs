@@ -1,6 +1,7 @@
 //! Microsoft IMAP accounts can keep reading over IMAP when SMTP AUTH is
 //! disabled. Adapted from Nick Gluschenko's consent flow in nickalie/mail.
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{SendPermission, SendPermissionRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +152,7 @@ impl Undo {
         let core = core.account_preferences_core();
         let weak = app.as_weak();
         let opener = self.opener.clone();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_task(async move {
             let browser_app = weak.clone();
             let consent = core.allow_sending_through_graph(
                 request.account_id,
@@ -228,7 +229,7 @@ impl Undo {
         };
         let core = core.account_preferences_core();
         let weak = self.app.clone();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_task(async move {
             if let Err(error) = core
                 .decline_sending_through_graph(request.account_id, request.permission)
                 .await

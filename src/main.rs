@@ -677,7 +677,7 @@ fn spawn_contact_page(
     cursor: Option<ContactRecordCursor>,
     generation: u64,
 ) {
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let result = core
             .load_contact_page(
                 scope.clone(),
@@ -3612,7 +3612,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(core) = inbox_for_contact_show.borrow().core.clone() else {
             return;
         };
-        let task = runtime_for_contact_show.spawn({
+        let task = runtime_for_contact_show.spawn_task({
             let core = core.clone();
             async move { core.contact_record(i64::from(id)).await }
         });
@@ -4199,7 +4199,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         app.set_contacts_refreshing(true);
         let app = app.as_weak();
-        runtime_for_contact_refresh.spawn(async move {
+        runtime_for_contact_refresh.spawn_task(async move {
             core.sync_contacts_now().await;
             let _ = app.upgrade_in_event_loop(|app| app.set_contacts_refreshing(false));
         });
@@ -4260,7 +4260,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             let weak = app.as_weak();
-            runtime_for_categories.spawn(async move {
+            runtime_for_categories.spawn_task(async move {
                 let result = core
                     .event_category_suggestions(account_id, calendar_id)
                     .await;
@@ -4344,7 +4344,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         app.set_calendar_refreshing(true);
         let app = app.as_weak();
-        runtime_for_calendar_refresh.spawn(async move {
+        runtime_for_calendar_refresh.spawn_task(async move {
             core.refresh_calendars().await;
             let _ = app.upgrade_in_event_loop(|app| app.set_calendar_refreshing(false));
         });
@@ -5150,7 +5150,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let body_generation = Rc::new(Cell::new(0_u64));
     let body_pending = Rc::new(mail_view_model::PendingBody::default());
     let body_updates = message_load_tx.clone();
-    runtime.spawn(latest_load::run(
+    runtime.spawn_task(latest_load::run(
         body_request_rx,
         |(core, row, selected_message_id)| async move {
             let result = core.load_conversation(&row, selected_message_id).await;
@@ -5331,7 +5331,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let scope = create_folder_state.borrow().scope;
         let updates = create_folder_updates.clone();
         let parent_id = place.and_then(|(_, parent_id)| parent_id);
-        create_folder_runtime.spawn(async move {
+        create_folder_runtime.spawn_task(async move {
             let result = match place {
                 Some((account_id, parent_id)) => {
                     core.create_folder(account_id, parent_id, name).await
@@ -5402,7 +5402,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let scope = rename_folder_state.borrow().scope;
         let updates = rename_folder_updates.clone();
         let name = name.to_string();
-        rename_folder_runtime.spawn(async move {
+        rename_folder_runtime.spawn_task(async move {
             let result = core.rename_folder(i64::from(folder_id), name).await;
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
@@ -5449,7 +5449,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             current_scope
         };
         let updates = delete_folder_updates.clone();
-        delete_folder_runtime.spawn(async move {
+        delete_folder_runtime.spawn_task(async move {
             let result = core.delete_folder(folder_id).await;
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
@@ -5493,7 +5493,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             current_scope
         };
         let updates = hide_folder_updates.clone();
-        hide_folder_runtime.spawn(async move {
+        hide_folder_runtime.spawn_task(async move {
             let result = core.set_folder_hidden(folder_id, true).await;
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
@@ -5528,7 +5528,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let scope = label_listing_state.borrow().scope;
         let updates = label_listing_updates.clone();
-        label_listing_runtime.spawn(async move {
+        label_listing_runtime.spawn_task(async move {
             use flectar_mail_core::models::LabelListVisibility;
             let visibility = if listed {
                 LabelListVisibility::Show
@@ -5781,7 +5781,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let core = repair_state.borrow().core.as_ref()?.file_core();
             let (ended_tx, ended) = tokio::sync::oneshot::channel();
             let repairing = Arc::clone(&core);
-            repair_runtime.spawn(async move {
+            repair_runtime.spawn_task(async move {
                 let _ = ended_tx.send(repairing.repair_store(store).await);
             });
             Some(store_damage::Repair {
@@ -5798,7 +5798,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             else {
                 return;
             };
-            told_runtime.spawn(async move {
+            told_runtime.spawn_task(async move {
                 if let Err(error) = core.start_over_told().await {
                     tracing::warn!(%error, "the next launch says again what a start over kept");
                 }
@@ -5871,7 +5871,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 mail_metadata_refresh_in_progress_for_core.set(true);
                 metadata_last_started.set(Some(std::time::Instant::now()));
                 let updates = mail_metadata_tx.clone();
-                mail_update_runtime.spawn(async move {
+                mail_update_runtime.spawn_task(async move {
                     let result = core.load_mail_metadata(scope).await;
                     let _ = updates.send(MailMetadataUpdate { result }).await;
                 });
@@ -5900,7 +5900,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 mail_list_refresh_in_progress_for_core.set(true);
                 let view_generation = mail_work::generation(&mail_update_state.borrow());
                 let updates = mail_list_tx_for_core.clone();
-                mail_update_runtime.spawn(async move {
+                mail_update_runtime.spawn_task(async move {
                     let result = core.refresh_page(scope, &query, start, limit, open).await;
                     let _ = updates
                         .send(MailListUpdate {
@@ -6421,7 +6421,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     if startup_attachment_text_lost.take() {
                         let core = core.file_core();
                         startup_runtime
-                            .spawn(async move { core.take_attachment_text_again().await });
+                            .spawn_task(async move { core.take_attachment_text_again().await });
                     }
                     {
                         let mut state = startup_state.borrow_mut();
@@ -6671,7 +6671,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = connections_updates.clone();
-        connections_runtime.spawn(async move {
+        connections_runtime.spawn_task(async move {
             let (calendar, contacts, jmap_contacts) = tokio::join!(
                 core.load_calendar_connections(),
                 core.load_carddav_connections(),
@@ -6754,7 +6754,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let store_core = core.file_core();
         let active = view.to_string();
-        product_runtime.spawn(async move {
+        product_runtime.spawn_task(async move {
             if active != "calendar" {
                 let _ = store_core.calendar_db.release_idle_connections().await;
             }
@@ -6771,7 +6771,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
         if view == "settings" {
             let updates = product_updates.clone();
-            product_runtime.spawn(async move {
+            product_runtime.spawn_task(async move {
                 let (calendar, contacts, jmap_contacts) = tokio::join!(
                     core.load_calendar_connections(),
                     core.load_carddav_connections(),
@@ -6792,7 +6792,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let month = product_calendar.borrow().visible_month;
             let accounts = product_state.borrow().connected_accounts.clone();
             let updates = product_updates.clone();
-            product_runtime.spawn(async move {
+            product_runtime.spawn_task(async move {
                 let snapshot = load_startup_calendar_snapshot(&core, &accounts, month).await;
                 let _ = updates
                     .send(StartupUpdate::Calendar {
@@ -6860,7 +6860,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let paths = repair_paths.clone();
         let progress = flectar_mail_core::db::repair::Progress::default();
         let watched = progress.clone();
-        repair_runtime.spawn_blocking(move || {
+        repair_runtime.spawn_blocking_task(move || {
             let _ = ended_tx.send(flectar_mail_core::repair_mail_store(&paths, &progress));
         });
         let (progress_app, ended_app) = (repair_app.clone(), repair_app.clone());
@@ -6943,7 +6943,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let paths = start_over_paths.clone();
         let progress = flectar_mail_core::db::repair::Progress::default();
         let watched = progress.clone();
-        start_over_runtime.spawn_blocking(move || {
+        start_over_runtime.spawn_blocking_task(move || {
             let _ = ended_tx.send(flectar_mail_core::start_over::mail(
                 &paths, &folder, &progress,
             ));
@@ -7282,7 +7282,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
         app.set_sync_status(UiMessage::plain("Saving account order…"));
         let updates = ui_task_tx_for_account_order.clone();
-        runtime_for_account_order.spawn(async move {
+        runtime_for_account_order.spawn_task(async move {
             let result = core.reorder_account(source_id, target_id, after).await;
             // Always reload the authoritative order. On failure this also
             // rolls back the optimistic drag shown by the Slint model.
@@ -7388,7 +7388,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             UiMessage::plain("Removing account…")
         });
         let updates = ui_task_tx_for_account_delete.clone();
-        runtime_for_account_delete.spawn(async move {
+        runtime_for_account_delete.spawn_task(async move {
             let result = core.remove_account(account_id).await;
             crate::notifications::accounts_removed();
             let accounts = core.load_account_snapshot().await.ok();
@@ -7470,7 +7470,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating mail history…"));
         let updates = ui_task_tx_for_mail_history.clone();
-        runtime_for_mail_history.spawn(async move {
+        runtime_for_mail_history.spawn_task(async move {
             let message = match core.set_account_mail_history(account_id, &value).await {
                 Ok(_) => {
                     UiMessage::plain("Mail history updated. Background sync is adjusting now.")
@@ -7514,7 +7514,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating server mail settings…"));
         let updates = ui_task_tx_for_keep_on_server.clone();
-        runtime_for_keep_on_server.spawn(async move {
+        runtime_for_keep_on_server.spawn_task(async move {
             let message = match core.set_account_keep_on_server(account_id, &value).await {
                 Ok(()) => UiMessage::plain("Server mail settings updated."),
                 Err(error) => UiMessage::detail("Could not update server mail settings: {}", error),
@@ -7552,7 +7552,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Updating folder settings…"));
         let updates = ui_task_tx_for_subscribed_folders.clone();
-        runtime_for_subscribed_folders.spawn(async move {
+        runtime_for_subscribed_folders.spawn_task(async move {
             let message = match core
                 .set_account_subscribed_folders_only(account_id, enabled)
                 .await
@@ -7594,7 +7594,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let interval = account_controller::check_interval_from_choice(value.as_str());
         app.set_sync_status(UiMessage::plain("Updating sync settings…"));
         let updates = ui_task_tx_for_check_interval.clone();
-        runtime_for_check_interval.spawn(async move {
+        runtime_for_check_interval.spawn_task(async move {
             let saved = match interval {
                 Some(interval) => core.set_account_check_interval(account_id, interval).await,
                 None => Err(format!("unsupported check interval: {value}")),
@@ -7636,7 +7636,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Saving the account name…"));
         let updates = ui_task_tx_for_name.clone();
-        runtime_for_name.spawn(async move {
+        runtime_for_name.spawn_task(async move {
             let message = match core.set_account_name(account_id, &name).await {
                 Ok(()) => UiMessage::plain("Account name saved."),
                 Err(error) => UiMessage::detail("Could not save the account name: {}", error),
@@ -7674,7 +7674,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Updating sync settings…"));
         let updates = ui_task_tx_for_push.clone();
-        runtime_for_push.spawn(async move {
+        runtime_for_push.spawn_task(async move {
             let message = match core.set_account_push(account_id, enabled).await {
                 Ok(()) => UiMessage::plain("Sync settings updated."),
                 Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
@@ -7712,7 +7712,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Updating sync settings…"));
         let updates = ui_task_tx_for_server_timeout.clone();
-        runtime_for_server_timeout.spawn(async move {
+        runtime_for_server_timeout.spawn_task(async move {
             let saved = match u32::try_from(seconds) {
                 Ok(seconds) => core.set_account_server_timeout(account_id, seconds).await,
                 Err(_) => Err(format!("unsupported server timeout: {seconds}")),
@@ -7755,7 +7755,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating download settings…"));
         let updates = ui_task_tx_for_download.clone();
-        runtime_for_download.spawn(async move {
+        runtime_for_download.spawn_task(async move {
             let message = match core.set_account_download(account_id, &value).await {
                 Ok(()) => UiMessage::plain("Download settings updated."),
                 Err(error) => UiMessage::detail("Could not update download settings: {}", error),
@@ -7794,7 +7794,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating Sent copy settings…"));
         let updates = ui_task_tx_for_sent_copy_policy.clone();
-        runtime_for_sent_copy_policy.spawn(async move {
+        runtime_for_sent_copy_policy.spawn_task(async move {
             let message = match core.set_account_sent_copy_policy(account_id, &value).await {
                 Ok(_) => {
                     UiMessage::plain("Sent copy settings updated.")
@@ -8056,7 +8056,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 _ => UiMessage::plain("Synchronizing accounts…"),
             });
             let sync_tx = sync_tx.clone();
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 let result = core.sync_accounts(accounts.as_deref()).await;
                 let metadata = if result.is_ok() {
                     core.load_mail_metadata(scope).await.ok()
@@ -8091,7 +8091,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             core.file_core().ask_for_credentials_again();
             let folder_id = i64::from(folder_id);
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 if let Err(error) = core.check_folder(folder_id).await {
                     tracing::debug!(folder_id, %error, "a refused folder couldn't be checked");
                 }
@@ -8330,7 +8330,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let app = app_weak.clone();
-        runtime_for_mark_all.spawn(async move {
+        runtime_for_mark_all.spawn_task(async move {
             let marked = core.mark_all_read(scope).await;
             let _ = app.upgrade_in_event_loop(move |app| match marked {
                 Ok(acted) => undo::tell_refusals(&app, &acted),
@@ -8922,7 +8922,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             older_encryption::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
-            runtime_for_account.spawn(async move {
+            runtime_for_account.spawn_task(async move {
                 let mut args = args;
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
                     Ok(()) => loop {
@@ -9078,7 +9078,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let browser_app = app.as_weak();
         let failed_app = app.as_weak();
         let opener = opener_for_oauth.clone();
-        runtime_for_oauth.spawn(async move {
+        runtime_for_oauth.spawn_task(async move {
             let result = core
                 .start_oauth_with_calendar(provider, connect_calendar, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9185,7 +9185,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let browser_app = app.as_weak();
         let failed_app = app.as_weak();
         let opener = opener_for_reauth.clone();
-        runtime_for_reauth.spawn(async move {
+        runtime_for_reauth.spawn_task(async move {
             let result = core
                 .reauth_account(i64::from(account_id), move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9290,7 +9290,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = updates_for_calendar_connect.clone();
         let browser_app = app.as_weak();
         let opener = opener_for_calendar_connect.clone();
-        runtime_for_calendar_connect.spawn(async move {
+        runtime_for_calendar_connect.spawn_task(async move {
             let result = core
                 .connect_provider_calendar(i64::from(account_id), provider, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9326,7 +9326,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_calendar_toggle.clone();
-        runtime_for_calendar_toggle.spawn(async move {
+        runtime_for_calendar_toggle.spawn_task(async move {
             let message = match core
                 .set_calendar_connection_enabled(i64::from(connection_id), enabled)
                 .await
@@ -9365,7 +9365,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_calendar_removal.clone();
-        runtime_for_calendar_removal.spawn(async move {
+        runtime_for_calendar_removal.spawn_task(async move {
             let message = match core
                 .remove_calendar_connection(i64::from(connection_id))
                 .await
@@ -9398,7 +9398,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_jmap_calendars.clone();
-        runtime_for_jmap_calendars.spawn(async move {
+        runtime_for_jmap_calendars.spawn_task(async move {
             let message = match core.use_jmap_calendars(i64::from(account_id)).await {
                 Ok(()) => UiMessage::plain("Calendars now sync over JMAP."),
                 Err(error) => UiMessage::detail("Could not switch calendars to JMAP: {}", error),
@@ -9438,7 +9438,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_caldav_connecting(true);
         let updates = updates_for_caldav.clone();
         let app = app_for_caldav.clone();
-        runtime_for_caldav.spawn(async move {
+        runtime_for_caldav.spawn_task(async move {
             let result = core
                 .connect_caldav(
                     i64::from(account_id),
@@ -9499,7 +9499,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_carddav_connecting(true);
         let updates = updates_for_carddav.clone();
         let app = app_for_carddav.clone();
-        runtime_for_carddav.spawn(async move {
+        runtime_for_carddav.spawn_task(async move {
             let result = core
                 .connect_carddav(
                     i64::from(account_id),
@@ -9547,7 +9547,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_carddav_toggle.clone();
-        runtime_for_carddav_toggle.spawn(async move {
+        runtime_for_carddav_toggle.spawn_task(async move {
             let message = match core
                 .set_account_carddav_enabled(i64::from(account_id), enabled)
                 .await
@@ -9581,7 +9581,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_carddav_disconnect.clone();
-        runtime_for_carddav_disconnect.spawn(async move {
+        runtime_for_carddav_disconnect.spawn_task(async move {
             let message = match core.disconnect_carddav(i64::from(account_id)).await {
                 Ok(()) => UiMessage::plain("Contacts disconnected."),
                 Err(error) => UiMessage::detail("Could not disconnect contacts: {}", error),
@@ -9613,7 +9613,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let updates = updates_for_jmap_contacts_toggle.clone();
         let connections = connections_for_jmap_contacts_toggle.clone();
-        runtime_for_jmap_contacts_toggle.spawn(async move {
+        runtime_for_jmap_contacts_toggle.spawn_task(async move {
             let message = match core
                 .set_jmap_contacts_enabled(i64::from(account_id), enabled)
                 .await
@@ -9649,7 +9649,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let updates = updates_for_jmap_contacts_move.clone();
         let connections = connections_for_jmap_contacts_move.clone();
-        runtime_for_jmap_contacts_move.spawn(async move {
+        runtime_for_jmap_contacts_move.spawn_task(async move {
             let message = match core.use_jmap_contacts(i64::from(account_id)).await {
                 Ok(()) => UiMessage::plain("Contacts now sync over JMAP."),
                 Err(error) => UiMessage::detail("Could not switch contacts to JMAP: {}", error),
@@ -9704,7 +9704,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let browser_app = app.as_weak();
         let error_app = app.as_weak();
         let opener = opener_for_provider_contacts.clone();
-        runtime_for_provider_contacts.spawn(async move {
+        runtime_for_provider_contacts.spawn_task(async move {
             let result = core
                 .connect_provider_contacts(i64::from(account_id), outlook, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9891,7 +9891,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }
         let app = app.as_weak();
-        runtime_for_order.spawn(async move {
+        runtime_for_order.spawn_task(async move {
             if let Err(error) = core.save_order(scope, order).await {
                 let _ = app.upgrade_in_event_loop(move |app| {
                     app.set_render_status(UiMessage::detail(
@@ -9926,7 +9926,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if let Scope::Folder(folder_id) = scope
             && let Some(core) = state_for_scope.borrow().core.clone()
         {
-            runtime_for_scope.spawn(async move {
+            runtime_for_scope.spawn_task(async move {
                 if let Err(error) = core.check_folder(folder_id).await {
                     tracing::debug!(folder_id, %error, "an opened folder couldn't be checked");
                 }
@@ -10042,7 +10042,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_mail_loading_more(true);
         let view_generation = mail_work::generation(&state_for_more.borrow());
         let updates = mail_list_tx_for_more.clone();
-        runtime_for_more.spawn(async move {
+        runtime_for_more.spawn_task(async move {
             let result = core
                 .load_page(scope, &query, Some(cursor), PAGE_SIZE as i64, false)
                 .await;
@@ -10085,7 +10085,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let generation = mail_pagination_generation_for_earlier.get();
         let view_generation = mail_work::generation(&state_for_earlier.borrow());
         let updates = mail_list_tx_for_earlier.clone();
-        runtime_for_earlier.spawn(async move {
+        runtime_for_earlier.spawn_task(async move {
             let result = core.load_earlier(scope, first, PAGE_SIZE as i64).await;
             let _ = updates
                 .send(MailListUpdate {
@@ -10110,7 +10110,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         read_result_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_read_updates()),
     );
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         while let Some((core, target)) = mark_read_rx.recv().await {
             let result = core.mark_opened(target).await.map(|_| ());
             let _ = read_results.send((target, result)).await;
@@ -10408,7 +10408,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         mail_view_model::release_sender_images();
         let core = state.borrow().core.clone();
-        pressure_runtime.spawn(async move {
+        pressure_runtime.spawn_task(async move {
             if let Some(core) = core {
                 let _ = core.file_core().release_cache_memory().await;
             }

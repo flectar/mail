@@ -6,6 +6,7 @@
 
 use super::*;
 use flectar_mail_core::models::AccountFolder;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 
 /// At most this many folders are listed at once; a search finds the rest.
@@ -116,7 +117,7 @@ fn read(
     choice: Option<Choice>,
 ) {
     let app = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let saved = match choice {
             Some(Choice::Shown(folder_id, shown)) => {
                 core.set_folder_hidden(folder_id, !shown).await

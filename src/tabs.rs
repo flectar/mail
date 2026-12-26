@@ -12,6 +12,7 @@ use super::*;
 use crate::mail_scope::{LabelKind, category_named};
 use chrono::NaiveDate;
 use flectar_mail_core::autolabel::Category;
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::path::Path;
 use std::rc::Weak;
 
@@ -1810,7 +1811,7 @@ impl Tabs {
         if blocking {
             write();
         } else {
-            self.context.runtime.spawn_blocking(write);
+            self.context.runtime.spawn_blocking_task(write);
         }
     }
 

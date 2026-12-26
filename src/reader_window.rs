@@ -14,6 +14,7 @@
 use super::*;
 use crate::mail::{MailConversation, WindowReads};
 use crate::reader_host::ChangedMail;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -561,7 +562,7 @@ fn load_with(
     let reads = Arc::clone(reads);
     let task = windows
         .runtime
-        .spawn(async move { core.load_window(&row, shown, &reads).await });
+        .spawn_task(async move { core.load_window(&row, shown, &reads).await });
     let spawned = slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
@@ -816,7 +817,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
     let runtime = windows.runtime.clone();
     let app = windows.app.clone();
     let mark = move || {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             if let Err(error) = core.mark_opened(target).await {
                 let _ = app.upgrade_in_event_loop(move |app| {
                     app.set_render_status(UiMessage::detail(

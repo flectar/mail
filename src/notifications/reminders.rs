@@ -21,6 +21,7 @@
 //! checks in the background sync the calendars ([`sync_calendars`]), so
 //! what changed on other devices reminds as it now is.
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::{
     future::Future,
     sync::{
@@ -134,7 +135,7 @@ pub(super) fn spawn(
 ) {
     RAISING.store(true, Ordering::Release);
     let mut events = core.bus.subscribe();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let mut told = None;
         loop {
             let asked = LOOKS_ASKED.load(Ordering::Acquire);

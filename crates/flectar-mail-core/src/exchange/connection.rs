@@ -95,7 +95,7 @@ impl Connection {
         })?;
         // The connection runs until the server closes it or the client lets
         // go of its sender.
-        tokio::spawn(async move {
+        crate::tasks::spawn(async move {
             if let Err(error) = connection.await {
                 tracing::debug!(%error, "exchange connection ended");
             }

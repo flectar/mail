@@ -5,6 +5,7 @@
 
 use super::*;
 use flectar_mail_core::models::ServerSearchCursor;
+use flectar_mail_core::tasks::SpawnTask as _;
 
 /// How many messages a search of the servers brings at a time from each
 /// account, besides the matches here already that it passes.
@@ -236,7 +237,7 @@ fn search(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &tokio::run
         .iter()
         .filter_map(|(account_id, cursor)| Some((*account_id, cursor.clone()?)))
         .collect();
-    let task = runtime.spawn({
+    let task = runtime.spawn_task({
         let query = crate::mail::scoped_search_query_for_scope(&list.1, list.0);
         async move { core.search_server(query, ids, cursors).await }
     });

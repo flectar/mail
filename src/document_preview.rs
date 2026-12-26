@@ -156,7 +156,7 @@ async fn decode_image(work: impl FnOnce() -> Result<Preview> + Send + 'static) -
     let permit = IMAGE_SLOT
         .try_acquire()
         .map_err(|_| "Another image is still being decoded. Try again shortly.".to_string())?;
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let _permit = permit;
         work()
     })
@@ -172,7 +172,7 @@ pub(crate) async fn image_thumbnail(data: Vec<u8>) -> Result<(Vec<u8>, u32, u32)
         return Err("Image is too large for an attachment thumbnail".into());
     }
     let permit = THUMBNAIL_SLOT.acquire().await.map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let _permit = permit;
         let image = decode_within(data, 4096, "Could not decode attachment thumbnail")?
             .thumbnail(96, 96)

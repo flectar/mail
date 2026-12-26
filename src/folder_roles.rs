@@ -4,6 +4,7 @@
 
 use super::*;
 use flectar_mail_core::models::AccountFolderRoles;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 
 thread_local! {
@@ -80,7 +81,7 @@ fn read(
     choice: Option<(String, Option<i64>)>,
 ) {
     let app = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let id = i64::from(account_id);
         let saved = match choice {
             Some((role, folder_id)) => core.set_account_folder_role(id, role, folder_id).await,

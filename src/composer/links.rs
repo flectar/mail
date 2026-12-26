@@ -265,7 +265,7 @@ impl ComposeSession {
         let Some(core) = composers.core() else {
             return;
         };
-        composers.runtime.spawn(async move {
+        composers.runtime.spawn_task(async move {
             if let Err(error) = core.unshare_link(link).await {
                 tracing::warn!(%error, "could not take back a link");
             }

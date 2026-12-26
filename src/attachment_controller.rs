@@ -7,6 +7,7 @@ use crate::ui_message::translated;
 use crate::{
     EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments, mail::MailMessage,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::{Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{
     borrow::Cow,
@@ -341,7 +342,7 @@ pub(crate) fn register(
         Arc<flectar_mail_core::Core>,
     )>(8);
     let thumbnail_window = host.clone();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         while let Some((message, attachment, core)) = thumbnail_job_receiver.recv().await {
             let attachment_id = attachment.id;
             let result = async {
@@ -606,7 +607,7 @@ pub(crate) fn register(
             let window = host.clone();
             let sender = sender.clone();
             let documents = documents.clone();
-            let task = handle.spawn(async move {
+            let task = handle.spawn_task(async move {
                 let result: Result<Option<Preview>, String> = async {
                     if action == "page" {
                         let data = data.ok_or("PDF preview has been closed")?;

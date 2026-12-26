@@ -339,7 +339,7 @@ impl ComposeSession {
         let started_in = self.generation.get();
         let weak = self.this.clone();
         let request: documents::DocumentFuture<Shrunk> = Box::pin(async move {
-            tokio::task::spawn_blocking(move || shrinking.run(&temp_dir))
+            flectar_mail_core::tasks::spawn_blocking(move || shrinking.run(&temp_dir))
                 .await
                 .map_err(|error| error.to_string())
         });

@@ -7,6 +7,7 @@
 
 use super::*;
 use flectar_mail_core::models::{CustomTheme, SwipeAction};
+use flectar_mail_core::tasks::SpawnTask as _;
 
 /// Account colors, short names, profiles and mail-list markers.
 pub(super) fn apply_account_presentation_settings(
@@ -1841,7 +1842,7 @@ fn save_oauth_settings(
     app.set_oauth_settings_error("".into());
     app.set_oauth_settings_saving(true);
     let weak = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let result = core.set_oauth_apps(google, microsoft).await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             app.set_oauth_settings_saving(false);

@@ -3,10 +3,11 @@
 //! low-memory-monitor or GLib's monitor on the host, inside Flatpak as well.
 
 use super::{MemoryPressure, memory_pressure};
+use flectar_mail_core::tasks::SpawnTask as _;
 use futures_util::StreamExt;
 
 pub(super) fn watch(runtime: &tokio::runtime::Handle) {
-    runtime.spawn(async {
+    runtime.spawn_task(async {
         // ashpd shares its session connection, so this adds no thread.
         let Ok(monitor) = ashpd::desktop::memory_monitor::MemoryMonitor::new().await else {
             return;

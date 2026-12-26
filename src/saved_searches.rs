@@ -4,6 +4,7 @@
 //! the list shows that search.
 
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 
 pub(super) fn install(
     app: &AppWindow,
@@ -306,7 +307,7 @@ impl Controller {
         let Some(core) = self.state.borrow().core.clone() else {
             return;
         };
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_task(async move {
             work(core.clone()).await?;
             core.saved_searches().await
         });

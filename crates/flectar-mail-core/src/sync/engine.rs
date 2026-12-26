@@ -7212,33 +7212,34 @@ async fn fetch_body_chunk(
                 .into_iter()
                 .map(|message| (message.uid, message.sections))
                 .collect();
-            let (decoded, batch_failures, memory_permit) = tokio::task::spawn_blocking(move || {
-                let mut decoded = Vec::with_capacity(batch.len());
-                let mut failures = Vec::new();
-                for item in batch {
-                    let message_id = item.message_id;
-                    match by_uid
-                        .remove(&item.uid)
-                        .ok_or_else(|| {
-                            CoreError::Imap(format!(
-                                "server omitted selective content for UID {}",
-                                item.uid
-                            ))
-                        })
-                        .and_then(|sections| decode_selective_content(item, sections))
-                    {
-                        Ok(content) => decoded.push(content),
-                        Err(error) => failures.push((message_id, error.to_string())),
+            let (decoded, batch_failures, memory_permit) =
+                crate::tasks::spawn_blocking(move || {
+                    let mut decoded = Vec::with_capacity(batch.len());
+                    let mut failures = Vec::new();
+                    for item in batch {
+                        let message_id = item.message_id;
+                        match by_uid
+                            .remove(&item.uid)
+                            .ok_or_else(|| {
+                                CoreError::Imap(format!(
+                                    "server omitted selective content for UID {}",
+                                    item.uid
+                                ))
+                            })
+                            .and_then(|sections| decode_selective_content(item, sections))
+                        {
+                            Ok(content) => decoded.push(content),
+                            Err(error) => failures.push((message_id, error.to_string())),
+                        }
                     }
-                }
-                (decoded, failures, memory_permit)
-            })
-            .await
-            .map_err(|error| {
-                BodyChunkError::Fatal(CoreError::Other(format!(
-                    "content decode task failed: {error}"
-                )))
-            })?;
+                    (decoded, failures, memory_permit)
+                })
+                .await
+                .map_err(|error| {
+                    BodyChunkError::Fatal(CoreError::Other(format!(
+                        "content decode task failed: {error}"
+                    )))
+                })?;
             record_content_failure_details(ctx, batch_failures)
                 .await
                 .map_err(BodyChunkError::Fatal)?;

@@ -11,6 +11,7 @@ use flectar_mail_core::models::{
     MailProtocol, MailRule, Provider, RuleAction, RuleCondition, RuleField, RuleOp, ServerRules,
     ServerRulesAnswer, ServerRulesState,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -193,7 +194,7 @@ pub(super) fn core_ready(runtime: &tokio::runtime::Handle, core: Arc<Core>) {
         });
     });
     let mut events = core.bus.subscribe();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         loop {
             match events.recv().await {
                 Ok(CoreEvent::ServerRulesChanged { .. })
@@ -800,7 +801,7 @@ impl Controller {
         let asked = Arc::clone(&consenting);
         let browser_app = app.as_weak();
         let opener = self.opener.clone();
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_task(async move {
             core.allow_rules_on_server(account_id, move |url| {
                 asked.store(true, Ordering::Relaxed);
                 let _ = browser_app.upgrade_in_event_loop(move |app| {
@@ -1163,7 +1164,7 @@ impl Controller {
         apply: impl FnOnce(AppWindow, Result<T, String>) + 'static,
     ) {
         let weak = self.app.clone();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));

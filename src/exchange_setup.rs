@@ -8,6 +8,7 @@ use super::*;
 use flectar_mail_core::exchange::Credentials;
 use flectar_mail_core::exchange::{autodiscover, device};
 use flectar_mail_core::models::{AddExchangeDeviceArgs, AddExchangeOAuthArgs};
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -96,7 +97,7 @@ pub(super) fn install(
         let window = app.as_weak();
         let updates = ui_tasks.clone();
         let opener = opener.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let mut args = args;
             let found = find_web_services_unsigned(
                 &window,
@@ -179,7 +180,7 @@ fn install_device_sign_in(
                 let account = if in_flatpak() {
                     None
                 } else {
-                    tokio::task::spawn_blocking(device::account)
+                    flectar_mail_core::tasks::spawn_blocking(device::account)
                         .await
                         .ok()
                         .flatten()
@@ -232,7 +233,7 @@ fn install_device_sign_in(
         certificate_trust::dismiss(&app);
         let window = app.as_weak();
         let updates = ui_tasks.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let found = find_web_services_unsigned(
                 &window,
                 &args.email,
@@ -317,7 +318,7 @@ pub(super) fn reconnect_device(
     app.set_account_setup_in_progress(true);
     app.set_sync_status(UiMessage::detail("Signing in as {}…", principal));
     let updates = ui_tasks.clone();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let result = core
             .reauth_account(i64::from(account_id), |_| Ok(()))
             .await

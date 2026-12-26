@@ -222,7 +222,9 @@ impl Core {
             .unwrap_or_default();
         if let Some(worker) = self.waiting_bodies.add(account_id, thread_id, message_id) {
             let core = self.clone();
-            tokio::spawn(async move { core.send_waiting(account_id, &queue, &worker).await });
+            crate::tasks::spawn(
+                async move { core.send_waiting(account_id, &queue, &worker).await },
+            );
         }
     }
 

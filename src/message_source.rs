@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::mail::MailTarget;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 
 /// The text the reader shows at most; a longer message saves as a file.
@@ -167,7 +168,7 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
     ui.set_shown(true);
     let host = reader.host();
     let state = Rc::clone(state);
-    let task = runtime.spawn(async move {
+    let task = runtime.spawn_task(async move {
         let message_id = match target {
             MailTarget::Message { id, .. } => id,
             MailTarget::Thread(thread_id)

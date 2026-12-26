@@ -378,7 +378,7 @@ async fn decode_brand_icons(
     small_pixel_side: u32,
     regular_pixel_side: u32,
 ) -> Result<FaviconImages, String> {
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let decoded = decode_bounded(bytes)?.into_rgba8();
         let layout = brand_layout(&decoded);
         let premultiplied = premultiply_alpha(decoded);
@@ -768,7 +768,7 @@ pub(crate) async fn decode_profile_avatars(
     small_pixel_side: u32,
     regular_pixel_side: u32,
 ) -> Result<ProfileAvatarImages, String> {
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let decoded = decode_bounded(bytes)?;
         Ok(ProfileAvatarImages {
             small: resize_profile(&decoded, small_pixel_side),

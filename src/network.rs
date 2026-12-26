@@ -11,6 +11,7 @@ use flectar_mail_core::error::CoreError;
 use flectar_mail_core::net::proxy::{
     AccountProxy, ManualProxy, ProxyError, ProxyKind, ProxyMode, ProxySettings,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{Core, NetworkCheck, ProxyPassword};
 use slint::SharedString;
 
@@ -160,7 +161,7 @@ fn set_account_state(app: &AppWindow, state: &str, failure: Option<(&str, String
 /// Bring the page up to date with what the core keeps.
 fn refresh() {
     with_core(|core, weak, runtime| {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let pause = core
                 .get_settings()
                 .await
@@ -261,7 +262,7 @@ fn save_settings(app: &AppWindow, settings: ProxySettings, password: ProxyPasswo
     let check = settings.mode == ProxyMode::Manual;
     set_state(app, "saving", None);
     with_core(|core, weak, runtime| {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let saved = core.set_network_settings(settings, password).await;
             let checked = match &saved {
                 Ok(()) if check => {
@@ -293,7 +294,7 @@ fn remove_password(app: &AppWindow) {
     let settings = SETTINGS.with_borrow(Clone::clone);
     set_state(app, "saving", None);
     with_core(|core, weak, runtime| {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let saved = core
                 .set_network_settings(settings, ProxyPassword::Remove)
                 .await;
@@ -349,7 +350,7 @@ fn edit_account(app: &AppWindow, account_id: i64) {
     // Another account chosen but not saved shows its saved choice again.
     refresh();
     with_core(|core, weak, runtime| {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let saved = core
                 .account_network(account_id)
                 .await
@@ -394,7 +395,7 @@ fn save_account(app: &AppWindow, account_id: i64, proxy: AccountProxy, password:
     let check = matches!(proxy, AccountProxy::Own(_));
     set_account_state(app, "saving", None);
     with_core(|core, weak, runtime| {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let saved = core.set_account_network(account_id, proxy, password).await;
             let checked = match &saved {
                 Ok(()) if check => {
@@ -516,7 +517,7 @@ pub(super) fn install(
 /// Save whether downloads wait on a metered connection (#253).
 fn save_pause_when_metered(pause: bool) {
     with_core(|core, weak, runtime| {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let saved = core
                 .update_settings(move |settings| settings.pause_downloads_when_metered = pause)
                 .await;

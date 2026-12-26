@@ -4,6 +4,7 @@
 
 use super::*;
 use flectar_mail_core::shared_mailboxes::SharedMailboxRefusal;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 
 pub(super) fn install(
@@ -46,7 +47,7 @@ pub(super) fn install(
             let updates = ui_tasks.clone();
             let opener = opener.clone();
             let browser_app = weak.clone();
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 let mut asked = false;
                 let result = core
                     .add_shared_mailbox(i64::from(owner_id), &address, |url| {

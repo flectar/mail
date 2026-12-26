@@ -1,6 +1,7 @@
 //! Live company directory results are window-local, not ContactRecords.
 //! Only Add opens a new contact, and saving uses the ordinary editor.
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     error::CoreError,
     graph::directory::{self, Person},
@@ -228,7 +229,7 @@ impl Controller {
         let browser = self.app.clone();
         let window = self.app.clone();
         let updates = self.updates.clone();
-        self.runtime.spawn(async move {
+        self.runtime.spawn_task(async move {
             let result = source
                 .account_preferences_core()
                 .set_company_directory(i64::from(id), enabled, move |url| {
@@ -295,7 +296,7 @@ impl Controller {
         let core = source.account_preferences_core();
         let id = ui.get_account_id();
         ui.set_status(DirectoryStatus::Searching);
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_task(async move {
             tokio::time::sleep(DEBOUNCE).await;
             core.search_company_directory(i64::from(id), &query).await
         });
@@ -329,7 +330,7 @@ impl Controller {
                 return;
             }
             // Display names first. Thumbnails are optional, bounded and never written to disk.
-            let task = c.runtime.spawn(async move {
+            let task = c.runtime.spawn_task(async move {
                 let mut images = Vec::new();
                 if let Ok(photos) = source
                     .account_preferences_core()

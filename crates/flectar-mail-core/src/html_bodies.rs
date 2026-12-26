@@ -144,7 +144,7 @@ impl Core {
             Next::Listed(listed) => listed,
         };
         let ids: Vec<i64> = listed.iter().map(|listed| listed.message_id).collect();
-        let read = match tokio::task::spawn_blocking(move || read_listed(listed)).await {
+        let read = match crate::tasks::spawn_blocking(move || read_listed(listed)).await {
             Ok(read) => read,
             // A body that can't be read stays as it is, and so do the others
             // of its batch, rather than hold up the rest.

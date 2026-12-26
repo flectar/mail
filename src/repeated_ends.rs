@@ -284,7 +284,7 @@ impl RepeatedEnds {
             return Search::Found(RepeatedEnd::default());
         }
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
-        Search::Runs(tokio::spawn(async move {
+        Search::Runs(flectar_mail_core::tasks::spawn(async move {
             let _turn = ends.turn.lock().await;
             let candidates = core.quoted_messages(reply).await;
             let appearance = ends.appearance();

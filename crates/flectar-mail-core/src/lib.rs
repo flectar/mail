@@ -91,8 +91,8 @@ pub mod signatures;
 pub mod smtp;
 pub mod start_over;
 pub mod sync;
-mod template_from_message;
 pub mod tasks;
+mod template_from_message;
 mod text_encoding;
 mod transfer;
 pub mod translate;
@@ -114,6 +114,7 @@ use crate::models::*;
 use crate::oauth::redirect::{LoopbackRedirectBroker, OAuthRedirectBrokerHandle};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{AccountHandle, SyncCmd, SyncCtx, spawn_account};
+use crate::tasks::SpawnTask as _;
 use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
@@ -607,7 +608,7 @@ fn normalize_account_email(value: &str) -> Option<String> {
 async fn read_contact_file(
     file: Vec<u8>,
 ) -> Result<std::result::Result<carddav::import::ImportedCards, ContactFileProblem>> {
-    tokio::task::spawn_blocking(move || carddav::import::read(&file))
+    crate::tasks::spawn_blocking(move || carddav::import::read(&file))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))
 }
@@ -5577,7 +5578,7 @@ impl Core {
                 .await?;
             let paths = self.paths.clone();
             let unread = left.unread_files.clone();
-            let (removed, unread) = tokio::task::spawn_blocking(move || {
+            let (removed, unread) = crate::tasks::spawn_blocking(move || {
                 // Those that did not read get their names first: no message
                 // names them either.
                 let unread = start_over::keep_unread_files(&paths, &unread);
@@ -5596,16 +5597,17 @@ impl Core {
         } else if !left.unread_files.is_empty() {
             let paths = self.paths.clone();
             let unread = left.unread_files.clone();
-            left.unread_files =
-                tokio::task::spawn_blocking(move || start_over::keep_unread_files(&paths, &unread))
-                    .await
-                    .map_err(|error| CoreError::Other(error.to_string()))?;
+            left.unread_files = crate::tasks::spawn_blocking(move || {
+                start_over::keep_unread_files(&paths, &unread)
+            })
+            .await
+            .map_err(|error| CoreError::Other(error.to_string()))?;
             self.leave_of_start_over(&left).await?;
         }
         if left.attachment_files {
             let paths = self.paths.clone();
             let gone =
-                tokio::task::spawn_blocking(move || start_over::forget_attachment_files(&paths))
+                crate::tasks::spawn_blocking(move || start_over::forget_attachment_files(&paths))
                     .await
                     .map_err(|error| CoreError::Other(error.to_string()))?;
             if gone {
@@ -5759,7 +5761,7 @@ impl Core {
     /// ([`db::repair::finish_swap`]). Where nothing says whether the store
     /// is there, its part waits for a launch that can tell.
     async fn store_is_there(path: std::path::PathBuf) -> Option<bool> {
-        let there = tokio::task::spawn_blocking(move || {
+        let there = crate::tasks::spawn_blocking(move || {
             db::repair::finish_swap(&path)?;
             path.try_exists()
         })
@@ -5880,7 +5882,7 @@ impl Core {
             .write(move |conn| removal_notes::note_lost(conn, account_id))
             .await?;
         let paths = self.paths.clone();
-        tokio::task::spawn_blocking(move || {
+        crate::tasks::spawn_blocking(move || {
             start_over::forget_mail_folder(&paths, account_id, &unread)
         })
         .await
@@ -5965,7 +5967,7 @@ impl Core {
     async fn remove_interrupted_mail_files(&self) -> Result<usize> {
         let (removed, unreferenced) = self.interrupted_mail_files().await?;
         if let Some(unreferenced) = unreferenced {
-            tokio::spawn(unreferenced);
+            crate::tasks::spawn(unreferenced);
         }
         Ok(removed)
     }
@@ -6139,7 +6141,7 @@ impl Core {
     /// the device in them.
     async fn forget_damaged_stores(&self) -> Result<()> {
         let paths = self.paths.clone();
-        tokio::task::spawn_blocking(move || {
+        crate::tasks::spawn_blocking(move || {
             for store in [
                 paths.db_file(),
                 paths.calendar_db_file(),
@@ -6172,7 +6174,7 @@ impl Core {
         if let db::repair::Rebuild::Whole(rebuilt) = &outcome {
             if rebuilt.attachment_text_lost {
                 let core = self.clone();
-                tokio::spawn(async move { core.take_attachment_text_again().await });
+                crate::tasks::spawn(async move { core.take_attachment_text_again().await });
             }
             // What a start over of the mail store left to do in this store
             // waited for it to read again.
@@ -6331,7 +6333,7 @@ impl Core {
         // of mail that one could not read.
         let asked = db::start_over::forget_ask(&self.paths.db_file()).map_err(CoreError::from);
         let paths = self.paths.clone();
-        let folders = tokio::task::spawn_blocking(move || start_over::forget_mail_folders(&paths))
+        let folders = crate::tasks::spawn_blocking(move || start_over::forget_mail_folders(&paths))
             .await
             .unwrap_or_else(|error| Err(CoreError::Other(error.to_string())));
         let of_files = damaged.and(asked).and(folders).err();
@@ -8330,7 +8332,7 @@ impl Core {
         // Extraction + base64 of (possibly large) image parts is CPU-bound.
         let fallback = Arc::new(html);
         let worker_html = Arc::clone(&fallback);
-        let rewritten = tokio::task::spawn_blocking(move || {
+        let rewritten = crate::tasks::spawn_blocking(move || {
             let map = fetched.into_iter().collect();
             crate::mime::rewrite_cid_src_with_images(&worker_html, &map, limits.mark)
         })
@@ -8472,7 +8474,7 @@ impl Core {
         }
         if !missing.is_empty() {
             let core = self.clone();
-            tokio::spawn(async move {
+            crate::tasks::spawn(async move {
                 let mut any = false;
                 for id in missing {
                     any |= core.get_attachment(id).await.is_ok();
@@ -8504,7 +8506,7 @@ impl Core {
         // Extraction + base64 of (possibly large) image parts is CPU-bound.
         let fallback = Arc::new(to_rewrite);
         let worker_need = Arc::clone(&fallback);
-        let rewritten = tokio::task::spawn_blocking(move || {
+        let rewritten = crate::tasks::spawn_blocking(move || {
             let mut maps: HashMap<i64, HashMap<String, crate::mime::CidImage>> = HashMap::new();
             for (message_id, content_id, image) in fetched {
                 maps.entry(message_id)
@@ -12009,7 +12011,7 @@ impl Core {
         if delay_ms <= 15 * 60 * 1000 {
             self.credentials.ask_again();
             let core = self.clone();
-            tokio::spawn(async move {
+            crate::tasks::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
                 core.nudge(Some(account_id), || SyncCmd::RunActions).await;
             });
@@ -12283,11 +12285,12 @@ impl Core {
         let stream =
             crate::file_io::read(&container, MAX_CACHED_MESSAGE_BYTES, "attachment cache").await?;
         let name = filename.clone();
-        let bytes =
-            tokio::task::spawn_blocking(move || cut_file_inside(stream, &part_id, name.as_deref()))
-                .await
-                .map_err(|error| CoreError::Other(error.to_string()))?
-                .ok_or_else(|| CoreError::NotFound("attachment part".into()))?;
+        let bytes = crate::tasks::spawn_blocking(move || {
+            cut_file_inside(stream, &part_id, name.as_deref())
+        })
+        .await
+        .map_err(|error| CoreError::Other(error.to_string()))?
+        .ok_or_else(|| CoreError::NotFound("attachment part".into()))?;
         self.store_attachment_file(
             attachment_id,
             message_id,
@@ -12400,7 +12403,7 @@ impl Core {
             return;
         }
         let core = self.clone();
-        tokio::spawn(async move {
+        crate::tasks::spawn(async move {
             for id in ids {
                 if let Err(error) = core.get_attachment(id).await {
                     tracing::debug!(attachment_id = id, %error, "attachment holding files not fetched");
@@ -16159,7 +16162,7 @@ impl Core {
                     let db = db.clone();
                     let scenario = scenario.clone();
                     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn(async move {
+                        handle.spawn_task(async move {
                             let result = db
                                 .write(move |conn| {
                                     repo::ai_usage::record(
@@ -16847,7 +16850,7 @@ impl Core {
             Some(v) => v,
             None => {
                 let t = text.to_string();
-                let v = tokio::task::spawn_blocking(move || embedder.embed_query(&t))
+                let v = crate::tasks::spawn_blocking(move || embedder.embed_query(&t))
                     .await
                     .map_err(|e| CoreError::Other(format!("embed query join: {e}")))??;
                 self.embed.cache_query(text.to_string(), v.clone()).await;
@@ -16880,7 +16883,7 @@ impl Core {
             return;
         }
         let t = parsed.text.clone();
-        if let Ok(Ok(v)) = tokio::task::spawn_blocking(move || embedder.embed_query(&t)).await {
+        if let Ok(Ok(v)) = crate::tasks::spawn_blocking(move || embedder.embed_query(&t)).await {
             self.embed.cache_query(parsed.text, v).await;
         }
     }
@@ -18696,7 +18699,7 @@ async fn copy_model_files(
     spec: &'static embed::ModelSpec,
 ) -> Result<()> {
     let verified_source = src.to_path_buf();
-    tokio::task::spawn_blocking(move || embed::verify_model_files(&verified_source, spec))
+    crate::tasks::spawn_blocking(move || embed::verify_model_files(&verified_source, spec))
         .await
         .map_err(|error| CoreError::Other(format!("bundled model verification task: {error}")))??;
 
@@ -18722,7 +18725,7 @@ async fn copy_model_files(
         }
     }
     let verified_staging = staging.clone();
-    let verification = match tokio::task::spawn_blocking(move || {
+    let verification = match crate::tasks::spawn_blocking(move || {
         embed::verify_model_files(&verified_staging, spec)
     })
     .await
@@ -18789,7 +18792,7 @@ async fn read_inside(path: &str, name: Option<String>) -> Result<Option<Inside>>
         return Ok(None);
     }
     let stream = crate::file_io::read(path, MAX_CACHED_MESSAGE_BYTES, "attachment cache").await?;
-    tokio::task::spawn_blocking(move || inside(&stream, name.as_deref()))
+    crate::tasks::spawn_blocking(move || inside(&stream, name.as_deref()))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))
 }
@@ -19549,7 +19552,7 @@ async fn remove_unreferenced_originals(
     store: rusqlite::Connection,
     originals: Vec<std::path::PathBuf>,
 ) -> Result<usize> {
-    let stored = tokio::task::spawn_blocking(move || -> Result<HashSet<std::ffi::OsString>> {
+    let stored = crate::tasks::spawn_blocking(move || -> Result<HashSet<std::ffi::OsString>> {
         let mut stored = HashSet::new();
         {
             let mut statement = store.prepare(
@@ -19625,7 +19628,7 @@ pub(crate) async fn draft_file_dirs(paths: &Paths, draft_id: i64) -> Vec<std::pa
     let root = paths.attachments_root();
     let id = draft_id.to_string();
     let entries = |dir| std::fs::read_dir(dir).into_iter().flatten().flatten();
-    let owned = tokio::task::spawn_blocking(move || {
+    let owned = crate::tasks::spawn_blocking(move || {
         entries(root)
             .flat_map(|account| entries(account.path().join("drafts")))
             .map(|draft| draft.path())
@@ -19648,7 +19651,7 @@ async fn pass_on_draft_files(paths: &Paths, earlier: i64, draft_id: i64) -> std:
 
 pub(crate) async fn remove_staged_attachment(root: &std::path::Path, path: &str) {
     let (root, path) = (root.to_path_buf(), std::path::PathBuf::from(path));
-    let _ = tokio::task::spawn_blocking(move || remove_staged_file(&root, &path)).await;
+    let _ = crate::tasks::spawn_blocking(move || remove_staged_file(&root, &path)).await;
 }
 
 /// Removes the file at `path`, and its folder once empty, when the file is in

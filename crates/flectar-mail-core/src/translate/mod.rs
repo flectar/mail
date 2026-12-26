@@ -481,7 +481,7 @@ async fn translate_html(
     progress: &Progress,
 ) -> std::result::Result<TranslatedBody, TranslationError> {
     let tags = service.keeps_tags();
-    let (document, mut pieces) = tokio::task::spawn_blocking(move || {
+    let (document, mut pieces) = crate::tasks::spawn_blocking(move || {
         let document = document::Document::parse(&html)?;
         let pieces = document.pieces(tags);
         Some((document, pieces))
@@ -497,7 +497,7 @@ async fn translate_html(
     let (mut texts, mut left_out) = (first.texts, first.left_out);
     let (document, misfits) = {
         let (pieces, texts) = (pieces.clone(), texts.clone());
-        tokio::task::spawn_blocking(move || {
+        crate::tasks::spawn_blocking(move || {
             let misfits = if tags {
                 document.misfits(&pieces, &texts)
             } else {
@@ -530,7 +530,7 @@ async fn translate_html(
     } else {
         "ltr"
     };
-    let body = tokio::task::spawn_blocking(move || {
+    let body = crate::tasks::spawn_blocking(move || {
         let html = document.translated(&pieces, &texts, direction);
         if sanitize {
             crate::mime::sanitize_html(&html)
@@ -834,11 +834,12 @@ impl Core {
         let Some((_, text, html)) = body else {
             return Ok(TranslationOffer::default());
         };
-        let language =
-            tokio::task::spawn_blocking(move || detect::language(text.as_deref(), html.as_deref()))
-                .await
-                .ok()
-                .flatten();
+        let language = crate::tasks::spawn_blocking(move || {
+            detect::language(text.as_deref(), html.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
         Ok(offer_for(language, &settings, &languages))
     }
 
@@ -881,7 +882,7 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound(format!("message {message_id}")))?;
         let (detected, whole) = {
             let (text, html) = (text_body.clone(), html_body.clone());
-            tokio::task::spawn_blocking(move || {
+            crate::tasks::spawn_blocking(move || {
                 (
                     detect::language(text.as_deref(), html.as_deref()),
                     detect::whole_language(text.as_deref(), html.as_deref()),

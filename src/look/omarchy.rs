@@ -14,6 +14,7 @@
 //! `background` and the window around it on `dark_background`, as in
 //! Omarchy's Qt colors.
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -229,7 +230,7 @@ pub(crate) fn watch(
     if watching < 0 {
         return None;
     }
-    Some(Watch(runtime.spawn(async move {
+    Some(Watch(runtime.spawn_task(async move {
         // SAFETY: the descriptor stays open and the same for as long as its
         // owner lives, which the registration holds.
         let registered = unsafe {

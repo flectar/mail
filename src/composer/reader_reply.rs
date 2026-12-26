@@ -352,7 +352,7 @@ impl ComposeSession {
         let (mut fetched, original) = oneshot::channel();
         *self.original_coming.borrow_mut() = Some(original);
         let core = core.clone();
-        let fetch = composers.runtime.spawn(async move {
+        let fetch = composers.runtime.spawn_task(async move {
             let whole = tokio::select! {
                 whole = core.whole_compose_source(message) => whole,
                 // The reply went without it, or is gone.
