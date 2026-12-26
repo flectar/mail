@@ -7,9 +7,9 @@ import { InputShield } from "../components/input-shield.slint";
 import { ScrollView } from "../scroll-view.slint";
 
 // Explains the browser fallback without hiding the privacy implications of
-// attaching real-world email HTML to a public issue.
+// attaching real-world email HTML to a public issue. It is built as it opens.
 export component RenderingInfoDialog inherits Rectangle {
-    in-out property <bool> open: false;
+    callback closed;
     in property <bool> compact: false;
     // Mail view keeps a reading pane, and so this dialog, for each layout.
     // Only the one on screen takes focus, since the window drops keys aimed
@@ -43,19 +43,14 @@ export component RenderingInfoDialog inherits Rectangle {
         accessible-role: none;
     }
 
-    visible: root.open;
     background: AppTheme.scrim;
     z: 1000;
     accessible-role: groupbox;
     accessible-label: @tr("About email rendering");
 
-    function close() {
-        root.open = false;
-    }
-
     function activate-selected() {
         if root.selected-action == 0 {
-            root.close();
+            root.closed();
         } else if root.selected-action == 1 {
             root.copy-source();
         } else {
@@ -64,24 +59,17 @@ export component RenderingInfoDialog inherits Rectangle {
     }
 
     function take-focus() {
-        if root.open && root.shown {
+        if root.shown {
             dialog-focus.focus();
         }
     }
 
+    init => { root.take-focus(); }
     changed shown => { root.take-focus(); }
-
-    changed open => {
-        if root.open {
-            root.selected-action = 2;
-            root.tabbed = false;
-            root.take-focus();
-        }
-    }
 
     // Treat this as a modal decision surface; only an explicit close action or
     // Escape dismisses it, so an accidental scrim click does not lose context.
-    InputShield { enabled: root.open; }
+    InputShield { }
 
     panel := DialogSurface {
         x: (parent.width - self.width) / 2;
@@ -98,7 +86,7 @@ export component RenderingInfoDialog inherits Rectangle {
         dialog-focus := FocusScope {
             key-pressed(event) => {
                 if event.text == Key.Escape {
-                    root.close();
+                    root.closed();
                     return accept;
                 }
                 if event.text == Key.Tab {
