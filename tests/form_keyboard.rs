@@ -1612,13 +1612,17 @@ fn the_disconnect_question_goes_back_to_its_form() {
     let answered = dropped.clone();
     let weak = app.app.as_weak();
     files.on_command(move |command, value, _| {
+        let app = weak.unwrap();
+        let files = app.global::<FilesUi>();
         if command == "disconnect" && value == "anyway" {
             answered.set(true);
-        } else if command == "disconnect" {
-            let app = weak.unwrap();
-            app.global::<FilesUi>().set_dialog("disconnect".into());
+        } else if command == "disconnect" && files.get_waiting() > 0 {
+            files.set_dialog("disconnect".into());
+        } else if command == "cancel" {
+            files.set_signing_in(false);
         }
     });
+    files.set_waiting(2);
     files.set_setup_open(true);
     app.settle();
     app.tab_to("Disconnect");
@@ -1633,6 +1637,42 @@ fn the_disconnect_question_goes_back_to_its_form() {
     app.key(Key::Tab);
     app.key(Key::Return);
     assert!(dropped.get());
+    files.set_onedrive(false);
+    app.settle();
+    assert_eq!(app.focused_form().as_deref(), Some("Connect storage"));
+    app.key(Key::Escape);
+    assert!(!files.get_setup_open());
+
+    // With nothing waiting there is no question.
+    files.set_waiting(0);
+    files.set_onedrive(true);
+    files.set_setup_open(true);
+    app.settle();
+    app.tab_to("Disconnect");
+    app.key(Key::Return);
+    assert_eq!(files.get_dialog(), "");
+    files.set_onedrive(false);
+    app.settle();
+    assert_eq!(app.focused_form().as_deref(), Some("Connect storage"));
+    app.key(Key::Escape);
+    assert!(!files.get_setup_open());
+
+    // Another account without a connection leaves the focus alone.
+    files.set_onedrive(true);
+    files.set_setup_open(true);
+    app.settle();
+    app.tab_to("Close");
+    let close = app.focused();
+    files.set_onedrive(false);
+    app.settle();
+    assert!(app.focused() == close);
+
+    // Calling off a sign-in takes "Cancel" away.
+    files.set_signing_in(true);
+    app.settle();
+    app.tab_to("Cancel");
+    app.key(Key::Return);
+    assert!(!files.get_signing_in());
     assert_eq!(app.focused_form().as_deref(), Some("Connect storage"));
     app.key(Key::Escape);
     assert!(!files.get_setup_open());
