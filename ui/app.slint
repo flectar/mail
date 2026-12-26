@@ -64,6 +64,7 @@ export { Invitation } from "invitation.slint";
 export { MessageEvent } from "message-event.slint";
 export { InvitationSettings } from "invitation-settings.slint";
 export { SwipeSettings } from "swipe-settings.slint";
+export { TouchFeedback } from "touch-feedback.slint";
 export { LinkTracking } from "link-tracking.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
@@ -89,9 +90,11 @@ export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
 // What the build's look hands the Rust code, if anything (docs/design-system.md, Looks).
 export * from "look-host.slint";
-import { AppTheme, DialogMetrics, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, MailListMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
 import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
+export { PopupMenuSpace }
+import { PageTop } from "components/back-to-top.slint";
 import { Button } from "components/button.slint";
 import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
@@ -222,6 +225,8 @@ export global I18n {
     pure callback notification-delete() -> string;
     pure callback notification-new-mail-channel() -> string;
     pure callback notification-quiet-mail-channel() -> string;
+    // The menu of the taskbar button on Windows (src/jump_list.rs).
+    pure callback jump-list-new-email() -> string;
     // What a screen reader says for the count on the app icon: of messages,
     // or of conversations where the mail list shows those.
     pure callback notification-unread-count(int) -> string;
@@ -384,6 +389,7 @@ export global I18n {
     // notification settings list: mail that may play a sound, and the rest.
     notification-new-mail-channel() => { return @tr("New mail"); }
     notification-quiet-mail-channel() => { return @tr("New mail without sound"); }
+    jump-list-new-email() => { return @tr("New email"); }
     notification-join() => { return @tr("a button that opens an online meeting" => "Join"); }
     notification-snooze() => {
         return @tr("a reminder's button that shows it again a few minutes later" => "Snooze");
@@ -1618,6 +1624,9 @@ export component AppWindow inherits Window {
     callback navigate-forward() -> bool;
     // A swipe in from the left edge of an iPhone's screen.
     callback swiped-from-edge();
+    // A tap on an iPhone's or iPad's status bar, and how far across the window
+    // it was.
+    callback status-bar-tapped(length);
     callback retry-startup();
 
     // Host-internal wakeups. Background work only schedules these when data is
@@ -2372,6 +2381,18 @@ export component AppWindow inherits Window {
         ? root.compact-primary-nav-height - root.compact-nav-drop : 0px;
     // How far a view's list keeps clear of either below its last row.
     private property <length> compact-nav-room: root.compact-layout ? root.compact-primary-nav-height : root.end-inset;
+    // The view shows its button for something new, as it does on phones and
+    // while its sidebar is hidden. Beside a navigation that floats, the button
+    // is part of that.
+    private property <bool> new-button-shown: root.compact-layout ? !RailMetrics.compact-bar-floats
+        : root.active_view == "mail" ? root.mail_sidebar_collapsed && !MailListMetrics.titled-head
+        : root.active_view == "calendar" ? root.calendar_sidebar_collapsed
+        : root.active_view == "contacts" && root.contacts_sidebar_collapsed;
+    // What the file list has at its foot, above the navigation.
+    private property <length> files-foot: 0px;
+    // How far a notice stands above its usual place, clear of all that.
+    private property <length> notice-lift: root.active_view == "files" ? root.files-foot
+        : root.new-button-shown ? ControlMetrics.floating-button-size + 4px : 0px;
     function view-bars-hidden(view: string, hidden: bool) {
         if hidden {
             root.bars-hidden-view = view;
@@ -2659,6 +2680,20 @@ export component AppWindow inherits Window {
                 FilesUi.navigation-open = true;
             }
         }
+    }
+    status-bar-tapped(x) => { root.page-to-top(x); }
+    // The page in front is the one back would leave. What lies over a page
+    // without being one stays as it is, and so does the page under it. In the
+    // wide layout a view has a list and what is open from it side by side, and
+    // a message is written over all of it.
+    function page-to-top(x: length) {
+        let step = root.back-step(true);
+        let in-view = step == "" || step == "mail-selection" || step == "files-up" || step == "settings"
+            || (!root.compact-layout && (step == "mail-message" || step == "files-preview"));
+        let writing = !root.compact-layout && ComposerUi.open && !ComposerUi.minimized;
+        PageTop.page = !in-view ? step : writing ? "composer" : root.active_view;
+        PageTop.x = root.compact-layout || !in-view || writing ? -1px : x;
+        PageTop.requests += 1;
     }
     // Forward opens again the message back just closed, as a browser does.
     navigate-forward => {
@@ -3228,9 +3263,11 @@ export component AppWindow inherits Window {
             files-view := FilesView {
                 init => {
                     root.files-dialog = self.dialog-area;
+                    root.files-foot = self.foot-height;
                     root.view-bars-hidden("files", self.bars-hidden);
                 }
                 changed dialog-area => { root.files-dialog = self.dialog-area; }
+                changed foot-height => { root.files-foot = self.foot-height; }
                 changed bars-hidden => { root.view-bars-hidden("files", self.bars-hidden); }
                 navigation-height: root.compact-nav-room;
                 navigation-cover: root.compact-nav-cover;
@@ -3634,7 +3671,13 @@ export component AppWindow inherits Window {
             accent-color: root.accent;
             accent-background: root.accent-soft;
             muted-color: root.muted-text;
-            select-view(view) => { root.active_view = view; }
+            select-view(view) => {
+                if view == root.active_view {
+                    root.page-to-top(0px);
+                } else {
+                    root.active_view = view;
+                }
+            }
         }
 
         // Over the compact layout and its navigation, below the dialogs.
@@ -3685,12 +3728,10 @@ export component AppWindow inherits Window {
             note: Notice.note-message.key == "" ? "" : I18n.ui-message(Notice.note-message.key, Notice.note-message.argument, Notice.note-message.second_argument, Notice.note-message.third_argument);
             width: min(self.room-width - 32px, min(560px, max(320px, self.preferred-width)));
             x: self.room-x + (self.room-width - self.width) / 2;
-            // Above the phone's navigation, and above the compose button
-            // where it shows.
+            // Above the phone's navigation, and above the button for
+            // something new where the view shows one.
             y: parent.height - self.height - 20px
-                - max(root.compact-nav-cover, root.keyboard-inset)
-                - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
-                    ? LayoutMetrics.touch-target + 12px : 0px);
+                - max(root.compact-nav-cover, root.keyboard-inset) - root.notice-lift;
             z: 9000;
         }
 
@@ -3702,11 +3743,9 @@ export component AppWindow inherits Window {
             text: I18n.loading-local-data();
             width: min(parent.width - 32px, max(240px, self.preferred-width));
             x: (parent.width - self.width) / 2;
-            // Where a notice goes: above the phone's navigation, and above
-            // the compose button where it shows.
+            // Where a notice goes.
             y: parent.height - self.height - 20px
-                - max(root.compact-nav-cover, root.keyboard-inset)
-                - (root.compact-layout || root.mail_sidebar_collapsed ? LayoutMetrics.touch-target + 12px : 0px);
+                - max(root.compact-nav-cover, root.keyboard-inset) - root.notice-lift;
             z: 9000;
         }
 

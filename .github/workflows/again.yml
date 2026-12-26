@@ -1,0 +1,66 @@
+name: Android, a mouse in the text fields
+
+# Temporary, on a throwaway branch: tries packages that an earlier run built on
+# emulators. Nothing here is signed with a release key or needs a secret.
+on:
+  push:
+    branches:
+      - tmp/probe-android-mouse
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: probe-android-mouse
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  phone:
+    name: ${{ matrix.what }}, ${{ matrix.size }}, ${{ matrix.navigation }} (API ${{ matrix.api }}, ${{ matrix.look }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # A package without the time that Android gives a click.
+          - { api: 34, look: own, navigation: gestural, size: normal, what: mouse }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: apk-${{ matrix.look }}
+          path: apks
+          # The packages that an earlier run built from the same code.
+          run-id: 51863733443
+          github-token: ${{ github.token }}
+      - name: Enable Android emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          python3 -m pip install --break-system-packages pillow
+          sudo apt-get install -y tesseract-ocr
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          ONLY: clicks
+        with:
+          api-level: ${{ matrix.api }}
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: false
+          script: bash probe/${{ matrix.what }}.sh apks/next/app.apk apks/next/tests.apk probe-out probe/bench.db.gz ${{ matrix.navigation }} ${{ matrix.look }} ${{ matrix.size }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: before-${{ matrix.what }}-${{ matrix.size }}-${{ matrix.navigation }}-api${{ matrix.api }}
+          path: probe-out/
+          retention-days: 3
+          if-no-files-found: warn

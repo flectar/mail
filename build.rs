@@ -125,6 +125,10 @@ fn main() {
             resources.set_icon_with_id(&icon, &id.to_string());
             println!("cargo:rerun-if-changed={icon}");
         }
+        // The symbol beside "New email" in the taskbar button's menu
+        // (src/jump_list.rs).
+        resources.set_icon_with_id("platform/windows/new-email.ico", "7");
+        println!("cargo:rerun-if-changed=platform/windows/new-email.ico");
         resources
             // Opts into the segment heap (Windows 10 2004 and later), which
             // Microsoft says generally reduces memory use. Nothing else is set:

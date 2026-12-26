@@ -1,5 +1,5 @@
 import { VerticalBox } from "std-widgets.slint";
-import { ScrollView } from "../scroll-view.slint";
+import { PageScroll } from "../components/back-to-top.slint";
 import { Button } from "../components/button.slint";
 import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -522,7 +522,8 @@ export component CalendarDetailsDialog inherits Rectangle {
         // The view reaches past the details on the sides, where a finger
         // scrolls them too, and the details end a little above its bottom, so
         // that the focus rings of their links and buttons aren't cut off.
-        details-scroll := ScrollView {
+        details-scroll := PageScroll {
+            page: "view-dialog";
             private property <length> end-room: root.compact ? 24px : LayoutMetrics.focus-ring-width + 1px;
             x: 0px;
             y: details-header.height + 16px;
