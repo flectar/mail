@@ -640,7 +640,7 @@ pub(crate) fn build_table_context(
         row: row_count,
         mut cells,
         cell_borders,
-        rows,
+        mut rows,
         row_borders,
         groups,
         columns: mut column_count,
@@ -958,6 +958,12 @@ pub(crate) fn build_table_context(
         .collect();
     let root_node = &mut doc.nodes[table_root_node_id];
     root_node.children = children;
+
+    // A list starts with room for four, and email is made of tables with one
+    // large cell each.
+    cells.shrink_to_fit();
+    rows.shrink_to_fit();
+    columns.shrink_to_fit();
 
     (
         TableContext {
