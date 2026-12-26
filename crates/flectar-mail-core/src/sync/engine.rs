@@ -195,7 +195,8 @@ pub struct AccountHandle {
     /// message never waits behind a long bulk-sync cycle on the main actor.
     body_tx: mpsc::Sender<PriorityFetchCmd>,
     /// Wake the SMTP or Exchange worker, or let Gmail check for sends
-    /// during a draft upload. One wake-up covers all due sends.
+    /// during a draft upload, and JMAP during a sync. One wake-up covers all
+    /// due sends.
     send_tx: Option<mpsc::Sender<()>>,
     /// Set for accounts whose mail exists only on this device (POP3), where a
     /// message's original file can only be downloaded again from the server.
@@ -629,6 +630,9 @@ pub struct SyncCtx {
     pub(crate) workers: Weak<RwLock<HashMap<i64, AccountHandle>>>,
     /// The drafts that a composer or an agent's call has open.
     pub(crate) open_drafts: Arc<crate::open_drafts::OpenDrafts>,
+    /// The sends that ended while a JMAP account's worker runs. Each worker
+    /// starts with its own.
+    pub(crate) jmap_sends: Arc<crate::jmap::sync::Sends>,
 }
 
 impl SyncCtx {
@@ -680,6 +684,7 @@ impl SyncCtx {
             push_hubs: Default::default(),
             workers: Default::default(),
             open_drafts: Default::default(),
+            jmap_sends: Default::default(),
         }
     }
 }
@@ -716,9 +721,9 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // A JMAP account's worker syncs its contacts too.
     let (contacts_tx, contacts_rx) = mpsc::channel(CONTACT_REQUEST_QUEUE_CAPACITY);
     let contacts_tx = (config.mail_protocol == MailProtocol::Jmap).then_some(contacts_tx);
-    // Gmail and JMAP own their submission queues. SMTP-based protocols and
-    // Exchange get a dedicated submission worker that never waits behind
-    // mailbox sync.
+    // Gmail and JMAP send from their own worker, Gmail also during an upload
+    // and JMAP during a sync. SMTP-based protocols and Exchange get a
+    // dedicated submission worker that never waits behind mailbox sync.
     let (joins, send_tx, restore_tx) =
         crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
             MailProtocol::Gmail => {
@@ -733,19 +738,19 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 joins.push(rules);
                 (joins, Some(send_tx), None)
             }
-            MailProtocol::Jmap => (
-                crate::jmap::sync::spawn(
+            MailProtocol::Jmap => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let joins = crate::jmap::sync::spawn(
                     ctx,
                     config,
                     rx,
                     body_rx,
                     settings_rx,
                     folder_checks.clone().unwrap_or_default(),
-                    contacts_rx,
-                ),
-                None,
-                None,
-            ),
+                    (contacts_rx, send_rx),
+                );
+                (joins, Some(send_tx), None)
+            }
             MailProtocol::Imap => {
                 let (send_tx, send_rx) = mpsc::channel(1);
                 // These carry idempotent wakeups rather than work. A single
@@ -945,41 +950,55 @@ async fn run_send_dispatcher(
             }
         }
 
-        let next_due = ctx
-            .db
-            .read(move |conn| repo::actions::next_send_due_at(conn, account_id, now_ms()))
-            .await;
-        match next_due {
-            Ok(Some(due_at)) if due_at <= now_ms() => {
-                // A newly queued action may have arrived between the pass and
-                // this query. Yield once for fairness, then claim it.
-                tokio::task::yield_now().await;
-            }
-            Ok(Some(due_at)) => {
-                let delay =
-                    std::time::Duration::from_millis(due_at.saturating_sub(now_ms()).max(1) as u64);
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    wake = wake_rx.recv() => {
-                        if wake.is_none() {
-                            return;
-                        }
-                        while wake_rx.try_recv().is_ok() {}
-                    }
-                }
-            }
-            Ok(None) => match wake_rx.recv().await {
-                Some(()) => while wake_rx.try_recv().is_ok() {},
-                None => return,
-            },
-            Err(error) => {
-                tracing::warn!(account_id, error = %error, "could not schedule SMTP dispatcher");
-                tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-                    wake = wake_rx.recv() => if wake.is_none() { return },
-                }
-            }
+        // A newly queued action may have arrived between the pass and this
+        // query. It is claimed at once then.
+        if !until_next_send(&ctx, account_id, &mut wake_rx, std::time::Duration::ZERO).await {
+            return;
         }
+    }
+}
+
+/// Waits until the account's next send comes due, or `wake_rx` tells of a new
+/// one. One that is due by now, but couldn't be claimed, is looked at again
+/// after `again`. Returns false once nothing can tell of new ones any more.
+/// Dropped before it is done, it loses nothing.
+pub(crate) async fn until_next_send(
+    ctx: &SyncCtx,
+    account_id: i64,
+    wake_rx: &mut mpsc::Receiver<()>,
+    again: std::time::Duration,
+) -> bool {
+    let next_due = ctx
+        .db
+        .read(move |conn| repo::actions::next_send_due_at(conn, account_id, now_ms()))
+        .await;
+    let delay = match next_due {
+        Ok(Some(due_at)) if due_at <= now_ms() => {
+            if again.is_zero() {
+                // Yield once for fairness.
+                tokio::task::yield_now().await;
+                return true;
+            }
+            Some(again)
+        }
+        Ok(Some(due_at)) => Some(std::time::Duration::from_millis(
+            due_at.saturating_sub(now_ms()).max(1) as u64,
+        )),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(account_id, error = %error, "could not schedule the next send");
+            Some(std::time::Duration::from_secs(1))
+        }
+    };
+    let due = async {
+        match delay {
+            Some(delay) => tokio::time::sleep(delay).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = due => true,
+        woken = wake_rx.recv() => woken.is_some(),
     }
 }
 
