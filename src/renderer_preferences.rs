@@ -285,11 +285,23 @@ pub(crate) fn restart_cpu(error: &dyn std::error::Error) -> Result<(), Box<dyn s
 /// restart could leave the user with neither. So it drops what starts the
 /// app hidden: a sign-in launch's argument, and a notification click's,
 /// whose click went to this process.
+///
+/// What stands beside [`MAILTO_OPTION`](crate::mailto_links::MAILTO_OPTION)
+/// may not come from the user, and is dropped with it.
 #[cfg(desktop)]
 fn restart_arguments(
     own: impl IntoIterator<Item = std::ffi::OsString>,
     links: &[String],
 ) -> Vec<std::ffi::OsString> {
+    let own = own.into_iter().collect::<Vec<_>>();
+    let own = if own
+        .iter()
+        .any(|argument| argument == crate::mailto_links::MAILTO_OPTION)
+    {
+        Vec::new()
+    } else {
+        own
+    };
     own.into_iter()
         .filter(|argument| argument != crate::autostart::BACKGROUND_ARGUMENT)
         .filter(|argument| !crate::notifications::click_argument(argument))
@@ -306,6 +318,7 @@ fn start_with_links(
     mut links: Vec<String>,
     mut start: impl FnMut(&[String]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    let mut left_out = 0;
     loop {
         let Err(error) = start(&links) else {
             return Ok(());
@@ -315,6 +328,8 @@ fn start_with_links(
             return Err(error);
         };
         links.remove(longest);
+        left_out += 1;
+        tracing::warn!(%error, left_out, "restarting without the longest email links");
     }
 }
 
@@ -337,6 +352,7 @@ mod tests {
         let newer = "mailto:";
         for own in [
             &["--mailto", old][..],
+            &["--mailto", old, "mcp"],
             &["MAILTO:old@example.com", old],
             &["--background"],
             &[],

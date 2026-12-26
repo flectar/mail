@@ -113,11 +113,10 @@ pub(crate) fn unopened() -> Vec<String> {
         .collect()
 }
 
-/// Whether an argument of this process is about the links it was started
-/// with.
+/// Whether an argument of this process is a link it was started with.
 #[cfg(desktop)]
 pub(crate) fn link_argument(argument: &std::ffi::OsStr) -> bool {
-    argument == MAILTO_OPTION || argument.to_str().is_some_and(mailto::is_mailto)
+    argument.to_str().is_some_and(mailto::is_mailto)
 }
 
 /// A message waiting to open.
