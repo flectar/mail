@@ -615,18 +615,12 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        if image_data.pixel_width == 0
-            || image_data.pixel_height == 0
-            || !(bg_size.width > 0.0
-                && bg_size.height > 0.0
-                && bg_size.width.is_finite()
-                && bg_size.height.is_finite())
-        {
+        if !(bg_size.width > 0.0 && bg_size.height > 0.0 && bg_size.is_finite()) {
             return;
         }
 
-        // Tall images split across horizontal strips cannot repeat vertically
-        // in the sampler, so vertical repeats step tile by tile like gradients.
+        // The sampler can't repeat an image in several strips from top to
+        // bottom, so those repeats are painted one by one, like gradients.
         let y = gradient_axis_tiling(
             *repeat_y,
             origin_rect.y0,
@@ -636,37 +630,49 @@ impl ElementCx<'_, '_> {
             bg_pos.y,
             bg_size.height,
         );
-        if u64::from(x.count) * u64::from(y.count) > 500 {
+        let visible = self.visible_scene();
+        let rows = match visible {
+            Some(visible) if y.count > 1 => {
+                let shown = base_transform.inverse().transform_rect_bbox(visible);
+                let repeat = |at: f64| ((at - y.translate) / y.stride).clamp(0.0, y.count.into());
+                repeat(shown.y0).floor() as u32..repeat(shown.y1).ceil() as u32
+            }
+            _ => 0..y.count,
+        };
+        if x.count as usize * rows.len() > 500 {
             return;
         }
-        let px_scale_x = bg_size.width / f64::from(image_data.pixel_width);
-        let px_scale_y = bg_size.height / f64::from(image_data.pixel_height);
-        let x_pixel_len = x.rect_len * f64::from(image_data.pixel_width) / image_width;
-        let area = Rect::new(0.0, 0.0, x_pixel_len, f64::from(image_data.pixel_height));
-        let transform = base_transform
-            .pre_scale_non_uniform(px_scale_x, px_scale_y)
-            .then_translate(Vec2 {
-                x: x.translate,
-                y: y.translate,
-            });
-        let x_extend = brush_extend(*repeat_x);
-        let snap_repeats = matches!(
+
+        let scale = Affine::scale_non_uniform(
+            bg_size.width / f64::from(image_data.pixel_width),
+            bg_size.height / f64::from(image_data.pixel_height),
+        );
+        let area = Rect::new(
+            0.0,
+            0.0,
+            x.rect_len * f64::from(image_data.pixel_width) / image_width,
+            f64::from(image_data.pixel_height),
+        );
+        let touching = matches!(
             *repeat_y,
             BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round
         );
-
-        for hc in 0..y.count {
+        for row in rows {
+            let top = |row: u32| y.translate + f64::from(row) * y.stride;
+            // Both repeats at an edge get the same number, however it rounds.
+            let edge = |row: u32| {
+                (touching && row > 0 && row < y.count)
+                    .then(|| (base_transform * Point::new(0.0, top(row))).y.round())
+            };
             let style = StripPaint {
                 quality,
-                x_extend,
-                snap_top: snap_repeats && hc > 0,
-                snap_bottom: snap_repeats && hc + 1 < y.count,
+                x_extend: brush_extend(*repeat_x),
+                visible,
+                edges: [edge(row), edge(row + 1)],
             };
-            for wc in 0..x.count {
-                let transform = transform.then_translate(Vec2 {
-                    x: f64::from(wc) * x.stride,
-                    y: f64::from(hc) * y.stride,
-                });
+            for column in 0..x.count {
+                let left = x.translate + f64::from(column) * x.stride;
+                let transform = base_transform * Affine::translate((left, top(row))) * scale;
                 paint_image_strips(scene, image_data, style, transform, area);
             }
         }

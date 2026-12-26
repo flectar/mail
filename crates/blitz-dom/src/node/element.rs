@@ -865,18 +865,25 @@ impl ElementData {
     }
 }
 
+/// Some rows of a decoded image. A GPU renderer keeps its images in one
+/// texture, so a tall image is kept in several of these.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RasterImageStrip {
-    /// First logical pixel row painted by this strip (`0..pixel_height`).
+    /// The first row this strip paints.
     pub y: u32,
-    /// Logical pixel rows painted by this strip.
+    /// How many rows it paints.
     pub paint_height: u32,
-    /// First logical pixel row stored in `data` (`0` at the top, `y - 1` below a seam).
-    pub sample_y: u32,
-    /// Rows stored in `data`, including any seam neighbour rows.
+    /// How many rows it holds: those it paints, and the nearest one of each
+    /// neighbour, which smooth scaling blends in at the edge.
     pub height: u32,
-    /// The raw strip rows in RGBA8 format.
+    /// The raw image data in RGBA8 format.
     pub data: Blob<u8>,
+}
+impl RasterImageStrip {
+    /// The first row it holds.
+    pub fn first_row(&self) -> u32 {
+        self.y.saturating_sub(1)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -888,9 +895,11 @@ pub struct RasterImageData {
     pub width: u32,
     /// The height of the image
     pub height: u32,
-    /// Horizontal strips of at most the target dimension's height, painted
-    /// top to bottom so tall images stay sharp within the GPU image atlas.
+    /// The pixels, from top to bottom.
     pub strips: Arc<[RasterImageStrip]>,
+    /// Whether an image in several strips is known to have no transparent
+    /// pixel.
+    pub opaque: bool,
 }
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
@@ -899,32 +908,58 @@ impl RasterImageData {
             pixel_height: height,
             width,
             height,
-            strips: Arc::from([RasterImageStrip {
+            strips: Arc::new([RasterImageStrip {
                 y: 0,
                 paint_height: height,
-                sample_y: 0,
                 height,
                 data: Blob::new(data),
             }]),
+            opaque: false,
         }
     }
 
-    pub fn from_strips(
-        width: u32,
-        height: u32,
-        pixel_width: u32,
-        pixel_height: u32,
-        strips: Vec<RasterImageStrip>,
+    /// An image of `width` x `height` decoded to `rgba`, which is
+    /// `pixel_width` x `pixel_height`, in strips of at most `strip_rows` rows.
+    pub fn in_strips(
+        (width, height): (u32, u32),
+        (pixel_width, pixel_height): (u32, u32),
+        rgba: Vec<u8>,
+        strip_rows: u32,
     ) -> Self {
+        if pixel_height <= strip_rows {
+            return Self {
+                width,
+                height,
+                ..Self::new(pixel_width, pixel_height, Arc::new(rgba))
+            };
+        }
+        let row_bytes = pixel_width as usize * 4;
+        let painted = strip_rows.saturating_sub(2).max(1);
+        let strips = (0..pixel_height)
+            .step_by(painted as usize)
+            .map(|y| {
+                let paint_height = painted.min(pixel_height - y);
+                let rows = y.saturating_sub(1)..(y + paint_height + 1).min(pixel_height);
+                let bytes = rows.start as usize * row_bytes..rows.end as usize * row_bytes;
+                RasterImageStrip {
+                    y,
+                    paint_height,
+                    height: rows.end - rows.start,
+                    data: Blob::new(Arc::new(rgba[bytes].to_vec())),
+                }
+            })
+            .collect();
         Self {
             pixel_width,
             pixel_height,
             width,
             height,
-            strips: strips.into(),
+            strips,
+            opaque: rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
         }
     }
 
+    /// The bytes its pixels take.
     pub fn retained_bytes(&self) -> usize {
         self.strips.iter().map(|strip| strip.data.len()).sum()
     }

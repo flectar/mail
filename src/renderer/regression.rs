@@ -1100,9 +1100,10 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         assert_eq!((decoded.width, decoded.height), (4096, 1100));
         assert!(decoded.pixel_width < decoded.width);
         assert!(u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height) <= 2048 * 2048);
+        // Two strips, which both hold the two rows where they meet.
         assert_eq!(
             decoded.retained_bytes(),
-            (decoded.pixel_width * decoded.pixel_height * 4) as usize
+            (decoded.pixel_width * (decoded.pixel_height + 2) * 4) as usize
         );
         // The reader's UA stylesheet fits this auto-sized image to available width.
         // Its original aspect ratio must survive decoder scaling.
@@ -1671,7 +1672,7 @@ fn limited_images_are_counted_separately_from_failed_images() {
     use base64::Engine as _;
 
     let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::new(1, 4_097)
+    image::RgbaImage::new(1, 16_385)
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
@@ -3225,8 +3226,8 @@ fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
         let mut r = GpuEmailRenderer::default();
         r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
 
-        // 5.4 MP vertical infographic exceeds the 4.19 MP budget and decodes
-        // to ~528x7932 across two <=4096-row strips.
+        // Over the 4.19 MP that are kept, so it is made smaller, and kept in
+        // strips of 1022 rows and one of each neighbour.
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::RgbImage::from_pixel(600, 9000, image::Rgb([15, 30, 210]))
             .write_to(&mut bytes, format)
@@ -3246,8 +3247,11 @@ fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
                 "{format:?}: narrow pixel_width {}",
                 decoded.pixel_width
             );
-            assert_eq!(decoded.strips.len(), 2);
-            assert!(decoded.strips.iter().all(|s| s.height <= 4096));
+            assert_eq!(
+                decoded.strips.len(),
+                decoded.pixel_height.div_ceil(1022) as usize
+            );
+            assert!(decoded.strips.iter().all(|s| s.height <= 1024));
             (
                 decoded.pixel_width,
                 decoded.pixel_height,
@@ -3260,8 +3264,8 @@ fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
         assert!((layout_size.height - expected_h).abs() <= 2.0);
         assert!(u64::from(pixel_w) * u64::from(pixel_h) <= 2048 * 2048);
 
-        // Scroll across the strip seam at a fractional layout scale (557 / 600)
-        // and verify no white backdrop bleeds between the two strips.
+        // Where the first two strips meet, at a scale that isn't whole, nothing
+        // of the white behind them shows.
         let seam_y = (seam_row as f32 / pixel_h as f32) * layout_size.height;
         r.set_visible_region(seam_y - 120.0, 240.0);
         r.render_cpu_if_needed(557, 700, 1.0).unwrap();
@@ -3287,5 +3291,67 @@ fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
             checked >= 40,
             "{format:?}: seam rows not covered ({checked})"
         );
+    }
+}
+
+#[cfg(feature = "gpu-renderer")]
+fn painted<R: anyrender::ImageRenderer>(
+    email: &mut PreparedEmail,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> Vec<u8> {
+    let scale = f64::from(scale);
+    let document = &mut email.document;
+    render_to_buffer::<R, _>(
+        |scene| paint_scene(scene, document, scale, width, height, 0, 0),
+        width,
+        height,
+    )
+}
+
+#[cfg(feature = "gpu-renderer")]
+#[test]
+#[ignore = "requires a working WGPU adapter"]
+fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
+    // Rows that differ, so one painted twice, left out or moved would show.
+    let image = image::RgbaImage::from_fn(60, 3000, |x, y| {
+        let wave = (y / 8 % 32) as u8;
+        image::Rgba([x as u8 * 2, wave * 6, 200 - wave * 5, 128])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    for scale in [1.0_f32, 1.25, 1.5] {
+        let provider = Arc::new(DeferredImages::default());
+        let html = "<body style='margin:0;background:#fff'>\
+                    <img src='https://cdn.example/tall' style='display:block;width:59px'></body>";
+        let mut prepared = prepare_email_html_with_provider(html, Some(provider.clone())).unwrap();
+        provider.deliver("tall", bytes.get_ref().clone());
+        let (width, height) = ((60.0 * scale) as u32, (1300.0 * scale) as u32);
+        prepared.document.set_viewport(Viewport::new(
+            width,
+            height,
+            scale,
+            prepared.appearance.colors.scheme(),
+        ));
+        prepared.appearance.resolve(&mut prepared.document);
+        // The part with the first edge between two strips.
+        prepared
+            .document
+            .set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 400.0 });
+        let on_gpu =
+            painted::<anyrender_vello::VelloImageRenderer>(&mut prepared, width, height, scale);
+        let on_cpu = painted::<VelloCpuImageRenderer>(&mut prepared, width, height, scale);
+        let row_bytes = width as usize * 4;
+        for (y, (gpu, cpu)) in on_gpu
+            .chunks(row_bytes)
+            .zip(on_cpu.chunks(row_bytes))
+            .enumerate()
+        {
+            let most = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(3), "row {y} at {scale}: {most:?} apart");
+        }
     }
 }

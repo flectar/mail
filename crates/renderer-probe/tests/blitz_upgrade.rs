@@ -283,11 +283,12 @@ fn decode_limits() -> blitz_dom::net::ImageDecodeLimits {
     blitz_dom::net::ImageDecodeLimits {
         max_source_dimension: 4096,
         max_source_pixels: 8 * 1024 * 1024,
-        max_jpeg_source_dimension: 16_384,
-        max_jpeg_source_pixels: 64 * 1024 * 1024,
+        max_reduced_source_dimension: 16_384,
+        max_reduced_source_pixels: 64 * 1024 * 1024,
         max_alloc: 32 * 1024 * 1024,
         target_dimension: 4096,
         target_pixels: 2048 * 2048,
+        strip_rows: 1024,
     }
 }
 
@@ -1927,10 +1928,10 @@ fn text_culling_follows_the_painter_offset() {
 
 #[test]
 fn tall_images_keep_their_detail_within_the_pixel_budget() {
-    // Decoded images are bounded by their pixel count, not only their longer
-    // side: a tall newsletter image within the budget keeps its resolution.
+    // Decoded images are bounded by their pixel count and their width: a tall
+    // newsletter image within the budget keeps its resolution.
     let limits = blitz_dom::net::ImageDecodeLimits {
-        target_dimension: 1000,
+        target_dimension: 300,
         target_pixels: 100 * 100,
         ..decode_limits()
     };
@@ -3491,13 +3492,15 @@ fn a_details_closed_again_frees_no_parent_of_a_split_elements_pseudo() {
     before.absolute_position(0.0, 0.0);
 }
 
-fn render_with_limits(
+/// `html` laid out in a window of `(view_w, view_h)` CSS pixels, with
+/// `image_bytes` for each of its images.
+fn document_with_image(
     html: &str,
     image_bytes: &[u8],
     limits: blitz_dom::net::ImageDecodeLimits,
     (view_w, view_h): (u32, u32),
     scale: f32,
-) -> (Vec<u8>, usize) {
+) -> HtmlDocument {
     let images = std::sync::Arc::new(HeldImages::default());
     let (dev_w, dev_h) = (
         (view_w as f32 * scale).round() as u32,
@@ -3517,6 +3520,18 @@ fn render_with_limits(
         handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(image_bytes));
     }
     doc.resolve(0.0);
+    doc
+}
+
+fn render_with_limits(
+    html: &str,
+    image_bytes: &[u8],
+    limits: blitz_dom::net::ImageDecodeLimits,
+    view: (u32, u32),
+    scale: f32,
+) -> (Vec<u8>, usize) {
+    let mut doc = document_with_image(html, image_bytes, limits, view, scale);
+    let (dev_w, dev_h) = doc.viewport().window_size;
     let strip_count = doc
         .query_selector("#target")
         .ok()
@@ -3547,15 +3562,10 @@ fn render_with_limits(
 
 #[test]
 fn tall_png_and_jpeg_strips_paint_without_seams_at_fractional_scales() {
+    let unbroken = decode_limits();
     let stripped = blitz_dom::net::ImageDecodeLimits {
-        target_dimension: 64,
-        target_pixels: 256 * 256,
-        ..decode_limits()
-    };
-    let unbroken = blitz_dom::net::ImageDecodeLimits {
-        target_dimension: 512,
-        target_pixels: 256 * 256,
-        ..decode_limits()
+        strip_rows: 64,
+        ..unbroken
     };
 
     // High-contrast dark gradient over white backdrop exposes both 1px white
@@ -3650,4 +3660,188 @@ fn tall_png_and_jpeg_strips_paint_without_seams_at_fractional_scales() {
                    background-size:53px 0.0001px;background-repeat:repeat'></div></body>";
     let (_, strips) = render_with_limits(tiny_bg, &bg_bytes, stripped, (100, 100), 1.0);
     assert!(strips >= 4);
+}
+
+/// How many images a window of 100 x 40 pixels paints, scrolled to `y`.
+fn painted_images(doc: &mut HtmlDocument, y: f64) -> usize {
+    doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y });
+    let mut scene = anyrender::Scene::default();
+    blitz_paint::paint_scene(&mut scene, doc, 1.0, 100, 40, 0, 0);
+    scene
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(command, anyrender::recording::RenderCommand::Fill(fill)
+                if matches!(fill.brush, anyrender::Paint::Image(_)))
+        })
+        .count()
+}
+
+#[test]
+fn only_the_strips_in_view_are_painted() {
+    let limits = blitz_dom::net::ImageDecodeLimits {
+        strip_rows: 64,
+        ..decode_limits()
+    };
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(48, 620),
+    );
+    let painted = |html: &str, y: f64| {
+        let html = format!("<body style='margin:0'>{html}<p style='height:900px'></p></body>");
+        let mut doc = document_with_image(&html, &png, limits, (100, 40), 1.0);
+        painted_images(&mut doc, y)
+    };
+    // Ten strips of 62 rows each.
+    let image = "<img src='https://cdn.example/tall' style='display:block'>";
+    assert_eq!(painted(image, 0.0), 1);
+    assert_eq!(painted(image, 300.0), 2);
+    assert_eq!(painted(image, 580.0), 1);
+    // A blur brings rows from outside the window into it.
+    let blurred = format!("<div style='filter:blur(80px)'>{image}</div>");
+    assert_eq!(painted(&blurred, 300.0), 10);
+    // Turned a quarter around its middle, it lies across the window.
+    let turned = image.replace("block", "block;transform:rotate(90deg)");
+    let across = painted(&turned, 290.0);
+    assert!((1..10).contains(&across), "{across}");
+    // Of thirty repeats, those in view.
+    let repeated = "<div style='width:90px;height:18600px;\
+                    background:url(https://cdn.example/bg.png)'></div>";
+    assert_eq!(painted(repeated, 6200.0 + 300.0), 2);
+    assert_eq!(painted(repeated, 6200.0 - 20.0), 2);
+}
+
+#[test]
+fn small_repeats_of_a_tall_image_are_painted_far_down() {
+    // More repeats than are painted at once.
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(8, 2000),
+    );
+    let html = "<body style='margin:0;background:#fff'>\
+                <div style='width:100px;height:9000px;\
+                background:url(https://cdn.example/bg.png) 0 0/8px 10px'></div></body>";
+    let mut doc = document_with_image(html, &png, decode_limits(), (100, 40), 1.0);
+    assert!(painted_images(&mut doc, 8000.0) > 0);
+}
+
+#[test]
+fn repeats_of_a_tall_image_meet_on_one_pixel() {
+    // At 1.25, a repeat is 127.5 pixels high. Computed from the rows of the
+    // image, its end can come out a hair lower than the start of the next one,
+    // and round to the pixel before.
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            7480,
+            image::Rgba([10, 20, 160, 128]),
+        )),
+    );
+    for top in [0, 3, 10] {
+        let html = format!(
+            "<body style='margin:0;background:#fff'>\
+             <div id='target' style='width:80px;height:1500px;margin-top:{top}px;\
+             background:url(https://cdn.example/bg.png) 0 0/80px 102px'></div></body>"
+        );
+        let view = (80, 1400);
+        let (pixels, strips) = render_with_limits(&html, &png, decode_limits(), view, 1.25);
+        assert_eq!(strips, 8);
+        let row = |y: usize| &pixels[(y * 100 + 50) * 4..][..4];
+        let inside = row(60);
+        assert!(inside[0] < 200, "{inside:?}");
+        for y in top as usize * 5 / 4 + 1..1750 {
+            assert_eq!(row(y), inside, "row {y}, {top} px down");
+        }
+    }
+}
+
+#[test]
+fn a_turned_tall_image_shows_nothing_between_its_strips() {
+    let limits = blitz_dom::net::ImageDecodeLimits {
+        strip_rows: 64,
+        ..decode_limits()
+    };
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            60,
+            400,
+            image::Rgb([10, 20, 160]),
+        )),
+    );
+    // In its size, and at a third of it.
+    for (angle, width) in [(7, 60), (90, 60), (187, 60), (7, 20), (120, 20)] {
+        let height = width * 400 / 60;
+        let html = format!(
+            "<body style='margin:0;background:#fff'>\
+             <img id='target' src='https://cdn.example/tall' \
+             style='display:block;position:absolute;width:{width}px;height:{height}px;\
+             left:{}px;top:{}px;transform:rotate({angle}deg)'></body>",
+            200 - width / 2,
+            200 - height / 2,
+        );
+        let (pixels, strips) = render_with_limits(&html, &png, limits, (400, 400), 1.0);
+        assert_eq!(strips, 7);
+        // Along the middle of the image, from near one end to the other.
+        let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+        for along in 10 - height / 2..height / 2 - 10 {
+            let along = f64::from(along);
+            let x = (200.0 - along * sin) as usize;
+            let y = (200.0 + along * cos) as usize;
+            let pixel = &pixels[(y * 400 + x) * 4..][..4];
+            assert_eq!(
+                pixel,
+                [10, 20, 160, 255],
+                "{along} along, {width} wide, turned {angle}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tall_image_is_not_decoded_for_a_closed_document() {
+    let limits = blitz_dom::net::ImageDecodeLimits {
+        target_pixels: 1000,
+        ..decode_limits()
+    };
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(8, 2000),
+    );
+    for close in [false, true] {
+        let images = std::sync::Arc::new(HeldImages::default());
+        let abort = blitz_traits::net::AbortController::default();
+        let mut doc = HtmlDocument::from_html(
+            "<img id='target' src='https://cdn.example/tall'>\
+             <p style='background:url(https://cdn.example/bg.png)'></p>",
+            DocumentConfig {
+                viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
+                net_provider: Some(images.clone()),
+                image_decode_limits: Some(limits),
+                abort_signal: Some(abort.signal.clone()),
+                ..Default::default()
+            },
+        );
+        doc.resolve(0.0);
+        if close {
+            abort.abort();
+        }
+        let held: Vec<_> = images.0.lock().unwrap().drain(..).collect();
+        assert_eq!(held.len(), 2);
+        for (url, handler) in held {
+            handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(&png));
+        }
+        doc.resolve(0.0);
+        let image = doc.query_selector("#target").unwrap().unwrap();
+        let image = doc.get_node(image).unwrap().element_data().unwrap();
+        assert_eq!(image.raster_image_data().is_none(), close);
+        let paragraph = doc.query_selector("p").unwrap().unwrap();
+        let paragraph = doc.get_node(paragraph).unwrap().element_data().unwrap();
+        let background = paragraph.background_images[0].as_ref().unwrap();
+        assert_eq!(
+            !matches!(background.image, blitz_dom::node::ImageData::Raster(_)),
+            close
+        );
+    }
 }

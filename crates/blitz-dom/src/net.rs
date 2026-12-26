@@ -25,7 +25,7 @@ use blitz_traits::shell::ShellProvider;
 use url::Url;
 
 mod image_decode;
-pub use image_decode::ImageDecodeLimits;
+pub use image_decode::{ImageDecodeLimits, png_reads_in_rows};
 
 use crate::{document::DocumentEvent, util::ImageType};
 
@@ -563,13 +563,23 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
 pub struct ImageHandler {
     kind: ImageType,
     limits: Option<ImageDecodeLimits>,
+    signal: Option<AbortSignal>,
 }
 impl ImageHandler {
     pub fn new(kind: ImageType) -> Self {
-        Self { kind, limits: None }
+        Self {
+            kind,
+            limits: None,
+            signal: None,
+        }
     }
     pub fn with_limits(mut self, limits: Option<ImageDecodeLimits>) -> Self {
         self.limits = limits;
+        self
+    }
+    /// The signal of the document's requests, which stops a long decode too.
+    pub fn with_signal(mut self, signal: Option<&AbortSignal>) -> Self {
+        self.signal = signal.cloned();
         self
     }
 }
@@ -589,7 +599,9 @@ impl ImageHandler {
             match image::guess_format(&bytes) {
                 Ok(_) => {
                     return limits
-                        .decode(&bytes)
+                        .decode_unless(&bytes, || {
+                            self.signal.as_ref().is_some_and(AbortSignal::aborted)
+                        })
                         .map(|image| Resource::Raster(self.kind, image));
                 }
                 Err(e) => e.to_string(),
