@@ -5,6 +5,9 @@
 //! or something keeps the reply from going out.
 
 use super::*;
+use crate::mail::StoredSource;
+use flectar_mail_core::models::Address;
+use tokio::sync::oneshot;
 
 /// What the composer does with the reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub(crate) enum ReplyStep {
 pub(super) struct UnderMessage {
     /// The message it answers, by its number in the core.
     answers: i64,
+    /// That message without its text, for who a reply to it goes to.
+    original: Option<ComposeSource>,
     /// The reader it was last written in, which says where its composer opens.
     reader: ReaderKey,
     /// What the field holds, and how long that is in the composer's text.
@@ -35,6 +40,31 @@ pub(crate) enum OpenReply {
     },
     /// A composer shows it, with this text.
     Composer(String),
+}
+
+/// What became of a letter in the field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Written {
+    /// It is in the reply.
+    InReply,
+    /// It stays in the field until the reader has settled on its message.
+    NotYet,
+    /// The reply isn't written there any more: it was sent, or a composer
+    /// has it.
+    Elsewhere,
+    /// There is no reply for it, or none could be opened, and a notice says why.
+    Nowhere,
+}
+
+/// Who a reply goes to, as the field says it.
+#[derive(Default)]
+pub(crate) struct Addressed {
+    /// Their names, or the one address in full.
+    pub names: String,
+    /// All of them in full.
+    pub everyone: String,
+    /// The address it's from, when the message didn't reach that one.
+    pub from: String,
 }
 
 /// The message `reader` shows, by its number in the core, once it's known.
@@ -61,7 +91,7 @@ pub(crate) fn open_reply(message: i64) -> Option<OpenReply> {
             Some(under) => OpenReply::Under {
                 text: under.text.clone(),
                 all: session.intent.borrow().mode == "reply_all",
-                sending: ui.get_sending(),
+                sending: ui.get_sending() || session.reply_step.get() == Some(ReplyStep::Send),
             },
             None => OpenReply::Composer(ui.get_body().into()),
         })
@@ -69,42 +99,64 @@ pub(crate) fn open_reply(message: i64) -> Option<OpenReply> {
     .flatten()
 }
 
-/// `text` is written under the message `reader` shows, to all when `all`.
-/// False when no composer could take it; a notice says why.
-pub(crate) fn write(reader: ReaderKey, text: &str, all: bool) -> bool {
-    with_composers(|composers| {
-        let app = composers.app.upgrade()?;
-        let message = answered_by(reader)?;
-        let session = match composers.under(message) {
-            Some(session) => session,
-            None if text.is_empty() => return Some(()),
-            None => {
-                let action = if all { "reply_all" } else { "reply" };
-                composers.open_from_message(&app, reader, action, true)?
-            }
-        };
-        session.write_under(reader, text);
-        Some(())
-    })
-    .flatten()
-    .is_some()
+/// Who the reply written under `message` goes to.
+pub(crate) fn addressed(message: i64) -> Option<Addressed> {
+    with_composers(|composers| composers.under(message)?.addressed()).flatten()
 }
 
-/// The reply written under the message `reader` shows goes to its sender, or
-/// to all.
-pub(crate) fn answer_all(reader: ReaderKey, all: bool) {
+/// `text` is written in `reader` under `message`, to all when `all`. A reply is
+/// opened for it when `new`, once the reader shows that message and no other
+/// was chosen. `original` is the message as it was loaded, if it was.
+pub(crate) fn write(
+    reader: ReaderKey,
+    message: i64,
+    text: &str,
+    all: bool,
+    new: bool,
+    original: impl FnOnce() -> Option<StoredSource>,
+) -> Written {
     with_composers(|composers| {
-        if let Some(session) = answered_by(reader).and_then(|message| composers.under(message)) {
-            session.answer_all(reader, all);
+        let app = composers.app.upgrade()?;
+        let session = match composers.under(message) {
+            Some(session) => session,
+            None if text.trim().is_empty() => return None,
+            None if !new || composers.reply_to(message).is_some() => {
+                return Some(Written::Elsewhere);
+            }
+            None if answered_by(reader) != Some(message) => return Some(Written::NotYet),
+            None => {
+                let original = match original() {
+                    Some(original) => original,
+                    None => composers.stored_original(&app, message)?,
+                };
+                let action = if all { "reply_all" } else { "reply" };
+                composers.open_from_message(&app, reader, action, Some(original))?
+            }
+        };
+        Some(if session.write_under(reader, text) {
+            Written::InReply
+        } else {
+            Written::Elsewhere
+        })
+    })
+    .flatten()
+    .unwrap_or(Written::Nowhere)
+}
+
+/// The reply written under `message` goes to its sender, or to all.
+pub(crate) fn answer_all(message: i64, all: bool) {
+    with_composers(|composers| {
+        if let Some(session) = composers.under(message) {
+            session.answer_all(all);
         }
     });
 }
 
-/// Sends the reply written under the message `reader` shows, once its account's
-/// settings are here, or asks in the composer when to.
-pub(crate) fn answer(reader: ReaderKey, step: ReplyStep) {
+/// Sends the reply written under `message`, once its account's settings and
+/// what it quotes are here, or asks in the composer when to.
+pub(crate) fn answer(message: i64, step: ReplyStep) {
     with_composers(|composers| {
-        if let Some(session) = answered_by(reader).and_then(|message| composers.under(message)) {
+        if let Some(session) = composers.under(message) {
             session.reply_step.set(Some(step));
             // Loading them goes on with it otherwise.
             if session
@@ -196,9 +248,22 @@ impl Composers {
         if session.send_action.get().is_some() {
             return None;
         }
-        session.answer_all(reader, all);
+        session.answer_all(all);
         session.show_whole(None);
         Some(session)
+    }
+
+    /// The message `message` as this device has it, or a notice that says why
+    /// it can't be answered.
+    fn stored_original(&self, app: &AppWindow, message: i64) -> Option<StoredSource> {
+        let core = self.core()?;
+        match self.runtime.block_on(core.stored_compose_source(message)) {
+            Ok(original) => Some(original),
+            Err(error) => {
+                crate::undo::tell(app, UiMessage::detail("Could not open composer: {}", error));
+                None
+            }
+        }
     }
 
     /// A new composer for a reply to `message` written under it in `reader`.
@@ -218,6 +283,7 @@ impl Composers {
         let session = self.start_session(app, host)?;
         *session.under.borrow_mut() = Some(UnderMessage {
             answers: message,
+            original: None,
             reader,
             text: String::new(),
             length: 0,
@@ -233,22 +299,128 @@ impl ComposeSession {
         self.under.borrow().is_some()
     }
 
-    /// Puts what the field holds in the place of what it held before.
-    fn write_under(self: &Rc<Self>, reader: ReaderKey, text: &str) {
-        let Some(host) = self.host() else {
+    /// Keeps `original`, the message the reply answers, for its addresses, and
+    /// fetches the images that what the reply quotes still lacks.
+    pub(super) fn keep_original(
+        self: &Rc<Self>,
+        core: &CoreMailSource,
+        mut original: ComposeSource,
+        lacks_images: bool,
+    ) {
+        let message = original.message_id;
+        original.text_body = String::new();
+        original.html_body = None;
+        original.attachments.clear();
+        if let Some(under) = self.under.borrow_mut().as_mut() {
+            under.original = Some(original);
+        }
+        let Some(composers) = self.composers().filter(|_| lacks_images) else {
             return;
         };
-        if self.send_action.get().is_some() {
+        let (fetched, images) = oneshot::channel();
+        *self.quoted_images.borrow_mut() = Some(images);
+        let core = core.clone();
+        let fetch = composers.runtime.spawn(async move {
+            let _ = fetched.send(core.html_with_images(message).await);
+        });
+        let weak = Rc::downgrade(self);
+        let follow = slint::spawn_local(async move {
+            let _ = fetch.await;
+            if let Some(session) = weak.upgrade()
+                && !session.disposed.get()
+            {
+                session.take_images();
+                session.take_reply_step();
+                // One that was left meanwhile goes to Drafts now.
+                crate::quick_reply::replies_changed();
+            }
+        });
+        if follow.is_err() {
+            self.take_images();
+        }
+    }
+
+    /// Whether what the reply quotes still waits for its images.
+    fn lacks_images(&self) -> bool {
+        self.quoted_images.borrow().is_some()
+    }
+
+    /// The images the reply quotes go into it, once they are fetched or that
+    /// took too long, as a composer waits for them when it opens.
+    pub(super) fn take_images(&self) {
+        let (Some(images), Some(composers)) = (self.quoted_images.take(), self.composers()) else {
             return;
+        };
+        let Ok(Some(html)) = composers.runtime.block_on(images) else {
+            return;
+        };
+        // A reply below the original has it as text.
+        let Some(quote) = self.quote.borrow().clone() else {
+            return;
+        };
+        let (Some(app), Some(host)) = (composers.app.upgrade(), self.host()) else {
+            return;
+        };
+        let whole = {
+            let under = self.under.borrow();
+            let Some(original) = under.as_ref().and_then(|under| under.original.as_ref()) else {
+                return;
+            };
+            let original = ComposeSource {
+                html_body: Some(html),
+                ..original.clone()
+            };
+            prepare_message_compose(&original, "reply", "", |message| {
+                translated(&app, &message).into()
+            })
+        };
+        if let Ok(Some(whole)) = whole.map(|whole| whole.quote) {
+            let quote = ComposeQuote {
+                plain: quote.plain,
+                ..whole
+            };
+            self.set_quote(&host.ui(), Some(quote));
+        }
+    }
+
+    /// Who the reply goes to, with the copies the account adds.
+    fn addressed(&self) -> Option<Addressed> {
+        let host = self.host()?;
+        let ui = host.ui();
+        let fields = [ui.get_to(), ui.get_cc(), ui.get_bcc()];
+        let people: Vec<_> = fields
+            .iter()
+            .flat_map(|field| crate::mail::split_recipients(field).0)
+            .collect();
+        // Until another account's settings are here, its name says it.
+        let sender = host.preferences().get_composer_sender_email();
+        let from = if sender.is_empty() {
+            ui.get_from_label()
+        } else {
+            sender
+        };
+        let under = self.under.borrow();
+        let original = under.as_ref()?.original.as_ref()?;
+        Some(Addressed::new(&people, &from, original))
+    }
+
+    /// Puts what the field holds in the place of what it held before. False
+    /// when the reply is on its way.
+    fn write_under(self: &Rc<Self>, reader: ReaderKey, text: &str) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        if self.send_action.get().is_some() || self.reply_step.get() == Some(ReplyStep::Send) {
+            return false;
         }
         {
             let mut under = self.under.borrow_mut();
             let Some(under) = under.as_mut() else {
-                return;
+                return false;
             };
             under.reader = reader;
             if under.text == text {
-                return;
+                return true;
             }
             let mut document = self.document.borrow_mut();
             let start = self.own_text_at.get();
@@ -267,11 +439,12 @@ impl ComposeSession {
             text.clone_into(&mut under.text);
         }
         self.message_changed();
+        true
     }
 
     /// The reply goes to the message's sender, or to all, with the copies the
     /// account adds.
-    fn answer_all(&self, reader: ReaderKey, all: bool) {
+    fn answer_all(&self, all: bool) {
         let action = if all { "reply_all" } else { "reply" };
         if self.intent.borrow().mode == action || self.send_action.get().is_some() {
             return;
@@ -279,22 +452,19 @@ impl ComposeSession {
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
         };
-        let Some((app, core)) = composers.app.upgrade().zip(composers.core()) else {
+        let Some(app) = composers.app.upgrade() else {
             return;
         };
-        let (Some(row), shown) = composers.shown_message(reader) else {
-            return;
+        let addresses = {
+            let under = self.under.borrow();
+            let Some(original) = under.as_ref().and_then(|under| under.original.as_ref()) else {
+                return;
+            };
+            reply_addresses(original, all)
+                .map(|addresses| (join_addresses(addresses.to), join_addresses(addresses.cc)))
         };
-        let prepared = composers
-            .runtime
-            .block_on(core.load_compose_source(&row, shown))
-            .and_then(|source| {
-                prepare_message_compose(&source, action, "", |message| {
-                    translated(&app, &message).into()
-                })
-            });
-        let prepared = match prepared {
-            Ok(prepared) => prepared,
+        let (to, cc) = match addresses {
+            Ok(addresses) => addresses,
             Err(error) => {
                 crate::undo::tell(
                     &app,
@@ -307,11 +477,11 @@ impl ComposeSession {
         let added = self.added_copies.take();
         let (_, bcc) = automatic_copies::without_added("", &ui.get_bcc(), &added);
         if let Some(opened) = self.opened_draft.borrow_mut().as_mut() {
-            prepared.to.trim().clone_into(&mut opened.to);
-            prepared.cc.trim().clone_into(&mut opened.cc);
+            to.trim().clone_into(&mut opened.to);
+            cc.trim().clone_into(&mut opened.cc);
         }
-        ui.set_to(prepared.to.into());
-        ui.set_cc(prepared.cc.into());
+        ui.set_to(to.into());
+        ui.set_cc(cc.into());
         ui.set_bcc(bcc.into());
         ui.set_mode(action.into());
         action.clone_into(&mut self.intent.borrow_mut().mode);
@@ -336,6 +506,7 @@ impl ComposeSession {
         let Some(app) = composers.app.upgrade() else {
             return;
         };
+        self.take_images();
         let Some(under) = self.under.take() else {
             return;
         };
@@ -377,8 +548,12 @@ impl ComposeSession {
     /// The message it answers is left: the reply goes to Drafts, and with
     /// nothing written it leaves nothing behind.
     fn leave_under(self: &Rc<Self>) {
-        // One being sent closes once it's gone.
-        if self.send_action.get().is_some() || self.reply_step.get().is_some() {
+        // One being sent closes once it's gone, and one that waits for the
+        // images it quotes is looked at again then.
+        if self.send_action.get().is_some()
+            || self.reply_step.get().is_some()
+            || self.lacks_images()
+        {
             return;
         }
         let Some(host) = self.host() else {
@@ -396,8 +571,11 @@ impl ComposeSession {
     }
 
     /// Goes on with a reply from the reader, after its account's settings
-    /// came or failed to.
+    /// came or failed to, once the images it quotes are here too.
     pub(super) fn take_reply_step(self: &Rc<Self>) {
+        if self.lacks_images() {
+            return;
+        }
         let Some(step) = self.reply_step.take() else {
             return;
         };
@@ -416,7 +594,8 @@ impl ComposeSession {
                 &ui.get_body(),
                 true,
             );
-            crate::quick_reply::replies_changed();
+            // Keys may be waiting, so the field shows it now.
+            crate::quick_reply::show_replies();
         }
         // The composer shows what keeps the reply from going out, or asks when to.
         if !self.disposed.get() && self.send_action.get().is_none() {
@@ -425,6 +604,59 @@ impl ComposeSession {
                 self.ask_time(TimeFor::Send);
             }
         }
+    }
+}
+
+impl Addressed {
+    fn new<'a>(
+        people: impl IntoIterator<Item = &'a Address>,
+        from: &str,
+        original: &ComposeSource,
+    ) -> Self {
+        let people: Vec<_> = people.into_iter().collect();
+        let everyone = people
+            .iter()
+            .map(|address| format_address(address))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names = if people.len() == 1 {
+            everyone.clone()
+        } else {
+            people
+                .iter()
+                .map(|address| {
+                    let name = address.name.as_deref().map(str::trim).unwrap_or_default();
+                    if name.is_empty() {
+                        address.email.as_str()
+                    } else {
+                        name
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let reached = original
+            .to
+            .iter()
+            .chain(&original.cc)
+            .chain(std::iter::once(&original.from))
+            .any(|address| address.email.trim().eq_ignore_ascii_case(from.trim()));
+        Self {
+            names,
+            everyone,
+            from: if reached {
+                String::new()
+            } else {
+                from.trim().to_owned()
+            },
+        }
+    }
+
+    /// Who a reply to `original` goes to, before it's begun.
+    pub(crate) fn of_reply(original: &ComposeSource, all: bool) -> Option<Self> {
+        let addresses = reply_addresses(original, all).ok()?;
+        let people = addresses.to.into_iter().chain(addresses.cc);
+        Some(Self::new(people, &addresses.from, original))
     }
 }
 
