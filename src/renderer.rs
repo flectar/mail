@@ -2766,6 +2766,7 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
         let mut fallbacks: Vec<_> = font_ctx.collection.fallback_families(key).collect();
         fallbacks.retain(|family| *family != bundled_sans);
         fallbacks.push(bundled_sans);
+        fallbacks.extend(crate::emoji_font::symbols(&mut font_ctx.collection));
         font_ctx
             .collection
             .set_fallbacks(key, fallbacks.into_iter());
@@ -2774,6 +2775,9 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
     let han = han_fonts.map(|fonts| {
         crate::han_fallback::HanFallback::install_discovered(fonts, &mut font_ctx.collection)
     });
+    if let Some(symbols) = crate::emoji_font::symbols(&mut font_ctx.collection) {
+        crate::emoji_font::ask_last(&mut font_ctx.collection, [symbols]);
+    }
     EmailFontCtx { font_ctx, han }
 }
 
