@@ -1,0 +1,18 @@
+import { FormFocus } from "../form-focus.slint";
+
+// Around a `FormSurface` that `if` creates and that gives the focus back as it
+// closes. The form is gone by then, with its own change handlers, so this does
+// it. The form has `gives-back: true` and `taken <=> root.taken`.
+export component FormReturn inherits Rectangle {
+    in property <bool> open;
+    in-out property <int> taken: -1;
+
+    changed open => {
+        if !root.open && root.taken >= 0 {
+            FormFocus.question-closed(root.taken, true);
+            root.taken = -1;
+        }
+    }
+
+    @children
+}
