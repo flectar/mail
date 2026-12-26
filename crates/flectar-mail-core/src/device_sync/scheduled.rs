@@ -65,6 +65,10 @@ const KEEP_STUCK_MS: i64 = 30 * 24 * 60 * 60_000;
 /// How far the clocks of two devices may differ where one judges by its own
 /// what the other did after such a while.
 const CLOCKS_DIFFER_MS: i64 = 24 * 60 * 60_000;
+
+/// Why a send that no device could claim didn't go out: its time passed long
+/// before this device could send it on its own.
+const TIME_PASSED: &str = "The time it was scheduled for has passed. Check it before you send it.";
 /// The largest IMAP or POP3 message a record carries: its base64 text stays
 /// well under the server's record limit, as one record too large would stop
 /// every upload. A larger message goes out from the device that scheduled
@@ -642,15 +646,7 @@ pub(super) fn remove(
     let Some(action) = send.action_id else {
         return Ok(removed);
     };
-    let held: bool = conn
-        .query_row(
-            "SELECT not_before = ?2 FROM pending_actions WHERE id = ?1 AND state = 'pending'",
-            params![action, HELD],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(false);
-    if held {
+    if held(conn, action)? {
         let waits_here = send.state == SCHEDULED
             && send.send_at >= now - KEEP_STUCK_MS + CLOCKS_DIFFER_MS
             && !sends_as_is(conn, action)?;
@@ -724,6 +720,16 @@ fn known_to_group(conn: &Connection, sync_id: &str) -> Result<bool> {
     }
 }
 
+/// Whether a send here waits for its turn, and isn't let go yet.
+fn held(conn: &Connection, action: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                        WHERE id = ?1 AND state = 'pending' AND not_before = ?2)",
+        params![action, HELD],
+        |row| row.get(0),
+    )?)
+}
+
 /// Have a send that waits here go out from this device, the one that
 /// scheduled it, as the group no longer has it.
 fn send_alone(conn: &Connection, send: &SyncedSend, action: i64) -> Result<bool> {
@@ -765,6 +771,8 @@ pub(crate) struct Driven {
     pub upload: bool,
     /// Shared sends this device may send once their file is downloaded.
     pub fetch: Vec<String>,
+    /// Sends of this device that may have gone out.
+    pub maybe_sent: Vec<i64>,
 }
 
 impl Driven {
@@ -915,11 +923,24 @@ pub(crate) fn drive(
                     repo::actions::try_cancel(conn, action)?;
                 } else {
                     // The group had it: what became of it there is unknown.
-                    if known_to_group(conn, &send.sync_id)? {
-                        check_first(conn, action)?;
-                    }
-                    if send_alone(conn, &send, action)? {
-                        driven.nudge(send.account_id);
+                    // It may even have been cancelled just before an older
+                    // version of the app took it out, which Sent can't show.
+                    let had_it = known_to_group(conn, &send.sync_id)?;
+                    // An older version held it here past its time. Nobody
+                    // expects it to go out that late.
+                    if now > send.send_at.saturating_add(CLOCKS_DIFFER_MS) && held(conn, action)? {
+                        let why = if had_it { MAYBE_SENT } else { TIME_PASSED };
+                        fail(conn, action, Some(why), now)?;
+                        if had_it {
+                            driven.maybe_sent.push(action);
+                        }
+                    } else {
+                        if had_it {
+                            check_first(conn, action)?;
+                        }
+                        if send_alone(conn, &send, action)? {
+                            driven.nudge(send.account_id);
+                        }
                     }
                 }
                 driven.thread(thread_of_action(conn, action)?);
@@ -1409,6 +1430,15 @@ pub(crate) enum Departure {
     Kept,
 }
 
+/// What changed here as this device stopped sharing sends.
+#[derive(Debug, Default)]
+pub(crate) struct Detached {
+    /// Conversations whose scheduled send changed.
+    pub threads: Vec<i64>,
+    /// Sends of this device that may have gone out.
+    pub maybe_sent: Vec<i64>,
+}
+
 /// A send this device took back from the group as it left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TakenBack {
@@ -1605,8 +1635,11 @@ fn group_can_send(conn: &Connection, send: &SyncedSend) -> Result<bool> {
 /// device's draft is dropped. A send of this device's own draft goes out
 /// from here at its time, unless another device sends it (see
 /// [`Departure`]); then it stays a draft here.
-pub(crate) fn detach(conn: &Connection, departure: Departure, now: i64) -> Result<Vec<i64>> {
-    let mut threads = Vec::new();
+///
+/// Another device may have removed the account of such a send, so whether any
+/// is left to send it is unknown: the user hears that it may have gone out.
+pub(crate) fn detach(conn: &Connection, departure: Departure, now: i64) -> Result<Detached> {
+    let mut detached = Detached::default();
     for send in synced_sends::all(conn)? {
         if let Some(action) = send.action_id {
             let taken = taken_back(conn, action)?;
@@ -1627,7 +1660,15 @@ pub(crate) fn detach(conn: &Connection, departure: Departure, now: i64) -> Resul
                             claimed_elsewhere(&send, now) || group_can_send(conn, &send)?
                         }
                     };
-                if elsewhere {
+                if elsewhere
+                    && departure == Departure::Kept
+                    && !sends_as_is(conn, action)?
+                    && !syncs(conn, send.account_id)?
+                    && action_state(conn, action)?.is_some_and(|(state, _)| state == "pending")
+                {
+                    fail(conn, action, Some(MAYBE_SENT), now)?;
+                    detached.maybe_sent.push(action);
+                } else if elsewhere {
                     repo::actions::try_cancel(conn, action)?;
                 } else {
                     move_held(conn, action, HELD, send.send_at)?;
@@ -1637,14 +1678,14 @@ pub(crate) fn detach(conn: &Connection, departure: Departure, now: i64) -> Resul
                 false
             };
             if waiting && let Some(thread) = thread_of_action(conn, action)? {
-                threads.push(thread);
+                detached.threads.push(thread);
             }
         }
         synced_sends::delete(conn, &send.sync_id)?;
     }
     // Files in the group's storage are no longer this device's to remove.
     synced_sends::clear_files_gone(conn)?;
-    Ok(threads)
+    Ok(detached)
 }
 
 #[cfg(test)]
@@ -2973,6 +3014,58 @@ mod tests {
         drive(&conn, HELPER, 1, Reach::Usable).unwrap();
         assert_eq!(action_state(&conn, send.action_id.unwrap()), "cancelled");
         assert!(!synced_sends::any(&conn).unwrap());
+    }
+
+    #[test]
+    fn a_send_an_older_version_held_past_its_time_doesnt_go_out_late() {
+        for had_it in [false, true] {
+            let conn = setup("E1");
+            let (sync_id, action) = scheduled_here(&conn);
+            if had_it {
+                server_took(&conn, &sync_id);
+                conn.execute(
+                    "UPDATE device_sync_mirror SET schema = NULL, body = NULL",
+                    [],
+                )
+                .unwrap();
+            }
+            stop_syncing(&conn);
+            let late = AT + CLOCKS_DIFFER_MS + 1;
+            let driven = drive(&conn, ORIGIN, late, Reach::Usable).unwrap();
+            assert_eq!(action_state(&conn, action), "failed");
+            assert_eq!((driven.nudge, driven.threads), (vec![], vec![5]));
+            // Only one the group had can have gone out.
+            assert_eq!(driven.maybe_sent.contains(&action), had_it);
+            let told = repo::actions::untold_uncertain_sends(&conn).unwrap();
+            assert_eq!(told.len(), usize::from(had_it));
+            let error = super::action_state(&conn, action).unwrap().unwrap().1;
+            let why = if had_it { MAYBE_SENT } else { TIME_PASSED };
+            assert_eq!(error.as_deref(), Some(why));
+            assert!(!synced_sends::any(&conn).unwrap());
+        }
+
+        // Up to a day late it still goes out.
+        let conn = setup("E1");
+        let (_, action) = scheduled_here(&conn);
+        stop_syncing(&conn);
+        drive(&conn, ORIGIN, AT + CLOCKS_DIFFER_MS, Reach::Usable).unwrap();
+        assert_eq!(not_before(&conn, action), AT);
+    }
+
+    #[test]
+    fn a_removed_device_says_so_when_the_group_may_not_send_its_message() {
+        for (syncs, expected) in [(true, "cancelled"), (false, "failed")] {
+            let conn = setup("E1");
+            let (sync_id, action) = scheduled_here(&conn);
+            synced_sends::set_draft_ref(&conn, &sync_id, "E1", 0).unwrap();
+            if !syncs {
+                stop_syncing(&conn);
+            }
+            let detached = detach(&conn, Departure::Kept, AT - 10 * 60_000).unwrap();
+            assert_eq!(action_state(&conn, action), expected);
+            assert_eq!(detached.threads, [5]);
+            assert_eq!(detached.maybe_sent.contains(&action), !syncs);
+        }
     }
 
     #[test]

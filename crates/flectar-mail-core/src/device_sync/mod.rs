@@ -538,14 +538,14 @@ impl Core {
         self.store_sync_secrets(&secrets).await?;
         let server_url = client.identity().server_url().to_owned();
         let chain = client.chain().await;
-        let threads = self
+        let detached = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 // A group the server turned this device away from is left
                 // now that the user set sync up again, as a confirmed
                 // removal or deletion would have left it.
-                let threads = match store::load_row(&tx)? {
+                let detached = match store::load_row(&tx)? {
                     Some(row) => {
                         let departure = match row.turned_away {
                             Some(Claim::GroupDeleted) => scheduled::Departure::Alone,
@@ -553,7 +553,7 @@ impl Core {
                         };
                         scheduled::detach(&tx, departure, now_ms())?
                     }
-                    None => Vec::new(),
+                    None => scheduled::Detached::default(),
                 };
                 store::create_row(&tx, &server_url, &chain, adopting, now_ms())?;
                 // Joined a group: the sign-ins of the accounts this device
@@ -562,14 +562,15 @@ impl Core {
                     crate::db::repo::sign_ins::hold_existing(&tx)?;
                 }
                 tx.commit()?;
-                Ok(threads)
+                Ok(detached)
             })
             .await?;
-        if !threads.is_empty() {
+        if !detached.threads.is_empty() {
             self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: threads,
+                thread_ids: detached.threads,
             });
         }
+        self.tell_maybe_sent(detached.maybe_sent);
         let client = Arc::new(client);
         *lock(&self.sync_service().client) = Some(Arc::clone(&client));
         *self.sync_service().names.lock().await = Names::default();
@@ -587,12 +588,13 @@ impl Core {
 
     /// Stop syncing on this device. The app's data stays; `departure` says
     /// who sends this device's scheduled mail now. Waits for a run in
-    /// progress, so none records changes made after this.
+    /// progress, so none records changes made after this. Returns the sends
+    /// that may have gone out, for the user to hear of.
     async fn drop_sync_state(
         &self,
         state: DeviceSyncState,
         departure: scheduled::Departure,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let _run = self.sync_service().run_lock.lock().await;
         self.drop_sync_state_locked(state, departure).await
     }
@@ -602,25 +604,25 @@ impl Core {
         &self,
         state: DeviceSyncState,
         departure: scheduled::Departure,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let service = self.sync_service();
         service.end_pairing();
         service.stop_events();
         *lock(&service.client) = None;
         *lock(&service.billing_checked) = None;
-        let threads = self
+        let detached = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                let threads = scheduled::detach(&tx, departure, now_ms())?;
+                let detached = scheduled::detach(&tx, departure, now_ms())?;
                 store::clear(&tx)?;
                 tx.commit()?;
-                Ok(threads)
+                Ok(detached)
             })
             .await?;
-        if !threads.is_empty() {
+        if !detached.threads.is_empty() {
             self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: threads,
+                thread_ids: detached.threads,
             });
         }
         let deleted =
@@ -632,7 +634,18 @@ impl Core {
             ..DeviceSyncStatus::default()
         };
         self.emit_sync_status();
-        deleted
+        deleted.map(|()| detached.maybe_sent)
+    }
+
+    /// Have the user hear that these sends may have gone out.
+    fn tell_maybe_sent(&self, actions: Vec<i64>) {
+        for action_id in actions {
+            self.bus.emit(CoreEvent::ActionState {
+                action_id,
+                state: "uncertain".into(),
+                error: None,
+            });
+        }
     }
 
     /// Load this device's sync state at startup and run the loop.
@@ -757,6 +770,7 @@ impl Core {
                     thread_ids: driven.threads,
                 });
             }
+            self.tell_maybe_sent(driven.maybe_sent);
             // Another device's messages this device now sends: fetched
             // first, then the next round lets their sends start.
             let fetched = self.fetch_scheduled_files(&client, driven.fetch).await;
@@ -1395,13 +1409,7 @@ impl Core {
             })
             .await;
         }
-        for action_id in applied.maybe_sent {
-            self.bus.emit(CoreEvent::ActionState {
-                action_id,
-                state: "uncertain".into(),
-                error: None,
-            });
-        }
+        self.tell_maybe_sent(applied.maybe_sent);
 
         // Turned away before, the device listens again.
         if lock(&service.events_task).is_none() {
@@ -1444,8 +1452,10 @@ impl Core {
             // address, is an error: the keys stay, and a later sync tries
             // again.
             SyncError::Removed => {
-                self.drop_sync_state_locked(DeviceSyncState::Removed, scheduled::Departure::Kept)
+                let maybe_sent = self
+                    .drop_sync_state_locked(DeviceSyncState::Removed, scheduled::Departure::Kept)
                     .await?;
+                self.tell_maybe_sent(maybe_sent);
             }
             SyncError::GroupDeleted => {
                 self.drop_sync_state_locked(DeviceSyncState::Deleted, scheduled::Departure::Alone)
@@ -1611,16 +1621,28 @@ impl Core {
     pub(crate) async fn queue_scheduled_changes(&self, accounts: Vec<i64>) -> Result<()> {
         let service = self.sync_service();
         let _run = service.run_lock.lock().await;
-        let Some(client) = service.client() else {
-            return Ok(());
-        };
-        let device = client.identity().device_id();
-        let clock: Arc<Clock> = Arc::clone(client.clock());
+        let client = service.client();
         self.db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                if store::adopting(&tx)? == Some(false) {
+                let Some(row) = store::load_row(&tx)?.filter(|row| !row.adopting) else {
+                    return Ok(());
+                };
+                if let Some(client) = client {
+                    let device = client.identity().device_id();
+                    scheduled::queue_changes(&tx, &accounts, device, client.clock())?;
+                } else if let Some(device) = store::own_device(&tx)? {
+                    // The keys aren't read yet, as from a locked keyring: the
+                    // changes wait for them, stamped as this device would.
+                    let (ms, counter) = row.clock;
+                    let floor = flectar_mail_sync_client::Stamp {
+                        ms,
+                        counter,
+                        device,
+                    };
+                    let clock = Clock::new(device, Some(floor));
                     scheduled::queue_changes(&tx, &accounts, device, &clock)?;
+                    store::save_clock(&tx, &clock)?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -2084,7 +2106,11 @@ impl Core {
                 tracing::warn!(%error, "could not leave the Flectar Mail Sync group");
             }
         }
-        self.drop_sync_state(DeviceSyncState::Off, departure).await
+        let maybe_sent = self
+            .drop_sync_state(DeviceSyncState::Off, departure)
+            .await?;
+        self.tell_maybe_sent(maybe_sent);
+        Ok(())
     }
 
     /// Leave the group before this device's data is deleted, so nothing
@@ -2098,8 +2124,10 @@ impl Core {
                 tracing::warn!(%error, "could not leave the Flectar Mail Sync group");
             }
         }
+        // The drafts go too, so the user isn't told of sends in them.
         self.drop_sync_state(DeviceSyncState::Off, scheduled::Departure::Kept)
-            .await
+            .await?;
+        Ok(())
     }
 
     /// Before this device leaves the group, take its scheduled mail back:
@@ -2175,7 +2203,8 @@ impl Core {
         let client = self.sync_service().require_client()?;
         client.delete_group().await.map_err(sync_error)?;
         self.drop_sync_state(DeviceSyncState::Off, scheduled::Departure::Alone)
-            .await
+            .await?;
+        Ok(())
     }
 }
 
