@@ -20,8 +20,10 @@ revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, without their tests, the
 compiler's benchmarks and the agent skills of `slint`. `crates/vtable` is the
 published 0.5.1 archive that Slint 1.19 uses, revision
 `e436f546f71481d786cbc2a74316b1be1ef678c1`. Except for the ones for the
-dependency scanner, for literals, for fingers on a scroll bar and for the last
-reference, the patches are the upstream changes, moved to these releases.
+dependency scanner, for literals, for fingers on a scroll bar, for the last
+reference, for filling components in place, for the smaller code around
+components and for bindings when they are first read, the patches are the
+upstream changes, moved to these releases.
 
 `0001-shared-unwrap-location.patch` unwraps through one function, so that all
 these panics share one location
@@ -85,6 +87,14 @@ the original. It hands a component to the functions that install its bindings
 as two pointers, and uses the component's one function table when its items are
 taken away, where the code kept a second table. Its part in Slint's core is
 `patches/slint-core/0050-bindings-through-one-call.patch`, so the two go
+together.
+
+`0053-bindings-when-first-read.patch` writes one function per component that
+creates any of its bindings by number. A component starts with a pointer to that
+function, and its properties are marked from a table of their distances, which
+has no addresses for the loader to write. A binding for a property of a global
+or of a parent is still created at once. Its part in Slint's core is
+`patches/slint-core/0052-bindings-when-first-read.patch`, so the two go
 together.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The application lockfiles

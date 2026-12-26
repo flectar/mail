@@ -21,10 +21,10 @@
 use super::Property;
 use crate::callbacks::Callback;
 use core::pin::Pin;
-use vtable::{ErasedFn, VRcMapped, VTableMetaDropInPlace};
+use vtable::{ErasedFn, VRcMapped, VTableMetaDropInPlace, VWeakMapped};
 
 /// Sets the binding of `property` to evaluate `binding` on the component
-/// `self_rc`, or to produce the default value once the component is gone.
+/// `self_weak`, or to produce the default value once the component is gone.
 #[inline]
 pub fn set_property_binding_erased<
     T: Clone + Default + 'static,
@@ -32,10 +32,10 @@ pub fn set_property_binding_erased<
     X,
 >(
     property: Pin<&Property<T>>,
-    self_rc: &VRcMapped<VT, X>,
+    self_weak: &VWeakMapped<VT, X>,
     binding: fn(Pin<&X>, &()) -> T,
 ) {
-    set_property_binding_impl(property, VRcMapped::erased_fn(self_rc, binding))
+    set_property_binding_impl(property, VWeakMapped::erased_fn(self_weak, binding))
 }
 
 #[inline(never)]
@@ -56,7 +56,7 @@ pub fn set_animated_property_binding_erased<
     X,
 >(
     property: Pin<&Property<T>>,
-    self_rc: &VRcMapped<VT, X>,
+    self_weak: &VWeakMapped<VT, X>,
     binding: fn(Pin<&X>, &()) -> T,
     compute_animation_details: fn(
         Pin<&X>,
@@ -68,8 +68,8 @@ pub fn set_animated_property_binding_erased<
 ) {
     set_animated_property_binding_impl(
         property,
-        VRcMapped::erased_fn(self_rc, binding),
-        VRcMapped::erased_fn(self_rc, compute_animation_details),
+        VWeakMapped::erased_fn(self_weak, binding),
+        VWeakMapped::erased_fn(self_weak, compute_animation_details),
     )
 }
 
@@ -102,10 +102,10 @@ fn set_animated_property_binding_impl<
 #[inline]
 pub fn set_property_state_binding_erased<VT: VTableMetaDropInPlace + 'static, X>(
     property: Pin<&Property<super::StateInfo>>,
-    self_rc: &VRcMapped<VT, X>,
+    self_weak: &VWeakMapped<VT, X>,
     binding: fn(Pin<&X>, &()) -> i32,
 ) {
-    set_property_state_binding_impl(property, VRcMapped::erased_fn(self_rc, binding))
+    set_property_state_binding_impl(property, VWeakMapped::erased_fn(self_weak, binding))
 }
 
 #[inline(never)]

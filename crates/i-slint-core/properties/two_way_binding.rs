@@ -55,6 +55,7 @@ impl<T: PartialEq + Clone + 'static> Property<T> {
 
     /// Calls `f` with the common property of this property's binding, if it's a `C`
     fn with_common_property<C: 'static, R>(self: Pin<&Self>, f: impl FnOnce(&C) -> R) -> Option<R> {
+        // One that is not created yet is a plain one
         let holder = PropertyHandle::pointer_to_binding(self.handle.handle.get())?;
         // Safety: the handle is a pointer to a binding, which lives at least as long as this call
         let common = unsafe { &*((*holder).vtable.common_property)(holder)? };
@@ -141,6 +142,7 @@ impl<T: PartialEq + Clone + 'static> Property<T> {
         let common_property = if let Some(common_property) = prop1.check_common_property() {
             common_property
         } else {
+            prop1.handle.create_deferred_binding();
             let prop1_handle_val = prop1.handle.handle.get();
             let handle = if PropertyHandle::is_pointer_to_binding(prop1_handle_val) {
                 // If prop1 is a binding, just "steal it"
@@ -289,6 +291,7 @@ impl<T: PartialEq + Clone + 'static> Property<T> {
             prop2.debug_name.borrow()
         );
 
+        prop2.handle.create_deferred_binding();
         let old_binding = prop2.handle.detach_binding();
 
         unsafe {
