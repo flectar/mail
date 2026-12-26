@@ -117,7 +117,12 @@ export component EmailTemplates inherits Rectangle {
 
     // Going to a template or back to the list replaces the controls.
     private property <bool> editing: TemplateForm.editing;
-    changed editing => { panel.start(); }
+    changed editing => {
+        panel.start();
+        if !root.editing {
+            TemplateForm.ended();
+        }
+    }
     // The template's fields aren't there yet as it opens, so the focus waits
     // for them.
     private property <bool> entering;

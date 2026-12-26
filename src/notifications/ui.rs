@@ -5,7 +5,8 @@
 #[cfg(any(desktop, background_checks))]
 use super::reminders;
 use super::{
-    Act, Availability, EventRoute, FixedWords, NotificationHost, Request, Response, Route, Words,
+    Act, Availability, EventRoute, FixedWords, NotificationHost, Request, Response, Route, Serving,
+    Words,
 };
 use crate::{
     AppWindow, EventReminders, I18n, InboxState, SystemNotifications, WindowChrome,
@@ -34,6 +35,8 @@ struct Window {
     runtime: tokio::runtime::Handle,
     /// Queue clicks through startup, until `core_ready` drains them in order.
     waiting: Option<Vec<Response>>,
+    /// Takes the platform's requests while the window is open.
+    serving: Option<Serving>,
 }
 
 thread_local! {
@@ -90,11 +93,12 @@ pub(crate) fn attach(
             host,
             runtime: runtime.clone(),
             waiting: Some(Vec::new()),
+            serving: None,
         });
     });
     refresh_availability();
     let app = app.as_weak();
-    super::serve_requests(move |request| {
+    let serving = super::serve_requests(move |request| {
         let _ = app.upgrade_in_event_loop(move |app| match request {
             Request::Respond(response) => respond(&app, response),
             Request::Raise(activation_token) => {
@@ -103,8 +107,21 @@ pub(crate) fn attach(
             Request::Quit => crate::window_controller::ask_to_quit(&app),
             Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
             Request::OpenMailLinks(links) => crate::mailto_links::open(&app, "host", links),
+            Request::OpenShared(shared) => crate::mailto_links::open_from_share(&app, shared),
         });
     });
+    WINDOW.with(|window| {
+        if let Some(window) = window.borrow_mut().as_mut() {
+            window.serving = Some(serving);
+        }
+    });
+}
+
+/// The window's event loop ended: what the platform asks from now on waits
+/// for the next window.
+pub(crate) fn detach() {
+    let serving = WINDOW.with(|window| window.borrow_mut().as_mut()?.serving.take());
+    drop(serving);
 }
 
 /// Run `f` with the window on its thread, or `None` when there is no
@@ -669,6 +686,7 @@ fn a_click_waits_with_its_token_and_a_failed_lookup_still_opens_the_mail() {
         host: None,
         runtime: inbox.runtime.handle().clone(),
         waiting: Some(Vec::new()),
+        serving: None,
     }));
     let click = Response {
         route: Route {
@@ -717,6 +735,7 @@ fn a_click_opens_only_the_message_its_notification_was_shown_for() {
         host: None,
         runtime: inbox.runtime.handle().clone(),
         waiting: None,
+        serving: None,
     }));
     let core = inbox.state.borrow().core.clone().unwrap();
     // The notification of message 1 is on screen. Message 2 has the number
@@ -794,6 +813,7 @@ fn a_click_during_a_start_over_brings_the_main_window_up() {
         host: None,
         runtime: inbox.runtime.handle().clone(),
         waiting: Some(Vec::new()),
+        serving: None,
     }));
     let click = Response {
         route: Route {
