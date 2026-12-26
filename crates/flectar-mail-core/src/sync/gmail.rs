@@ -2644,7 +2644,7 @@ async fn store_resources(
                     let waiting = changes::waiting_on(&tx, account_id, existing.id)?;
                     changes::change_labels(&mut label_set, &waiting);
                 }
-                let home = label_map.home(&label_set);
+                let mut home = label_map.home(&label_set);
 
                 let date = resource.headers.date_ms.unwrap_or(resource.internal_date);
                 let from_email = resource
@@ -2653,11 +2653,22 @@ async fn store_resources(
                     .as_ref()
                     .map(|address| address.email.to_ascii_lowercase())
                     .unwrap_or_default();
-                let is_outgoing =
+                let mut is_outgoing =
                     label_set.contains("SENT") || account_emails.contains(&from_email);
-                let is_read = !label_set.contains("UNREAD");
-                let is_starred = label_set.contains("STARRED");
-                let is_draft = label_set.contains("DRAFT");
+                let mut is_read = !label_set.contains("UNREAD");
+                let mut is_starred = label_set.contains("STARRED");
+                let mut is_draft = label_set.contains("DRAFT");
+                // A pass can have read newer labels since this list was asked
+                // for, and wouldn't read them again. So it stays where it is.
+                let stays = matches!(listed, Extent::WholeSince(_));
+                if stays && let Some(existing) = &existing {
+                    home = existing.folder_id.unwrap_or(home);
+                    is_read = existing.is_read;
+                    is_starred = existing.is_starred;
+                    (is_draft, is_outgoing) = tx
+                        .prepare_cached("SELECT is_draft, is_outgoing FROM messages WHERE id = ?1")?
+                        .query_row(params![existing.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                }
 
                 // Mail the account received tells whether Gmail stamped it,
                 // and so whether the sender's verification can be trusted.
@@ -2778,7 +2789,9 @@ async fn store_resources(
                     id
                 };
 
-                label_map.file(&tx, local_message_id, &label_set)?;
+                if inserted || !stays {
+                    label_map.file(&tx, local_message_id, &label_set)?;
+                }
                 repo::search::index_message(&tx, local_message_id)?;
                 // Mail from a blocked sender goes to Spam as it arrives.
                 let turned_away = inserted && crate::turn_away(&tx, local_message_id)?;

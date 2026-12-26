@@ -7,7 +7,8 @@
 
 use flectar_mail_core::Core;
 use flectar_mail_core::models::{
-    Address, DownloadPolicy, DraftAttachmentIn, QueueSendArgs, SaveDraftArgs, View, now_ms,
+    ActionKind, ActionTarget, Address, DownloadPolicy, DraftAttachmentIn, PerformActionArgs,
+    QueueSendArgs, SaveDraftArgs, View, now_ms,
 };
 use futures::FutureExt;
 use gmail_support::{Gmail, Held, start_core, start_gmail, subjects, sync, trust_server};
@@ -452,6 +453,39 @@ async fn a_scheduled_send_without_a_file() {
     assert!(!sent.contains("plan.txt"), "{sent}");
 }
 
+/// The message is archived and marked read, and a pass has read that from
+/// Gmail before the older list comes.
+async fn an_archived_message() {
+    let case = Case::start().await;
+    let release = case.read().await;
+    for kind in [ActionKind::Archive, ActionKind::MarkRead] {
+        let args = PerformActionArgs {
+            kind,
+            target: ActionTarget::Messages(vec![case.offer]),
+            params: None,
+        };
+        case.core.perform_action(args).await.unwrap();
+    }
+    wait_for("archived the message on Gmail", async || {
+        case.gmail().drafts["offer"].labels.is_empty()
+    })
+    .await;
+    sync(&case.core).await;
+    case.answer(release).await;
+
+    let offer = case.offer;
+    let stored = case.core.db.read(move |conn| {
+        Ok(conn.query_row(
+            "SELECT m.is_read, f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.id = ?1",
+            [offer],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?)),
+        )?)
+    });
+    assert_eq!(stored.await.unwrap(), (true, "archive".to_owned()));
+    assert!(subjects(&case.core, View::Inbox).await.is_empty());
+}
+
 /// A message goes from Gmail before its text is read. It comes before the
 /// other one in the conversation.
 async fn a_message_that_is_gone() {
@@ -497,6 +531,7 @@ fn what_changes_while_a_conversation_downloads_stays() {
         a_scheduled_send_of_a_newer_text,
         a_save_of_a_newer_text,
         a_scheduled_send_without_a_file,
+        an_archived_message,
         a_message_that_is_gone,
     ];
     assert!(failed.is_empty(), "failed: {failed:?}");
