@@ -502,7 +502,7 @@ device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
-On a computer, drag the sidebar's edge to make it wider or narrower. Mail,
+On a computer, drag the sidebar's edge to change its width. Mail,
 Calendar, Contacts and Files share the width, and it's the same the next time
 you open the app. Double-click the edge to go back to the usual width. With the
 keyboard, press **Tab** until the edge is highlighted, then use the left and

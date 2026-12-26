@@ -14,9 +14,11 @@ export global SidebarPane {
     // came with a backup from a computer either.
     out property <bool> adjustable: AppIcon.platform != "android" && AppIcon.platform != "ios" && AppIcon.platform != "ohos";
     out property <length> narrowest: LayoutMetrics.sidebar-pane-min-width;
-    // The list and the message keep the least they need side by side. The
-    // look's own width is always there, and the widest one is what the
-    // settings keep (MAX_WORKSPACE_SIDEBAR_WIDTH).
+    // The list and the message keep the least they need side by side, also in
+    // a layout that shows one of them at a time, so the width is the same in
+    // all four workspaces and in both layouts. The look's own width is always
+    // there, and the widest one is what the settings keep
+    // (MAX_WORKSPACE_SIDEBAR_WIDTH).
     out property <length> widest: max(LayoutMetrics.sidebar-width, min(560px,
         root.room - LayoutMetrics.list-pane-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width));
     out property <length> width: root.adjustable && root.chosen > 0px
