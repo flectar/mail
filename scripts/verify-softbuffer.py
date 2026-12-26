@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconstruct the pinned softbuffer with its patch."""
+"""Reconstruct the pinned softbuffer with its patches."""
 
 import hashlib
 import io
@@ -67,7 +67,7 @@ def main():
         found = [p for p in packages if p["name"] == CRATE]
         if len(found) != 1 or found[0]["version"] != version or "source" in found[0]:
             raise RuntimeError(f"{lockfile}: {CRATE} must resolve to the local crate")
-    print("softbuffer source checksum, patch, manifests, and lockfiles verified.")
+    print("softbuffer source checksum, patches, manifests, and lockfiles verified.")
 
 
 if __name__ == "__main__":
