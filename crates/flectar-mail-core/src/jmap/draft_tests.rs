@@ -918,6 +918,83 @@ async fn a_version_nobody_here_has_seen_stays() {
     }
 }
 
+/// The draft waits to be sent when another app replaces its Email `E1` with
+/// its own text, `E2`, with the same Message-ID. A sync tells of that before
+/// the send with `synced`, and `payload` is what the send says besides.
+/// Returns the draft and the send, which ran.
+async fn sent_beside_another_apps_text(
+    payload: Value,
+    synced: bool,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64, i64) {
+    let change = json!({"created": ["E2"], "updated": [], "destroyed": ["E1"]});
+    let (dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E2")],
+        changes: Some(change),
+        imported: Some(Arc::default()),
+        ..MockJmap::default()
+    })
+    .await;
+    put(&mock, "E1", Value::Null);
+    put(&mock, "E2", draft_in("drafts-remote"));
+    let send = send_of(&ctx, draft, payload).await;
+    if synced {
+        sync_again(&ctx, &config, &mock).await;
+        assert_eq!(here(&ctx).await, [None, Some("E2".to_owned())]);
+    }
+    run_due(&ctx, &config, &mock).await;
+    (dir, ctx, config, mock, draft, send)
+}
+
+/// A scheduled message goes out as it is here, also when another of the user's
+/// devices could have sent it, and the other app's text stays a draft.
+#[tokio::test]
+async fn a_scheduled_send_goes_out_beside_another_apps_text() {
+    for checks_first in [false, true] {
+        for synced in [true, false] {
+            let case = format!("checks first: {checks_first}, synced: {synced}");
+            let mut payload = json!({"scheduled": true});
+            if checks_first {
+                payload["checkFirst"] = json!(true);
+            }
+            let (_dir, ctx, config, mock, draft, send) =
+                sent_beside_another_apps_text(payload, synced).await;
+            assert_eq!(action(&ctx, send).await.0, "done", "{case}");
+            assert_eq!(submitted(&mock), ["E-uploaded-1"], "{case}");
+            assert_eq!(there(&mock), ["E-uploaded-1", "E2"], "{case}");
+            sync_again(&ctx, &config, &mock).await;
+            assert_eq!(here(&ctx).await, emails(&["E-uploaded-1", "E2"]), "{case}");
+            assert!(!is_draft(&ctx, draft).await, "{case}");
+            assert!(is_draft(&ctx, shown(&ctx).await.0[1].0).await, "{case}");
+            mock.task.abort();
+        }
+    }
+}
+
+/// The other app's text has the Message-ID of the one that went out. It isn't
+/// taken for sent: its send asks first, and then it goes out.
+#[tokio::test]
+async fn a_draft_with_the_message_id_of_a_sent_one_goes_out_too() {
+    let (_dir, ctx, config, mock, _, _) =
+        sent_beside_another_apps_text(json!({"scheduled": true}), false).await;
+    sync_again(&ctx, &config, &mock).await;
+    let theirs = shown(&ctx).await.0[1].0;
+    let first = send_of(&ctx, theirs, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    let (state, _, payload) = action(&ctx, first).await;
+    assert_eq!(
+        (state.as_str(), &payload["uncertain"]),
+        ("failed", &json!(true))
+    );
+    assert!(is_draft(&ctx, theirs).await);
+    assert_eq!(submitted(&mock), ["E-uploaded-1"]);
+    let again = send_of(&ctx, theirs, json!({})).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, again).await.0, "done");
+    assert_eq!(submitted(&mock), ["E-uploaded-1", "E-uploaded-2"]);
+    assert_eq!(there(&mock), ["E-uploaded-1", "E-uploaded-2"]);
+    mock.task.abort();
+}
+
 /// A draft goes back to the Email it had before, which a sync has added as a
 /// message of its own since. That message stays.
 #[tokio::test]
