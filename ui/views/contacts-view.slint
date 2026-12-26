@@ -12,7 +12,6 @@ import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, RailMetrics, ReaderMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { ContactEditor, ContactNameForm } from "../contact-editor.slint";
-import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
@@ -117,7 +116,6 @@ export component ContactsView inherits Rectangle {
     // The open contact's avatar color, as in the list; -1 for a new contact.
     in property <int> contact-avatar-tone: -1;
     in property <string> interaction-label: "";
-    private property <bool> delete-confirming: false;
     in-out property <bool> detail-page-visible: false;
     in-out property <bool> sidebar-collapsed: false;
     private property <bool> single-surface: root.compact || root.layout-mode == "minimal";
@@ -174,6 +172,7 @@ export component ContactsView inherits Rectangle {
     callback load-more;
     callback new-contact;
     callback save-contact;
+    // Asks before it deletes.
     callback delete-contact(int);
     callback compose-to-contact(string);
     pure callback usable-email(string) -> bool;
@@ -226,8 +225,6 @@ export component ContactsView inherits Rectangle {
             contact-list.content-y = 0px;
         }
     }
-    changed selected-id => { root.delete-confirming = false; }
-    changed detail-page-visible => { root.delete-confirming = false; }
     changed query => {
         root.reset-pagination();
     }
@@ -758,12 +755,6 @@ export component ContactsView inherits Rectangle {
                 // The choice between two versions is at the top of the form.
                 private property <bool> choosing: root.conflict;
                 changed choosing => { if self.choosing { detail-scroll.content-y = 0px; } }
-                // The question about the form's changes takes the focus with it as
-                // it closes. Tab goes on from the top of the form.
-                private property <bool> asked: UnsavedChanges.asking;
-                changed asked => {
-                    if !self.asked && UnsavedChanges.form == UnsavedForm.contact && ContactEditor.unsaved() { form-start.focus(); }
-                }
                 width: parent.width;
                 height: parent.height;
                 // The toolbar spans the pane, on the list's centerline.
@@ -808,7 +799,7 @@ export component ContactsView inherits Rectangle {
                             visible: !root.is-suggested;
                             compact: root.compact;
                             grouped: !root.compact;
-                            joined-after: root.selected-id != 0 && !root.delete-confirming;
+                            joined-after: root.selected-id != 0;
                             group-spacing: ToolbarMetrics.spacing;
                             icon: root.edit-favorite ? Icons.star-filled : Icons.star;
                             icon-color: root.edit-favorite ? root.accent : root.secondary-text;
@@ -818,25 +809,7 @@ export component ContactsView inherits Rectangle {
                             tooltip-text: root.edit-favorite ? @tr("Remove from favorites") : @tr("Add to favorites");
                             clicked => { root.edit-favorite = !root.edit-favorite; }
                         }
-                        if root.delete-confirming : Text {
-                            text: root.is-suggested ? @tr("Remove this suggestion?") : @tr("Delete this contact?");
-                            color: root.body-text;
-                            font-size: TypeScale.caption;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        if root.delete-confirming : Button {
-                            text: @tr("Cancel");
-                            clicked => { root.delete-confirming = false; }
-                        }
-                        if root.delete-confirming : Button {
-                            text: root.is-suggested ? @tr("Remove") : @tr("Delete");
-                            clicked => {
-                                root.delete-confirming = false;
-                                root.delete-contact(root.selected-id);
-                            }
-                        }
-                        if !root.delete-confirming : ToolbarIconButton {
+                        ToolbarIconButton {
                             visible: root.selected-id != 0;
                             interactive: !root.read-only && !root.conflict;
                             compact: root.compact;
@@ -847,7 +820,7 @@ export component ContactsView inherits Rectangle {
                             icon-color: root.secondary-text;
                             hover-background: root.muted-control-bg;
                             tooltip-text: root.is-suggested ? @tr("Remove suggestion") : @tr("Delete contact");
-                            clicked => { root.delete-confirming = true; }
+                            clicked => { root.delete-contact(root.selected-id); }
                         }
                     }
                 }
@@ -906,13 +879,7 @@ export component ContactsView inherits Rectangle {
                             }
                         }
 
-                        Rectangle {
-                            height: 8px;
-                            form-start := FocusScope {
-                                focus-on-click: false;
-                                focus-on-tab-navigation: false;
-                            }
-                        }
+                        Rectangle { height: 8px; }
                         if root.is-suggested : Rectangle {
                             height: max(root.compact ? 66px : 52px, suggested-note.preferred-height + 24px);
                             background: root.accent-soft;
@@ -959,8 +926,8 @@ export component ContactsView inherits Rectangle {
                             Text { text: @tr("This contact changed on the server. Choose which complete version to keep."); wrap: word-wrap; color: root.body-text; }
                             VerticalLayout {
                                 spacing: 8px;
-                                Button { text: @tr("Keep my version"); enabled: !root.read-only; clicked => { root.resolve-conflict(true); } }
-                                Button { text: @tr("Keep server version"); clicked => { root.resolve-conflict(false); } }
+                                Button { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Keep my version"); enabled: !root.read-only; clicked => { root.resolve-conflict(true); } }
+                                Button { height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Keep server version"); clicked => { root.resolve-conflict(false); } }
                             }
                         }
                         // Two fields share a row where their labels fit side by
@@ -1075,7 +1042,7 @@ export component ContactsView inherits Rectangle {
                                 }
                             }
                         }
-                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; text: @tr("Add email"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("email"); } }
+                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Add email"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("email"); } }
                         FieldLabel { label: @tr("PHONE"); }
                         for field[index] in root.phone-values : VerticalBox {
                             padding: 0px;
@@ -1095,7 +1062,7 @@ export component ContactsView inherits Rectangle {
                                 }
                             }
                         }
-                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; text: @tr("Add phone"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("phone"); } }
+                        Button { max-width: ControlMetrics.form-answer == LayoutAlignment.stretch ? 100000px : self.content-width; height: max(LayoutMetrics.medium-control-height, self.label-height + 8px); wrap-label: true; text: @tr("Add phone"); enabled: !root.read-only && !root.conflict; clicked => { root.add-value("phone"); } }
                         FieldLabel { label: @tr("BIRTHDAY"); }
                         LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-birthday; placeholder-text: @tr("YYYY-MM-DD"); }
 

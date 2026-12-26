@@ -35,10 +35,10 @@ slint::slint! {
             height: parent.height;
             open <=> root.open;
             title: "Delete the message?";
-            confirm-label: "Delete this event";
+            confirm-label: "Delete this";
             alternative-label: root.alternative;
             alternative-first: root.alternative-first;
-            cancel-label: "Keep event";
+            cancel-label: "Keep";
             cancelled => { root.cancelled += 1; }
             confirmed => { root.confirmed += 1; }
             alternative-confirmed => { root.alternative-confirmed += 1; }
@@ -58,7 +58,7 @@ impl Platform for Headless {
     }
 }
 
-const LABELS: [&str; 3] = ["Delete this event", "Delete all events", "Keep event"];
+const LABELS: [&str; 3] = ["Delete this", "Delete all", "Keep"];
 
 /// The window and the harness in it, which one test shares, since Slint's
 /// platform is set once per thread.

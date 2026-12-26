@@ -331,6 +331,7 @@ fn open_row(
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
     copy_appearance(&app, &window);
+    crate::form_focus::connect(&window);
     #[cfg(system_symbols)]
     {
         crate::look::apple::show(&window);

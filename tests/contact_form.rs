@@ -21,7 +21,6 @@ slint::slint! {
     import { AppTheme } from "../ui/design-system.slint";
     import { ContactRow, ContactSyncState, ContactValueRow } from "../ui/models.slint";
     export { ContactEditor, ContactNameForm } from "../ui/contact-editor.slint";
-    export { UnsavedChanges, UnsavedForm } from "../ui/unsaved-changes.slint";
     import { ContactsView } from "../ui/views/contacts-view.slint";
 
     export component ContactFormHarness inherits Window {
@@ -276,24 +275,6 @@ fn the_fields_and_their_labels_fit() {
             }
         }
     }
-}
-
-/// The question about unsaved changes takes the focus away with it.
-#[test]
-fn the_form_has_the_focus_after_keep_editing() {
-    let (ui, draw) = form(1280, 900, false);
-    anna(&ui);
-    ui.global::<ContactEditor>().on_unsaved(|| true);
-    let changes = ui.global::<UnsavedChanges>();
-    changes.set_form(UnsavedForm::Contact);
-    changes.set_asking(true);
-    draw("");
-    changes.set_asking(false);
-    draw("");
-    type_key(&ui, slint::platform::Key::Tab);
-    draw("");
-    type_key(&ui, "x");
-    assert!(ui.global::<ContactNameForm>().get_given().contains('x'));
 }
 
 /// The choice between two versions is at the top, and what was saved may
