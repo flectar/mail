@@ -9,6 +9,9 @@ pub const PALETTE: [&str; 24] = [
     "#d50000", "#33b679", "#7986cb", "#f09300", "#ad1457", "#c0ca33", "#b39ddb", "#a79b8e",
 ];
 
+/// The color of the events in no calendar, which are on this device alone.
+pub const ON_THIS_DEVICE: &str = PALETTE[0];
+
 /// The color for a calendar that has none, while the others have `taken`:
 /// the first that no other has yet, or else the one the fewest have.
 pub(crate) fn unused(taken: &[String]) -> &'static str {

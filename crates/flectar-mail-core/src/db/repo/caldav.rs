@@ -989,7 +989,8 @@ pub fn take_server_color(conn: &Connection, calendar_id: i64, color: Option<&str
 }
 
 /// Give each calendar without a color one that no calendar of any account
-/// has yet. The color its server may name later replaces it.
+/// has yet, nor the events on this device alone when there are any. The color
+/// its server may name later replaces it.
 pub fn color_the_rest(conn: &Connection) -> Result<()> {
     let mut taken = Vec::new();
     let mut without = Vec::new();
@@ -998,6 +999,14 @@ pub fn color_the_rest(conn: &Connection) -> Result<()> {
             Some(color) => taken.push(color),
             None => without.push(calendar.id),
         }
+    }
+    let on_this_device: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM calendar_events WHERE calendar_id IS NULL)",
+        [],
+        |row| row.get(0),
+    )?;
+    if on_this_device {
+        taken.push(crate::calendar_colors::ON_THIS_DEVICE.to_owned());
     }
     for id in without {
         let color = crate::calendar_colors::unused(&taken);
@@ -1352,6 +1361,18 @@ pub(crate) mod tests {
         assert_eq!(color(a), PALETTE[1]);
         add(&mine, "a", Some("#123456"));
         assert_eq!(color(a), "#123456");
+        // Events in no calendar have the first of the palette.
+        c.execute_batch(
+            "UPDATE calendars SET color = NULL;
+             INSERT INTO calendar_events (account_id, ical_uid, starts_at)
+             VALUES (0, 'here@test', 1000);",
+        )
+        .unwrap();
+        color_the_rest(&c).unwrap();
+        assert_eq!(
+            [a, b, colored, d].map(color),
+            [PALETTE[1], PALETTE[2], PALETTE[3], PALETTE[4]]
+        );
     }
 
     #[test]

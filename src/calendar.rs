@@ -36,7 +36,7 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) given_end: Option<i64>,
     pub(crate) end: NaiveDateTime,
     pub(crate) start_minutes: i32,
-    /// The color it shows in while its calendar isn't known.
+    /// The color it shows in while it is in no calendar known here.
     pub(crate) color: slint::Color,
     pub(crate) all_day: bool,
     pub(crate) account_id: i64,
@@ -559,7 +559,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         } else {
             start.time().hour() as i32 * 60 + start.time().minute() as i32
         },
-        color: calendar_colors::shown("", event.calendar_id.unwrap_or(event.account_id)),
+        color: calendar_colors::on_this_device(),
         all_day: event.all_day,
         account_id: event.account_id,
         calendar_id: event.calendar_id,

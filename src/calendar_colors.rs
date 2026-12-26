@@ -4,17 +4,22 @@
 
 use super::*;
 use crate::theme::{color_to_hex, parse_hex_color};
-use flectar_mail_core::calendar_colors::PALETTE;
+use flectar_mail_core::calendar_colors::{ON_THIS_DEVICE, PALETTE};
 use slint::Color;
 
-/// The color stored for a calendar. An event without a calendar, such as an
-/// invitation known from mail alone, gets one by its account's id.
+/// The color stored for a calendar. One without any yet gets one by its id.
 pub(crate) fn shown(stored: &str, fallback_id: i64) -> Color {
     // One from before colors were stored in one form may end in its opacity.
     let color = stored.get(..7).and_then(parse_hex_color);
     let fallback =
         || parse_hex_color(PALETTE[fallback_id.rem_euclid(PALETTE.len() as i64) as usize]);
     color.or_else(fallback).unwrap_or_default()
+}
+
+/// The color of the events in no calendar, such as an invitation known from
+/// mail alone.
+pub(crate) fn on_this_device() -> Color {
+    parse_hex_color(ON_THIS_DEVICE).unwrap_or_default()
 }
 
 pub(super) fn install(
@@ -87,6 +92,7 @@ mod tests {
         assert_eq!(fallback(24), PALETTE[0]);
         assert_eq!(fallback(-1), PALETTE[23]);
         assert_eq!(shown("tomato", 0), shown("", 0));
+        assert_eq!(on_this_device(), shown("", 0));
     }
 
     /// Calendars get their colors from the same palette as people choose from.
