@@ -80,27 +80,9 @@ pub(super) fn attach(reader: &ReaderRef) {
         else {
             return;
         };
-        let (window, documents) = (host.clone(), Arc::clone(&env.documents));
-        let request: documents::DocumentFuture<bool> = Box::pin(async move {
-            let (subject, bytes) = shown;
-            let file = tempfile::Builder::new()
-                .prefix("original-")
-                .suffix(".eml")
-                .tempfile()
-                .map_err(|error| error.to_string())?;
-            tokio::fs::write(file.path(), &bytes)
-                .await
-                .map_err(|error| error.to_string())?;
-            let path = file.into_temp_path();
-            let name = saved_name(&subject);
-            // Where downloads go, as attachments save.
-            let dialog = documents::download_dialog_for(&core).await;
-            let saved = documents
-                .export_with(path.to_path_buf(), name, dialog)
-                .await;
-            drop(path);
-            saved
-        });
+        let window = host.clone();
+        let (subject, bytes) = shown;
+        let request = export(Arc::clone(&env.documents), core, subject, bytes);
         documents::run_request(&env.runtime, request, move |saved| {
             if let (Err(error), Some(reader)) = (saved, window.upgrade()) {
                 reader
@@ -111,6 +93,34 @@ pub(super) fn attach(reader: &ReaderRef) {
     });
 }
 
+/// Save the original of the message with `subject` where the user picks.
+/// Says whether they picked a place.
+pub(super) fn export(
+    documents: Arc<dyn documents::DocumentProvider>,
+    core: Arc<flectar_mail_core::Core>,
+    subject: String,
+    bytes: Vec<u8>,
+) -> documents::DocumentFuture<bool> {
+    Box::pin(async move {
+        let file = tempfile::Builder::new()
+            .prefix("original-")
+            .suffix(".eml")
+            .tempfile()
+            .map_err(|error| error.to_string())?;
+        tokio::fs::write(file.path(), &bytes)
+            .await
+            .map_err(|error| error.to_string())?;
+        let path = file.into_temp_path();
+        // Where downloads go, as attachments save.
+        let dialog = documents::download_dialog_for(&core).await;
+        let saved = documents
+            .export_with(path.to_path_buf(), saved_name(&subject), dialog)
+            .await;
+        drop(path);
+        saved
+    })
+}
+
 /// A reader's window closed.
 #[cfg(desktop)]
 pub(super) fn forget(key: ReaderKey) {
@@ -119,7 +129,7 @@ pub(super) fn forget(key: ReaderKey) {
 
 /// The file a message with `subject` saves as, named as a message forwarded
 /// as a file is.
-fn saved_name(subject: &str) -> String {
+pub(super) fn saved_name(subject: &str) -> String {
     use flectar_mail_core::mime::{message_file_name, without_bidi_controls};
     let name = message_file_name(&without_bidi_controls(subject));
     documents::safe_name(name.as_deref().unwrap_or("message.eml"), None)

@@ -11,6 +11,7 @@ pub mod autolabel;
 mod body_requests;
 pub mod caldav;
 pub mod calendar;
+pub mod calendar_files;
 mod calendar_mail;
 pub mod carddav;
 mod cleanup;
@@ -255,6 +256,8 @@ struct DraftSave {
     /// How long the copy on the account's server waits, rather than going
     /// at once.
     upload_in: Option<std::time::Duration>,
+    /// It is sent next, and its send files it.
+    to_send: bool,
 }
 
 /// Forgets the files staged for messages that are no longer drafts and
@@ -554,7 +557,7 @@ pub use crate::event_reminders::{
 pub use crate::graph_send::{SendPermission, SendPermissionRequest};
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 pub use crate::open_drafts::DraftHold;
-pub use crate::transfer::Transferring;
+pub use crate::transfer::{SavedMessages, Transferring};
 
 /// Read the presentation state needed to lay out the first application frame.
 ///
@@ -1103,6 +1106,16 @@ pub struct OAuthAccountAdded {
     /// The person signed in with an account that was here already, which
     /// signed in again instead of being added a second time.
     pub already_added: bool,
+    /// Why the calendar that the sign-in asked for as well isn't connected.
+    /// The account is there all the same.
+    pub calendar_error: Option<String>,
+}
+
+fn calendar_left_out() -> CoreError {
+    CoreError::CalDav(
+        "Google didn't let this app reach your calendar; connect it again and allow access on Google's page"
+            .into(),
+    )
 }
 
 /// Whether an account stored as `stored` takes the address `signed_in` that
@@ -1505,6 +1518,107 @@ mod calendar_oauth_scope_tests {
         let microsoft = oauth_calendar_scopes(Provider::Microsoft, true);
         assert!(microsoft.contains(&oauth::providers::MS_CALENDARS_SCOPE));
         assert!(microsoft.contains(&oauth::providers::MS_ONLINE_MEETINGS_SCOPE));
+    }
+
+    async fn gmail_account(dir: &tempfile::TempDir) -> (Core, Account) {
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(dir.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
+        let servers = &accounts::providers::GMAIL;
+        let account = core
+            .db
+            .write(move |conn| {
+                let id = repo::accounts::insert(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: "person@example.test",
+                        display_name: None,
+                        avatar_url: None,
+                        provider: Provider::Gmail,
+                        auth_kind: AuthKind::Oauth2,
+                        mail_protocol: servers.mail_protocol,
+                        username: "person@example.test",
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        ews_url: "",
+                        incoming_host: servers.incoming_host,
+                        incoming_port: servers.incoming_port,
+                        smtp_host: servers.smtp_host,
+                        smtp_port: servers.smtp_port,
+                    },
+                    &AccountSettings::new(servers.connection()),
+                )?;
+                repo::accounts::get(conn, id)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        (core, account)
+    }
+
+    // The account has no tokens here, which stops its calendar before
+    // anything is asked of Google.
+    #[tokio::test]
+    async fn an_account_stays_when_its_calendar_cannot_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, account) = gmail_account(&dir).await;
+        let added = OAuthAccountAdded {
+            account,
+            already_added: false,
+            calendar_error: None,
+        };
+        let added = core
+            .with_calendar(added, |_| panic!("no page opens for Google"))
+            .await;
+        assert_eq!(added.account.email, "person@example.test");
+        assert!(added.calendar_error.is_some());
+        assert_eq!(core.list_accounts().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_account_signs_in_without_the_calendar_that_was_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, account) = gmail_account(&dir).await;
+        // A worker that asks nothing of Google.
+        let (commands, _asked) = tokio::sync::mpsc::channel(4);
+        core.handles
+            .write()
+            .await
+            .insert(account.id, AccountHandle::for_test(account.id, commands));
+        let outcome = oauth::flow::OAuthOutcome {
+            email: account.email.clone(),
+            display_name: None,
+            avatar_url: None,
+            microsoft_tenant: None,
+            access_token: "unused-token".into(),
+            expires_in: Some(3600),
+            refresh_token: Some("unused-refresh".into()),
+            client_id: "oauth-client".into(),
+            client_secret: None,
+            granted: Some(format!("openid {}", oauth::providers::GMAIL_SCOPE)),
+        };
+        let added = core
+            .keep_sign_in(
+                Provider::Gmail,
+                &accounts::providers::GMAIL,
+                oauth_calendar_scopes(Provider::Gmail, true),
+                outcome,
+            )
+            .await
+            .unwrap();
+        let added = core
+            .with_calendar(added, |_| panic!("no page opens for Google"))
+            .await;
+        assert_eq!(added.account.id, account.id);
+        assert_eq!(added.account.sync_state, "idle");
+        let reason = added.calendar_error.unwrap();
+        assert!(reason.contains("reach your calendar"), "{reason}");
+        assert!(core.list_calendar_connections().await.unwrap().is_empty());
     }
 }
 
@@ -4325,23 +4439,37 @@ impl Core {
         let added = self
             .start_oauth_with_scopes(provider, consent_extra, open_url.clone())
             .await?;
-        let account = &added.account;
-        if connect_calendar {
-            match provider {
-                Provider::Gmail => {
-                    self.attach_google_calendar(account.id).await?;
-                }
-                Provider::Microsoft => {
-                    // The initial consent already included Calendars.ReadWrite;
-                    // this retrieves its Graph-audience token without showing a
-                    // second prompt, then discovers Outlook calendars.
-                    self.connect_microsoft_calendar(account.id, open_url)
-                        .await?;
-                }
-                Provider::Generic => {}
-            }
+        if !connect_calendar {
+            return Ok(added);
         }
-        Ok(added)
+        Ok(self.with_calendar(added, open_url).await)
+    }
+
+    /// Connect the calendar of an account that just signed in. The account is
+    /// stored by now, so what stops its calendar doesn't fail the sign-in. One
+    /// that the person left out on the sign-in page isn't tried.
+    async fn with_calendar(
+        &self,
+        mut added: OAuthAccountAdded,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> OAuthAccountAdded {
+        if added.calendar_error.is_some() {
+            return added;
+        }
+        let id = added.account.id;
+        let connected = match added.account.provider {
+            Provider::Gmail => self.attach_google_calendar(id).await.map(drop),
+            // The initial consent already included Calendars.ReadWrite; this
+            // retrieves its Graph-audience token without showing a second
+            // prompt, then discovers Outlook calendars.
+            Provider::Microsoft => self
+                .connect_microsoft_calendar(id, open_url)
+                .await
+                .map(drop),
+            Provider::Generic => Ok(()),
+        };
+        added.calendar_error = connected.err().map(|error| error.to_string());
+        added
     }
 
     async fn start_oauth_with_scopes(
@@ -4374,6 +4502,23 @@ impl Core {
                 return Err(CoreError::Auth("sign-in cancelled".into()));
             }
         };
+        self.keep_sign_in(provider, servers, consent_extra, outcome)
+            .await
+    }
+
+    /// Store the account that signed in with `outcome`, or the new sign-in of
+    /// one that is here already.
+    async fn keep_sign_in(
+        &self,
+        provider: Provider,
+        servers: &'static accounts::providers::ProviderServers,
+        consent_extra: &[&str],
+        outcome: oauth::flow::OAuthOutcome,
+    ) -> Result<OAuthAccountAdded> {
+        let calendar_error = consent_extra
+            .iter()
+            .any(|scope| outcome.left_out(scope))
+            .then(|| calendar_left_out().to_string());
         let email = outcome.email.clone();
         let existing = self
             .db
@@ -4404,6 +4549,7 @@ impl Core {
             return Ok(OAuthAccountAdded {
                 account: self.reconnect(existing, outcome).await?,
                 already_added: true,
+                calendar_error,
             });
         }
 
@@ -4478,6 +4624,7 @@ impl Core {
         Ok(OAuthAccountAdded {
             account,
             already_added: false,
+            calendar_error,
         })
     }
 
@@ -8974,6 +9121,9 @@ impl Core {
                     let messages = messages.as_deref();
                     let change = by_itself(&tx, || {
                         let params = params.as_ref();
+                        if kind == ActionKind::Move {
+                            check_move_into_drafts(&tx, *thread_id, messages, params)?;
+                        }
                         let change =
                             apply_thread_action_in(&tx, *thread_id, messages, kind, params)?;
                         if params.is_some_and(|params| params.automatic) {
@@ -8998,6 +9148,72 @@ impl Core {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
         Ok(applied)
+    }
+
+    /// Whether all of the mail is drafts, each target as far as the folder
+    /// beside it has it, or all of it without one. Only drafts move into
+    /// Drafts.
+    pub async fn all_drafts(&self, mail: Vec<(ActionTarget, Option<i64>)>) -> Result<bool> {
+        self.db
+            .read(move |conn| {
+                for (target, folder) in &mail {
+                    let scopes = scopes(conn, target)?;
+                    if scopes.is_empty() {
+                        return Ok(false);
+                    }
+                    for (thread_id, only) in scopes {
+                        if drafts_alone(conn, thread_id, only.as_deref(), *folder)?.is_none() {
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok(!mail.is_empty())
+            })
+            .await
+    }
+
+    /// Put draft `draft_id` back into Drafts if it is in Trash or Spam, or in
+    /// a folder inside them, for the user to go on with it. The message itself
+    /// moves, here and then on its server, so there is always one of it. A
+    /// draft anywhere else stays where it is.
+    pub async fn take_draft_back(&self, draft_id: i64) -> Result<()> {
+        let route = self
+            .db
+            .read(move |conn| {
+                let account_id: i64 = conn
+                    .query_row(
+                        "SELECT account_id FROM messages WHERE id = ?1 AND is_draft = 1",
+                        [draft_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| CoreError::NotFound("draft".into()))?;
+                let thrown_away = repo::folders::trash_and_spam(conn)?;
+                let from = repo::messages::filed_in(conn, draft_id)?
+                    .into_iter()
+                    .find(|(folder, _)| thrown_away.contains(folder));
+                let Some((from, _)) = from else {
+                    return Ok(None);
+                };
+                let drafts = repo::folders::destination(conn, account_id, roles::DRAFTS)?
+                    .ok_or_else(|| CoreError::NotFound("no drafts folder".into()))?;
+                Ok(Some((from, drafts.id)))
+            })
+            .await?;
+        let Some((from, drafts)) = route else {
+            return Ok(());
+        };
+        self.perform_action(PerformActionArgs {
+            kind: ActionKind::Move,
+            target: ActionTarget::Messages(vec![draft_id]),
+            params: Some(ActionParams {
+                target_folder_id: Some(drafts),
+                source_folder_id: Some(from),
+                ..ActionParams::default()
+            }),
+        })
+        .await?;
+        Ok(())
     }
 
     /// What each move or permanent deletion would keep back, before
@@ -9952,6 +10168,7 @@ impl Core {
             any_sender,
             open,
             upload_in,
+            to_send,
         } = save;
         // Resolve the visible From address independently of the authenticated
         // account identity. Only provider-discovered, verified identities can
@@ -10113,6 +10330,28 @@ impl Core {
                     |row| row.get(0),
                 )?;
                 let gmail = mail_protocol == MailProtocol::Gmail;
+                let security = repo::accounts::get_config(tx, args.account_id)?
+                    .ok_or_else(|| CoreError::NotFound("account".into()))?
+                    .settings
+                    .security;
+                // Protected drafts stay local until explicit Send. Even incomplete
+                // recipient lists must never cause a plaintext server upload.
+                let uploads = !security.enabled()
+                    && match mail_protocol {
+                        MailProtocol::Gmail | MailProtocol::Jmap => true,
+                        MailProtocol::Imap
+                        | MailProtocol::Pop3
+                        | MailProtocol::Local
+                        | MailProtocol::Exchange
+                        | MailProtocol::Graph => false,
+                    };
+                // An upload files the draft in Drafts. A draft that isn't
+                // uploaded goes there as a move.
+                let moves = in_place.is_some() && agent.is_none() && !to_send && !uploads;
+                let moved = match in_place.filter(|_| moves) {
+                    Some(id) => into_drafts(tx, args.account_id, mail_protocol, id)?,
+                    None => false,
+                };
                 // A user can compose immediately after OAuth, before the first
                 // provider page has created folders. Give drafts a valid local
                 // home up front; Gmail's names match the native label/synthetic
@@ -10349,17 +10588,7 @@ impl Core {
                     repo::threads::recompute(tx, tid)?;
                 }
                 repo::search::index_message(tx, draft_id)?;
-                let security = repo::accounts::get_config(tx, args.account_id)?.ok_or_else(|| CoreError::NotFound("account".into()))?.settings.security;
-                // Protected drafts stay local until explicit Send. Even incomplete
-                // recipient lists must never cause a plaintext server upload.
-                let uploads_drafts = match mail_protocol {
-                    MailProtocol::Gmail | MailProtocol::Jmap => true,
-                    MailProtocol::Imap
-                    | MailProtocol::Pop3
-                    | MailProtocol::Local
-                    | MailProtocol::Exchange | MailProtocol::Graph => false,
-                };
-                let sync_remote_account = if !security.enabled() && uploads_drafts {
+                let sync_remote_account = if uploads {
                     // One that waits uploads the draft as it is by then.
                     let takes_it_along = whole
                         && upload_in.is_some()
@@ -10387,7 +10616,7 @@ impl Core {
                     }
                     (whole && not_before.is_none()).then_some(args.account_id)
                 } else {
-                    None
+                    moved.then_some(args.account_id)
                 };
                 match &agent {
                     Some(agent) => repo::agent_drafts::record(tx, draft_id, agent)?,
@@ -10454,10 +10683,14 @@ impl Core {
     }
 
     /// Draft `draft_id` for the user to go on with, who can unlock the password
-    /// store for it.
+    /// store for it. One in Trash or Spam goes back into Drafts, once all of it
+    /// is here: while it moves, the server can't be asked for a file. If a part
+    /// can't be had, nothing moves.
     pub async fn draft_to_go_on_with(&self, draft_id: i64) -> Result<SaveDraftArgs> {
         self.credentials.ask_again();
-        self.get_draft(draft_id).await
+        let draft = self.get_draft(draft_id).await?;
+        self.take_draft_back(draft_id).await?;
+        Ok(draft)
     }
 
     /// Has the text of draft `draft_id` on this device, downloading it first
@@ -13942,6 +14175,16 @@ impl Core {
                         // Graph creates only the master, so its occurrence
                         // changes must remain queued until an instance exists.
                         // A JMAP server tells of the change as of the event.
+                        // The server may have the event of a file already,
+                        // whose copy takes the place only of one that nobody
+                        // changed here.
+                        if caldav::push::only_imported(&row) {
+                            repo::calendar::mark_edited(
+                                conn,
+                                event_id,
+                                repo::calendar::EditedFields::RECURRENCE,
+                            )?;
+                        }
                         return Ok(Some((account_id, false, row.server_schedules)));
                     }
                     // Changes still waiting for the same occurrence go up with
@@ -14440,7 +14683,11 @@ impl Core {
                 return Err(CoreError::Auth("sign-in cancelled".into()));
             }
         };
+        let left_out = outcome.left_out(oauth::providers::GOOGLE_CALENDAR_SCOPE);
         self.store_sign_in(&account, outcome).await?;
+        if left_out {
+            return Err(calendar_left_out());
+        }
 
         self.attach_google_calendar(account_id).await
     }
@@ -19912,6 +20159,102 @@ impl Applied {
     }
 }
 
+/// The drafts among the messages of a conversation, or among `only` of them,
+/// if those are all drafts. With `folder`, the conversation is what that
+/// folder has of it: a reply thrown away is all that Trash has, though the
+/// message it answers is in the Inbox.
+fn drafts_alone(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    only: Option<&[i64]>,
+    folder: Option<i64>,
+) -> Result<Option<Vec<i64>>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT id, is_draft FROM messages WHERE thread_id = ?1 ORDER BY id")?;
+    let messages = stmt
+        .query_map(rusqlite::params![thread_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+    let mut drafts = Vec::new();
+    for (id, is_draft) in messages {
+        let chosen = match (only, folder) {
+            (Some(only), _) => only.contains(&id),
+            (None, Some(folder)) => folder_ids(conn, id)?.contains(&folder),
+            (None, None) => true,
+        };
+        if !chosen {
+            continue;
+        }
+        if !is_draft {
+            return Ok(None);
+        }
+        drafts.push(id);
+    }
+    Ok((!drafts.is_empty()).then_some(drafts))
+}
+
+/// Refuse a move of mail that isn't a draft into Drafts, where it would be
+/// listed as a message still to be sent.
+fn check_move_into_drafts(
+    conn: &rusqlite::Connection,
+    thread_id: i64,
+    only: Option<&[i64]>,
+    params: Option<&ActionParams>,
+) -> Result<()> {
+    let Some(target) = params.and_then(|params| params.target_folder_id) else {
+        return Ok(());
+    };
+    let into_drafts = repo::folders::get(conn, target)?
+        .is_some_and(|folder| folder.role.as_deref() == Some(roles::DRAFTS));
+    let from = params.and_then(|params| params.source_folder_id);
+    if into_drafts && drafts_alone(conn, thread_id, only, from)?.is_none() {
+        return Err(CoreError::Other("only drafts can move to Drafts".into()));
+    }
+    Ok(())
+}
+
+/// Move the draft `id`, just saved in another folder, into Drafts, if the
+/// account has such a folder and the draft may go there. Returns whether it
+/// moves.
+fn into_drafts(
+    tx: &rusqlite::Transaction,
+    account_id: i64,
+    protocol: MailProtocol,
+    id: i64,
+) -> Result<bool> {
+    let filed = repo::messages::filed_in(tx, id)?;
+    if filed
+        .iter()
+        .any(|(_, role)| role.as_deref() == Some(roles::DRAFTS))
+    {
+        return Ok(false);
+    }
+    let (Some((from, _)), Some(drafts), Some(row)) = (
+        filed.first(),
+        repo::folders::destination(tx, account_id, roles::DRAFTS)?,
+        repo::messages::get_row(tx, id)?,
+    ) else {
+        return Ok(false);
+    };
+    let Some(thread_id) = row.thread_id.filter(|_| row.account_id == account_id) else {
+        return Ok(false);
+    };
+    let moved = enqueue_move(
+        tx,
+        account_id,
+        thread_id,
+        id,
+        Some(*from),
+        row.uid,
+        drafts.id,
+        ActionKind::Move.as_str(),
+        protocol,
+        true,
+    )?;
+    Ok(moved.is_some())
+}
+
 /// [`apply_thread_action`] inside a transaction the caller commits, such as
 /// a sync's, where rules act on mail as it arrives (#238).
 pub(crate) fn apply_thread_action_in(
@@ -19930,6 +20273,16 @@ pub(crate) fn apply_thread_action_in(
         rusqlite::params![thread_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+
+    // A move of a conversation takes no drafts along, but where drafts are
+    // all it has in the folder it moves out of, they are what moves.
+    let drafts = match (kind, only) {
+        (ActionKind::Move, None) => {
+            drafts_alone(tx, thread_id, None, params.and_then(|p| p.source_folder_id))?
+        }
+        _ => None,
+    };
+    let only = drafts.as_deref().or(only);
 
     // Most actions on a conversation leave its drafts alone. Trash and Delete
     // permanently throw them away with it, and Archive takes those that
@@ -21254,9 +21607,9 @@ mod replaced_worker_tests {
         }
         let _removing = RemovingAccount::mark(&core.removing_account, 1);
         drop(swap);
-        for start in starts {
-            start.await;
-        }
+        // Together, as the lock goes to the next in line, which has to run to
+        // pass it on.
+        futures::future::join_all(starts).await;
         assert!(core.handles.read().await.is_empty());
         assert!(core.cal_tasks.is_empty().await);
         assert!(core.card_handles.read().await.is_empty());
@@ -27148,6 +27501,7 @@ mod calendar_connection_tests {
             refresh_token: Some("unused-refresh".into()),
             client_id: "oauth-client".into(),
             client_secret: None,
+            granted: None,
         };
         let _removing = RemovingAccount::mark(&core.removing_account, account.id);
         let refused = core.store_sign_in(&account, outcome).await;

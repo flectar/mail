@@ -3,6 +3,8 @@ import { SidebarAccountHeading, SidebarColorToggle, SidebarGroupLabel } from "si
 import { CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay } from "../models.slint";
 import { Button } from "button.slint";
 import { Tabs } from "tabs.slint";
+import { PopupMenu } from "popup-menu.slint";
+import { CalendarFiles } from "../calendar-files.slint";
 import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
@@ -11,7 +13,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
-import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
+import { CollapsibleWorkspaceSidebar, CompactPageHeader, SidebarResizeHandle } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
 import { ScrollFade } from "scroll-fade.slint";
@@ -883,8 +885,8 @@ export component FunctionalCalendarView inherits Rectangle {
             private property <bool> roomy-now: self.width
                 - max(LayoutMetrics.content-inset, toolbar-clearance.leading)
                 - max(LayoutMetrics.content-inset, toolbar-clearance.trailing)
-                >= max(640px, 120px + week-text.preferred-width + 4 * LayoutMetrics.desktop-icon-button-size
-                    + view-tabs.preferred-width + today-button.width + 7 * ToolbarMetrics.spacing + 16px);
+                >= max(640px, 120px + week-text.preferred-width + 5 * LayoutMetrics.desktop-icon-button-size
+                    + view-tabs.preferred-width + today-button.width + 8 * ToolbarMetrics.spacing + 16px);
             changed roomy-now => { root.toolbar-roomy = self.roomy-now; }
             init => { root.toolbar-roomy = self.roomy-now; }
             toolbar-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
@@ -923,6 +925,16 @@ export component FunctionalCalendarView inherits Rectangle {
                     filter-count: root.agenda-filter-count;
                     toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
                     cleared => { root.clear-agenda-filters(); }
+                }
+                ToolbarIconButton {
+                    grouped: true;
+                    icon: Icons.kebab-horizontal;
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("More calendar actions");
+                    accessible-id: "calendar-more-button";
+                    opens-menu: true;
+                    clicked => { more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 }
             }
         }
@@ -1246,8 +1258,19 @@ export component FunctionalCalendarView inherits Rectangle {
                 cleared => { root.clear-agenda-filters(); }
                 changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
+            if root.bars-share-row: IconButton {
+                width: LayoutMetrics.touch-target;
+                height: LayoutMetrics.touch-target;
+                icon: Icons.kebab-horizontal;
+                icon-color: root.secondary-color;
+                hover-background: root.control-hover-color;
+                tooltip-text: @tr("More calendar actions");
+                accessible-id: "calendar-more-button-compact";
+                clicked => { more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
+            }
         }
-        // The same in both views, so that the filter stays where it is.
+        // The same in both views, so that its buttons stay where they are.
         if !root.bars-share-row: HorizontalBox {
             x: 16px;
             y: 112px;
@@ -1263,6 +1286,17 @@ export component FunctionalCalendarView inherits Rectangle {
                 filter-count: root.agenda-filter-count;
                 toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
                 cleared => { root.clear-agenda-filters(); }
+                changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
+            }
+            IconButton {
+                width: LayoutMetrics.touch-target;
+                height: LayoutMetrics.touch-target;
+                icon: Icons.kebab-horizontal;
+                icon-color: root.secondary-color;
+                hover-background: root.control-hover-color;
+                tooltip-text: @tr("More calendar actions");
+                accessible-id: "calendar-more-button-compact";
+                clicked => { more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
         }
@@ -1466,6 +1500,21 @@ export component FunctionalCalendarView inherits Rectangle {
     }
     }
 
+    more-menu := PopupMenu {
+        label: @tr("More calendar actions");
+        entries: [
+            { id: "import", title: @tr("Import events…") },
+            { id: "export", title: @tr("Export a calendar…") },
+        ];
+        activated(id, index) => {
+            if id == "import" {
+                CalendarFiles.start-import();
+            } else {
+                CalendarFiles.start-export();
+            }
+        }
+    }
+
     day-list := PopupWindow {
         x: root.day-list-x;
         y: root.day-list-y;
@@ -1535,6 +1584,8 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
     }
+
+    if !root.compact && !root.sidebar-collapsed : SidebarResizeHandle { }
 
     // New event floats in the corner, as New email and New contact do: on
     // phones, and while the calendars' sidebar is hidden. Dialogs open over it.

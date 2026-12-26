@@ -46,8 +46,8 @@ keycap sequences, and grinning face. It reproduces issues #16/#23 without
 depending on fonts installed on the machine: when an email names an unavailable
 platform font, Parley can select
 this emoji font for plain digits before reaching its Latin/Common fallback.
-Vello CPU's current build lacks PNG glyph support, so these bitmap digits
-vanish; Vello GPU paints them with emoji metrics and excessive spacing.
+Both of the reader's renderers then paint these bitmap digits as emoji, with
+emoji metrics and excessive spacing.
 The tests verify that text uses the regular fallback while real emoji still
 select the emoji family.
 

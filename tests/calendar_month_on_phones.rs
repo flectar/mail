@@ -3,12 +3,12 @@
 //! There they scroll together, and the bars above them slide away as over the agenda.
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::input::TouchPhase;
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, ModelRc, Rgb8Pixel, VecModel};
@@ -55,6 +55,7 @@ slint::slint! {
 }
 
 const FILTER: &str = "calendar-agenda-filter";
+const MORE: &str = "calendar-more-button-compact";
 const FIRST_DAY: &str = "calendar-day-1";
 const LAST_DAY: &str = "calendar-day-42";
 const LAST_EVENT: &str = "View details for Event 3";
@@ -188,6 +189,54 @@ impl Phone {
         (item, start)
     }
 
+    /// Presses Tab and gives the names of what has the focus then, and of what is around it.
+    fn tab(&self) -> Vec<String> {
+        let text: slint::SharedString = Key::Tab.into();
+        self.window
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.window
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        self.advance(100);
+        let window = WindowInner::from_pub(self.ui.window());
+        let mut item = window.focus_item.borrow().upgrade();
+        let mut names = Vec::new();
+        while let Some(current) = item {
+            for property in [
+                AccessibleStringProperty::Id,
+                AccessibleStringProperty::Label,
+            ] {
+                names.extend(
+                    current
+                        .accessible_string_property(property)
+                        .map(|name| name.to_string()),
+                );
+            }
+            item = current.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        names
+    }
+
+    /// Which of these a screen reader comes to, in its order.
+    fn read(&self, wanted: &[&str]) -> Vec<String> {
+        let window = WindowInner::from_pub(self.ui.window());
+        let mut names: Vec<String> = Vec::new();
+        ItemRc::new_root(window.component()).visit_descendants(|item| {
+            for property in [
+                AccessibleStringProperty::Id,
+                AccessibleStringProperty::Label,
+            ] {
+                if let Some(name) = item.accessible_string_property(property) {
+                    let name = name.to_string();
+                    if wanted.contains(&name.as_str()) && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        names
+    }
+
     /// Whether it shows whole, clear of the bars and the navigation.
     fn shows(&self, name: &str) -> bool {
         let place = self.place(name);
@@ -301,6 +350,55 @@ fn the_filter_stays_in_place_when_the_view_changes() {
                 "{what}"
             );
             places.push(place);
+        }
+        assert_eq!(places[0], places[1], "{width} x {height}");
+    }
+}
+
+/// The menu comes right after the filter, whole and in the same place in both views, and the
+/// Tab key and a screen reader go through the bar in the order it shows.
+#[test]
+fn the_menu_comes_after_the_filter() {
+    let phone = Phone::new();
+    phone
+        .window
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    for (width, height) in [(320, 616), (360, 616), (411, 836), (640, 336), (914, 387)] {
+        phone.page(width, height);
+        let mut places = Vec::new();
+        for view in ["month", "agenda"] {
+            phone.ui.set_view_mode(view.into());
+            phone.advance(1000);
+            let what = format!("{view} on {width} x {height}");
+            let (filter, start) = phone.find(FILTER);
+            let (menu, place) = phone.find(MORE);
+            assert_eq!(place.y, start.y, "{what}");
+            assert!(place.x >= start.x + filter.geometry().width(), "{what}");
+            assert!(
+                place.x + menu.geometry().width() <= width as f32 - 15.5,
+                "{what}"
+            );
+            places.push(place);
+
+            let order = ["Today", FILTER, MORE];
+            assert_eq!(phone.read(&order), order, "{what}");
+            let has = |names: &[String], name: &str| names.iter().any(|one| one == name);
+            let mut before = phone.tab();
+            let mut stops = 1;
+            loop {
+                let names = phone.tab();
+                if has(&names, FILTER) && has(&before, "Today") {
+                    break;
+                }
+                before = names;
+                stops += 1;
+                assert!(
+                    stops < 200,
+                    "Tab doesn't go from Today to the filter, {what}"
+                );
+            }
+            let next = phone.tab();
+            assert!(has(&next, MORE), "{what}: {next:?}");
         }
         assert_eq!(places[0], places[1], "{width} x {height}");
     }
