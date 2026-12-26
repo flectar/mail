@@ -208,29 +208,44 @@ fn protocol_of(conn: &Connection, account_id: i64) -> Result<String> {
 }
 
 /// Mark the mailbox's unread messages this device keeps; their threads. Those
-/// a folder doesn't let be marked go into `refused`.
+/// a folder doesn't let be marked go into `refused`. Mail in Trash and Spam can
+/// keep its labels in a Gmail account and its place in Sent in a JMAP one, whose
+/// lists don't show it.
 fn mark_here(conn: &Connection, mailbox: &Mailbox, refused: &mut Vec<i64>) -> Result<Vec<i64>> {
+    let leaves_out = match (&mailbox.gmail_label, mailbox.folder_id) {
+        (Some((label, _)), _) => !crate::sync::gmail::lists_spam_or_trash(label),
+        (None, Some(folder_id)) => repo::folders::get(conn, folder_id)?
+            .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::SENT)),
+        (None, None) => false,
+    };
+    let shown = if leaves_out {
+        repo::threads::not_in_trash_or_spam()
+    } else {
+        "TRUE".to_owned()
+    };
     let rows: Vec<(i64, Option<i64>)> = match (mailbox.folder_id, &mailbox.gmail_label) {
         (Some(folder_id), _) => {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT m.id, m.thread_id FROM messages m
                  WHERE m.is_read = 0 AND m.account_id = ?1
                    AND (m.folder_id = ?2
                         OR EXISTS (SELECT 1 FROM message_folders mf
-                                   WHERE mf.message_id = m.id AND mf.folder_id = ?2))",
-            )?;
+                                   WHERE mf.message_id = m.id AND mf.folder_id = ?2))
+                   AND {shown}"
+            ))?;
             stmt.query_map(params![mailbox.account_id, folder_id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         }
         (None, Some((_, label_id))) => {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT m.id, m.thread_id FROM messages m
                  WHERE m.is_read = 0 AND m.account_id = ?1
                    AND EXISTS (SELECT 1 FROM message_labels ml
-                               WHERE ml.message_id = m.id AND ml.label_id = ?2)",
-            )?;
+                               WHERE ml.message_id = m.id AND ml.label_id = ?2)
+                   AND {shown}"
+            ))?;
             stmt.query_map(params![mailbox.account_id, label_id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
@@ -481,6 +496,57 @@ mod tests {
                 serde_json::json!({ "folderId": null, "labelId": "Label_7", "before": 5000 })
             )
         );
+    }
+
+    #[test]
+    fn a_gmail_label_and_sent_leave_deleted_mail_unread() {
+        let mut conn = testutil::conn();
+        seed(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+               (5, 3, 'TRASH', 'trash'), (6, 3, 'SENT', 'sent');
+             INSERT INTO gmail_labels (account_id, provider_id, name, kind, folder_id)
+               VALUES (3, 'TRASH', 'TRASH', 'system', 5), (3, 'SENT', 'SENT', 'system', 6);
+             INSERT INTO messages (id, thread_id, account_id, folder_id, subject, date, is_read)
+               VALUES (106, 13, 3, 5, 'd', 1006, 0), (107, 13, 3, 6, 'd', 1007, 0);
+             INSERT INTO message_folders (message_id, folder_id) VALUES (106, 5), (106, 6);
+             INSERT INTO message_labels (message_id, label_id) VALUES (106, 90);",
+        )
+        .unwrap();
+        let mut plans = args(View::All);
+        plans.tab = Some(TabFilter::ManualLabel(90));
+        apply(&mut conn, &plans, 5000).unwrap();
+        assert_eq!(unread(&conn), vec![100, 101, 103, 104, 106, 107]);
+        let mut gmail = args(View::Sent);
+        gmail.account_id = Some(3);
+        apply(&mut conn, &gmail, 5000).unwrap();
+        assert_eq!(unread(&conn), vec![100, 101, 103, 104, 106]);
+        gmail.view = View::Trash;
+        apply(&mut conn, &gmail, 5000).unwrap();
+        assert_eq!(unread(&conn), vec![100, 101, 103, 104]);
+    }
+
+    #[test]
+    fn a_jmap_sent_mailbox_leaves_deleted_mail_unread() {
+        let mut conn = testutil::conn();
+        seed(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+               (5, 1, 'Trash', 'trash'), (6, 1, 'Sent', 'sent');
+             INSERT INTO messages (id, thread_id, account_id, folder_id, subject, date, is_read)
+               VALUES (106, 10, 1, 6, 'a', 1006, 0), (107, 10, 1, 6, 'a', 1007, 0);
+             INSERT INTO message_folders (message_id, folder_id) VALUES (106, 5), (106, 6);",
+        )
+        .unwrap();
+        let mut sent = args(View::Sent);
+        sent.account_id = Some(1);
+        apply(&mut conn, &sent, 5000).unwrap();
+        assert_eq!(unread(&conn), vec![100, 101, 103, 104, 105, 106]);
+        // Trash shows it, and marks it.
+        sent.view = View::Trash;
+        apply(&mut conn, &sent, 5000).unwrap();
+        assert_eq!(unread(&conn), vec![100, 101, 103, 104, 105]);
     }
 
     #[test]

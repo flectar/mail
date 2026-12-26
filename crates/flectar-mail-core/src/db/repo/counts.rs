@@ -1,7 +1,7 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::threads::{SCHEDULED_SEND, in_drafts, not_in_trash_or_spam};
+use super::threads::{SCHEDULED_SEND, in_drafts, in_sent, not_in_trash_or_spam};
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
@@ -57,25 +57,37 @@ const MESSAGE_ROWS_SQL: &str = "
           )
     WHERE m.is_read = 0 AND m.is_draft = 0 AND m.thread_id IS NOT NULL";
 
-/// Unread conversations per manual label, which lists conversations with a
-/// message that has the label. Categories are inbox tabs and are counted
-/// with the inbox.
-const CONVERSATION_LABELS_SQL: &str = "
-    SELECT t.account_id, ml.label_id, COUNT(DISTINCT t.id)
-    FROM threads t
-    CROSS JOIN messages m ON m.thread_id = t.id
-    JOIN message_labels ml ON ml.message_id = m.id
-    JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
-    WHERE t.unread_count > 0
-    GROUP BY t.account_id, ml.label_id";
-
-const MESSAGE_LABELS_SQL: &str = "
-    SELECT m.account_id, ml.label_id, COUNT(*)
-    FROM messages m
-    JOIN message_labels ml ON ml.message_id = m.id
-    JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
-    WHERE m.is_read = 0 AND m.is_draft = 0 AND m.thread_id IS NOT NULL
-    GROUP BY m.account_id, ml.label_id";
+/// Unread conversations or messages per manual label. A conversation is
+/// listed when a message outside Trash and Spam has the label. Categories
+/// are inbox tabs and are counted with the inbox. The condition names the
+/// label so that only the folders of mail that has one are looked up.
+fn labels_sql(messages: bool) -> String {
+    let (unread, counted) = if messages {
+        (
+            "messages m
+             JOIN message_labels ml ON ml.message_id = m.id
+             JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
+             WHERE m.is_read = 0 AND m.is_draft = 0 AND m.thread_id IS NOT NULL",
+            "m.id",
+        )
+    } else {
+        (
+            "threads t
+             CROSS JOIN messages m ON m.thread_id = t.id
+             JOIN message_labels ml ON ml.message_id = m.id
+             JOIN labels l ON l.id = ml.label_id AND l.is_auto = 0
+             WHERE t.unread_count > 0",
+            "DISTINCT t.id",
+        )
+    };
+    let account = if messages { "m" } else { "t" };
+    format!(
+        "SELECT {account}.account_id, ml.label_id, COUNT({counted})
+         FROM {unread} AND CASE WHEN ml.label_id THEN {} END
+         GROUP BY {account}.account_id, ml.label_id",
+        not_in_trash_or_spam()
+    )
+}
 
 /// Whether each conversation's newest incoming message is automated, which
 /// puts a conversation without a route in Other rather than Important, as in
@@ -184,6 +196,9 @@ struct Tally<'db> {
     /// Only conversations spanning Spam or Trash and another folder need
     /// their individual read flags checked. Keep the main pass index-only.
     unread_outside: rusqlite::CachedStatement<'db>,
+    /// The same for conversations spanning Spam or Trash and Sent, which
+    /// lists those with a message of its own that isn't there as well.
+    in_sent: rusqlite::CachedStatement<'db>,
     /// Per account: each folder's count and the mailbox its role lists it in.
     folders: Vec<HashMap<i64, (i64, Option<Mailbox>)>>,
     labels: Vec<HashMap<i64, i64>>,
@@ -246,6 +261,11 @@ impl<'db> Tally<'db> {
                  WHERE m.thread_id = ?1 AND m.is_read = 0 AND m.is_draft = 0 AND {})",
                 not_in_trash_or_spam()
             ))?,
+            in_sent: conn.prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_thread
+                 WHERE m.thread_id = ?1 AND {})",
+                in_sent()
+            ))?,
             unrouted: Vec::new(),
         })
     }
@@ -284,6 +304,13 @@ impl<'db> Tally<'db> {
             }
         }
         let away = spam || trash || inside_away;
+        // Sent leaves out mail in Trash and Spam too.
+        if sent && away {
+            sent = !self.messages
+                && self
+                    .in_sent
+                    .query_row([item.thread_id], |row| row.get::<_, bool>(0))?;
+        }
         let counts = &mut self.counts[index];
         // Starred leaves out mail in Trash and Spam. A starred conversation
         // was checked message by message, a message is by its own folders.
@@ -552,14 +579,7 @@ pub fn mailbox_badge_counts(
         tally_conversations(conn, &mut tally)?;
     }
     tally.add_unrouted(conn)?;
-    tally.add_labels(
-        conn,
-        if messages {
-            MESSAGE_LABELS_SQL
-        } else {
-            CONVERSATION_LABELS_SQL
-        },
-    )?;
+    tally.add_labels(conn, &labels_sql(messages))?;
 
     let mut drafts = conn.prepare(&drafts_sql(messages))?;
     for row in drafts.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
@@ -1120,6 +1140,9 @@ pub(super) mod tests {
                         } else {
                             (16, vec![11, 16])
                         }
+                    } else if outgoing && date % 4 == 0 {
+                        // Gmail keeps the Sent label of mail in Trash.
+                        (15, vec![13, 15])
                     } else if outgoing {
                         (11, vec![13])
                     } else {

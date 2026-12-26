@@ -21,9 +21,10 @@ use flectar_mail_core::{
     db::repo::agent_activity::{LabelChange, NewAgentActivity},
     error::CoreError,
     models::{
-        ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentOutcome, AttachmentMeta,
-        CalendarEvent, FolderInfo, MailProtocol, MessageCursor, MessageDetail, MessageSearchCursor,
-        MessageSummary, PerformActionArgs, SaveDraftArgs, now_ms,
+        ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentOutcome, Archivable,
+        ArchiveFrom, AttachmentMeta, CalendarEvent, FolderInfo, MailProtocol, MessageCursor,
+        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs, SaveDraftArgs,
+        now_ms,
     },
 };
 use serde_json::{Map, Value, json};
@@ -1723,6 +1724,25 @@ async fn mark_messages(
     done.answer(&messages, |count| format!("Marked {count}."), None, changes)
 }
 
+/// Why Archive leaves messages where they are.
+const NOT_ARCHIVED: &str = "only mail in the Inbox, in Drafts or in a folder of the user's own goes to the archive. \
+     Gmail mail outside the Inbox is archived already.";
+
+/// Those of `messages` that Archive has something to do with.
+async fn archivable(
+    core: &Core,
+    messages: Vec<MessageDetail>,
+) -> Result<Vec<MessageDetail>, Failure> {
+    let mut archivable = Vec::with_capacity(messages.len());
+    for message in messages {
+        let row = core.get_message_summary(message.id).await?;
+        if row.is_some_and(|row| !matches!(row.archivable, Archivable::None | Archivable::Never)) {
+            archivable.push(message);
+        }
+    }
+    Ok(archivable)
+}
+
 async fn move_messages(
     core: &Core,
     access: &AgentAccess,
@@ -1773,14 +1793,28 @@ async fn move_messages(
             ));
         }
     };
+    // Archive takes mail out of the Inbox, Drafts and the user's own folders.
+    let asked = messages.len();
+    let messages = match kind {
+        ActionKind::Archive => archivable(core, messages).await?,
+        _ => messages,
+    };
+    let stayed = asked - messages.len();
+    if messages.is_empty() {
+        return Err(Failure::Failed(format!(
+            "{} stayed in place: {NOT_ARCHIVED}",
+            message_count(stayed)
+        )));
+    }
     limit_changes(limiter, messages.len())?;
     let ids = messages
         .iter()
         .map(|message| message.id)
         .collect::<Vec<_>>();
     let mut done = Done::default();
-    let params = folder.map(|folder| ActionParams {
-        target_folder_id: Some(folder.id),
+    let params = Some(ActionParams {
+        target_folder_id: folder.map(|folder| folder.id),
+        archive_from: ArchiveFrom::Wherever,
         ..Default::default()
     });
     done.change(core, kind, &ids, params).await?;
@@ -1795,7 +1829,14 @@ async fn move_messages(
     };
     done.answer(
         &messages,
-        |count| format!("Moved {count} to {place}."),
+        |count| {
+            let mut text = format!("Moved {count} to {place}.");
+            if stayed > 0 {
+                let stayed = message_count(stayed);
+                text.push_str(&format!(" {stayed} stayed in place: {NOT_ARCHIVED}"));
+            }
+            text
+        },
         folder.map(|folder| folder.id),
         changes,
     )
@@ -2386,6 +2427,75 @@ mod tests {
         assert_eq!(agent_name("  Claude\n"), "Claude");
         assert_eq!(agent_name("\u{7}"), "Unnamed agent");
         assert_eq!(agent_name(&"x".repeat(200)).len(), 60);
+    }
+
+    /// Archiving takes mail from the Inbox, Drafts and the user's own folders,
+    /// and the answer says what stayed.
+    #[tokio::test]
+    async fn archiving_says_which_messages_stay() {
+        use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+        let temp = tempfile::tempdir().unwrap();
+        let store = DevelopmentFileCredentialStore::new(temp.path().join("credentials.json"));
+        let core = Core::start_mail_ui_with_credentials(
+            flectar_mail_core::config::Paths::for_tests(temp.path()),
+            std::sync::Arc::new(store),
+        )
+        .await
+        .unwrap();
+        core.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO accounts (id,email,provider,auth_kind,username,incoming_host,
+                       incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json)
+                     VALUES (1,'fixture@example.test','generic','password','fixture',
+                       'imap.example.test',993,'smtp.example.test',465,0,'imap',
+                       '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}');
+                     INSERT INTO folders (id,account_id,path,role) VALUES (1,1,'INBOX','inbox'),
+                       (2,1,'Archive','archive'),(3,1,'Projects',NULL),(4,1,'Sent','sent');
+                     INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count)
+                       VALUES (1,1,'plans',4,3);
+                     INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,
+                       date,is_read,body_state)
+                     VALUES (1,1,1,1,1,'Plans','ana@example.test',1,1,'cached'),
+                       (3,1,1,3,3,'Plans','ana@example.test',3,1,'cached'),
+                       (4,1,1,4,4,'Plans','fixture@example.test',4,1,'cached');",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let access = AgentAccess {
+            enabled: true,
+            can_move: true,
+            ..Default::default()
+        };
+        let Ok(scope) = Scope::load(&core, &access).await else {
+            panic!("no scope")
+        };
+        let limiter = Mutex::new(RateLimiter::default());
+        let archive = async |ids: &[i64]| {
+            let arguments = json!({ "message_ids": ids, "to": "archive" });
+            let arguments = Arguments(arguments.as_object().unwrap());
+            match move_messages(&core, &access, &limiter, &scope, arguments).await {
+                Ok(answer) => answer.text,
+                Err(Failure::Refused(text) | Failure::Failed(text)) => text,
+            }
+        };
+        let stayed = format!("1 message stayed in place: {NOT_ARCHIVED}");
+        assert_eq!(archive(&[4]).await, stayed);
+        let text = archive(&[1, 3, 4]).await;
+        assert!(text.starts_with("Moved 2 messages to "), "{text}");
+        assert!(text.contains(&stayed), "{text}");
+        let homes = core
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare("SELECT folder_id FROM messages ORDER BY id")?;
+                let homes = statement.query_map([], |row| row.get(0))?;
+                Ok(homes.collect::<Result<Vec<i64>, _>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(homes, [2, 2, 4]);
     }
 
     #[test]
