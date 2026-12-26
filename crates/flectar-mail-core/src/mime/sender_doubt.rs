@@ -143,6 +143,8 @@ fn reason(results: &[AuthenticationResult], from_domain: &str) -> Option<DoubtRe
 /// did as "action", where "oreject" is a rejection it overrode. "pct.reject"
 /// asks for quarantine, as the domain spared this message the rejection, and
 /// "pct.quarantine" for nothing (RFC 7489 section 6.6.4).
+/// Gmail doesn't say whether "p" or "sp", the policy for subdomains, applied. So
+/// a subdomain that "sp=NONE" leaves alone counts as strict when "p" is.
 fn asks_for_strictness(dmarc: &AuthenticationResult) -> bool {
     if !dmarc.gave("dmarc", "fail") {
         return false;
@@ -178,9 +180,11 @@ fn host_name(value: &str) -> Option<String> {
     (domain.len() <= 253 && domain.contains('.') && domain.chars().all(plain)).then_some(domain)
 }
 
-/// Whether two domains belong to one organization, as relaxed alignment asks
-/// (RFC 9989): mail.example.com and bounce.example.com do. This only keeps a
-/// line away. Who counts as confirmed goes by the stricter `domains_aligned`.
+/// Whether two domains belong to one organization: mail.example.com and
+/// bounce.example.com do. This is close to relaxed alignment, which finds the
+/// organization with DNS queries (RFC 9989 section 4.10). The public suffix
+/// list stands in for them, as in RFC 7489 section 3.2. This only keeps a line
+/// away. Who counts as confirmed goes by the stricter `domains_aligned`.
 fn same_organization(a: &str, b: &str) -> bool {
     let registered = |domain: &str| {
         let domain = domain.trim().trim_end_matches('.').to_lowercase();
