@@ -52,6 +52,19 @@ targets = [
     "wasm32-unknown-unknown",
 ]
 
+# Declared upstream for its features and for tests and examples the release leaves out.
+[package.metadata.cargo-machete]
+ignored = [
+    "android-activity",
+    "colorous",
+    "image",
+    "rayon",
+    "wasm-bindgen-test",
+    "wayland-backend",
+    "wayland-sys",
+    "web-time",
+]
+
 [features]
 default = [
     "kms",

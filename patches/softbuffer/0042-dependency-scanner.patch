@@ -1,0 +1,24 @@
+diff --git a/crates/softbuffer/Cargo.toml b/crates/softbuffer/Cargo.toml
+index 9f02005d8..854f56ba3 100644
+--- a/crates/softbuffer/Cargo.toml
++++ b/crates/softbuffer/Cargo.toml
+@@ -52,6 +52,19 @@ targets = [
+     "wasm32-unknown-unknown",
+ ]
+ 
++# Declared upstream for its features and for tests and examples the release leaves out.
++[package.metadata.cargo-machete]
++ignored = [
++    "android-activity",
++    "colorous",
++    "image",
++    "rayon",
++    "wasm-bindgen-test",
++    "wayland-backend",
++    "wayland-sys",
++    "web-time",
++]
++
+ [features]
+ default = [
+     "kms",
