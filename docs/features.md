@@ -1455,7 +1455,8 @@ selected. Return goes to the next match and Shift+Return to the one before.
 **Replace all** leaves quoted lines, a forwarded message and the signature as they
 are. **Replace** changes a match there as well. An original that shows folded below
 the message isn't searched, also while it is open, until **Edit as text** makes it
-part of the message.
+part of the message. Words in a table or another layout that is kept as it came
+aren't searched.
 
 **Paragraph style** in the toolbar makes a paragraph a heading in one of three
 sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end

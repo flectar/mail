@@ -35,11 +35,13 @@ fn fold_onto(folded: &mut String, c: char) {
 
 /// The places in `text` that say `sought`, in order. `chars` are the characters of `text` to
 /// look at, each with its byte in it. A place has whole characters only: the e of an é made of
-/// two is none, and neither is one s of ß.
+/// two is none, and neither is one s of ß. With `before_vowels` it can leave out the vowel
+/// sign of its last letter, and लड़क is in लड़का.
 pub(crate) fn places<'a>(
     text: &'a str,
     chars: impl Iterator<Item = (usize, char)>,
     sought: &'a Sought,
+    before_vowels: bool,
 ) -> impl Iterator<Item = Range<usize>> {
     let mut folded = String::new();
     // The byte in `text` that each byte of `folded` comes from.
@@ -63,7 +65,8 @@ pub(crate) fn places<'a>(
             let is_whole = (start == 0 || origins[start - 1] != origins[start])
                 && origins.get(end) != Some(&last)
                 && is_boundary(text, place.start)
-                && is_boundary(text, place.end);
+                && (is_boundary(text, place.end)
+                    || before_vowels && text[place.end..].starts_with(is_vowel_sign));
             if is_whole {
                 from = end;
                 return Some(place);
@@ -89,13 +92,30 @@ fn after_vowel_marks(text: &str, at: usize) -> usize {
     at + marks.map(char::len_utf8).sum::<usize>()
 }
 
+/// The vowels of the scripts of India and Southeast Asia that Unicode counts to the letter
+/// before them, though they are letters to those who write them.
+fn is_vowel_sign(c: char) -> bool {
+    match c {
+        // Nine scripts with each letter at the same place, as in the ISCII they come from.
+        '\u{900}'..='\u{d7f}' => matches!(u32::from(c) % 0x80, 0x3e..=0x4c | 0x62 | 0x63),
+        // Sinhala, Thai, Lao, Tibetan, Burmese and Khmer.
+        _ => matches!(c, '\u{dcf}'..='\u{ddf}' | '\u{e31}' | '\u{e33}'..='\u{e39}' | '\u{e47}'
+            | '\u{eb1}' | '\u{eb3}'..='\u{eb9}' | '\u{ebb}' | '\u{f71}'..='\u{f7d}'
+            | '\u{102b}'..='\u{1035}' | '\u{17b6}'..='\u{17c5}'),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn found<'a>(text: &'a str, words: &str) -> Vec<&'a str> {
+        found_with(text, words, false)
+    }
+
+    fn found_with<'a>(text: &'a str, words: &str, before_vowels: bool) -> Vec<&'a str> {
         let sought = Sought::new(words);
-        places(text, text.char_indices(), &sought)
+        places(text, text.char_indices(), &sought, before_vowels)
             .map(|place| &text[place])
             .collect()
     }
@@ -129,5 +149,27 @@ mod tests {
     fn vowel_marks_at_the_end_of_a_word_go_with_it() {
         assert_eq!(found("كتابٌ", "كتاب"), ["كتابٌ"]);
         assert_eq!(found("שלוםָ", "שלום"), ["שלוםָ"]);
+    }
+
+    #[test]
+    fn a_place_can_end_before_a_vowel_sign() {
+        for (text, words, count) in [
+            // Hindi: a boy, boys, a girl.
+            ("लड़का, लड़के, लड़की", "लड़क", 3),
+            // Thai: a vowel above, one below, and one beside the letter.
+            ("กิน กุ้ง กำ", "ก", 3),
+        ] {
+            assert_eq!(found_with(text, words, true), vec![words; count]);
+            assert!(found(text, words).is_empty(), "{text}");
+        }
+        // Nothing else that belongs to a letter is left out.
+        for (text, words) in [
+            ("Fuß", "s"),
+            ("cafe\u{301}", "cafe"),
+            ("क्या", "क"),
+            ("👩\u{200d}💻", "👩"),
+        ] {
+            assert!(found_with(text, words, true).is_empty(), "{text}");
+        }
     }
 }

@@ -83,6 +83,8 @@ export component EmailComposer inherits Rectangle {
     in property <int> cursor-moves: 0;
     in property <bool> view-stays: false;
     in property <float> view-stays-at: 0;
+    // Another number for each text.
+    in property <int> text-revision: 0;
     in property <float> view-shift: 0;
     in property <[ComposeEditorTile]> editor-tiles: [];
     in property <float> editor-content-height: 18;
@@ -627,7 +629,7 @@ export component EmailComposer inherits Rectangle {
         // text alone while the cursor's line is scrolled out of view, so that one can close
         // it to read.
         let top = caret.y + body-scroll.content-y;
-        if PopupMenuSpace.touch && body-input.has-focus
+        if PopupMenuSpace.touch && (body-input.has-focus || FindInText.open)
             && (root.last-view-height == 0px
                 || (top < root.last-view-height && top + caret.height > 0px)) {
             root.reveal-editor-caret(true);
@@ -970,6 +972,7 @@ export component EmailComposer inherits Rectangle {
                 // Its second row has room beside a phone's keyboard on one held upright.
                 short: root.compact && root.compact-height < 300px;
                 sending: root.sending;
+                text-revision: root.text-revision;
                 closed => { root.close-find(); }
             }
         }
@@ -1075,6 +1078,10 @@ export component EmailComposer inherits Rectangle {
                         // Let the input method finish composing before acting on the draft.
                         if self.preedit-text != "" { return reject; }
                         if (event.text == Key.Escape) {
+                            if (FindInText.open) {
+                                root.close-find();
+                                return accept;
+                            }
                             root.tab-leaves-text = true;
                             return reject;
                         }
@@ -1129,10 +1136,7 @@ export component EmailComposer inherits Rectangle {
                             root.apply-format("clear");
                             return accept;
                         }
-                        // Ctrl+F, as for a message being read. A Mac's own Control+F moves
-                        // the caret.
-                        if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
-                            && event.text.to-lowercase() == "f") {
+                        if (FindInText.is-asked-by(event)) {
                             FindInText.show();
                             return accept;
                         }

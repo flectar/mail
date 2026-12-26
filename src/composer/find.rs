@@ -127,7 +127,10 @@ impl ComposeSession {
                 document.selection()
             });
             if let Some(host) = session.host() {
-                found.show(&host.global());
+                let ui = host.global::<FindInText>();
+                found.show(&ui);
+                // As the composer has it, to tell when the text is another one.
+                ui.set_text_revision(session.document.borrow().revision() as i32);
             }
         });
     }
@@ -154,7 +157,13 @@ fn signature_in(text: &str, managed: Option<&str>) -> Option<std::ops::Range<usi
 #[cfg(all(test, desktop))]
 mod tests {
     use super::super::cursor_tests::Writing;
+    use super::super::tests::{CLIPBOARD, click_button, find_item};
     use super::*;
+    use i_slint_core::accessibility::AccessibleStringProperty;
+    use i_slint_core::input::FocusReason;
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::TextInput;
+    use i_slint_core::window::WindowInner;
     use slint::platform::Key;
 
     impl Writing {
@@ -167,6 +176,34 @@ mod tests {
             self.settle();
             let ui = self.find();
             (ui.get_place(), ui.get_places(), ui.get_replaced())
+        }
+
+        /// What the bar says of it, which a screen reader reads with the field.
+        fn status(&self) -> String {
+            self.settle();
+            self.labelled("Find in message")
+                .accessible_string_property(AccessibleStringProperty::Description)
+                .unwrap_or_default()
+                .into()
+        }
+
+        fn labelled(&self, label: &str) -> ItemRc {
+            find_item(self.host.window(), |item| {
+                item.downcast::<TextInput>().is_some()
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .is_some_and(|name| name == label)
+            })
+            .unwrap_or_else(|| panic!("no {label}"))
+        }
+
+        fn focus(&self, label: &str) {
+            let field = self.labelled(label);
+            WindowInner::from_pub(self.host.window()).set_focus_item(
+                &field,
+                true,
+                FocusReason::PointerClick,
+            );
         }
 
         /// The words that are selected in the message itself.
@@ -205,6 +242,90 @@ mod tests {
         assert_eq!(writing.body(), "dog and dog");
         writing.host.ui().invoke_history("undo".into());
         assert_eq!(writing.body(), "cat and cat", "one undo brings all back");
+    }
+
+    /// The numbers are for the text they were counted in.
+    #[test]
+    fn the_find_bar_says_nothing_of_a_text_that_has_changed() {
+        let writing = Writing::new("cat and cat");
+        writing.control("f");
+        for letter in "cat".chars() {
+            writing.key(letter);
+        }
+        assert_eq!(writing.status(), "1/2");
+        click_button(writing.host.window(), "Replace all");
+        assert_eq!(writing.body(), " and ");
+        assert_eq!(writing.status(), "2 matches replaced");
+        click_button(writing.host.window(), "Undo");
+        assert_eq!(writing.body(), "cat and cat");
+        assert_eq!(writing.status(), "");
+
+        writing.find().invoke_find("cat".into(), 0);
+        assert_eq!(writing.status(), "1/2");
+        writing.focus_text();
+        writing.control(Key::End);
+        assert_eq!(writing.status(), "1/2", "the cursor changes no text");
+        writing.key("s");
+        assert_eq!(writing.status(), "");
+        writing.find().invoke_find("dog".into(), 1);
+        assert_eq!(writing.status(), "No matches");
+    }
+
+    #[test]
+    fn escape_closes_the_bar_and_not_the_message() {
+        let writing = Writing::new("cat");
+        for in_text in [false, true] {
+            writing.control("f");
+            if in_text {
+                writing.focus_text();
+            }
+            assert!(writing.find().get_open());
+            writing.key(Key::Escape);
+            assert!(!writing.find().get_open());
+            assert!(writing.host.ui().get_open());
+        }
+        writing.control(Key::End);
+        writing.key("s");
+        assert_eq!(writing.body(), "cats", "the cursor is in the text again");
+    }
+
+    #[test]
+    fn the_bar_opens_from_the_fields_above_the_text() {
+        let writing = Writing::new("cat");
+        for field in ["To", "Subject"] {
+            writing.focus(field);
+            writing.control("f");
+            assert!(writing.find().get_open(), "from {field}");
+            writing.key("t");
+            assert_eq!(writing.find().get_query(), "t", "from {field}");
+            assert_eq!(writing.selected(), "t");
+            writing.key(Key::Escape);
+            assert!(!writing.find().get_open());
+        }
+    }
+
+    /// A line that was copied whole comes with its line break.
+    #[test]
+    fn a_pasted_line_has_no_line_break_at_its_ends() {
+        let writing = Writing::new("a cat sat");
+        let paste = |text: &str| {
+            CLIPBOARD.set(Some(text.into()));
+            writing.control("v");
+        };
+        writing.control("f");
+        paste("cat\r\n");
+        assert_eq!(writing.find().get_query(), "cat");
+        assert_eq!(writing.found(), (1, 1, 0));
+        writing.focus("Replace with");
+        paste("\nlion\n");
+        assert_eq!(writing.find().get_substitute(), "lion");
+        writing.key(Key::Return);
+        assert_eq!(writing.body(), "a lion sat");
+
+        // A space is no line break, and one between words still becomes a space.
+        writing.control("f");
+        paste("lion\nsat ");
+        assert_eq!(writing.find().get_query(), "lion sat ");
     }
 
     #[test]

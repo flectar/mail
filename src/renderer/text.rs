@@ -263,5 +263,6 @@ pub(super) fn matches<'a>(
         &inline.text,
         inline.document_char_indices(0..inline.text.len()),
         sought,
+        true,
     )
 }

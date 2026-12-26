@@ -1826,14 +1826,17 @@ fn find_handles_unicode_cycles_and_decoded_fragments() {
 #[test]
 fn find_has_whole_characters_in_every_script() {
     let mut r = renderer(
-        "<body><p>Straße STRASSE ΟΔΟΣ οδός οδος cafe\u{301}</p>\
-         <details><summary>More</summary><p>Straße cafe\u{301}</p></details></body>",
+        "<body><p>Straße STRASSE ΟΔΟΣ οδός οδος cafe\u{301} लड़का กิน</p>\
+         <details><summary>More</summary><p>Straße cafe\u{301} लड़के กุ้ง</p></details></body>",
     );
     assert_eq!(r.find("strasse", 0).1, 3);
     assert_eq!(r.selected_text().as_deref(), Some("Straße"));
     assert_eq!(r.find("οδος", 0).1, 2);
     assert_eq!(r.find("cafe", 0).1, 0);
     assert_eq!(r.find("cafe\u{301}", 0).1, 2);
+    // Without the vowel its last letter has in the message.
+    assert_eq!(r.find("लड़क", 0).1, 2);
+    assert_eq!(r.find("ก", 0).1, 2);
 }
 
 #[test]
