@@ -674,7 +674,16 @@ export component MailListPane inherits FocusScope {
         if root.keyboard-entry-index >= 0 && (open >= 0 || root.cursor-in-view) { root.reveal-cursor(); }
     }
 
+    // Puts the cursor where another list had it, with or without its ring.
+    public function take-cursor(id: int, ring: bool) {
+        root.keyboard-email-id = id;
+        root.place-cursor("kept", 1);
+        list-keyboard.focus();
+        if !ring { list-keyboard.pointer-activated(); }
+    }
+
     public function focus-search() { search-toolbar.focus-search(); }
+    out property <bool> search-focused: search-toolbar.search-focused;
 
     // Shortcuts act on the checked rows, else the row under the focused
     // cursor, else the open conversation; never on a row nothing points at.

@@ -164,6 +164,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+    ui.set_remote_images_shown(false);
 }
 
 /// Ask again for a body that couldn't be downloaded. The reader shows it
@@ -388,6 +389,7 @@ pub(super) fn apply_email(
     // The source is the message's own, translated or not.
     ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
     ui.set_remote_images_blocked(blocked);
+    ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
     ui.set_email_scroll_y(scroll);
     let (viewport_width, viewport_height) = email_viewport_size(host);
     let scale = host.window().scale_factor();

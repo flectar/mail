@@ -83,6 +83,8 @@ export global TabsUi {
     // where mail was and return there in the same tab.
     callback mail-hidden();
     callback mail-shown();
+    // The hidden window let go of the mail view, and tabs keep where it is.
+    callback mail-released();
 }
 
 export component WorkspaceIcon inherits Image {

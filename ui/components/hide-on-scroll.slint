@@ -21,6 +21,9 @@ export component HideOnScroll inherits Rectangle {
     // While the content is this close to its top they stay, so that hiding
     // them never uncovers the room they keep above it.
     in property <length> keep-near-top: 0px;
+    // Another view's bars were away, and this one goes back to where that one
+    // was: they're away at once when a move that isn't the user's gets there.
+    in property <bool> returns-hidden: false;
     // How far the content goes one way before they follow. Small reversals,
     // such as a finger settling at the end of a swipe, leave them be.
     in property <length> threshold: 24px;
@@ -30,9 +33,9 @@ export component HideOnScroll inherits Rectangle {
     // How far they have slid up. Reduce motion fades them out in place
     // instead, and what they cover shows once they're gone.
     out property <length> bars-shift: root.hidden && MotionSettings.movement ? root.bars-height : 0px;
-    animate bars-shift { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
+    animate bars-shift { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement && !root.returns-hidden; }
     out property <float> bars-opacity: root.hidden && !MotionSettings.movement ? 0 : 1;
-    animate bars-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    animate bars-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled && !root.returns-hidden; }
     // How far down they reach, where the content shows from.
     out property <length> bars-cover: root.bars-opacity == 0 ? 0px : root.bars-height - root.bars-shift;
     private property <length> last-y: 0px;
@@ -86,6 +89,8 @@ export component HideOnScroll inherits Rectangle {
         let near-top = -y <= root.keep-near-top;
         if !root.enabled || near-top {
             root.hidden = false;
+        } else if root.returns-hidden && !root.user-step {
+            root.hidden = true;
         }
         // Count a known scroll from where it started, even if it crossed
         // the top margin in several frames instead of one.

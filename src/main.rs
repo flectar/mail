@@ -6219,7 +6219,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if previous != view.as_str() {
             if previous == "mail" {
                 // Tabs keep where mail was before its reader goes.
-                app.global::<TabsUi>().invoke_mail_hidden();
+                if app.get_view_released() {
+                    app.global::<TabsUi>().invoke_mail_released();
+                } else {
+                    app.global::<TabsUi>().invoke_mail_hidden();
+                }
                 product_body_generation.set(product_body_generation.get().wrapping_add(1));
                 // A read this stops is asked again when mail shows.
                 let read_stopped = product_body_pending.take().is_some();

@@ -802,6 +802,8 @@ pub(crate) fn register(app: &AppWindow, context: TabContext) {
     let owner = Rc::clone(&tabs);
     global.on_mail_shown(move || owner.mail_shown());
     let owner = Rc::clone(&tabs);
+    global.on_mail_released(move || owner.mail_released());
+    let owner = Rc::clone(&tabs);
     global.on_restore_active(move || {
         owner.restored.set(true);
         let active = owner.strip.borrow().active;
@@ -1142,7 +1144,7 @@ impl Tabs {
                 place.settings = settings;
                 // A hidden mail view has no positions of its own; it returns
                 // to where it was.
-                if shown != "mail"
+                if !mail_view_model::mail_shows(app)
                     && let Some(saved) = self.mail_return.borrow().as_ref()
                     && saved.location == place.location
                 {
@@ -1509,6 +1511,13 @@ impl Tabs {
         self.reader_restore.set(None);
     }
 
+    /// The hidden window lets go of the mail view. No tab was shown meanwhile,
+    /// so mail returns to where it is now.
+    fn mail_released(&self) {
+        self.restored_view.take();
+        self.mail_hidden();
+    }
+
     /// Mail shows again: return to where it was, unless it was sent
     /// somewhere else meanwhile.
     fn mail_shown(&self) {
@@ -1566,7 +1575,7 @@ impl Tabs {
         let (Some(app), Some(mut restore)) = (self.app(), self.reader_restore.get()) else {
             return false;
         };
-        if restore.started.elapsed() > READER_DEADLINE || app.get_active_view() != "mail" {
+        if restore.started.elapsed() > READER_DEADLINE || !mail_view_model::mail_shows(&app) {
             return false;
         }
         {
@@ -2983,6 +2992,44 @@ mod tests {
         tabs.mail_shown();
         assert_eq!(ui.get_list_restore(), -1.0);
         assert!(tabs.reader_restore.get().is_none());
+    }
+
+    /// A hidden window lets go of the mail view and comes back to it, although
+    /// mail stays the view that is chosen.
+    #[test]
+    fn a_hidden_window_comes_back_to_where_mail_was() {
+        let (app, context, _dir, _) = headless();
+        let state = Rc::clone(&context.state);
+        let tabs = Tabs::new(&app, context);
+        let ui = app.global::<TabsUi>();
+        app.set_active_view("mail".into());
+        {
+            let mut state = state.borrow_mut();
+            state.selected_id = Some(7);
+            state.preview_closed = false;
+        }
+        ui.set_list_offset(640.0);
+        app.global::<ReaderUi>().set_email_scroll_y(-300.0);
+        // A tab that was just shown had mail on it already.
+        *tabs.restored_view.borrow_mut() = Some("mail".into());
+
+        app.invoke_release_view();
+        tabs.mail_released();
+        app.global::<ReaderUi>().set_email_scroll_y(0.0);
+        ui.set_list_offset(0.0);
+        let scroll = Scroll {
+            list: 640.0,
+            reader: 300.0,
+        };
+        // What is saved while the window is hidden, as when the app ends.
+        let (place, ..) = tabs.live(&app, false);
+        assert_eq!((place.conversation(), place.scroll), (Some(7), scroll));
+
+        app.invoke_restore_view();
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 640.0);
+        let reader = tabs.reader_restore.get().expect("the reader scrolls back");
+        assert_eq!((reader.conversation, reader.offset), (7, 300.0));
     }
 
     /// A tab shown with Settings open goes back to its own mail place when

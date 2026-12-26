@@ -35,6 +35,9 @@ export global ReaderUi {
     in property <bool> selected_unread: false;
     in property <string> selected_sender_verification: "";
     in property <bool> remote-images-blocked: false;
+    // The message was given its remote images, which another view of it would
+    // ask their servers for again.
+    in property <bool> remote-images-shown: false;
     in-out property <bool> text_mode: false;
     in-out property <bool> source_mode: false;
     in-out property <bool> rendering_info_open: false;

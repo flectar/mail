@@ -19,8 +19,8 @@ const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Let Slint destroy the native surface and process pending property changes
 /// that may still own image references before returning memory.
 pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
-/// How long the window must stay hidden before it frees its caches. A window
-/// shown again sooner still has them.
+/// How long the window must stay hidden before it lets go of its mail view. A
+/// window shown again sooner still has it.
 const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
@@ -326,14 +326,40 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     });
 }
 
-/// Free the caches of a window that stays hidden. It fills them again when it
-/// shows.
+/// Let go of what the hidden window shows, as far as it can be built again:
+/// the mail view, as when another view takes its place, and the caches. While
+/// a draft or a conversation is open in a window of its own, everything stays,
+/// and `window_closed` asks again.
 fn release_hidden(app: &AppWindow) {
-    if app.window().is_visible() {
+    if app.window().is_visible() || other_windows() > 0 {
         return;
+    }
+    if app.get_view_releasable() {
+        app.invoke_release_view();
+        instantiate(app);
+        app.invoke_product_changed("".into());
     }
     slint::platform::software_renderer::clear_rendering_caches();
     crate::memory::release_while_hidden();
+}
+
+/// Bring back the view `release_hidden` let go of.
+fn restore_view(app: &AppWindow) {
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    if !app.get_view_released() {
+        return;
+    }
+    app.invoke_restore_view();
+    instantiate(app);
+    if app.get_active_view() == "mail" {
+        app.invoke_product_changed("mail".into());
+    }
+}
+
+/// Slint creates and drops conditional elements at the next layout, which a
+/// hidden window doesn't get.
+fn instantiate(app: &AppWindow) {
+    i_slint_core::window::WindowInner::from_pub(app.window()).ensure_tree_instantiated();
 }
 
 /// The windows of the app's other than the main one: composers' and
@@ -359,6 +385,7 @@ pub(super) fn window_closed() {
     if LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.get()) && other_windows() == 0 {
         let _ = slint::quit_event_loop();
     }
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
 }
 
 pub(super) fn show_from_tray(app: &AppWindow) {
@@ -388,7 +415,7 @@ pub(super) fn show_from_tray(app: &AppWindow) {
     });
     restore_window_state(app, maximized, fullscreen);
     crate::composer::tell_what_came_back(app);
-    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    restore_view(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {

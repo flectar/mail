@@ -1021,7 +1021,9 @@ export component MailReadingPane inherits FocusScope {
         bars-height: root.heading-height;
         content-y: root.accordion-scroll-y;
         keep-near-top: root.heading-height;
+        returns-hidden: root.returning-hidden;
     }
+    out property <bool> heading-hidden: heading-scroll.hidden;
     // The message and the edge fade start below the visible heading.
     private property <length> heading-cover: heading-scroll.bars-cover;
     // Moving the keyboard into the heading brings it back, here for the
@@ -1342,6 +1344,8 @@ export component MailReadingPane inherits FocusScope {
     private property <int> transition-message-id: EmailReader.message-id;
 
     changed transition-message-id => {
+        root.returning = false;
+        root.returning-hidden = false;
         root.show-message-header();
     }
     // Where the scroll stops to show a message from its header. It stops one
@@ -1371,13 +1375,27 @@ export component MailReadingPane inherits FocusScope {
         // when a page step lands on a fraction of a pixel.
         root.accordion-scroll-y = email-scroll.content-y;
     }
+    // A pane that takes the place of another one goes back to where that one
+    // was, within the sender and toolbar or an earlier reply. It aims there
+    // while the message loads, until the user scrolls. The body's offset is
+    // restored as for a tab (src/tabs.rs).
+    private property <bool> returning: false;
+    private property <length> returning-past: 0px;
+    private property <bool> returning-hidden: false;
+    out property <length> past-header: root.applied-email-scroll-y == 0px ? root.scrolled-past-header : 0px;
+    public function return-to(past: length, heading-hidden: bool) {
+        root.returning-hidden = heading-hidden;
+        root.returning = past != 0px;
+        root.returning-past = past;
+        root.aim-scroll();
+    }
     function aim-scroll() {
         root.follows-aimed-scroll = true;
-        root.scrolled-past-header = 0px;
+        root.scrolled-past-header = root.returning ? root.returning-past : 0px;
         root.adjust-scroll-to-layout();
     }
     function adjust-scroll-to-layout() {
-        let y = root.scrolled-past-header < 0px ? root.accordion-scroll-y : root.aimed-scroll-y;
+        let y = root.scrolled-past-header < 0px && !root.returning ? root.accordion-scroll-y : root.aimed-scroll-y;
         let position = max(-root.email-scroll-range, y);
         if root.follows-aimed-scroll || position != root.accordion-scroll-y {
             root.set-card-scroll(position);
@@ -1432,6 +1450,7 @@ export component MailReadingPane inherits FocusScope {
             // The app moved it, for a find match, a link or the caret, and
             // asked to paint the part below the heading. A slid-away heading
             // shows more.
+            root.returning = false;
             root.aim-scroll();
         }
     }
@@ -1460,6 +1479,8 @@ export component MailReadingPane inherits FocusScope {
         // A pending app move takes precedence over an old scroll frame.
         if root.shown && root.email-scroll-y == root.applied-email-scroll-y {
             root.follows-aimed-scroll = false;
+            root.returning = false;
+            root.returning-hidden = false;
             root.scrolled-past-header = root.header-scroll-y - root.accordion-scroll-y;
             root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
             root.report-email-scroll();
@@ -1561,6 +1582,14 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> label-editor-open: false;
     // The rendering info and the label editor cover this pane.
     out property <bool> dialog-open: root.rendering_info_open || root.label-editor-open;
+    // The message shows as it opens, with nothing over it, marked in it or
+    // open beside it that goes when this pane does.
+    out property <bool> at-rest: !root.dialog-open && !root.alternate-body-active && !root.has_selection
+        && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && EmailReader.auto-fit
+        && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
+        && root.kept-open-total <= 0px;
+    // The keys go to the message.
+    out property <bool> message-focused: email-focus.has-focus;
     private property <int> back-presses: DialogBack.view-presses;
     changed back-presses => {
         root.rendering_info_open = false;
