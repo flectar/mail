@@ -1,6 +1,7 @@
 //! Finding words in a text, the same in an open message as in one being written.
 
 use std::ops::Range;
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory as _};
 use unicode_segmentation::GraphemeCursor;
 
 /// What to look for, in either case.
@@ -35,13 +36,13 @@ fn fold_onto(folded: &mut String, c: char) {
 
 /// The places in `text` that say `sought`, in order. `chars` are the characters of `text` to
 /// look at, each with its byte in it. A place has whole characters only: the e of an é made of
-/// two is none, and neither is one s of ß. With `before_vowels` it can leave out the vowel
-/// sign of its last letter, and लड़क is in लड़का.
+/// two is none, and neither is one s of ß. With `before_marks` it can leave out the marks
+/// of its last letter: लड़क is in लड़का, and cafe in a café made that way.
 pub(crate) fn places<'a>(
     text: &'a str,
     chars: impl Iterator<Item = (usize, char)>,
     sought: &'a Sought,
-    before_vowels: bool,
+    before_marks: bool,
 ) -> impl Iterator<Item = Range<usize>> {
     let mut folded = String::new();
     // The byte in `text` that each byte of `folded` comes from.
@@ -66,7 +67,7 @@ pub(crate) fn places<'a>(
                 && origins.get(end) != Some(&last)
                 && is_boundary(text, place.start)
                 && (is_boundary(text, place.end)
-                    || before_vowels && text[place.end..].starts_with(is_vowel_sign));
+                    || before_marks && text[place.end..].starts_with(is_letter_mark));
             if is_whole {
                 from = end;
                 return Some(place);
@@ -92,16 +93,14 @@ fn after_vowel_marks(text: &str, at: usize) -> usize {
     at + marks.map(char::len_utf8).sum::<usize>()
 }
 
-/// The vowels of the scripts of India and Southeast Asia that Unicode counts to the letter
-/// before them, though they are letters to those who write them.
-fn is_vowel_sign(c: char) -> bool {
+/// Whether `c` belongs to the letter before it, as an accent or the vowels of Hindi and Thai
+/// do. Not what makes an emoji of the character before it.
+fn is_letter_mark(c: char) -> bool {
     match c {
-        // Nine scripts with each letter at the same place, as in the ISCII they come from.
-        '\u{900}'..='\u{d7f}' => matches!(u32::from(c) % 0x80, 0x3e..=0x4c | 0x62 | 0x63),
-        // Sinhala, Thai, Lao, Tibetan, Burmese and Khmer.
-        _ => matches!(c, '\u{dcf}'..='\u{ddf}' | '\u{e31}' | '\u{e33}'..='\u{e39}' | '\u{e47}'
-            | '\u{eb1}' | '\u{eb3}'..='\u{eb9}' | '\u{ebb}' | '\u{f71}'..='\u{f7d}'
-            | '\u{102b}'..='\u{1035}' | '\u{17b6}'..='\u{17c5}'),
+        '\u{fe0e}' | '\u{fe0f}' | '\u{20e3}' => false,
+        // The Thai and the Lao am are such vowels, and letters to Unicode.
+        '\u{e33}' | '\u{eb3}' => true,
+        _ => c.general_category_group() == GeneralCategoryGroup::Mark,
     }
 }
 
@@ -113,9 +112,9 @@ mod tests {
         found_with(text, words, false)
     }
 
-    fn found_with<'a>(text: &'a str, words: &str, before_vowels: bool) -> Vec<&'a str> {
+    fn found_with<'a>(text: &'a str, words: &str, before_marks: bool) -> Vec<&'a str> {
         let sought = Sought::new(words);
-        places(text, text.char_indices(), &sought, before_vowels)
+        places(text, text.char_indices(), &sought, before_marks)
             .map(|place| &text[place])
             .collect()
     }
@@ -152,22 +151,28 @@ mod tests {
     }
 
     #[test]
-    fn a_place_can_end_before_a_vowel_sign() {
+    fn a_place_can_end_before_the_marks_of_its_last_letter() {
         for (text, words, count) in [
-            // Hindi: a boy, boys, a girl.
+            // Hindi: vowels, a nasal sign, and the sign for no vowel.
             ("लड़का, लड़के, लड़की", "लड़क", 3),
-            // Thai: a vowel above, one below, and one beside the letter.
+            ("लड़कों", "लड़को", 1),
+            ("क्या", "क", 1),
+            // Thai: a vowel above, below and beside the letter, and a tone mark.
             ("กิน กุ้ง กำ", "ก", 3),
+            ("กุ้ง", "กุ", 1),
+            ("cafe\u{301}", "cafe", 1),
         ] {
             assert_eq!(found_with(text, words, true), vec![words; count]);
             assert!(found(text, words).is_empty(), "{text}");
         }
-        // Nothing else that belongs to a letter is left out.
+        // An emoji of several characters is one, and so is ß.
         for (text, words) in [
-            ("Fuß", "s"),
-            ("cafe\u{301}", "cafe"),
-            ("क्या", "क"),
             ("👩\u{200d}💻", "👩"),
+            ("❤\u{fe0f}", "❤"),
+            ("1\u{fe0f}\u{20e3}", "1"),
+            ("👍🏽", "👍"),
+            ("🇪🇸", "🇪"),
+            ("Fuß", "s"),
         ] {
             assert!(found_with(text, words, true).is_empty(), "{text}");
         }
