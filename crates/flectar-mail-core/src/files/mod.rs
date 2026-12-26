@@ -20,6 +20,8 @@ pub mod store;
 pub mod sync;
 mod text_index;
 pub(crate) mod transport;
+#[cfg(test)]
+mod webdav_tests;
 
 use crate::{
     Core,
